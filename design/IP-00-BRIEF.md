@@ -41,10 +41,10 @@ RunCodeCpp/
 | 步 | 内容 | 验收 |
 |---|---|---|
 | IP-00.1 | 冻结文档：D11 写确认日期；打 `design-freeze-v1` | tag 存在；D11 状态=已确认 |
-| IP-00.2 | `CMakeLists.txt` + `CMakePresets.json` + `cmake/*`；16 模块 target（INTERFACE 或 STATIC） | `cmake --preset dev` 成功 |
-| IP-00.3 | `include/rc/*.h` 三个公共头（只放 D07/D08 已定类型/函数声明） | 每个头可单独 C/C++ 编译 |
-| IP-00.4 | `src/<module>/` 最小 .cpp + 模块依赖表 | 16 个 target 全部构建；依赖扫描 0 违例 |
-| IP-00.5 | `RunCodeCore` CLI 只实现 `version` / `help`；`api` 填 `RCRuntimeAbi` 桩 | `RunCodeCore.exe version` 退出 0 |
+| IP-00.2 | `CMakeLists.txt` + `CMakePresets.json` + `cmake/*`；16 模块 target（INTERFACE 或 STATIC）；x64/x86 两套 preset | `cmake --preset dev-x64` 与 `dev-x86` 成功 |
+| IP-00.3 | `include/rc/*.h` 三个公共头（只放 D07/D08 已定类型/函数声明；`RC_CALL`） | 每个头可单独 C/C++ 编译（x86/x64） |
+| IP-00.4 | `src/<module>/` 最小 .cpp + 模块依赖表 | 16 个 target x64/x86 全部构建；依赖扫描 0 违例 |
+| IP-00.5 | `RunCodeCore` CLI 只实现 `version` / `help`；`api` 填 `RCRuntimeAbi` 桩 | `RunCodeCore.exe version` 输出 arch，退出 0 |
 | IP-00.6 | `tests/harness.hpp` + smoke（版本/ABI/头自足/依赖扫描） | `ctest` 全绿 |
 | IP-00.7 | `tools/check_deps.sh` + CI 脚本（G0） | 零警告、依赖 0 违例 |
 | IP-00.8 | 独立子代理复核 IP-00（对照 D01/D07/D08/D10） | 复核报告 PASS/FAIL |
@@ -55,13 +55,13 @@ RunCodeCpp/
 
 | # | 检查 | 判据 |
 |---|---|---|
-| A1 | 配置/构建 | `cmake --preset dev` + `cmake --build` 成功；零警告（D01 A19/A58） |
+| A1 | 配置/构建 | `dev-x64` 与 `dev-x86` 都成功；零警告（D01 A19/A58） |
 | A2 | 标准/开关 | C++20；`-fno-rtti`；异常仅库异常（D01 A15/A16） |
-| A3 | 公共头 | 三个头各自单独 C 与 C++ 编译；无 STL/异常/虚表（D07 A1） |
-| A4 | 模块 | 16 个 target；依赖只向下；`rcm`/`vm`/`native` 不依赖 `codegen`（D01 A6/A9） |
-| A5 | CLI | `RunCodeCore.exe version` 输出 ABI/编译器版本，退出 0（D08 A1） |
+| A3 | 公共头 | 三个头各自单独 C 与 C++ 编译（x86/x64）；无 STL/异常/虚表（D07 A1） |
+| A4 | 模块 | 16 个 target（两架构）；依赖只向下；`rcm`/`vm`/`native` 不依赖 `codegen`（D01 A6/A9） |
+| A5 | CLI | `RunCodeCore.exe version` 输出 ABI/编译器/架构，退出 0（D08 A1） |
 | A6 | 测试 | `ctest` 全绿；harness 自检；失败输出用例 ID |
-| A7 | 无实现泄漏 | 没有 lexer/parser/VM/native/.rcm 读写；没有 `.cpp` 业务逻辑 |
+| A7 | 无实现泄漏 | 没有 lexer/parser/VM/native/.rcm 读写；没有线程库；没有 `.cpp` 业务逻辑 |
 | A8 | 可回滚 | 每个 IP-00.x 一个提交/可 revert |
 
 ---
@@ -87,7 +87,8 @@ types/runtime → base
 
 - 不实现词法/语法/AST/类型检查/发码。
 - 不实现 VM 指令、帧、校验器。
-- 不实现 native x64 后端。
+- 不实现 native x64/x86 后端。
+- 不实现线程库（线程是库，D12；IP-00 只出 Core 的 `RCContextInvoke` 声明桩）。
 - 不实现 `.rcm`/`.rcs`/`.rcd` 读写。
 - 不实现库 ABI 的 `RCInvoke`/host 表运行期逻辑。
 - 不实现 CLI 的 `run/build/check/docs/sign/verify`（只 `version/help` 桩）。
