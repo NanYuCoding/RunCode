@@ -22,6 +22,7 @@ RunCodeCpp\
 ├─ README.md                 本文件
 ├─ design\                   设计文档（D00–D11）
 │  ├─ D00-总纲.md            流程、范围、真相层级、确认顺序
+│  ├─ FREEZE.md             一页决策摘要 + 确认方式（先看这个）
 │  └─ D11-决策台账.md        决策、冲突、实现阶段
 ├─ audit\phase0\             Phase 0 只读审计（已完成）
 │  ├─ A-language.md          00/05/10 语言与执行规范
@@ -69,6 +70,8 @@ D:\NanYu\Desktop\RunCode-Archive-2026-11-12\
 | 实现 | **未开始**（按规则，设计全部确认前不开始） |
 
 ## 5. 下一步
+
+> 一页决策摘要与确认方式见 [FREEZE.md](design/FREEZE.md)。你可以回「全部按决定」，或逐份/按编号修改。
 
 1. 你确认或修改 [D00-总纲.md](design/D00-总纲.md)；
 2. 确认 [D01-架构与技术基线.md](design/D01-架构与技术基线.md) 的 Q1–Q7；
