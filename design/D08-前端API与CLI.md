@@ -1,6 +1,6 @@
 # D08 前端 API 与 CLI
 
-> **状态**：草案 v0.2（2026-11-12）——已按 D07-D08 复核修 M5–M6/S3–S4；**待 D00–D07 确认后提交正式确认**
+> **状态**：草案 v0.3（2026-11-12）——已按冻结审计修 Run/trust/lang 覆盖；**待 D00–D07 确认后提交正式确认**
 > **上游**：`D01-架构与技术基线.md`、`D04-执行模型.md`、`D06-模块与装载.md`、`D07-库ABI与宿主面.md`、`N01-执行引擎与并发模型.md`
 > **下游**：D09 文档产物、D10 测试
 > **本文件定「宿主/前端怎么用 Core、Core CLI 怎么调、退出码/诊断/JSON 怎么统一」**；库 ABI 在 D07，模块格式在 D06。
@@ -35,7 +35,7 @@
 | 5 | `CtxCompile` / `CtxLoadModule` / `CtxLoadScript` / `ProgramFree` | 编译/装载 |
 | 6 | `ProgramWrite` | 产物写出 |
 | 7 | `CtxRun` / `CtxCall` | 执行 |
-| 8 | `CtxLoadLibrary` | 库装载 |
+| 8 | `CtxLoadLibrary` / `CtxTrustNative` | 库装载/信任 |
 | 9 | `CtxInterrupt` | 中断 |
 | 10 | `LastError` / `ErrorCount` / `ErrorAt` / `LastErrorText` | 诊断 |
 | 11 | `CtxSetStdout` / `CtxSetStderr` / `CtxSetProgress` / `CtxSetDebugHook` | 回调 |
@@ -76,7 +76,7 @@ typedef struct RCCtxOptions {   // 首字段 size
 |---|---|
 | A11 | `size` 版本协商；新增字段只追加；旧前端传旧 size 仍可用。 |
 | A12 | `root` 决定 `stl/lib/modules/langs/configs/data/temp`；NULL = 可执行文件目录。 |
-| A13 | `langpack` 只影响词法关键字匹配；产物与指纹不含语言包（D02/D06）。 |
+| A13 | `langpack` 只影响词法关键字匹配；**CLI `--lang`/Context `langpack` 覆盖源码 `#lang`**（宿主显式选择优先，不报冲突）；产物与指纹不含语言包（D02/D06）。 |
 | A14 | `engine`：`vm` 强制 VM；`native` 强制 native（不可用则创建失败，或按 `fallback` 标志回退）；`auto` = 按**构建/配置默认引擎**（发行版只有在 D10 G6 性能门槛通过后才把默认设为 native，否则默认 VM）。 |
 | A15 | `flags.ALLOW_NATIVE` 默认 0；未允许时 NATIVE 段不执行、回退 VM（D06 M46）。 |
 | A16 | 回调可在 Create 时给，也可后续 Set；`NULL` 表示丢弃/默认。 |
@@ -178,8 +178,9 @@ int32_t RCContextCall(RCCtx*, const char* symbol,
 
 | # | 规则 |
 |---|---|
-| A36 | `Run` 执行 Program 的顶层/入口；返回 0 成功、负错误码、或脚本 `exit(n)` → `RC_E_SCRIPT_EXIT`（`n` 进 `exit_code`）。 |
-| A37 | `Call` 按导出符号全名调用；`argv/ret` 用 D07 `RCValue`；参数/返回所有权按 D07。 |
+| A36 | `Run` 只执行 **script Program**（`.rc` 编译或 `.rcs` LoadScript）；模块 Program 没有顶层/入口，`Run` 它 → `RC_E_NO_ENTRY`，模块只能用 `Call`。 |
+| A36a | `Run` 返回 0 成功、负错误码、或脚本 `exit(n)` → `RC_E_SCRIPT_EXIT`（`n` 进 `exit_code`）。 |
+| A37 | `Call` 按导出符号全名调用；`argv/ret` 用 D07 `RCValue`；参数/返回所有权按 D07；`.rcs` 无导出 → `RC_E_NO_EXPORT`。 |
 | A38 | `Call` 要求 Program 已装载且符号可解析；未解析 → `RC_E_SYMBOL_UNRESOLVED`。 |
 | A39 | 运行期错误立即终止（D04 E50）；错误对象含 code/args/span/调用栈；不展开析构。 |
 | A40 | 脚本 `exit(n)` 不跑作用域析构（D03 Q16=A）；`n` 0–255，超出按 256 取模。 |
@@ -190,6 +191,7 @@ int32_t RCContextCall(RCCtx*, const char* symbol,
 
 ```
 int32_t RCContextLoadLibrary(RCCtx*, const char* name_or_path);
+int32_t RCContextTrustNative(RCCtx*, const uint8_t fingerprint[16]);
 int32_t RCContextSetRoot(RCCtx*, const char* root);
 ```
 
@@ -199,6 +201,7 @@ int32_t RCContextSetRoot(RCCtx*, const char* root);
 | A42 | 名字按 D06 搜索顺序找；绝对路径默认拒绝（安全）。 |
 | A43 | `SetRoot` 只在 idle 且未装载任何模块/库时允许；否则 `RC_E_BAD_STATE`。 |
 | A44 | 库实例按 Context；同一 DLL 不同 Context 各自 Init/Fini。 |
+| A44a | `TrustNative` 把某个 16B `source_fp` 加入当前 Context 的信任集；只有 `ALLOW_NATIVE` + 该集合命中才执行 NATIVE（D06 M46）。 |
 
 ---
 
@@ -319,6 +322,7 @@ RunCodeCore.exe help [command]
 | `--include <dir>` | 额外 include 目录（可重复） |
 | `--engine vm|native|auto` | 执行引擎；默认 auto |
 | `--allow-native` | 允许 NATIVE 段执行（默认否） |
+| `--trust-native <fp>` | 追加信任的 16B source_fp（十六进制） |
 | `--strip-debug` | 写产物时剥离 DEBUG |
 | `--json` | 诊断/结果输出 JSON（§6.3） |
 | `--quiet` / `--verbose` | 输出级别（互斥） |
@@ -390,7 +394,7 @@ RunCodeCore.exe help [command]
 | # | 规则 |
 |---|---|
 | A84 | Context 线程封闭（N01）；CLI 单线程；前端多线程 = 多 Context。 |
-| A85 | `--allow-native` 默认关；未允许时 NATIVE 回退 VM；签名/信任策略见 D06。 |
+| A85 | `--allow-native` 默认关；未允许或未 `TrustNative` 该 source_fp 时，NATIVE 回退 VM；签名/信任策略见 D06 M46。 |
 | A86 | 路径白名单：库/模块只在 root 的子目录；`..`/绝对路径拒绝（D06 M55）。 |
 | A87 | 回调不得重入；API 重入返回 `RC_E_BUSY`，不阻塞。 |
 

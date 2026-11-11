@@ -12,17 +12,17 @@
 | D00 总纲 | v1.2 | — | 待确认 |
 | D01 架构与技术基线 | v0.3 | `review/D01-review.md` | 待确认 |
 | D02 类型系统 | v0.2 | `review/D02-D03-review.md` | 待确认 |
-| D03 值与内存模型 | v0.2 | `review/D02-D03-review.md` | 待确认 |
-| D04 执行模型 | v0.2 | `review/D04-review.md` | 待确认 |
-| D05 编译器管线 | v0.2 | `review/D05-D06-review.md` | 待确认 |
-| D06 模块与装载 | v0.2 | `review/D05-D06-review.md` | 待确认 |
-| D07 库 ABI 与宿主面 | v0.2 | `review/D07-D08-review.md` | 待确认 |
-| D08 前端 API 与 CLI | v0.2 | `review/D07-D08-review.md` | 待确认 |
-| D09 文档产物与语言包 | v0.2 | `review/D09-D10-review.md` | 待确认 |
-| D10 测试与验收 | v0.2 | `review/D09-D10-review.md` | 待确认 |
-| N01 执行引擎与并发模型 | v2 | 随 D01/D04 复核 | 待确认 |
+| D03 值与内存模型 | v0.3 | `review/D02-D03-review.md` + Freeze A | 待确认 |
+| D04 执行模型 | v0.3 | `review/D04-review.md` + Freeze A/B | 待确认 |
+| D05 编译器管线 | v0.3 | `review/D05-D06-review.md` + Freeze B | 待确认 |
+| D06 模块与装载 | v0.3 | `review/D05-D06-review.md` + Freeze A/B | 待确认 |
+| D07 库 ABI 与宿主面 | v0.3 | `review/D07-D08-review.md` + Freeze A/C | 待确认 |
+| D08 前端 API 与 CLI | v0.3 | `review/D07-D08-review.md` + Freeze B/C | 待确认 |
+| D09 文档产物与语言包 | v0.3 | `review/D09-D10-review.md` + Freeze C | 待确认 |
+| D10 测试与验收 | v0.2 | `review/D09-D10-review.md` + Freeze C | 待确认 |
+| N01 执行引擎与并发模型 | v3 | Freeze C | 待确认 |
 
-所有复核的「必须修改」已修复；「建议修改」已吸收或明确不做；设计层无「首版不做/待定」空洞。
+所有复核/冻结审计的「必须修改」已修复；「建议修改」已吸收或明确不做；设计层无「首版不做/待定」空洞。
 
 ---
 
@@ -53,7 +53,8 @@
 
 ### D04 执行
 - 12B 定长指令 `[op32|a32|b32]`；字节求值栈；标量 8B 槽、聚合内联。
-- 逐 opcode 操作数/栈效果表；`COPY`/`MOVE`/`DESTROY`；`TEMP_ADDR` 物化临时聚合；`SIZE_OF`。
+- 逐 opcode 操作数/栈效果表；`COPY`/`MOVE`/`DESTROY`；`TEMP_ADDR` 物化临时聚合；`SIZE_OF`；`E31a` 聚合 ret 位置。
+- `ExecutionEngine` 内部接口（VM/native 两实现）；`Program.native_image` 可空只读。
 - 校验器强制：类型栈 + 局部/全局绑定 + 生命周期（未构造/已构造/已 MOVE/已 DESTROY）。
 - 无 `LINE` 指令，行表 `pc→span`；错误终止不展开。
 
@@ -61,30 +62,31 @@
 - 两遍：PASS A 声明/类型/布局，PASS B 体/检查/IR/发码。
 - AST arena；预处理/词法/语法/类型检查/常量求值/IR/12B 发码/诊断。
 - 默认参数 Y8：任意位置、空位调用、编译期补齐、零参优先、全默认歧义。
-- 全局初值 = 常量表达式，编译进模块 `init`；缓存键不含语言包。
+- 全局初值 = 常量表达式，编译进隐藏 `__module_init`；缓存键不含语言包。
 
 ### D06 模块/装载
 - `.rcm`/`.rcs`；64B 头 + **11 段**（CODE/CONST/TYPES/EXPORTS/IMPORTS/DEPENDS/GLOBALS/META/NATIVE/EMBED/DEBUG，DEBUG 最后）。
-- 段表 11×28B；段哈希 FNV-1a-64；身份指纹 FNV-1a-128 规范化流；可选 HMAC-SHA256。
-- 搜索：入口目录→modules→lib→stl→embed；装载 9 阶段，失败逆序回滚。
-- 每 Context 拷贝 code + 装载期重定位；Program 冻结、不跨 Context；NATIVE 需 allow+信任。
+- 段表 11×28B；段哈希 FNV-1a-64；身份指纹 FNV-1a-128 规范化流；签名块固定 40B、HMAC-SHA256（alg=1）。
+- 搜索：入口目录→modules→lib→stl→embed；装载 9 阶段：阶段 5 Head+Bind、阶段 8 模块 init+Init；失败逆序回滚。
+- 每 Context 拷贝 code + 装载期重定位；Program 冻结、不跨 Context；NATIVE 需 allow+信任，解析成 `native_image`。
 
 ### D07 库 ABI
 - `rcbase.h`/`rccore.h`/`rclib.h`；`RCValue` 24B；`RCInvoke(self,argv,argc,ret,host)`。
 - `RCHost` 版本化 POD 表；六导出 `RCLibAbi/Head/Bind/Init/Fini/LastError`；ABI packed major/minor。
 - 声明树协议 v1：HEAD+BODY；`LAYOUT`/`MEMBER`/`OPERATOR FORM`；全部数据字段（含私有）进文本。
-- `#DLL` 独立原生通道；跨 DLL 只走 host alloc/dealloc；DllMain 禁调 ABI。
+- `RCValue` SCALAR 明确包含 enum；`#DLL` 独立原生通道；跨 DLL 只走 host alloc/dealloc；DllMain 禁调 ABI。
 
 ### D08 API/CLI
 - `RCRuntimeGetApi` 函数表 + 扁平导出；Context 线程 owner/MoveToThread/状态机。
 - 编译/装载/写盘/运行/调用；`LoadScript` 读 `.rcs`；`ProgramWrite` kind 必须匹配。
+- `Run` 只执行 script；模块只 `Call`（`RC_E_NO_ENTRY`）；`RCContextTrustNative` + `--trust-native` 控制 NATIVE。
 - CLI：`run/build/check/docs/sign/verify/version/help`；`build -module|-script|-execute <output>`；`-execute` 仅 script。
-- 退出码 0/1/2/3/130 + 脚本 `exit(n)` 透出；`--json` 捕获脚本 stdout/stderr。
+- 退出码 0/1/2/3/130 + 脚本 `exit(n)` 透出；`--json` 捕获脚本 stdout/stderr；`--lang` 覆盖 `#lang`。
 
 ### D09 文档/语言包
 - 语言包 JSON：`{id,version,caseSensitive,widthInsensitive,words,docTags}`；只归一化关键字 + doc tag。
 - `//! @tag [名字] > 说明`；tag 全集；UTF-8 扫描；相对注释；挂下一声明。
-- `.rcd` v3：`Format/Meta/Members`，PascalCase，`Doc/Parameters/Returns/Required`；只从 `.rcm`/库生成；固定键序/LF/双跑逐字节；可签名。
+- `.rcd` v3：`RCD1` magic + `Format/Meta/Members`，PascalCase，`Doc/Parameters/Returns/Required`；只从 `.rcm`/库生成；固定键序/LF/双跑逐字节；可选 40B `RC-RCD` 签名。
 
 ### D10 测试
 - G0 构建/G1 单元/G2 一致性/G3 黄金确定/G4 ABI/G5 装载安全/G6 VM-native 差分/G7 并发/G8 CLI-API/G9 性能。
