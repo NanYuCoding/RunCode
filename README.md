@@ -20,7 +20,7 @@
 ```
 RunCodeCpp\
 ├─ README.md                 本文件
-├─ design\                   设计文档（D00–D11）
+├─ design\                   设计文档（D00–D12 + notes/N01、N02）
 │  ├─ D00-总纲.md            流程、范围、真相层级、确认顺序
 │  ├─ FREEZE.md             一页决策摘要 + 确认方式（先看这个）
 │  ├─ IP-00-BRIEF.md        冻结后工程骨架施工简报（未执行）

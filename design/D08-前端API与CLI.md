@@ -189,7 +189,7 @@ int32_t RCContextInvoke(RCCtx*, const RCValue* fn,
 | A38 | `Call` 要求 Program 已装载且符号可解析；未解析 → `RC_E_SYMBOL_UNRESOLVED`。 |
 | A38a | `Invoke` 用函数值（D07 `FUNCTION`）调用，可从任意 OS 线程调用；每次调用独立 VM 状态/错误槽；可嵌套；不要求 attach。库线程执行脚本只走 `Invoke`。 |
 | A39 | 运行期错误立即终止（D04 E50）；错误对象含 code/args/span/调用栈；不展开析构。 |
-| A40 | 脚本 `exit(n)` 不跑作用域析构（D03 Q16=A）；`n` 0–255，超出按 256 取模。 |
+| A40 | 脚本 `exit(n)` 设置 Context 终止标志（`n` 0–255，超出取模），所有活动 Run/Invoke 返回 `RC_E_SCRIPT_EXIT`；不跑析构；CLI/宿主读退出码后终止进程（Core 不调 `ExitProcess`）。 |
 
 ---
 
