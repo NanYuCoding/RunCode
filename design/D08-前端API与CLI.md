@@ -1,6 +1,6 @@
 # D08 前端 API 与 CLI
 
-> **状态**：草案 v0.3（2026-11-12）——已按冻结审计修 Run/trust/lang 覆盖；**待 D00–D07 确认后提交正式确认**
+> **状态**：草案 v0.4（2026-11-12）——已改为任意线程 `Invoke` + Context 级中断；**待用户确认**
 > **上游**：`D01-架构与技术基线.md`、`D04-执行模型.md`、`D06-模块与装载.md`、`D07-库ABI与宿主面.md`、`N01-执行引擎与并发模型.md`
 > **下游**：D09 文档产物、D10 测试
 > **本文件定「宿主/前端怎么用 Core、Core CLI 怎么调、退出码/诊断/JSON 怎么统一」**；库 ABI 在 D07，模块格式在 D06。
@@ -23,6 +23,7 @@
 | A4 | 所有内核对象是不透明句柄：`RCCtx*`、`RCProgram*`、`RCLibrary*`；前端不得解引用。 |
 | A5 | 所有 API 返回 `int32_t` 错误码或指针；错误详情走 `RCContextLastError`；不抛 C++ 异常。 |
 | A6 | 公共头 `include/rc/rccore.h` 只放 C 类型；`RCValue`/`RCHost` 来自 `rcbase.h`（D07）。 |
+| A6a | 所有导出函数与 `RCApi` 函数指针统一 `RC_CALL`（x86 `__cdecl`，x64 空）；x86 调用者清栈。 |
 
 **`RCApi` 函数表（当前字段，按顺序；新增只追加）**
 
@@ -31,12 +32,12 @@
 | 1 | `Abi` | `RCRuntimeAbi` |
 | 2 | `Init` / `Shutdown` | 进程级 |
 | 3 | `CtxCreate` / `CtxDestroy` | 上下文 |
-| 4 | `CtxSetRoot` / `CtxMoveToThread` | 上下文 |
+| 4 | `CtxSetRoot` | 上下文 |
 | 5 | `CtxCompile` / `CtxLoadModule` / `CtxLoadScript` / `ProgramFree` | 编译/装载 |
 | 6 | `ProgramWrite` | 产物写出 |
-| 7 | `CtxRun` / `CtxCall` | 执行 |
+| 7 | `CtxRun` / `CtxCall` / `CtxInvoke` | 执行 |
 | 8 | `CtxLoadLibrary` / `CtxTrustNative` | 库装载/信任 |
-| 9 | `CtxInterrupt` | 中断 |
+| 9 | `CtxInterrupt` / `CtxClearInterrupt` | 中断 |
 | 10 | `LastError` / `ErrorCount` / `ErrorAt` / `LastErrorText` | 诊断 |
 | 11 | `CtxSetStdout` / `CtxSetStderr` / `CtxSetProgress` / `CtxSetDebugHook` | 回调 |
 
@@ -87,31 +88,33 @@ typedef struct RCCtxOptions {   // 首字段 size
 RCCtx* RCContextCreate(const RCCtxOptions*);
 int32_t RCContextDestroy(RCCtx*);
 int32_t RCContextSetRoot(RCCtx*, const char* root);
-int32_t RCContextMoveToThread(RCCtx*);   // 显式转移 owner
+int32_t RCContextInvoke(RCCtx*, const RCValue* fn,
+                        const RCValue* argv, int32_t argc, RCValue* ret);
+int32_t RCContextInterrupt(RCCtx*);
+int32_t RCContextClearInterrupt(RCCtx*);
 ```
 
 | # | 规则 |
 |---|---|
-| A17 | Context 创建后绑定当前线程为 owner；同一时刻只允许一个线程操作（N01）。 |
-| A18 | `RCContextMoveToThread` 只能在 idle 态调用；调用线程成为新 owner；旧 owner 之后不得再用。 |
-| A19 | `RCContextDestroy` 只能由 **owner 线程在 idle 态**调用；要停运行中的 Context：任意线程 `Interrupt` → owner 线程等 `Run` 返回 → owner 再 `Destroy`；跨线程 Destroy → `RC_E_BUSY`。 |
+| A17 | Context 创建后**不绑定 owner 线程**；主线程调用 `Run`，任意 OS 线程可调用 `RCContextInvoke`（库线程执行脚本）。 |
+| A18 | `RCContextInvoke` 每次调用建立临时 VM 状态（内部可复用 TLS），可嵌套；不要求 attach/detach，不提供线程句柄。 |
+| A19 | `RCContextDestroy` 要求**没有活动 `RCContextInvoke`**（活动计数 0）；否则 `RC_E_BUSY`。主线程先停 Run、库先 join，再 Destroy。 |
 | A20 | Context 拥有类型表/实例表/堆/已装载库/Program/全局区；Destroy 逆序释放（D03/D06）。 |
-| A21 | Context 不可复制、不可跨进程传递；指针只在创建进程内有效。 |
+| A21 | Context 不可复制、不可跨进程传递；指针只在创建进程内有效；位置/`RCValue` 可跨线程传递。 |
 
 ### 2.4 状态机
 
 | 状态 | 允许 |
 |---|---|
-| `idle` | compile/load/run/call/load library/set root/move thread/destroy |
-| `compiling` | 内部；前端不可重入 |
-| `running` | `Interrupt`（任意线程）；其他 API 返回 `RC_E_BUSY` |
+| `live` | compile/load/run（主线程）/invoke（任意线程）/load library/set root/destroy（无活动 Invoke） |
+| `running` | 主线程 `Run` 活动；库线程 `Invoke` 仍可并发；compile/load/setroot 返回 `RC_E_BUSY` |
 | `destroyed` | 任何 API 返回 `RC_E_DESTROYED` |
 
 | # | 规则 |
 |---|---|
-| A22 | 运行中重入 compile/run/call → `RC_E_BUSY`；不阻塞等待。 |
-| A23 | `Interrupt` 任意线程可调；执行线程在指令/安全点检查，返回 `RC_E_INTERRUPTED`。 |
-| A24 | 中断后 Context 回到 idle，可再次运行；Program 仍有效（D04 E67）。 |
+| A22 | 活动 `Invoke` 计数 >0 时，compile/load/setroot/destroy → `RC_E_BUSY`；`Run` 只允许主线程调用一次。 |
+| A23 | `RCContextInterrupt` 任意线程可调；设置 Context 级原子标志，所有活动 Invoke/Run 在指令/安全点返回 `RC_E_INTERRUPTED`。 |
+| A24 | `RCContextClearInterrupt` 清除标志后 Context 可再次 Run/Invoke；Program 仍有效（D04 E67）。 |
 
 ---
 
@@ -139,7 +142,7 @@ typedef struct RCCompileOptions {
 | A26 | `kind=module` 必须有 `#module` name+version，禁止顶层可执行语句；`kind=script` 允许顶层语句，禁止 `#export`。 |
 | A27 | 编译只依赖 `root`/`include_dirs`/语言包/宿主符号；不加载 DLL（D07 的声明期查询除外）。 |
 | A28 | 编译失败不产出半成品 Program；`Program` 只在全部检查/发码/自检通过后返回。 |
-| A28a | `RCProgramFree` 只在 Program 未运行/idle 时调用；Context 销毁会释放其所有 Program。 |
+| A28a | `RCProgramFree` 只在没有活动 `Run`/`Invoke` 时调用；Context 销毁会释放其所有 Program。 |
 | A29 | 同一 Context 可编译多个 Program；符号表跨程序保留（D04 E67），但 Program 绑定编译它的 Context。 |
 
 ### 3.2 装载已构建模块
@@ -174,6 +177,8 @@ int32_t RCProgramWrite(RCProgram*, const char* path, uint32_t kind, const RCWrit
 int32_t RCContextRun(RCCtx*, const RCProgram*);
 int32_t RCContextCall(RCCtx*, const char* symbol,
                       const RCValue* argv, int32_t argc, RCValue* ret);
+int32_t RCContextInvoke(RCCtx*, const RCValue* fn,
+                        const RCValue* argv, int32_t argc, RCValue* ret);
 ```
 
 | # | 规则 |
@@ -182,6 +187,7 @@ int32_t RCContextCall(RCCtx*, const char* symbol,
 | A36a | `Run` 返回 0 成功、负错误码、或脚本 `exit(n)` → `RC_E_SCRIPT_EXIT`（`n` 进 `exit_code`）。 |
 | A37 | `Call` 按导出符号全名调用；`argv/ret` 用 D07 `RCValue`；参数/返回所有权按 D07；`.rcs` 无导出 → `RC_E_NO_EXPORT`。 |
 | A38 | `Call` 要求 Program 已装载且符号可解析；未解析 → `RC_E_SYMBOL_UNRESOLVED`。 |
+| A38a | `Invoke` 用函数值（D07 `FUNCTION`）调用，可从任意 OS 线程调用；每次调用独立 VM 状态/错误槽；可嵌套；不要求 attach。库线程执行脚本只走 `Invoke`。 |
 | A39 | 运行期错误立即终止（D04 E50）；错误对象含 code/args/span/调用栈；不展开析构。 |
 | A40 | 脚本 `exit(n)` 不跑作用域析构（D03 Q16=A）；`n` 0–255，超出按 256 取模。 |
 
@@ -197,10 +203,10 @@ int32_t RCContextSetRoot(RCCtx*, const char* root);
 
 | # | 规则 |
 |---|---|
-| A41 | `LoadLibrary` 走 D06/D07：白名单/声明/布局/绑定/Init；失败回滚。 |
+| A41 | `LoadLibrary` 只在没有活动 `Run`/`Invoke` 时调用；走 D06/D07：白名单/声明/布局/绑定/Init；失败回滚。 |
 | A42 | 名字按 D06 搜索顺序找；绝对路径默认拒绝（安全）。 |
-| A43 | `SetRoot` 只在 idle 且未装载任何模块/库时允许；否则 `RC_E_BAD_STATE`。 |
-| A44 | 库实例按 Context；同一 DLL 不同 Context 各自 Init/Fini。 |
+| A43 | `SetRoot` 只在没有活动 `Run`/`Invoke` 且未装载任何模块/库时允许；否则 `RC_E_BAD_STATE`。 |
+| A44 | 库实例按 Context；同一 DLL 不同 Context 各自 Init/Fini；同一 Context 的多个线程可并发调用同一库实例，库必须可重入（D07 A80）。 |
 | A44a | `TrustNative` 把某个 16B `source_fp` 加入当前 Context 的信任集；只有 `ALLOW_NATIVE` + 该集合命中才执行 NATIVE（D06 M46）。 |
 
 ---
@@ -229,10 +235,10 @@ int32_t RCContextLastErrorText(const RCCtx*, char* buf, int32_t cap);
 
 | # | 规则 |
 |---|---|
-| A45 | 错误 = 码 + ≤3 参数 + 源位置 + 调用栈；核心不翻译，宿主渲染。 |
-| A46 | 一次运行/编译可积累多条诊断（上限 D05 F77）；`ErrorCount/At` 遍历；`LastError` 取最后一条。 |
+| A45 | 错误 = 码 + ≤3 参数 + 源位置 + 调用栈；核心不翻译，宿主渲染；错误对象按**调用线程**保存。 |
+| A46 | 编译/主线程 `Run` 的诊断可积累（上限 D05 F77），`ErrorCount/At` 遍历；并发 `Invoke` 各自返回错误码，详情用当前线程 `LastError`。 |
 | A47 | 错误文本单行摘要 + 详细多行；无位置用 `file_id=0`。 |
-| A48 | 错误对象生命周期到下次编译/运行；跨 Context 不共享。 |
+| A48 | 错误对象生命周期到**当前线程**下次编译/运行/Invoke；跨线程不共享。 |
 
 ### 5.2 输出/进度
 
@@ -246,7 +252,7 @@ typedef void (*RCProgressFn)(void* user, uint32_t phase, uint32_t percent);
 | A49 | 脚本 stdout 走 `stdout_fn`；未设置则丢弃（不污染进程 stdout）。`--json` 时 `stdout_fn` 指向捕获缓冲，不写进程 stdout。 |
 | A50 | stderr 走 `stderr_fn`；未设置则丢弃。 |
 | A51 | `raw=1` 语义：写函数原样接收字节，不补换行；换行由库/宿主决定。 |
-| A52 | 进度回调在 owner 线程同步触发；`phase` 固定枚举，`percent` 0–100。 |
+| A52 | 进度回调在**调用线程**同步触发；`phase` 固定枚举，`percent` 0–100。 |
 | A53 | 回调不得重入 Context API；不得抛 C++ 异常（A28）。 |
 
 ```
@@ -258,7 +264,7 @@ int32_t RCContextSetDebugHook(RCCtx*, RCDebugHook, void*);
 
 | # | 规则 |
 |---|---|
-| A53a | Set 回调只在 idle 态允许；运行中改 → `RC_E_BUSY`。 |
+| A53a | Set 回调只在没有活动 `Run`/`Invoke` 时允许；运行中改 → `RC_E_BUSY`。 |
 | A53b | 传 `NULL` 关闭回调；关闭后行为回到默认（丢弃/不触发）。 |
 
 ### 5.3 调试钩子
@@ -280,7 +286,7 @@ typedef void (*RCDebugHook)(void* user, const RCDebugEvent*);
 | # | 规则 |
 |---|---|
 | A54 | 事件：指令前/函数进/函数出/行变化/错误；字段含 pc、函数名、源位置、帧深度。 |
-| A55 | 钩子在 owner 线程同步触发；不得改栈/重入；实现可选择忽略。 |
+| A55 | 钩子在**调用线程**同步触发；不得改栈/重入；实现可选择忽略。 |
 | A56 | 钩子不改变执行语义；关闭后零开销（分支预测友好）。 |
 
 ---
@@ -393,7 +399,7 @@ RunCodeCore.exe help [command]
 
 | # | 规则 |
 |---|---|
-| A84 | Context 线程封闭（N01）；CLI 单线程；前端多线程 = 多 Context。 |
+| A84 | 任意线程可 `Invoke`（D12）；CLI 主线程单线程；线程库自己创建/join；Core 不提供 attach/detach。 |
 | A85 | `--allow-native` 默认关；未允许或未 `TrustNative` 该 source_fp 时，NATIVE 回退 VM；签名/信任策略见 D06 M46。 |
 | A86 | 路径白名单：库/模块只在 root 的子目录；`..`/绝对路径拒绝（D06 M55）。 |
 | A87 | 回调不得重入；API 重入返回 `RC_E_BUSY`，不阻塞。 |
@@ -405,7 +411,7 @@ RunCodeCore.exe help [command]
 | # | 问题 | 选项 | 决定 |
 |---|---|---|---|
 | Q1 | API 入口 | A 函数表 + 扁平导出；B 只有扁平；C 只有表 | **A**：`RCRuntimeGetApi` + 同名扁平 |
-| Q2 | Context 并发 | A 线程封闭 + MoveToThread；B 全局锁；C 无约束 | **A**：N01 |
+| Q2 | Context 并发 | A 任意线程 Invoke/每调用 VM 状态；B attach/detach；C 全局锁 | **A**：D12 |
 | Q3 | 编译/运行分离 | A Program 只读、可反复运行；B 每次重编；C 进程级缓存 | **A**：D04 E65 |
 | Q4 | 脚本/模块接受面 | A `run` 只 .rc/.rcs；B 也 .rcm；C 只 .rc | **A**：模块只作依赖 |
 | Q5 | build 种类 | A `-module/-script/-execute` 显式；B 自动推断；C 只 .rcm | **A**：显式、单横线 |
@@ -421,7 +427,7 @@ RunCodeCore.exe help [command]
 | Q15 | selftest | A 不在 CLI；B 内置；C 隐藏命令 | **A**：D10 构建期 |
 | Q16 | 语言包 | A `--lang`；B 自动；C 不支持 | **A**：只影响词法 |
 | Q17 | 错误对象 | A 码+参数+位置+栈；B 只有文本；C 只有码 | **A**：D07/D04 |
-| Q18 | 回调线程 | A owner 线程同步；B 后台线程；C 可重入 | **A**：N01 |
+| Q18 | 回调线程 | A 调用线程同步；B 后台线程；C 可重入 | **A**：D12 |
 | Q19 | API 版本 | A 主/次 + size；B 每次主版本；C 不版本化 | **A**：A1–A3 |
 | Q20 | 路径安全 | A root 白名单；B 任意；C 沙箱 | **A**：D06 M55 |
 | Q21 | `--` 脚本参数 | A 其后全给 argv；B 不支持；C 只能字符串 | **A**：与 `argv/argc` 对齐 |

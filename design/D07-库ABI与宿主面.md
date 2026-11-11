@@ -1,6 +1,6 @@
 # D07 库 ABI 与宿主面
 
-> **状态**：草案 v0.3（2026-11-12）——已按冻结审计补 enum SCALAR 不变式；**待 D00–D06 确认后提交正式确认**
+> **状态**：草案 v0.4（2026-11-12）——已纳入 x86 cdecl、`RCInvoke` 多线程可重入；**待用户确认**
 > **上游**：`D01-架构与技术基线.md`、`D02-类型系统.md`、`D03-值与内存模型.md`、`D04-执行模型.md`、`D06-模块与装载.md`、`N01-执行引擎与并发模型.md`
 > **下游**：D08 前端 API、D09 文档产物、D10 测试
 > **本文件定「库作者看到什么、核心给什么、跨 DLL 怎么传值、生命周期怎么走」**；模块容器在 D06，执行在 D04。
@@ -26,7 +26,8 @@
 |---|---|
 | A1 | 三个头都只放 C 类型/POD/不透明句柄；不出现 `std::` 类型、异常、RTTI、虚表。 |
 | A2 | `RC_ABI_MAJOR=1`、`RC_ABI_MINOR=0`；主版本不一致拒绝装载；次版本向后兼容（库 minor ≤ 核心 minor）。`RCLibAbi()` 返回 **packed `(major<<16)|minor`**，装载器据此同时校验 major/minor。 |
-| A3 | 所有导出函数 `extern "C"` + `noexcept` 语义；返回 `int32_t` 错误码或 `void`；不抛 C++ 异常。 |
+| A3 | 所有导出函数 `extern "C"` + `RC_CALL` + `noexcept` 语义；返回 `int32_t` 错误码或 `void`；不抛 C++ 异常。 |
+| A3a | `RC_CALL` 在 x86 展开为 `__cdecl`，x64 为空；`RCInvoke`/`RCHost` 函数指针同约定；调用者清栈（x86）。 |
 | A4 | **除 `RCValue` 外**的公共结构体首字段 `uint32_t size`（`RCHost`/选项结构）；`RCValue` 固定 24B、**没有 size 字段**；只允许尾部追加。 |
 | A5 | 枚举值冻结；新增只追加；错误码是稳定 `uint32_t`。 |
 | A6 | 公共头不得 include 内部头；内部头不得进入安装面。 |
@@ -62,7 +63,7 @@ typedef struct RCValue {       // 24 B，8B 对齐，POD
 ## 3. `RCInvoke`
 
 ```
-typedef int32_t (*RCInvoke)(
+typedef int32_t (RC_CALL *RCInvoke)(
     const RCValue* self,        // 方法/运算符接收者；自由函数为 NULL
     const RCValue* argv,        // argc 个实参，只读借用
     int32_t argc,
@@ -137,6 +138,7 @@ struct RCHost {
 | A27 | `array_at` 返回元素副本/位置；写入用 `array_at` + 字段 setter 或 `field_set`；数组扩容由核心完成，库不得 realloc。 |
 | A28 | `invoke_value` 允许库回调脚本函数值；签名校验/空值检查由核心做；库不得跨线程调用。 |
 | A29 | 表指针只在本次调用有效；库不得缓存 `RCHost*` 超过调用期。`RCLibrary*` 生命周期内可通过 `lib->host` 取当前实例的 host 表（见 A37a）。 |
+| A29a | `RCHost` 的函数可被多个库线程并发调用；核心实现必须线程安全；库的 `user` 指针也需由库/宿主保证线程安全。 |
 | A30 | 访问器失败（越界/类型不符/空）返回错误码并 `set_error`；库必须原样返回，不得吞掉。 |
 
 ---
@@ -160,7 +162,7 @@ struct RCHost {
 | A32 | 装载器只按这六个名字 `GetProcAddress`；缺任一 → `RC_LD_MISSING_EXPORT`，点名库与符号。 |
 | A33 | `RCLibHead/Bind` 在 `LoadLibrary` 后、`Init` 前调用；`Head` 必须在 `Bind` 前；两者失败 → 卸载，不调 `Init/Fini`。 |
 | A34 | `RCLibInit` 对每个 Context 调一次；`RCLibFini` 只对 Init 成功且未 Fini 的实例调一次；顺序逆于 Init。 |
-| A35 | `RCLibLastError` 在失败后立即读；成功后可返回空串；不得返回悬垂指针（静态/库内缓冲，下次调用覆盖）。 |
+| A35 | `RCLibLastError` 只用于**装载期单线程**的 Head/Bind/Init 失败；运行期错误走返回码 + `host->set_error`。它返回库内静态/TLS 缓冲，下次调用覆盖。 |
 
 ### 5.2 库句柄
 
@@ -311,7 +313,7 @@ RCLIB_EXPORTS(head, bind, init, fini)
 
 | # | 规则 |
 |---|---|
-| A76 | 库返回非 0 → 核心把它当 `RCErrorCode`（负值）或转 `RC_E_LIB_FAILED`；`RCLibLastError` 文本进 detail。 |
+| A76 | 库返回非 0 → 核心把它当 `RCErrorCode`（负值）或转 `RC_E_LIB_FAILED`；运行期详情必须 `set_error` 填，装载期才用 `RCLibLastError`。 |
 | A77 | 库必须 `set_error(code, argc, args)` 填结构化参数；只返回码不填参数 = 诊断不完整（核心补“库未提供详情”）。 |
 | A78 | 核心不翻译库错误；canonical 模板 + 参数由宿主渲染（D01 A31）。 |
 | A79 | 装载失败必须点名“哪个库 + 哪个阶段 + 原始原因”（D06 M87）。 |
@@ -322,8 +324,10 @@ RCLIB_EXPORTS(head, bind, init, fini)
 
 | # | 规则 |
 |---|---|
-| A80 | 库实例按 Context；同一 DLL 多 Context 各自 `Init/Fini`；库的 mutable static 必须自持锁或改为实例字段。 |
-| A81 | `RCInvoke` 只在 Context owner 线程调用；库不得跨线程回调/保存 `RCHost`。 |
+| A80 | 库实例按 Context；同一 DLL 多 Context 各自 `Init/Fini`；**同一 Context 的多个库线程可并发调用同一库实例**，库必须可重入，mutable static 必须自持锁或改为实例字段。 |
+| A80a | `LoadLibrary`/`RCLibHead`/`RCLibBind`/`RCLibInit`/`RCLibFini` 只在**没有活动 `RCContextInvoke`** 时执行；库必须在 `Init` 前完成加载，`Fini` 在库线程 join 后。 |
+| A81 | `RCInvoke` 可从任意 OS 线程调用（D12）；库不得缓存 `RCHost*` 超过调用期，不得跨线程保存 `self/argv/ret`；库内部共享状态自行加锁。 |
+| A81a | 库线程访问脚本内存（字段/数组/全局）与脚本数据竞争同口径：库必须与脚本/其他库线程同步；Core 只保证元数据线程安全（D12 T16/T17）。 |
 | A82 | `DllMain`/静态构造禁调 ABI/分配核心内存/`LoadLibrary`（A39）。 |
 | A83 | 库不得把 STL 容器/异常/RTTI 对象放进 `RCValue`/公共结构体；内部实现可用，但不得跨边界。 |
 | A84 | 装载前校验库 ABI 主版本、六导出、声明文本、布局；失败拒绝装载并回滚。 |
