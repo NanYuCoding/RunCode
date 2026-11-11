@@ -62,6 +62,7 @@ D:\NanYu\Desktop\RunCode-Archive-2026-11-12\
 | D05 编译器管线 | **草案 v0.1**（预处理/词法/语法/AST/PASS A-B/IR/发码/诊断；Q1–Q18 决策已定） |
 | D06 模块与装载 | **草案 v0.1**（64B 头 + 11 段、指纹/签名、依赖图、装载/回滚、每 Context 重定位、符号解析；Q1–Q20 决策已定） |
 | D07 库 ABI 与宿主面 | **草案 v0.1**（RCValue 24B、RCInvoke、RCHost 表、六导出、声明树协议 v1、#DLL；Q1–Q25 决策已定） |
+| D08 前端 API 与 CLI | **草案 v0.1**（RCApi/Context/CLI/退出码/JSON/-execute；Q1–Q25 决策已定） |
 | N01 执行引擎与并发模型 | native x64 后端 + 并发模型的**完整设计**（不是排除项；实现分期） |
 | 实现 | **未开始**（按规则，设计全部确认前不开始） |
 
@@ -75,7 +76,8 @@ D:\NanYu\Desktop\RunCode-Archive-2026-11-12\
 6. 确认 [D05-编译器管线.md](design/D05-编译器管线.md) 的 Q1–Q18；
 7. 确认 [D06-模块与装载.md](design/D06-模块与装载.md) 的 Q1–Q20；
 8. 确认 [D07-库ABI与宿主面.md](design/D07-库ABI与宿主面.md) 的 Q1–Q25；
-9. 依序 D08 → D10；全部确认后才创建工程骨架。
+9. 确认 [D08-前端API与CLI.md](design/D08-前端API与CLI.md) 的 Q1–Q25；
+10. 依序 D09 → D10；全部确认后才创建工程骨架。
 
 ## 6. 铁律（本工作区）
 
