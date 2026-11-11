@@ -1,6 +1,6 @@
 # D07 库 ABI 与宿主面
 
-> **状态**：草案 v0.1（2026-11-12）——**待 D00–D06 确认后提交正式确认**
+> **状态**：草案 v0.2（2026-11-12）——已按 D07-D08 复核修 M1–M6/S1–S2；**待 D00–D06 确认后提交正式确认**
 > **上游**：`D01-架构与技术基线.md`、`D02-类型系统.md`、`D03-值与内存模型.md`、`D04-执行模型.md`、`D06-模块与装载.md`、`N01-执行引擎与并发模型.md`
 > **下游**：D08 前端 API、D09 文档产物、D10 测试
 > **本文件定「库作者看到什么、核心给什么、跨 DLL 怎么传值、生命周期怎么走」**；模块容器在 D06，执行在 D04。
@@ -25,9 +25,9 @@
 | # | 规则 |
 |---|---|
 | A1 | 三个头都只放 C 类型/POD/不透明句柄；不出现 `std::` 类型、异常、RTTI、虚表。 |
-| A2 | `RC_ABI_MAJOR=1`、`RC_ABI_MINOR=0`；主版本不一致拒绝装载；次版本向后兼容（库 minor ≤ 核心 minor）。 |
+| A2 | `RC_ABI_MAJOR=1`、`RC_ABI_MINOR=0`；主版本不一致拒绝装载；次版本向后兼容（库 minor ≤ 核心 minor）。`RCLibAbi()` 返回 **packed `(major<<16)|minor`**，装载器据此同时校验 major/minor。 |
 | A3 | 所有导出函数 `extern "C"` + `noexcept` 语义；返回 `int32_t` 错误码或 `void`；不抛 C++ 异常。 |
-| A4 | 结构体首字段 `uint32_t size`（`RCValue`/`RCHost`/选项结构）；只允许尾部追加。 |
+| A4 | **除 `RCValue` 外**的公共结构体首字段 `uint32_t size`（`RCHost`/选项结构）；`RCValue` 固定 24B、**没有 size 字段**；只允许尾部追加。 |
 | A5 | 枚举值冻结；新增只追加；错误码是稳定 `uint32_t`。 |
 | A6 | 公共头不得 include 内部头；内部头不得进入安装面。 |
 
@@ -49,11 +49,12 @@ typedef struct RCValue {       // 24 B，8B 对齐，POD
 |---|---|
 | A7 | `kind` 只有四种：`RC_VALUE_SCALAR`（标量内联在 `lo`）、`RC_VALUE_POSITION`（`lo/hi` 是 16B 位置）、`RC_VALUE_FUNCTION`（`lo=code_id, hi=sig_id`）、`RC_VALUE_NULL`（空指针/空函数/空位置）。 |
 | A8 | `type_id` 指向 Context 类型表；标量的宽度/符号/浮点由 type 决定；`lo` 中未用高位清零。 |
-| A9 | 位置布局与 D03 §2.1 完全一致：`lo` 的低 32 位 = instance id，高 32 位 = generation；`hi` 的低 32 位 = offset，高 16 位 = region，末 16 位 = flags。**`RCValue` 不是第二套位置**，只是把 16B 位置装进两个 u64。 |
+| A9 | 位置布局与 D03 §2.1 完全一致：`lo` 的低 32 位 = instance id，高 32 位 = generation；`hi` 的低 32 位 = offset，高 16 位 = region，末 16 位**必须为 0**（位置内 flags 不承载信息）。`RCValue.flags` 是**唯一的视图标志**（CONST/BORROWED/TEMP），位置内 flags 恒 0。 |
 | A10 | 记录/对象/数组/指针/引用一律 `POSITION`；文本是库 `object`，也是 `POSITION`。函数值是 `FUNCTION`，不是位置。 |
 | A11 | `argv` 只读借用：库不得改写 `RCValue`，不得保存 `RCValue` 超过调用期。 |
 | A12 | `ret` 由核心提供：核心填 `type_id/kind`；库用 host setter 填值。记录返回值的 `ret` 是核心造好的临时记录位置，库用 host 字段访问器写。 |
 | A13 | 空指针/空函数/空位置用 `RC_VALUE_NULL`；标量 `0` 不是 null。 |
+| A13a | **不变式**：`kind=SCALAR` 时 `type_id` 必须是标量类型；`kind=POSITION` 必须是记录/对象/数组/指针/引用；`kind=FUNCTION` 必须是函数类型；`kind=NULL` 时 `type_id` **保留被指向的原类型**（不能为 0，除非类型未知），`lo/hi=0`。违反不变式 → 接收方返回 `RC_E_BAD_VALUE`。 |
 | A14 | 参数/返回的标量宽度按 `type_id` 解释；`char/short/bool` 不得假定 4B。 |
 
 ---
@@ -72,8 +73,9 @@ typedef int32_t (*RCInvoke)(
 | # | 规则 |
 |---|---|
 | A15 | 四类调用（函数、方法、运算符、构造/析构）共用这一签名；`self` 只在方法/运算符/构造/析构非空。 |
-| A16 | 返回值：`0` 成功；非 0 是 `RCErrorCode`（负值）或库自定义正码（由 host 转错误）；错误必须同时 `host->set_error` 填参数。 |
-| A17 | `argv` 按声明顺序；`argc` 必须等于签名参数个数（varargs 另给打包规则）。 |
+| A16 | 返回值：`0` 成功；**负值 = 核心错误码**；**正值 = 库自定义错误**（必须 `host->set_error` 填详情）；核心原样上抛/转 `RC_E_LIB_FAILED`。 |
+| A17 | `argv` 按声明顺序；`argc` 必须等于签名参数个数。 |
+| A17a | **变长参数**（`argv/argc` 类型，D02 T17–T19）：跨边界打包为**连续的 `RCValue` 数组**，`argc` = 元素个数；每个元素按 `(T…)argv` 的元素类型 T 的 `RCValue` 形式（标量/位置/函数值）给出；库侧按 D02 T17–T19 解包，不再有第二套打包。 |
 | A18 | 库不得保存 `self/argv/ret/host` 指针超过调用期；不得跨线程使用。 |
 | A19 | 构造：`self` 是目标对象位置；库用 host 字段访问器写字段；返回 0。析构：`self` 是对象位置；返回 0。 |
 | A20 | 运算符：成员形式 `self` 是左操作数，`argv[0]` 是右操作数；自由函数形式 `self=NULL`，`argv` 含左右操作数。 |
@@ -134,7 +136,7 @@ struct RCHost {
 | A26 | `field_get/field_set` 的 `field_index` 是**声明顺序**（不是字节偏移）；偏移由核心查表。 |
 | A27 | `array_at` 返回元素副本/位置；写入用 `array_at` + 字段 setter 或 `field_set`；数组扩容由核心完成，库不得 realloc。 |
 | A28 | `invoke_value` 允许库回调脚本函数值；签名校验/空值检查由核心做；库不得跨线程调用。 |
-| A29 | 表指针只在本次调用有效；库不得缓存 `RCHost*` 超过调用期（Init 时由核心注入的长期表除外，见 §5）。 |
+| A29 | 表指针只在本次调用有效；库不得缓存 `RCHost*` 超过调用期。`RCLibrary*` 生命周期内可通过 `lib->host` 取当前实例的 host 表（见 A37a）。 |
 | A30 | 访问器失败（越界/类型不符/空）返回错误码并 `set_error`；库必须原样返回，不得吞掉。 |
 
 ---
@@ -145,7 +147,7 @@ struct RCHost {
 
 | 导出 | 签名 | 作用 |
 |---|---|---|
-| `RCLibAbi` | `uint32_t RCLibAbi(void)` | 返回 `RC_ABI_MAJOR` |
+| `RCLibAbi` | `uint32_t RCLibAbi(void)` | 返回 packed `(major<<16)|minor` |
 | `RCLibHead` | `int32_t RCLibHead(RCLibLibrary* lib)` | 填元数据 + 声明文本；装载期调用 |
 | `RCLibBind` | `int32_t RCLibBind(RCLibLibrary* lib)` | 登记实现/类型/对象/枚举/常量/变量/运算符；装载期调用 |
 | `RCLibInit` | `int32_t RCLibInit(RCLibrary* lib)` | 每 Context 运行期初始化；可失败 |
@@ -165,7 +167,8 @@ struct RCHost {
 | # | 规则 |
 |---|---|
 | A36 | `RCLibLibrary` 是**声明期**库对象（纯数据：meta/dependencys/members）；`RCLibrary` 是**调用期**实例句柄（每 Context 一份）。 |
-| A37 | `RCLibrary` 只暴露 `decl`（声明文本）与核心私有 `self`；库不得依赖其内部布局。 |
+| A37 | `RCLibrary` 暴露 `decl`（声明文本）与 `host`（该实例的 `RCHost*`，Init 前由核心填好）；`self` 是核心私有不透明指针，库不得依赖其内部布局。 |
+| A37a | `RCLibrary.host` 的生命周期 = 该 Context 的库实例生命周期（Init 前已填，Fini 后失效）；库可以保存 `RCLibrary*`，但**不得**把 `host` 指针另存到实例外。 |
 | A38 | 同一 DLL 在两个 Context 各自 `Init/Fini`；库必须能承受多实例（静态状态自持锁或改为实例字段）。 |
 | A39 | 库不得在 `DllMain`/静态构造里调用任何 `RC*`/host 表、分配核心内存、`LoadLibrary`；所有注册/绑定在 `Head/Bind/Init` 里做（D01 A38a）。 |
 
@@ -201,7 +204,7 @@ BODY {
 | A45 | `HEAD` 只放 ABI/元数据/依赖；`BODY` 就是根命名空间，成员直接挂（不再套 `MEMBERS`）。 |
 | A46 | 节点 = `名字 { 子节点… }` 或 `名字 值`；字符串用双引号；TAB/换行只作分隔；产物无注释。 |
 | A47 | 叶子值类型：`null`/`nullptr`/`true|false`/裸数字/字符串/`{k:v}`/`[v,…]`；类型文本一律全限定名。 |
-| A48 | 不写 `SIZE`/`ALIGN`（核心按 D02 推算）；不写 `i64:/f64:/text:` 前缀；不写注释。 |
+| A48 | 默认不写 `SIZE`/`ALIGN`（核心按 D02 推算）；**库定义类型可写 `LAYOUT { SIZE n ALIGN n }` 供自证**；不写 `i64:/f64:/text:` 前缀；不写注释。 |
 | A49 | 布尔/空/别名/访问/继承方式都按 canonical 小写；中文本地化不进产物。 |
 
 ### 6.2 节点表
@@ -209,12 +212,14 @@ BODY {
 | 节点 | 子节点/值 | 说明 |
 |---|---|---|
 | `NAMESPACE` | `NAME`, `MEMBERS` | 命名空间；不嵌套、同名合并 |
-| `TYPE` | `NAME`, `BASE`, `MEMBERS`, `ACCESS` | 结构体型；`BASE` 是叶子（底座标量/别名目标） |
-| `OBJECT` | `NAME`, `BASE{NAME,ACCESS}`, `MEMBERS` | 有行为类型；单继承，访问必须显式 |
+| `TYPE` | `NAME`, `BASE`, `MEMBERS{MEMBER…}`, `LAYOUT?`, `ACCESS` | 结构体型；`BASE` 是叶子（底座标量/别名目标） |
+| `OBJECT` | `NAME`, `BASE{NAME,ACCESS}`, `MEMBERS{MEMBER/METHOD/OPERATOR…}`, `LAYOUT?` | 有行为类型；单继承，访问必须显式 |
 | `ENUM` | `NAME`, `MEMBERS{ENUM_MEMBER{NAME,VALUE}}` | unscoped，底层 int |
+| `MEMBER` | `NAME`, `TYPE`, `ACCESS`, `DOC?` | 数据字段；**私有字段也必须出现**（核心布局/拷贝/析构需要） |
+| `LAYOUT` | `SIZE`, `ALIGN` | 仅库定义类型；核心推算不一致 → drift |
 | `FUNCTION` | `NAME`, `RETURNS{TYPE,DOC}`, `PARAMS{PARAM{NAME,TYPE,VALUE?,DOC}}`, `DOC`, `ACCESS` | 自由函数 |
 | `METHOD` | `NAME`, `RETURNS`, `PARAMS`, `DOC`, `ACCESS`, `CONST?` | 对象方法；构造名=类型名，析构=`~类型名` |
-| `OPERATOR` | `SYMBOL`, `RETURNS`, `PARAMS`, `DOC`, `ACCESS` | 成员/自由函数两种；成员含隐含 self |
+| `OPERATOR` | `SYMBOL`, `FORM{member\|free}`, `RETURNS`, `PARAMS`, `DOC`, `ACCESS` | 成员/自由函数两种；成员含隐含 self |
 | `VARIABLE` | `NAME`, `TYPE`, `ACCESS` | 不写初值 |
 | `CONSTANT` | `NAME`, `TYPE`, `VALUE`, `DOC` | 值必填 |
 | `ALIAS` | `NAME`, `TARGET` | `#define` 别名；可见性随目标 |
@@ -225,8 +230,8 @@ BODY {
 |---|---|
 | A50 | 节点名/字段名是 canonical ASCII；大小写不敏感读侧可接受，但写侧必须 canonical。 |
 | A51 | 未知节点：读侧跳过整棵子树（向前兼容）；已知节点缺必填字段 → 报错。 |
-| A52 | 声明文本只描述**对外面**；私有成员/实现细节不进文本。 |
-| A53 | 布局由核心按 D02 推算；库若在别处提供 size/align，必须与推算一致，否则 `RC_LD_LAYOUT_DRIFT`。 |
+| A52 | 声明文本必须含**全部数据字段**（含私有，标 `ACCESS`）；只隐藏方法体/实现细节/局部变量。 |
+| A53 | 布局由核心按 D02 推算；库在 `LAYOUT` 节点给 size/align，必须与推算一致，否则 `RC_LD_LAYOUT_DRIFT`。 |
 | A54 | 文档 `DOC` 只进 `.rcd`，不影响指纹/执行；换行/反斜杠必须转义（`\n`/`\\`/`\"`）。 |
 
 ---
@@ -236,7 +241,7 @@ BODY {
 | # | 规则 |
 |---|---|
 | A55 | 核心建表时解析声明文本 → 类型表（D02）；字段身份 = `(类型全名, 字段名)`；字段顺序 = 声明顺序。 |
-| A56 | 标量叶子 size/align 由核心内建表（D02 §2.1）；库结构体必须给 size/align，核心不猜；给值 ≠ 推算 → 拒绝装载。 |
+| A56 | 标量叶子 size/align 由核心内建表（D02 §2.1）；库结构体必须在 `LAYOUT` 给 size/align，核心不猜；给值 ≠ 推算 → 拒绝装载。 |
 | A57 | 数组/指针/引用/函数类型由声明文本描述；动态维只描述形状，不进布局大小。 |
 | A58 | 访问控制/继承必须显式；缺省公开（D02 T33/T36）；`type` 不允许方法/构造/析构。 |
 | A59 | 构造/析构/拷贝构造必须与类型名/签名匹配；`type` 声明构造/析构 → 拒绝。 |
@@ -330,7 +335,7 @@ RCLIB_EXPORTS(head, bind, init, fini)
 
 | # | 规则 |
 |---|---|
-| A86 | ABI 主版本变更 = 不兼容；次版本只增不改；结构体尾部追加 + `size`。 |
+| A86 | ABI 主版本变更 = 不兼容；次版本只增不改；结构体尾部追加 + `size`；`RCLibAbi` 的 packed major/minor 同时校验。 |
 | A87 | 声明文本 `ABI{VERSION 1}` 与 `RC_ABI_MAJOR` 必须一致；不一致拒绝。 |
 | A88 | 库依赖锁用指纹（D06 M36）；改 DOC/描述不改变指纹；改声明面/实现签名改变指纹。 |
 | A89 | 六导出名字冻结为 ABI v1 的正式名字；改名 = 新 ABI 主版本。 |

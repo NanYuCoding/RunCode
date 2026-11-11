@@ -1,6 +1,6 @@
 # D08 前端 API 与 CLI
 
-> **状态**：草案 v0.1（2026-11-12）——**待 D00–D07 确认后提交正式确认**
+> **状态**：草案 v0.2（2026-11-12）——已按 D07-D08 复核修 M5–M6/S3–S4；**待 D00–D07 确认后提交正式确认**
 > **上游**：`D01-架构与技术基线.md`、`D04-执行模型.md`、`D06-模块与装载.md`、`D07-库ABI与宿主面.md`、`N01-执行引擎与并发模型.md`
 > **下游**：D09 文档产物、D10 测试
 > **本文件定「宿主/前端怎么用 Core、Core CLI 怎么调、退出码/诊断/JSON 怎么统一」**；库 ABI 在 D07，模块格式在 D06。
@@ -32,7 +32,7 @@
 | 2 | `Init` / `Shutdown` | 进程级 |
 | 3 | `CtxCreate` / `CtxDestroy` | 上下文 |
 | 4 | `CtxSetRoot` / `CtxMoveToThread` | 上下文 |
-| 5 | `CtxCompile` / `CtxLoadModule` / `ProgramFree` | 编译/装载 |
+| 5 | `CtxCompile` / `CtxLoadModule` / `CtxLoadScript` / `ProgramFree` | 编译/装载 |
 | 6 | `ProgramWrite` | 产物写出 |
 | 7 | `CtxRun` / `CtxCall` | 执行 |
 | 8 | `CtxLoadLibrary` | 库装载 |
@@ -77,7 +77,7 @@ typedef struct RCCtxOptions {   // 首字段 size
 | A11 | `size` 版本协商；新增字段只追加；旧前端传旧 size 仍可用。 |
 | A12 | `root` 决定 `stl/lib/modules/langs/configs/data/temp`；NULL = 可执行文件目录。 |
 | A13 | `langpack` 只影响词法关键字匹配；产物与指纹不含语言包（D02/D06）。 |
-| A14 | `engine`：`auto` 优先 native（若可用且允许），否则 VM；`vm`/`native` 强制；native 不可用且强制 → 创建失败。 |
+| A14 | `engine`：`vm` 强制 VM；`native` 强制 native（不可用则创建失败，或按 `fallback` 标志回退）；`auto` = 按**构建/配置默认引擎**（发行版只有在 D10 G6 性能门槛通过后才把默认设为 native，否则默认 VM）。 |
 | A15 | `flags.ALLOW_NATIVE` 默认 0；未允许时 NATIVE 段不执行、回退 VM（D06 M46）。 |
 | A16 | 回调可在 Create 时给，也可后续 Set；`NULL` 表示丢弃/默认。 |
 
@@ -94,7 +94,7 @@ int32_t RCContextMoveToThread(RCCtx*);   // 显式转移 owner
 |---|---|
 | A17 | Context 创建后绑定当前线程为 owner；同一时刻只允许一个线程操作（N01）。 |
 | A18 | `RCContextMoveToThread` 只能在 idle 态调用；调用线程成为新 owner；旧 owner 之后不得再用。 |
-| A19 | `RCContextDestroy` 只在 idle 态；运行中先 `Interrupt` 并等执行线程到安全点；不能跨线程 destroy。 |
+| A19 | `RCContextDestroy` 只能由 **owner 线程在 idle 态**调用；要停运行中的 Context：任意线程 `Interrupt` → owner 线程等 `Run` 返回 → owner 再 `Destroy`；跨线程 Destroy → `RC_E_BUSY`。 |
 | A20 | Context 拥有类型表/实例表/堆/已装载库/Program/全局区；Destroy 逆序释放（D03/D06）。 |
 | A21 | Context 不可复制、不可跨进程传递；指针只在创建进程内有效。 |
 
@@ -146,12 +146,14 @@ typedef struct RCCompileOptions {
 
 ```
 RCProgram* RCContextLoadModule(RCCtx*, const char* path);
+RCProgram* RCContextLoadScript(RCCtx*, const char* path);
 ```
 
 | # | 规则 |
 |---|---|
-| A30 | 只接受 `.rcm`；按 D06 完整装载（依赖/校验/重定位/初始化）；失败返回 NULL。 |
-| A31 | `.rcs` 不通过 LoadModule 装载；脚本用 `run` 直接编译执行。 |
+| A30 | `LoadModule` 只接受 `.rcm`；按 D06 完整装载（依赖/校验/重定位/初始化）；失败返回 NULL。 |
+| A30a | `LoadScript` 只接受 `.rcs`；按 D06 读容器（不重新编译），装载/校验/重定位后返回 Program；失败返回 NULL。 |
+| A31 | `.rcs` 不通过 `LoadModule` 装载；脚本容器由 `LoadScript` 读，源码 `.rc` 由 `Compile` 编译；三者路径分开。 |
 | A32 | `RCProgram` 只读；同一 Program 可反复 Run/Call；不跨 Context。 |
 
 ### 3.3 写出产物
@@ -162,7 +164,7 @@ int32_t RCProgramWrite(RCProgram*, const char* path, uint32_t kind, const RCWrit
 
 | # | 规则 |
 |---|---|
-| A33 | `kind=module` → `.rcm`（RC-M）；`kind=script` → `.rcs`（RC-S）；由 D06 容器写。 |
+| A33 | `ProgramWrite` 的 `kind` 必须等于 Program 的原始 kind：module→`.rcm`、script→`.rcs`；不匹配 → `RC_E_BAD_KIND`，不落盘。 |
 | A34 | 写盘前做容器自检（段/指纹/校验器）；失败不落盘（不产生半文件）。 |
 | A35 | 输出路径可任意；CLI `build` 只做“编译 + 写盘”的组合。 |
 
@@ -238,7 +240,7 @@ typedef void (*RCProgressFn)(void* user, uint32_t phase, uint32_t percent);
 
 | # | 规则 |
 |---|---|
-| A49 | 脚本 stdout 走 `stdout_fn`；未设置则丢弃（不污染进程 stdout）。 |
+| A49 | 脚本 stdout 走 `stdout_fn`；未设置则丢弃（不污染进程 stdout）。`--json` 时 `stdout_fn` 指向捕获缓冲，不写进程 stdout。 |
 | A50 | stderr 走 `stderr_fn`；未设置则丢弃。 |
 | A51 | `raw=1` 语义：写函数原样接收字节，不补换行；换行由库/宿主决定。 |
 | A52 | 进度回调在 owner 线程同步触发；`phase` 固定枚举，`percent` 0–100。 |
@@ -288,9 +290,9 @@ typedef void (*RCDebugHook)(void* user, const RCDebugEvent*);
 RunCodeCore.exe run    <file.rc|file.rcs> [options] [-- args...]
 RunCodeCore.exe build  <file.rc> (-module|-script|-execute) <output> [options]
 RunCodeCore.exe check  <file.rc> [options]
-RunCodeCore.exe docs   <file.rcm> -o <out.rcd> [options]
-RunCodeCore.exe sign   <file.rcm> --key <keyfile> [-o <out.rcm>]
-RunCodeCore.exe verify <file.rcm> [--key <keyfile>]
+RunCodeCore.exe docs   <file.rcm|file.dll> -o <out.rcd> [options]
+RunCodeCore.exe sign   <file.rcm|file.rcd> --key <keyfile> [-o <out>]
+RunCodeCore.exe verify <file.rcm|file.rcd> [--key <keyfile>]
 RunCodeCore.exe version
 RunCodeCore.exe help [command]
 ```
@@ -299,11 +301,12 @@ RunCodeCore.exe help [command]
 |---|---|
 | A57 | 命令词**不带前导横线**；`run/build/check/docs/sign/verify/version/help` 是唯一集合。 |
 | A58 | `run` 只接受 `.rc`/`.rcs`；**不接受 `.rcm`**（模块只能作为依赖被装载）。 |
-| A59 | `build` 必须显式给种类：`-module`→`.rcm`、`-script`→`.rcs`、`-execute`→自包含 exe；**不做自动推断**。 |
+| A58a | `run x.rc` = 编译并执行；`run x.rcs` = 按 D06 读容器（不重新编译）并执行；两条路径分开。 |
+| A59 | `build` 必须显式给种类：`-module`→`.rcm`、`-script`→`.rcs`、`-execute`→自包含 exe；**不做自动推断**；`-execute` 只接受 `-script`。 |
 | A60 | `build` 的输出是**位置参数**（不是 `-o`）；缺输出/多输出 → 用法错。 |
 | A61 | `check` 只编译不写盘；返回诊断/退出码。 |
-| A62 | `docs` 只从 `.rcm` 生成 `.rcd`；脚本 `.rcs` 不生成 `.rcd`。 |
-| A63 | `sign/verify` 只对 `.rcm`；密钥文件不落盘到产物；签名格式 D06 §3.2。 |
+| A62 | `docs` 接受 `.rcm` **或 `.dll`**，生成 `.rcd`；脚本 `.rcs` 不生成 `.rcd`。 |
+| A63 | `sign/verify` 接受 `.rcm` **或 `.rcd`**（按 magic 分派）；密钥不落盘到产物；签名格式 D06 §3.2 / D09 D19。 |
 | A64 | 不提供 `-c/-t/-e` 短选项；所有选项英文长名、双横线（`-module` 等种类开关是唯一单横线例外）。 |
 | A65 | 不提供 REPL/selftest 子命令：REPL 属前端产品（Desktop/Reader），selftest 属 D10 构建期目标。 |
 
@@ -328,7 +331,7 @@ RunCodeCore.exe help [command]
 |---|---|
 | A66 | 选项解析：双横线长名；`--opt=value` 与 `--opt value` 都接受；未知选项 → 退出 2。 |
 | A67 | `--root` 必须在编译/装载前给；运行中改 → 退出 2。 |
-| A68 | `--json` 时 stdout 只输出 JSON（一行一个对象/数组），人类日志走 stderr。 |
+| A68 | `--json` 时 stdout 只输出最终 JSON；脚本 stdout/stderr 被捕获进 JSON 的 `stdout`/`stderr` 字段（字符串），不写原始字节；人类日志走 stderr。 |
 | A69 | `--quiet` 抑制进度/提示，不抑制错误；`--verbose` 打阶段/计时。 |
 
 ### 6.3 JSON 输出
@@ -373,9 +376,9 @@ RunCodeCore.exe help [command]
 
 | # | 规则 |
 |---|---|
-| A78 | `build <src> -execute <out.exe>` 产出 PE：`RunCodeCore.exe` 的副本 + 尾部附加载荷（`.rcs` 或 `.rcm`）。 |
+| A78 | `build <src> -execute <out.exe>` 产出 PE：`RunCodeCore.exe` 的副本 + 尾部附加载荷；**载荷只允许 `.rcs`（script）**，`.rcm` + `-execute` 编译期拒绝。 |
 | A79 | 载荷格式：magic `RCEXE1` + `{kind, offset, length, fingerprint, flags}` + 字节；偏移 8B 对齐。 |
-| A80 | 启动时若检测到自身尾部载荷：解到 `<root>/temp/<pid>/`，校验指纹，按 kind 运行；结束删除；失败 → 退出 1。 |
+| A80 | 启动时若检测到自身尾部载荷：解到 `<root>/temp/<pid>/`，校验指纹，按 **script** 运行；结束删除；失败 → 退出 1。 |
 | A81 | 自包含产物不依赖源码/模块目录；仍需要核心根下的库（stl/lib）除非载荷内嵌。 |
 | A82 | 签名可选；未签名 exe 由 OS/发布策略负责；载荷指纹必须校验。 |
 | A83 | `-execute` 不是“原生机器码”：它打包 VM/native 引擎 + 载荷；与 N01 的 native 后端是两件事。 |
@@ -405,11 +408,11 @@ RunCodeCore.exe help [command]
 | Q6 | build 输出 | A 位置参数；B `-o`；C 固定目录 | **A**：位置参数 |
 | Q7 | 退出码 | A 0/1/2/3/130 + 脚本透出；B 全 0/1；C 自定义 | **A**：A73 说明碰撞 |
 | Q8 | JSON | A 支持 `--json`；B 不支持；C 只 JSON | **A**：脚本化/CI |
-| Q9 | 引擎选择 | A auto/vm/native；B 只 vm；C 只 native | **A**：auto 优先 native，失败回退 |
+| Q9 | 引擎选择 | A vm/native/auto（auto 按构建默认）；B 只 vm；C 只 native | **A**：未过 D10 G6 性能门槛时 auto=vm；显式 native 失败可回退 |
 | Q10 | NATIVE | A 默认关、显式允许；B 默认开；C 禁止 | **A**：安全默认 |
-| Q11 | docs | A 从 .rcm 生成 .rcd；B 从源码；C 不生成 | **A**：D09 |
-| Q12 | sign/verify | A 支持；B 不做；C 只外部工具 | **A**：D06 签名 |
-| Q13 | `-execute` | A 自包含 exe（Core 副本+载荷）；B 不做；C 依赖外部打包器 | **A**：A78–A83 |
+| Q11 | docs | A 从 `.rcm`/库 `.dll` 生成 `.rcd`；B 从源码；C 不生成 | **A**：D09 |
+| Q12 | sign/verify | A 支持 `.rcm`/`.rcd`；B 不做；C 只外部工具 | **A**：D06/D09 签名 |
+| Q13 | `-execute` | A 自包含 exe（Core 副本+`.rcs` 载荷）；B 不做；C 依赖外部打包器 | **A**：A78–A83；只接受 script |
 | Q14 | REPL | A 不在 Core CLI；B 内置；C 独立 exe | **A**：前端产品职责 |
 | Q15 | selftest | A 不在 CLI；B 内置；C 隐藏命令 | **A**：D10 构建期 |
 | Q16 | 语言包 | A `--lang`；B 自动；C 不支持 | **A**：只影响词法 |
