@@ -47,6 +47,8 @@ D:\NanYu\Desktop\RunCode-Archive-2026-11-12\
 
 归档 README（含校验值、恢复方法、待办）在归档根目录。
 
+> 注：`v2-RunCode-完整设计稿` 的归档副本已完整校验；原目录 `D:\NanYu\Desktop\RunCode 完整设计稿` 仍被 VS Code 窗口占用（含未保存文件「完整模型」），关闭该窗口后删除原目录即可。
+
 ## 4. 现在做到哪了
 
 | 项 | 状态 |
