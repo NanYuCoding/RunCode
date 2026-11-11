@@ -24,7 +24,7 @@
 | A5 | 所有 API 返回 `int32_t` 错误码或指针；错误详情走 `RCContextLastError`；不抛 C++ 异常。 |
 | A6 | 公共头 `include/rc/rccore.h` 只放 C 类型；`RCValue`/`RCHost` 来自 `rcbase.h`（D07）。 |
 
-**`RCApi` 函数表（首版字段，按顺序；新增只追加）**
+**`RCApi` 函数表（当前字段，按顺序；新增只追加）**
 
 | # | 字段 | 对应 |
 |---|---|---|
