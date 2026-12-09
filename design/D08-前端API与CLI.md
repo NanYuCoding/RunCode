@@ -1,6 +1,6 @@
 # D08 前端 API 与 CLI
 
-> **状态**：草案 v0.56（2026-12-09）——docs 只读 `.rcl`；**待用户确认**
+> **状态**：草案 v0.57（2026-12-10）——sign/verify 格式待定；**待用户确认**
 > **上游**：`D01-架构与技术基线.md`、`D04-执行模型.md`、`D06-库与装载.md`、`D07-库ABI与宿主面.md`、`N01-执行引擎与并发模型.md`
 > **下游**：D09 文档产物、D10 测试
 > **本文件定「宿主/前端怎么用 Runner/Compiler、CLI 怎么调、退出码/诊断/JSON 怎么统一」**；宿主面在 D07，`.rcl` 格式在 D06。
@@ -365,7 +365,7 @@ RunCodeCLI help [command]
 | A62c | Desktop 编辑场景先由 Builder 产 `.rcl`，再 `docs lib.rcl --format events`；不直接读 `.rc`。 |
 | A62d | docs 不签名；签名走独立 `sign` 命令；`--sign` 不是 docs 选项。 |
 | A62e | `json` 是完整树；`events` 是增量事件（begin/decl/param/returns/doc/alias/end），适合 Desktop 局部刷新。 |
-| A63 | `sign/verify` 只接受 `.rcl`；密钥不落盘到产物；签名格式 D06 §3.2。 |
+| A63 | `sign/verify` 只接受 `.rcl`；密钥不落盘到产物；签名格式**待定**（detached，D21 未定义）。 |
 | A64 | 不提供 `-c/-t/-e` 短选项；所有选项英文长名、双横线（`-library` 等种类开关是唯一单横线例外）。 |
 | A65 | 不提供 REPL/selftest 子命令：REPL 属前端产品（Desktop/Reader），selftest 属 D10 构建期目标。 |
 
@@ -531,7 +531,7 @@ RunCodeCLI debug config <key> ...
 | Q9 | JIT 预热 | A `none/verify/baseline-all/selected/background`；B 只 none；C 全量 | **A**：默认 none |
 | Q10 | JIT 代码缓存 | A 默认开、校验失败重编译；B 默认关；C 禁止 | **A**：D06 M43–M47 |
 | Q11 | docs | A `.rcl` 源码注释；B 只 `.rc`；C 不输出 | **A**：D09 |
-| Q12 | sign/verify | A `.rci`/`.rcs`；B 不做；C 只外部工具 | **A**：D06/D17 签名 |
+| Q12 | sign/verify | A `.rcl`；B 不做；C 只外部工具 | **A**：`.rcl`；签名格式待定 |
 | Q13 | `-execute` | A 原生 AOT exe；B 不做；C 依赖外部打包器 | **A**：A78–A83；只接受 script |
 | Q13a | `-shared` | A 原生 DLL/SO；B 打包 `.rcl`；C 不做 | **A**：A83b–A83g；AOT 共享库 |
 | Q14 | REPL | A 不在 CLI；B 内置；C 独立 exe | **A**：前端产品职责 |

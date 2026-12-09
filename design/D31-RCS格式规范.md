@@ -1,6 +1,6 @@
 # D31 .rcs 格式规范
 
-> **状态**：设计基线 v1.1（2026-12-10）——PE/ELF/.class 边界；**未实现**
+> **状态**：设计基线 v1.2（2026-12-10）——签名位保留；**未实现**
 > **范围**：`.rcs` 容器、target block、压缩、EXTINFO、DEBUG、Runner 选择。
 > **下游**：D04 JIT、D06 装载、D20 目标变体、D29 错误。
 > **性质**：`.rcs` 字节格式与加载规则的唯一规范；D06/D20 中的 `.rcs` 细节以本文为准。
@@ -40,7 +40,7 @@ u16 format_version = 1
 u16 kind           = 1
 u16 abi_major
 u16 abi_minor
-u32 flags          = bit0 签名
+u32 flags          = bit0 保留（签名；块格式未定义）
 u32 header_size    = 64
 u32 seg_count      = 9
 u32 reserved
