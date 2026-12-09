@@ -1,0 +1,14 @@
+// L0 case: L0-DECL-09 export
+// 检查点：L0-DECL-09 export
+// 规则：`export` 必须是顶层/命名空间声明的第一个 token；可放在前向声明或定义上；同一实体任一 export 即导出，定义可不再重复；重复 export 不报错；`const export`/`static export`/`export static` 非法；成员/局部/`#cmd`/模板组本身不可 export；组内声明可 export。
+// 本文件：negative
+// 期望：预期非法；本文件包含故意错误写法，不要当作可编译代码。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 反面示例（预期编译错误）：
+class C { export void f(); }   // ❌ 成员
+const export int x = 1;       // ❌ 必须首 token
+static export int y = 1;      // ❌ 必须首 token
+export #cmd "x" int f(int);    // ❌

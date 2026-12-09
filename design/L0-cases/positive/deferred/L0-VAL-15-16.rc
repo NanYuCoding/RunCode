@@ -1,0 +1,12 @@
+// L0 case: L0-VAL-15/16 所有权路线
+// 检查点：L0-VAL-15/16 所有权路线
+// 规则：C++ 路线 Unique/Shared/Weak；无借用检查器；`new/delete` 保留但应用代码不推荐，优先 unique/shared。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+Unique<C> u = make_unique<C>();  // ✅
+Shared<C> s = make_shared<C>();  // ✅

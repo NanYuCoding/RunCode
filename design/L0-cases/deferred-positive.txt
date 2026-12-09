@@ -1,0 +1,9 @@
+# deferred positive files; no reliable examples yet
+L0-STL-01-02-03-04-05-06.rc
+L0-STL-07-08-09-13-14-15.rc
+L0-STL-10-11-12.rc
+L0-STL-20.rc
+L0-STL-21-22.rc
+L0-STL-23-24.rc
+L0-VAL-14.rc
+L0-VAL-15-16.rc

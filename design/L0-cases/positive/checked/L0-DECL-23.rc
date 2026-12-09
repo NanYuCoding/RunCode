@@ -1,0 +1,13 @@
+// L0 case: L0-DECL-23 偏序/组包
+// FROZEN: 2026-11-23; approved; do not regenerate.
+// 检查点：L0-DECL-23 偏序/组包
+// 规则：双向推导；组包/平坦包不互比；嵌套组允许、组内禁包；值参仅字面量/参数/枚举；空包无特殊；长度不 tie-break；不可判定即歧义。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+template<T, U> { class X; }  // ✅
+template<T> { class X<T, T> { }; }  // ✅

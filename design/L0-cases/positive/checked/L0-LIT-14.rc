@@ -1,0 +1,14 @@
+// L0 case: L0-LIT-14 字符
+// FROZEN: 2026-11-24; approved; do not regenerate.
+// 检查点：L0-LIT-14 字符
+// 规则：字符字面量用单引号；转义集见 D05 F19；只允许单个 Unicode 标量；`char` 只有 1B，多字节 UTF-8 字符不能初始化 `char`；字符串写 `"中"`。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+char a = 'A';  // ✅
+char b = '\n';  // ✅
+char[] s = "中";    // ✅ UTF-8 3B + NUL = char[4]

@@ -1,0 +1,29 @@
+// L0 case: L0-DIAG-09 文档 tag
+// FROZEN: 2026-11-24; approved; do not regenerate.
+// 检查点：L0-DIAG-09 文档 tag
+// 规则：文档 tag 15 个 canonical；`@constant` 改为 `@const`；`@const` 只用于顶层/命名空间 const 变量，顶层 const 变量可写 `@const` 或 `@var`；const 成员只能用 `@member`；函数/方法体内禁止 `//!`；长名 `parameter`/`returns`/`variable` 仅语言包映射；未知 tag 错误。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+//! @function add(int,int) > 两数相加
+//! @param a > 左值
+//! @param b > 右值
+//! @return > 和
+int add(int a, int b);  // ✅
+
+//! @const MAX > 上限
+const int MAX = 100;  // ✅
+
+//! @var MIN > 下限
+const int MIN = 0;  // ✅
+
+class C {  // ✅
+    public {  // ✅
+        //! @member x > 成员
+        const int x;  // ✅
+    }  // ✅
+}  // ✅

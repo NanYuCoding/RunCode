@@ -1,0 +1,14 @@
+// L0 case: L0-TYPE-22 组类型
+// 检查点：L0-TYPE-22 组类型
+// 规则：组类型是 structural 值；有布局：成员顺序、自然对齐、成员间 padding、尾部 padding；组包 stride 含组布局；平坦展开不套组布局；不进 C ABI。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+(int,bool) g = (1, true);      // size 8, align 4；5..7 padding
+(int,char) h = (1, 'a');       // size 8, align 4；5..7 padding
+(char,bool) k = ('a', true);   // size 2, align 1
+(int,(bool,char)) n = (1, (true, 'a'));  // ✅

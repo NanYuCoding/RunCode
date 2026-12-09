@@ -1,0 +1,14 @@
+// L0 case: L0-TYPE-12/25 class 继承
+// 检查点：L0-TYPE-12/25 class 继承
+// 规则：class 单继承；省略继承访问=public；未进入访问节成员默认 public；class 基多态共享 vptr；struct 基多态固定偏移 8（align<=8）；空基 EBO；class→class 切片允许，class→struct/struct→struct 禁止；同名字段禁止。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+class B { public { int x; } }  // ✅
+class D : B { public { int y; } }  // ✅
+class E : B;              // 无新增成员，合法
+class F : private B { };  // 显式访问

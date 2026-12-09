@@ -1,0 +1,12 @@
+// L0 case: L0-DECL-06 struct
+// 检查点：L0-DECL-06 struct
+// 规则：纯数据；单继承，Base 只能 struct；`{}` 可选，无 `{}` = 无新增字段；隐式 public；无方法/构造/析构。
+// 本文件：negative
+// 期望：预期非法；本文件包含故意错误写法，不要当作可编译代码。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 反面示例（预期编译错误）：
+struct R : classBase { } // ❌ class 基
+struct S { void f(); } // ❌ 方法

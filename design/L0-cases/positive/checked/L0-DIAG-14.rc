@@ -1,0 +1,30 @@
+// L0 case: L0-DIAG-14 文档文本形式
+// FROZEN: 2026-11-24; approved; do not regenerate.
+// 检查点：L0-DIAG-14 文档文本形式
+// 规则：`>` 后默认 raw text；第一个非空字符为 `"` 时按字符串字面量解析转义；闭合引号后仅允许空白；`>` 后为空或 `> ""` = 清空；不带 `>` = 只选中。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+//! @function f(int) > 两数相加
+int f(int x);  // ✅
+
+//! @function g(int) > "第一行\n第二行"
+int g(int x);  // ✅
+
+//! @function h(int) > "参数必须是 \"有效\" 值"
+int h(int x);  // ✅
+
+//! @function k(int) > ""
+int k(int x);  // ✅
+
+//! @function n(int) >
+int n(int x);  // ✅
+
+//! @function p(int)
+//! @param x >
+//! @return >
+int p(int x);  // ✅

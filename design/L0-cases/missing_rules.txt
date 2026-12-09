@@ -1,0 +1,42 @@
+L0-DECL-01/02 命名空间与 using 导入
+L0-TYPE-01/02 标量与宽度
+L0-TYPE-03/04/05 无 long long/long double；void
+L0-TYPE-06 定长数组与推断
+L0-TYPE-07/08 指针/引用
+L0-TYPE-09/10 函数类型/方法值
+L0-TYPE-11 nominal
+L0-TYPE-12/25 class 继承
+L0-TYPE-13 虚函数
+L0-TYPE-14 const
+L0-TYPE-16/17/18/19/20 typeid/库类型
+L0-TYPE-22 组类型
+L0-TYPE-23 struct 继承
+L0-TYPE-24 指针转换
+L0-VAL-01/02 值语义与拷贝
+L0-VAL-03/04/05 移动/delete/默认生成
+L0-VAL-06/07/08 new/delete
+L0-VAL-10/11 生命周期
+L0-VAL-14 文本所有权
+L0-VAL-15/16 所有权路线
+L0-EXPR-01/02/03 优先级/短路/赋值
+L0-EXPR-04 显式转换
+L0-EXPR-05 sizeof
+L0-EXPR-06/07 typeof/typeid/typecast/cast
+L0-EXPR-08 控制流
+L0-EXPR-09/10/11/12 异常/清理/exit/运行时错误
+L0-EXPR-13 组转换
+L0-EXPR-14 折叠
+L0-EXPR-15 包展开
+L0-RTTI-01/02/03 typeid/typeof
+L0-RTTI-05/06/07 virtual/override/final
+L0-RTTI-08/09 typecast/cast
+L0-RTTI-14 纯虚/抽象类
+L0-STL-01/02/03/04/05/06 基础包
+L0-STL-07/08/09/13/14/15 后置接口
+L0-STL-20 String/StringView
+L0-STL-21/22 容器与 bitcast
+L0-STL-10/11/12 值类型/容器/move
+L0-DIAG-01/02/06 错误模型
+L0-DIAG-07/08 多语言
+L0-DIAG-09 文档 tag
+L0-DIAG-11 重载文档签名

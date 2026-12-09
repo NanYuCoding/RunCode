@@ -1,0 +1,16 @@
+// L0 case: L0-EXPR-08 控制流
+// 检查点：L0-EXPR-08 控制流
+// 规则：if/else、while、for、do-while、switch/case/default、break/continue/return/exit；`for` 三段均可省略，`for (;;)` 等价于条件恒真；`break/continue` 只能出现在循环/switch 内。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+if (x) { } else { }  // ✅
+while (x) { break; }  // ✅
+for (int i = 0; i < 3; ++i) { continue; }  // ✅
+for (;;) { break; }     // 无条件循环
+do { } while (x);  // ✅
+switch (x) { case 1: break; default: break; }  // ✅

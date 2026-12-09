@@ -1,0 +1,14 @@
+// L0 case: L0-TYPE-24 指针转换
+// 检查点：L0-TYPE-24 指针转换
+// 规则：安全转换隐式：nullptr、加 const、class public 上转、`T*→void*`、数组/函数退化；危险转换显式：下转/交叉、去 const、`void*→T*`、整数↔指针；struct 继承显式。
+// 本文件：negative
+// 期望：预期非法；本文件包含故意错误写法，不要当作可编译代码。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 反面示例（预期编译错误）：
+const int* cp;  // ❌
+int* p = cp;           // ❌ 去 const 需显式
+void* v;  // ❌
+int* q = v;            // ❌ void*→T* 需显式

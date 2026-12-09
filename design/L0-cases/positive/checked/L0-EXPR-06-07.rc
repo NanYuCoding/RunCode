@@ -1,0 +1,14 @@
+// L0 case: L0-EXPR-06/07 typeof/typeid/typecast/cast
+// 检查点：L0-EXPR-06/07 typeof/typeid/typecast/cast
+// 规则：`typeof(T)` 返回 typeid；`typeof<T>(T)` 精确投影；`typecast<T>(p)` 仅多态指针、失败 nullptr；`cast::is/as` 是库接口。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+typeid t = typeof(int);  // ✅
+typeof<T>(x);  // ✅
+typeof(*p);         // 静态，不动态
+Base* b = typecast<Derived>(p);  // ✅

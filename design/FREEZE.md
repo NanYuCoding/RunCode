@@ -1,141 +1,132 @@
-# 设计冻结候选（Freeze Candidate）
+# 设计状态索引（原 FREEZE 已重写）
 
-> **状态**：待用户确认　| **日期**：2026-11-12
-> **用途**：把 D00–D12 + N01/N02 的最终决策压成一页，供你一次性确认或按编号修改。确认后这些文档从“草案”升为“已确认/冻结”，才允许创建工程骨架。
+> **状态**：**不可冻结**（2026-11-21）
+> **原因**：RTTI/虚函数的 L0 语法语义已定，但 vtable 布局、对象布局、`.rcl` 类型表、C ABI 边界尚未设计完。
+> **本文件不再保存旧版一页决策摘要**；现行口径以各 D 文档 + L0 文档为准。
 
 ---
 
-## 1. 文档清单与复核
+## 1. 文档状态
 
-| 文档 | 版本 | 复核报告 | 状态 |
+| 文档 | 版本 | 状态 | 备注 |
 |---|---|---|---|
-| D00 总纲 | v1.3 | — | 待确认 |
-| D01 架构与技术基线 | v0.4 | `review/D01-review.md` | 待确认 |
-| D02 类型系统 | v0.2 | `review/D02-D03-review.md` | 待确认 |
-| D03 值与内存模型 | v0.4 | `review/D02-D03-review.md` + Freeze A | 待确认 |
-| D04 执行模型 | v0.4 | `review/D04-review.md` + Freeze A/B | 待确认 |
-| D05 编译器管线 | v0.3 | `review/D05-D06-review.md` + Freeze B | 待确认 |
-| D06 模块与装载 | v0.4 | `review/D05-D06-review.md` + Freeze A/B | 待确认 |
-| D07 库 ABI 与宿主面 | v0.4 | `review/D07-D08-review.md` + Freeze A/C | 待确认 |
-| D08 前端 API 与 CLI | v0.4 | `review/D07-D08-review.md` + Freeze B/C | 待确认 |
-| D09 文档产物与语言包 | v0.3 | `review/D09-D10-review.md` + Freeze C | 待确认 |
-| D10 测试与验收 | v0.3 | `review/D09-D10-review.md` + Freeze C | 待确认 |
-| D12 库线程与共享内存 | v0.1 | 新增（待复核） | 待确认 |
-| N01 执行引擎与并发模型 | v4 | Freeze C | 待确认 |
-| N02 x86 native 后端 | v0.1 | 新增（待复核） | 待确认 |
-
-D00–D10 的复核/冻结审计「必须修改」已修复；D12/N02 为新增设计，复核进行中（报告回来后补结论）；设计层无「首版不做/待定」空洞。
-
----
-
-## 2. 决策摘要（一页）
-
-### D00 总纲
-- 设计先行：D01–D12 + N01/N02 全部确认前零实现。
-- 设计完整性：不允许「首版不做 / 以后再说 / 待定」作为设计空洞；实现可分期。
-
-### D01 架构
-- C++20；MinGW-w64 g++ 16.2 主、MSVC 冒烟；CMake + Ninja。
-- **16 模块**：base/types/front/sema/codegen/bytecode/rcm/rcd/runtime/vm/native/loader/abi/platform/api/cli。
-- 公共边界只 C ABI；内部 STL；异常仅库异常、RTTI 关。
-- **Windows x86/x64 双构建**；类型宽度冻结；Core 不实现线程，库线程可进入同一 Context（D12）；真并行；native 与 VM 同语义。
-
-### D02 类型
-- 11 个标量类型；long=8B、float=4B、bool/char=1B。
-- nominal 类型 + FNV-1a-128 语义指纹；布局指纹仅自证。
-- `type` 记录/别名、`object` 单继承静态绑定、`enum` int32、数组六形态。
-- `T*`/`T&` 16B 位置；`无*` 8B 裸指针；引用不可空；函数值 16B `{code_id,sig_id}`。
-- 文本 = 库 `object`（核心零特判）。
-
-### D03 值/内存
-- 独立实例仅帧/数组/堆；记录/对象是内联段。
-- 位置 16B `{id,gen,offset,region,flags}`；墓碑 + 代际；数组扩容不换代。
-- 数组：定长即分配、动态首次写分配、同层等长、行主序、读越界报错/写动态维扩展。
-- 帧实例 + 编译期偏移；FFI 调用期借出裸地址；无 GC/refcount；元数据线程安全，脚本数据竞争归库（D12）。
-
-### D04 执行
-- 12B 定长指令 `[op32|a32|b32]`；字节求值栈；标量 8B 槽、聚合内联。
-- 逐 opcode 操作数/栈效果表；`COPY`/`MOVE`/`DESTROY`；`TEMP_ADDR` 物化临时聚合；`SIZE_OF`；`E31a` 聚合 ret 位置。
-- `ExecutionEngine` 内部接口（VM/native x64/x86）；`Program.native_image` 可空只读；每次 Invoke 独立 VM 状态。
-- 校验器强制：类型栈 + 局部/全局绑定 + 生命周期（未构造/已构造/已 MOVE/已 DESTROY）。
-- 无 `LINE` 指令，行表 `pc→span`；错误终止不展开；多线程中断为 Context 级标志。
-
-### D05 编译器
-- 两遍：PASS A 声明/类型/布局，PASS B 体/检查/IR/发码。
-- AST arena；预处理/词法/语法/类型检查/常量求值/IR/12B 发码/诊断。
-- 默认参数 Y8：任意位置、空位调用、编译期补齐、零参优先、全默认歧义。
-- 全局初值 = 常量表达式，编译进隐藏 `__module_init`；缓存键不含语言包。
-
-### D06 模块/装载
-- `.rcm`/`.rcs`；64B 头 + **11 段**（CODE/CONST/TYPES/EXPORTS/IMPORTS/DEPENDS/GLOBALS/META/NATIVE/EMBED/DEBUG，DEBUG 最后）。
-- 段表 11×28B；段哈希 FNV-1a-64；身份指纹 FNV-1a-128 规范化流；签名块固定 40B、HMAC-SHA256（alg=1）。
-- 搜索：入口目录→modules→lib→stl→embed；装载 9 阶段：阶段 5 Head+Bind、阶段 8 模块 init+Init；失败逆序回滚。
-- 每 Context 拷贝 code + 装载期重定位；Program 冻结、不跨 Context；NATIVE 需 allow+信任，解析成 `native_image`；NATIVE 段带 arch（x64/x86），不匹配回退 VM。
-
-### D07 库 ABI
-- `rcbase.h`/`rccore.h`/`rclib.h`；`RCValue` 24B；`RCInvoke(self,argv,argc,ret,host)`。
-- `RCHost` 版本化 POD 表；六导出 `RCLibAbi/Head/Bind/Init/Fini/LastError`；ABI packed major/minor。
-- 声明树协议 v1：HEAD+BODY；`LAYOUT`/`MEMBER`/`OPERATOR FORM`；全部数据字段（含私有）进文本。
-- `RCValue` SCALAR 明确包含 enum；`#DLL` 独立原生通道；跨 DLL 只走 host alloc/dealloc；DllMain 禁调 ABI。
-- x86 `RC_CALL=__cdecl`；`RCInvoke` 多线程可重入；库必须可重入/自持锁。
-
-### D08 API/CLI
-- `RCRuntimeGetApi` 函数表 + 扁平导出；Context 任意线程 `Invoke`（每调用 VM 状态），无 attach/detach。
-- 编译/装载/写盘/运行/调用；`LoadScript` 读 `.rcs`；`ProgramWrite` kind 必须匹配。
-- `Run` 只执行 script；模块只 `Call`（`RC_E_NO_ENTRY`）；`RCContextTrustNative` + `--trust-native` 控制 NATIVE。
-- CLI：`run/build/check/docs/sign/verify/version/help`；`build -module|-script|-execute <output>`；`-execute` 仅 script。
-- 退出码 0/1/2/3/130 + 脚本 `exit(n)` 透出；`--json` 捕获脚本 stdout/stderr；`--lang` 覆盖 `#lang`。
-
-### D09 文档/语言包
-- 语言包 JSON：`{id,version,caseSensitive,widthInsensitive,words,docTags}`；只归一化关键字 + doc tag。
-- `//! @tag [名字] > 说明`；tag 全集；UTF-8 扫描；相对注释；挂下一声明。
-- `.rcd` v3：`RCD1` magic + `Format/Meta/Members`，PascalCase，`Doc/Parameters/Returns/Required`；只从 `.rcm`/库生成；固定键序/LF/双跑逐字节；可选 40B `RC-RCD` 签名。
-
-### D10 测试
-- G0 构建/G1 单元/G2 一致性/G3 黄金确定/G4 ABI/G5 装载安全/G6 VM-native 差分/G7 并发/G8 CLI-API/G9 性能。
-- 错误码 100% 覆盖；规则→测试追溯；旧 verify 按 A–F 迁移（行为保留、实现快照重写）。
-- native 阈值：四组基准几何平均 ≥1.5× VM（x64/x86 各自独立），未达标该架构 auto 默认 VM。
-- G7：同一 Context 多线程 Invoke 真并行、保活、中断、数据竞争契约。
-
-### D12 库线程/共享内存
-- 线程由库实现；Core 只提供跨线程可访问内存 + `RCContextInvoke`，无 attach/detach/线程句柄。
-- 同一 Context 多线程真并行；每 Invoke 独立 VM 状态；元数据线程安全；脚本数据竞争归库/脚本。
-- 主线程 `线程.等待所有()` 保活；`exit` 立即终止；无自动 join；无 detach/强制 kill。
-
-### N01 引擎/并发
-- VM + native **x64 + x86** 同语义；native 管线/ABI/寄存器分配/栈图/helper/AOT-JIT/调试/安全/差分。
-- 线程由库实现；Core 只提供跨线程内存 + `RCContextInvoke`；主线程 `等待所有` 保活；真并行；数据竞争归库/脚本。
-- 实现阶段 N0–N4、C0–C3；设计已闭合。
-
-### N02 x86 后端
-- 32 位 x86 native：cdecl/sret/SSE2/16B 栈对齐；64 位整数用寄存器对+helper。
-- 逻辑 `无*` 8B、位置 16B、RCValue 24B 冻结；内部 32 位地址；FFI 边界截断/零扩展。
-- `.rcm` NATIVE 段 arch=x86；x64/x86 各自差分；32 位 OS/WOW64 冒烟。
+| D00 总纲 | v1.24 | **已确认** | Debugger/跨位数边界 |
+| D01 架构与技术基线 | v1.38 | **已确认** | DOCS 模块同步修正 |
+| D02 类型系统 | v1.81 | **已确认** | Q1/Q3/Q12 参考 C++；类型系统基线 |
+| D03 值与内存模型 | v2.0 | 草案 | AOT+JIT 重扫；淘汰运行期类型树/RCArray |
+| D04 执行模型 | v2.16 | 草案 | runtime allocation registry |
+| D05 编译器管线 | v1.25 | 草案 | runtime allocation/static 术语 |
+| D06 库与装载 | v0.83 | 草案 | `.rci` 不保留 DOCS |
+| D07 宿主面与公共 C ABI | v2.32 | 草案 | 跨位数代理边界 |
+| D08 前端 API 与 CLI | v0.56 | 草案 | docs 只读 `.rcl` |
+| D09 文档产物与语言包 | v1.5 | 设计基线（未实现） | DOCS 只来自 `.rcl` 源码注释 |
+| D10 测试与验收 | v0.30 | 草案 | 跨位数代理边界 |
+| D11 决策台账 | v1.481 | 记录 | 最新决策 |
+| D12 库线程与共享内存 | v0.12 | 草案 | 旧产品术语重扫 |
+| D13 语言模板与关键字裁决 | v3.41 | **已关闭**（未实现） | runtime allocation/static 术语 |
+| D14 独立编译与AOT后端 | v1.6 | 目标设计（未实现） | Q1–Q10 已定 |
+| D15 生态库分发模型 | v2.5 | **已关闭**（未实现） | 旧 NML1 模型归档 |
+| D16 Builder项目模型 | v1.1 | **已关闭**（未实现） | project 去向修正 |
+| D17 RCIF二进制格式规范 | v1.3 | **已关闭**（未实现） | `.rci` 不保留 DOCS |
+| D18 embed资源机制 | v1.1 | 设计基线（未实现） | `.rci`/`.rcl` 口径重扫 |
+| D19 Lambda与闭包 | v1.4 | 设计基线（未实现） | 捕获边界/Function 语义 |
+| D20 目标变体与TARGETS | v1.5 | 设计基线（未实现） | `.rcs` 格式细节见 D31 |
+| D21 RCL源码包格式 | v4.2 | **已关闭**（未实现） | entry 必须在 payload 根 |
+| D22 Builder构建策略 | v2.15 | 设计基线（未实现） | 数组声明类型名后置 |
+| D23 导出名编码 | v1.2 | 设计基线（未实现） | Builder 构建策略命名同步 |
+| D24 ABI结构体与接口头 | v2.1 | 设计基线（未实现） | class pack/工具链输出同步 |
+| D25 语法速查 | v1.36 | 设计基线（未实现） | 引用折叠 |
+| D26 RC示例 | v1.8 | 设计示例（未实现） | 数组声明类型名后置 |
+| D27 导入库生成 | v2.3 | 设计基线（未实现） | AOT 一律系统链接器 |
+| D28 stdptr | v1.3 | 设计基线（未实现） | TP 解引用/前后缀/nullptr |
+| D29 错误与诊断 | v1.6 | 设计基线（未实现） | 新增 explicit/转换错误码 |
+| D30 实现限制与语言上限 | v1.0 | 设计基线（未实现） | 语言不设上限；实现限制可配 |
+| D31 RCS格式规范 | v1.1 | 设计基线（未实现） | PE/ELF/.class 边界 |
+| D32 Debugger线程调试 | v1.0 | 设计基线（未实现） | all-stop/线程表/safepoint |
+| D33 文件格式与产物总表 | v1.1 | 设计基线（未实现） | `.rci` 不保留 DOCS；消费边界 |
+| L0 类型信息与虚函数 | v1.0 | L0 冻结 | 语法/语义 |
+| N01 执行引擎与并发模型 | v7 | 历史附注 | VM 条款作废 |
+| N02 x86 JIT 后端 | v0.4 | 历史附注 | VM 条款作废 |
 
 ---
 
-## 3. 确认方式
+## 2. 现行核心路线
 
-| 方式 | 你回复 | 我做什么 |
-|---|---|---|
-| **全部按决定** | 「全部按决定」 | 把 D00–D12 + N01/N02 状态改为已确认/冻结，写入 D11，打 `design-freeze-v1`，进入 IP-00 工程骨架 |
-| **逐份确认** | 「D01 确认，D02 确认…」 | 按份冻结；未确认的保持草案，不进入实现 |
-| **按编号改** | 「D03 Q5 改成…，D07 A16 改成…」 | 先改对应文档、版本 +1、重跑受影响的复核，再请确认 |
+```text
+产品族：Compiler / Runner / Builder / Debugger / CLI
+执行：.rcs 跨平台 JIT 字节码；Runner JIT；Compiler AOT；Builder 系统链接
+容器：.rci IR / .rcl 源码包 / .rcs 脚本 / DOCS 在 .rci 或源码注释
+无 VM 解释器
+```
+
+语言：
+
+```text
+55 keywords
+main 上下文入口名
+virtual/override/final 上下文说明符
+typeid 内建类型
+typeof 静态 + 投影
+typecast 安全转型（失败 nullptr）
+cast 标准库 is/as
+```
+
+内存：
+
+```text
+C++ 路线
+值语义/引用/裸指针/new-delete
+stdmem：Unique/Shared/Weak
+应用代码不推荐裸 new/delete
+```
+
+异常：
+
+```text
+显式 try/catch/finally/throw
+无匹配 RC_E_UNCAUGHT
+不跨 C ABI/线程/Context
+```
 
 ---
 
-## 4. 冻结后动作
+## 3. 当前阻塞项
 
-1. D11 记录每份文档的确认日期/版本/结论；状态从“草案”变“已确认”。
-2. 打 git tag `design-freeze-v1`。
-3. 创建 **IP-00 工程骨架**：CMake/Ninja、16 模块目录、公共头、测试 harness、CI 脚本；严格按 D01/D10。
-4. 之后每个实现包 `IP-xx`：先写实现简报、重读对应设计全文、实现、独立子代理复核、过 D10 闸门。
+```text
+D03：多态对象 vptr 布局
+D04：virtual 调用、TypeInfo 查找
+D06：.rcl 类型表/vtable/typeinfo
+D07：C ABI 多态边界
+D10：RTTI/virtual 测试
+D13：typecast/cast 完整契约
+```
 
 ---
 
-## 5. 设计层验收
+## 4. 冻结条件
 
-- D00–D12 + N01/N02 无「待定/首版不做」空洞；每份决策表有结论。
-- 三路复核的 18 条必须修改全部修复；建议项已吸收或明确不做。
-- 每个核心能力有规则、边界、失败面、测试映射。
-- 当前**没有**任何 `src/`、构建脚本或工程骨架。
+```text
+[ ] 所有 D 文档无“待定/首版不做”空洞
+[ ] vtable/对象布局/ABI 冻结
+[ ] typecast/cast 语义完整
+[ ] RTTI 测试映射完整
+[ ] D11 记录确认版本
+```
+
+---
+
+## 5. 确认方式
+
+```text
+全部按决定
+逐份确认
+按编号改
+```
+
+未满足第 4 节前，不创建工程骨架、不写代码。
+
+---
+
+## 6. 历史说明
+
+旧 FREEZE（2026-11-18）中的模块计数、RTTI、语言包字段、`.rcd` 来源、VM/native 摘要均已过期；不要据此施工。历史细节只以 D11 日志和归档为准。

@@ -1,0 +1,24 @@
+// L0 case: L0-DIAG-09 文档 tag
+// 检查点：L0-DIAG-09 文档 tag
+// 规则：文档 tag 15 个 canonical；`@constant` 改为 `@const`；`@const` 只用于顶层/命名空间 const 变量，顶层 const 变量可写 `@const` 或 `@var`；const 成员只能用 `@member`；函数/方法体内禁止 `//!`；长名 `parameter`/`returns`/`variable` 仅语言包映射；未知 tag 错误。
+// 本文件：negative
+// 期望：预期非法；本文件包含故意错误写法，不要当作可编译代码。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 反面示例（预期编译错误）：
+//! @constant MAX > 旧 tag
+const int MAX = 100;  // ❌
+
+class C {  // ❌
+    public {  // ❌
+        //! @const x > 成员不能用 @const
+        const int x;  // ❌
+    }  // ❌
+}  // ❌
+
+void f() {  // ❌
+    //! @var local > 函数体内禁止
+    int local;  // ❌
+}  // ❌

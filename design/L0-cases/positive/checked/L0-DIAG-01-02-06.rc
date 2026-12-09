@@ -1,0 +1,13 @@
+// L0 case: L0-DIAG-01/02/06 错误模型
+// FROZEN: 2026-11-24; approved; do not regenerate.
+// 检查点：L0-DIAG-01/02/06 错误模型
+// 规则：错误 = err_id + 参数 + SourceSpan；核心只给 canonical 模板，宿主渲染；不翻译错误文本。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+// err_id + 参数 + SourceSpan
+// 宿主渲染文本

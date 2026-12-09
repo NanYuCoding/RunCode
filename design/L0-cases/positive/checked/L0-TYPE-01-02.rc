@@ -1,0 +1,15 @@
+// L0 case: L0-TYPE-01/02 标量与宽度
+// 检查点：L0-TYPE-01/02 标量与宽度
+// 规则：标量集 char/short/int/long/unsigned/float/double/bool；宽度 char/bool=1、short=2、int/float=4、long/double=8；short/long 是一等类型；无 short int / long int / long long / long double。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+char a; short b; int c; long d;  // ✅
+float e; double f; bool g;  // ✅
+unsigned int h;  // ✅
+unsigned short i;  // ✅
+unsigned long j;  // ✅

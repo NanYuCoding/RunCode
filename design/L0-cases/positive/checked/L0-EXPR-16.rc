@@ -1,0 +1,28 @@
+// L0 case: L0-EXPR-16 lambda
+// 检查点：L0-EXPR-16 lambda
+// 规则：`[CaptureList]ReturnType(ParamList){Body}`；`[]` 必写；显式捕获；返回类型必写；无默认捕获/`mutable`/初始化捕获/泛型 lambda；无捕获可转函数指针；闭包生命周期按捕获方式。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+auto inc = []int(int x) {  // ✅
+    return x + 1;  // ✅
+};  // ✅
+
+int base = 10;  // ✅
+auto add = [base]int(int x) {  // ✅
+    return base + x;  // ✅
+};  // ✅
+
+int total = 0;  // ✅
+auto acc = [&total]int(int x) {  // ✅
+    total += x;  // ✅
+    return total;  // ✅
+};  // ✅
+
+int(int)* p = []int(int x) {  // ✅
+    return x;  // ✅
+};  // ✅

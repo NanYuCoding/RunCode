@@ -1,0 +1,16 @@
+// L0 case: L0-DIAG-12 类型/类内/类外结构化注释
+// 检查点：L0-DIAG-12 类型/类内/类外结构化注释
+// 规则：`@type`/`@struct`/`@class`/`@enum` 标注类型；类内相对名；类外必须带类限定；运算符推荐 `@method operator<symbol>`，`@operator` 可选；构造/析构推荐 `@method`，专用 tag 可选；tag 与签名/名字之间必须有空格；析构无签名。
+// 本文件：negative
+// 期望：预期非法；本文件包含故意错误写法，不要当作可编译代码。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 反面示例（预期编译错误）：
+//! @method f(int) > 类外裸名
+//! @operator +(int) > 类外裸符号
+//! @construction(int) > 缺空格
+//! @construction > 缺签名
+//! @construction C::C(int) > 旧格式
+//! @destruction() > 析构无签名

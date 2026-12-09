@@ -1,0 +1,19 @@
+// L0 case: L0-DECL-03 alias / using 别名
+// 检查点：L0-DECL-03 alias / using 别名
+// 规则：`alias 别名 标识符 [签名];` 只接受标识符/限定名/模板名/成员名；裸名覆盖整个重载集，签名选单个重载；`using 别名 目标;`（无 `=`）接类型表达式；不产生新类型/符号。
+// 本文件：negative
+// 期望：预期非法；本文件包含故意错误写法，不要当作可编译代码。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 反面示例（预期编译错误）：
+using IntPtr = int*;   // ❌ 无 =
+alias IntPtr int*;     // ❌ 类型表达式用 using
+alias IntVector Vector<int>; // ❌ 模板实例用 using
+alias Pair (int,bool); // ❌ 组类型用 using
+alias 打印 print(double); // ❌ 无匹配重载
+alias 打印 print;         // ❌ 同名别名只能声明一次
+alias 打印 print(int);  // ❌
+alias A int;  // ❌
+alias A long;          // ❌ 同名不同目标

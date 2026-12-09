@@ -1,0 +1,19 @@
+// L0 case: L0-DECL-20 方法转发
+// FROZEN: 2026-11-23; approved; do not regenerate.
+// 检查点：L0-DECL-20 方法转发
+// 规则：`: g`/`: C::g`/`: Base::g`/`: ns::g`/`: ::g`；裸名分层；禁 `this.` 目标；this 只给方法；`#cmd`/`g<int>` 可作目标。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+class C : Base {  // ✅
+    public {  // ✅
+        int f(int x) : g;  // ✅
+        int h(int x) : C::g;  // ✅
+        int i(int x) : Base::g;  // ✅
+        int j(int x) : ns::g;  // ✅
+    }  // ✅
+}  // ✅

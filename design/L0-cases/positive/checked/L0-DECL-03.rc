@@ -1,0 +1,23 @@
+// L0 case: L0-DECL-03 alias / using 别名
+// FROZEN: 2026-11-23; approved; do not regenerate.
+// 检查点：L0-DECL-03 alias / using 别名
+// 规则：`alias 别名 标识符 [签名];` 只接受标识符/限定名/模板名/成员名；裸名覆盖整个重载集，签名选单个重载；`using 别名 目标;`（无 `=`）接类型表达式；不产生新类型/符号。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+void print(int);  // ✅
+void print(long);  // ✅
+
+alias 打印 print;             // 整个重载集
+alias 打印整数 print(int);    // 单个重载
+
+alias N2 N;  // ✅
+alias F f(int);  // ✅
+alias M C::m(int) const;  // ✅
+using IntPtr int*;  // ✅
+using Pair (int,bool);  // ✅
+using IntVector Vector<int>;  // ✅

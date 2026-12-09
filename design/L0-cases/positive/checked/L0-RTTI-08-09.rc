@@ -1,0 +1,14 @@
+// L0 case: L0-RTTI-08/09 typecast/cast
+// 检查点：L0-RTTI-08/09 typecast/cast
+// 规则：`typecast<T>(p)` 仅多态指针、class/void，失败 nullptr；`cast::is`/`cast::as` 是标准库接口，as=typecast。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+Base* b;  // ✅
+Derived* d = typecast<Derived>(b);  // ✅
+bool isD = cast::is<Derived>(b);  // ✅
+Derived* e = cast::as<Derived>(b);  // ✅

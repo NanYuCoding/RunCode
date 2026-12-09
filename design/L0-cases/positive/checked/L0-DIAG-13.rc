@@ -1,0 +1,47 @@
+// L0 case: L0-DIAG-13 选择性注释
+// FROZEN: 2026-11-24; approved; do not regenerate.
+// 检查点：L0-DIAG-13 选择性注释
+// 规则：所有 tag 不带 `>` = 只选中目标，不设置/不覆盖已有说明；后续子项 tag 挂到该目标。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+//! @function f(int)
+//! @param x > 只改参数说明
+//! @return > 只改返回说明
+int f(int x);  // ✅
+
+//! @type UserID
+type UserID int;  // ✅
+
+//! @struct Point
+struct Point {  // ✅
+    //! @member x >
+    int x;  // ✅
+}  // ✅
+
+class C {  // ✅
+    public {  // ✅
+        //! @method f(int)
+        //! @param x > 只改参数说明
+        void f(int);  // ✅
+    }  // ✅
+}  // ✅
+
+class D {  // ✅
+    public {  // ✅
+        //! @method operator+(int)
+        //! @param rhs > 只改右操作数说明
+        D operator+(int) const;  // ✅
+
+        //! @construction (int)
+        //! @param x > 只改构造参数说明
+        D(int);  // ✅
+
+        //! @method ~D
+        ~D();  // ✅
+    }  // ✅
+}  // ✅

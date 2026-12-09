@@ -1,0 +1,60 @@
+// L0 case: L0-DIAG-12 类型/类内/类外结构化注释
+// FROZEN: 2026-11-24; approved; do not regenerate.
+// 检查点：L0-DIAG-12 类型/类内/类外结构化注释
+// 规则：`@type`/`@struct`/`@class`/`@enum` 标注类型；类内相对名；类外必须带类限定；运算符推荐 `@method operator<symbol>`，`@operator` 可选；构造/析构推荐 `@method`，专用 tag 可选；tag 与签名/名字之间必须有空格；析构无签名。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+//! @type UserID > 用户 ID
+type UserID int;  // ✅
+
+//! @struct Point > 点
+struct Point {  // ✅
+    //! @member x > X 坐标
+    int x;  // ✅
+}  // ✅
+
+//! @class C > 示例类
+class C {  // ✅
+    public {  // ✅
+        //! @member value > 成员
+        int value;  // ✅
+
+        //! @method f(int) > 方法
+        void f(int);  // ✅
+
+        //! @method operator+(int) const > 成员运算符（推荐）
+        C operator+(int) const;  // ✅
+
+        //! @method C(int) > 构造
+        C(int);  // ✅
+
+        //! @method ~C() > 析构
+        ~C();  // ✅
+    }  // ✅
+}  // ✅
+
+// 可选的专用 tag 写法
+class D {  // ✅
+    public {  // ✅
+        //! @construction (int) > 构造
+        D(int);  // ✅
+
+        //! @destruction > 析构
+        ~D();  // ✅
+    }  // ✅
+}  // ✅
+
+//! @member C::value > 成员
+//! @method C::f(int) > 方法
+//! @method C::operator+(int) const > 成员运算符（推荐）
+//! @operator C::+(int) const > 可选写法
+//! @method C::C(int) > 构造
+//! @method C::~C > 析构
+//! @method C::~C() > 析构（空括号等价）
+//! @construction C(int) > 构造（可选）
+//! @destruction C > 析构（可选）

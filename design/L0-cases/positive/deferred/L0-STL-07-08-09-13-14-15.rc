@@ -1,0 +1,10 @@
+// L0 case: L0-STL-07/08/09/13/14/15 后置接口
+// 检查点：L0-STL-07/08/09/13/14/15 后置接口
+// 规则：TypeInfo/TypeKey、cast is/as、stdmem、unique/shared/weak 接口后置到标准库阶段；L0 只确认包边界和依赖（weak 依赖 shared）。 ```text TypeInfo/TypeKey、cast is/as、stdmem、unique/shared/weak 接口后置；L0 只确认包边界 ```
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 无正面示例（后置接口）。

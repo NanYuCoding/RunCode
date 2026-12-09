@@ -1,0 +1,18 @@
+// L0 case: L0-DECL-09 export
+// FROZEN: 2026-11-23; approved; do not regenerate.
+// 检查点：L0-DECL-09 export
+// 规则：`export` 必须是顶层/命名空间声明的第一个 token；可放在前向声明或定义上；同一实体任一 export 即导出，定义可不再重复；重复 export 不报错；`const export`/`static export`/`export static` 非法；成员/局部/`#cmd`/模板组本身不可 export；组内声明可 export。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+export int f();          // 前向声明并导出
+int f() { return 1; }    // 定义可不再 export
+
+export int g() { return 2; }  // 定义直接 export
+
+export class C { };  // ✅
+export const int x = 1;  // ✅

@@ -1,0 +1,17 @@
+// L0 case: L0-LEX-21 `this`
+// FROZEN: 2026-11-24; approved; do not regenerate.
+// 检查点：L0-LEX-21 `this`
+// 规则：非静态方法/构造/析构内可用；当前 `C*`/`const C*`。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+class C {  // ✅
+    public {  // ✅
+        int x;  // ✅
+        void f() { this->x = 1; }  // ✅
+    }  // ✅
+}  // ✅

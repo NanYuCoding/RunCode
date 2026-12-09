@@ -1,0 +1,15 @@
+// L0 case: L0-STL-01/02/03/04/05/06 基础包
+// 检查点：L0-STL-01/02/03/04/05/06 基础包
+// 规则：基础包 stdint/stdfloat/stdchar/stdptr/stdbit；i8..i128/u8..u128、f32/f64/f128、c8..c64、p32/p64；stdbit 提供 set/clear/toggle/test/write；接口后置。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+// stdint: i8..i128/u8..u128
+// stdfloat: f32/f64/f128
+// stdchar: c8/c16/c32/c64
+// stdptr: p32/p64
+// stdbit: set/clear/toggle/test/write

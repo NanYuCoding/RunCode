@@ -1,0 +1,24 @@
+// L0 case: L0-EXPR-05 sizeof/countof
+// FROZEN: 2026-11-24; approved; do not regenerate.
+// 检查点：L0-EXPR-05 sizeof/countof
+// 规则：`sizeof` 与 `countof` 是两个关键字；`sizeof` 取字节/包字节和/宽度数组；`countof`：标量/struct/class=1、组值=组宽、数组/字符串字面量=外层元素数（`char[N]` 含 NUL）、包=元素数；`countof(pack...)` 逐成员返回 `int[N]`；countof 本身不展开包；不再有 `sizeof...`。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+sizeof(int);          // 4
+sizeof(T...);         // int[N] 各类型宽度
+sizeof((int,bool));   // 组类型布局大小
+(int,bool) g = (1, true);  // ✅
+int[3] arr;  // ✅
+countof(1);           // 1（标量）
+countof(g);           // 2（组值 (int,bool)）
+countof(arr);         // 3（数组最外层）
+countof("abc");       // 4（char[4]，含 NUL）
+countof("中");        // 4（UTF-8 3B + NUL）
+countof(T);           // 类型包元素数
+countof(P);           // 组包组数
+countof(P...);        // int[N] 每组 countof

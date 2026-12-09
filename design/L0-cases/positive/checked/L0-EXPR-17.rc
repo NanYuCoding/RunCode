@@ -1,0 +1,17 @@
+// L0 case: L0-EXPR-17 alignof
+// 检查点：L0-EXPR-17 alignof
+// 规则：`alignof(T)`/`alignof(expr)` 编译期 `int`；标量自然对齐、指针按目标、数组按元素、struct/class 取最大成员、空 struct=1、enum/type 按底层；`void`/函数/不完整类型非法；无 `alignof(T...)`。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+int a = alignof(int);  // ✅
+int b = alignof(double);  // ✅
+
+struct S { char c; long x; };  // ✅
+int c = alignof(S);  // ✅
+
+int d = alignof(1.0);  // ✅

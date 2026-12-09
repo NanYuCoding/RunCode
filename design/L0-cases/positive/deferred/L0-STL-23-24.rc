@@ -1,0 +1,18 @@
+// L0 case: L0-STL-23/24 Function/Method
+// 检查点：L0-STL-23/24 Function/Method
+// 规则：`Function<R(Args...)>` 是类型擦除函数值；`Method<C,R(Args...)>` 是未绑定方法值；`BoundMethod<C,T>` 绑定 self；接口/布局后置。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+Function<int(int,int)> f = add;  // ✅
+int r1 = f(1, 2);  // ✅
+
+Method<C,int(int)> m = &C::m;  // ✅
+int r2 = m(&obj, 5);  // ✅
+
+BoundMethod<C, C::int(int)*> bm{ &obj, &C::m };  // ✅
+int r3 = bm(5);  // ✅

@@ -1,0 +1,13 @@
+// L0 case: L0-DECL-11/12 #meta 移除 / import
+// 检查点：L0-DECL-11/12 #meta 移除 / import
+// 规则：`#meta` 已移除，程序信息由 Builder/ProjectModel 提供；`import "x"` / `import <x>` 只导入 export 符号；`export import "x"` 重导出；不再有 `#include`。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+import "dep.rcl"  // ✅
+import <std/vector>  // ✅
+export import "base.rcl"  // ✅

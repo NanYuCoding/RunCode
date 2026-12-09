@@ -1,0 +1,17 @@
+// L0 case: L0-DECL-07 class
+// FROZEN: 2026-11-23; approved; do not regenerate.
+// 检查点：L0-DECL-07 class
+// 规则：字段/方法/构造/析构/运算符；单继承；无 `{}` = 无新增成员；省略继承访问 = public；未进入访问节成员默认 public。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+class C {  // ✅
+    int x;                  // 默认 public
+    public { void f(); }  // ✅
+}  // ✅
+class D : C { }  // ✅
+class E : C;                // 无新增成员，合法

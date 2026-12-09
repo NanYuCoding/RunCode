@@ -1,0 +1,13 @@
+// L0 case: L0-RTTI-05/06/07 virtual/override/final
+// 检查点：L0-RTTI-05/06/07 virtual/override/final
+// 规则：`virtual` 仅 class 方法/析构；`override` 精确匹配基类 virtual，否则错误；`final` 类不可继承、虚方法不可覆盖。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+class B { public { virtual void f(); } }  // ✅
+class D : B { public { void f() override; } }  // ✅
+class E final : B { };  // ✅

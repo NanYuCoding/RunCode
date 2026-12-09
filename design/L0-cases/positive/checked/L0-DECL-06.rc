@@ -1,0 +1,14 @@
+// L0 case: L0-DECL-06 struct
+// FROZEN: 2026-11-23; approved; do not regenerate.
+// 检查点：L0-DECL-06 struct
+// 规则：纯数据；单继承，Base 只能 struct；`{}` 可选，无 `{}` = 无新增字段；隐式 public；无方法/构造/析构。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+struct P { int x; }  // ✅
+struct Q : P { int y; }  // ✅
+struct R : P;          // 无新增字段，合法

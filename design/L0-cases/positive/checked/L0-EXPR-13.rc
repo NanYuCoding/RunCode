@@ -1,0 +1,16 @@
+// L0 case: L0-EXPR-13 组转换
+// FROZEN: 2026-11-24; approved; do not regenerate.
+// 检查点：L0-EXPR-13 组转换
+// 规则：组转换推荐 `(目标组类型)源组`；组数/组宽/顺序一致；逐成员递归；允许 `((T)src[i],...)`；不支持 `(T)[i]`；对应成员位宽不一致合法但**不建议使用**（危险操作）。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+(int,bool) g = (1, true);  // ✅
+(bool,bool) safe = (bool,bool)(true, false);   // ✅ 同宽，安全
+
+// ⚠ 合法但不建议：成员位宽不一致
+(bool,unsigned int) h = (bool,unsigned int)g;   // ⚠ 危险

@@ -1,0 +1,19 @@
+// L0 case: L0-DECL-21 自由函数转发
+// FROZEN: 2026-11-23; approved; do not regenerate.
+// 检查点：L0-DECL-21 自由函数转发
+// 规则：顶层/namespace `R f(...) : g`；f 新符号；可 #cmd；模板目标 `g<T>` 实例签名精确匹配；可 export。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+int g(int x);  // ✅
+int f(int x) : g;  // ✅
+
+#cmd "mylib" int native_fn(int);  // ✅
+export int api(int x) : native_fn;  // ✅
+
+template<T> { int h(int x); }  // ✅
+int k(int x) : h<int>;  // ✅

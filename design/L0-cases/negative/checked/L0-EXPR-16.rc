@@ -1,0 +1,16 @@
+// L0 case: L0-EXPR-16 lambda
+// 检查点：L0-EXPR-16 lambda
+// 规则：`[CaptureList]ReturnType(ParamList){Body}`；`[]` 必写；显式捕获；返回类型必写；无默认捕获/`mutable`/初始化捕获/泛型 lambda；无捕获可转函数指针；闭包生命周期按捕获方式。
+// 本文件：negative
+// 期望：预期非法；本文件包含故意错误写法，不要当作可编译代码。
+// 逐行标注：✅ 合法 / ⚠ 合法但危险 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 反面示例（预期编译错误）：
+int(int x) { return x; }              // ❌ 缺 []
+[=]int(int x) { return x; }           // ❌ 默认捕获
+[&]int(int x) { return x; }           // ❌ 默认捕获
+[x = 1]int(int x) { return x; }       // ❌ 初始化捕获
+[x]int(int x) mutable { return x; }   // ❌ mutable
+[this]int(int x) { return x; }        // ❌ 非成员

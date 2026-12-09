@@ -1,0 +1,14 @@
+// L0 case: L0-DECL-16 无嵌套类型声明
+// FROZEN: 2026-11-23; approved; do not regenerate.
+// 检查点：L0-DECL-16 无嵌套类型声明
+// 规则：类型/自由函数/全局变量只在顶层/namespace；struct/class 体内不得嵌套类型/namespace。
+// 本文件：positive
+// 期望：预期合法；本文件展示正面写法。
+// 逐行标注：✅ 合法 / ❌ 预期错误
+// 来源：design/L0-语法语义示例.md
+// 备注：negative 文件用于检查错误诊断，不是可运行示例。
+
+// 正面示例：
+namespace N {  // ✅
+    struct S { int x; }  // ✅
+}  // ✅
