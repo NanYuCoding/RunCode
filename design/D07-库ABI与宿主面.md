@@ -1,6 +1,7 @@
 # D07 宿主面与公共 C ABI
 
-> **状态**：草案 v2.33（2026-12-10）——原生库资源自管边界；**待用户确认**
+> **状态**：草案 v2.34（2026-12-10）——Environment/Program/Context 分层；**待用户确认**
+> **Context 模型**：以 `D35-Context模型.md` 为准；本文 §4 是 API 摘要。
 > **上游**：`D01-架构与技术基线.md`、`D02-类型系统.md`、`D03-值与内存模型.md`、`D04-执行模型.md`、`D06-模块与装载.md`、`N01-执行引擎与并发模型.md`
 > **下游**：D08 前端 API、D09 文档产物、D10 测试
 > **文件名说明**：`D07-库ABI与宿主面.md` 是历史文件名；内容已不含 RC 库 ABI。
@@ -111,20 +112,32 @@ RC 侧负责：
 
 ## 4. 宿主 API
 
-宿主使用：
+```text
+RCEnvironmentCreate / Destroy / SetRoot
+RCEnvironmentCompile / LoadScript
+RCProgram*（只读、可共享、引用计数）
+RCContextCreate(env, program) / Destroy
+RCContextInvoke / Call
+RCValue accessors
+```
 
 ```text
-RCContextCreate / Destroy
-RCContextSetRoot
-RCContextCompile / LoadScript / Run / Invoke
-RCProgram*
-RCValue accessors
+Environment：进程级加载/编译/Program 缓存
+Program：.rcs 只读镜像（code/types/constants）
+Context：一次顶层调用；拥有 globals/statics/heap/modules/JIT/stack
+```
+
+```text
+每次顶层调用新建 Context
+Context 结束销毁
+下一次调用重新新建 Context
 ```
 
 - 详细签名/生命周期在 D08；
 - 宿主 API 是 C ABI；
 - 不提供 `RCInvoke` 作为“库导出函数指针”；
 - 线程库/网络库作为普通 DLL，通过宿主 API 调 `RCContextInvoke`。
+- `RCContext` 不再负责加载/编译/Program 缓存；这些属于 Environment。
 
 ---
 

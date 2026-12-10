@@ -38,6 +38,8 @@ RunCodeCpp\
 │  ├─ D32-Debugger线程调试.md      all-stop/线程表/safepoint
 │  ├─ D33-文件格式与产物总表.md    格式索引/产物流向
 │  ├─ D34-完整执行路线.md          源→前端→RCIF→JIT/AOT→执行（索引）
+│  ├─ D35-Context模型.md           Program 只读 / Context 每次调用
+│  ├─ D36-Runner-JIT与Worker执行.md  Supervisor JIT/预热 / Worker 执行
 │  ├─ L0-类型信息与虚函数.md      L0 RTTI/virtual 语法语义
 │  ├─ AUDIT-2026-12-08.md         历史废旧口径审计（非现行规范）
 │  ├─ review\JIT-cross-target-review.md  JIT 跨 target 评审
@@ -77,19 +79,19 @@ D:\NanYu\Desktop\RunCode-Archive-2026-11-12\
 | 项 | 状态 |
 |---|---|
 | Phase 0 五路审计 | 已完成，报告在 `audit\phase0\` |
-| D00 总纲 | **已确认 v1.25**（D34 索引补充） |
-| D01 架构与技术基线 | **已确认 v1.39**（DOCS 格式口径修正） |
+| D00 总纲 | **已确认 v1.27**（D36 Worker 执行） |
+| D01 架构与技术基线 | **已确认 v1.40**（Supervisor/Worker 执行） |
 | D02 类型系统 | **已确认 v1.83**（struct 值切片） |
-| D03 值与内存模型 | **草案 v2.1**（原生库资源自管边界） |
-| D04 执行模型 | **草案 v2.16**（runtime allocation registry） |
+| D03 值与内存模型 | **草案 v2.4**（Worker 执行模型） |
+| D04 执行模型 | **草案 v2.18**（Runner Worker 执行） |
 | D05 编译器管线 | **草案 v1.25**（runtime allocation/static 术语） |
-| D06 库与装载 | **草案 v0.85**（原生库资源自管） |
-| D07 宿主面与公共 C ABI | **草案 v2.33**（原生库资源自管边界） |
-| D08 前端 API 与 CLI | **草案 v0.57**（sign/verify 格式待定） |
+| D06 库与装载 | **草案 v0.86**（Program/Context 隔离） |
+| D07 宿主面与公共 C ABI | **草案 v2.34**（Environment/Program/Context） |
+| D08 前端 API 与 CLI | **草案 v0.58**（Context API 迁移） |
 | D09 文档产物与语言包 | **设计基线 v1.5（未实现）**（DOCS 只来自 `.rcl` 源码注释） |
-| D10 测试与验收 | **草案 v0.31**（DOCS/signature 口径） |
-| D11 决策台账 | **v1.580**（struct 值切片） |
-| D12 库线程与共享内存 | **草案 v0.12**（旧产品术语重扫） |
+| D10 测试与验收 | **草案 v0.32**（Worker 执行测试） |
+| D11 决策台账 | **v1.583**（Runner Worker） |
+| D12 库线程与共享内存 | **草案 v0.13**（Context 重写待完成） |
 | D13 语言模板与关键字裁决 | **已关闭 v3.42（未实现）**（struct 值切片） |
 | D14 独立编译与AOT后端 | **目标设计 v1.6（未实现）**（Q1–Q10 已定） |
 | D15 生态库分发模型 | **已关闭 v2.5（未实现）**（旧 NML1 模型归档） |
@@ -111,7 +113,9 @@ D:\NanYu\Desktop\RunCode-Archive-2026-11-12\
 | D31 RCS格式规范 | **设计基线 v1.2（未实现）**（签名位保留） |
 | D32 Debugger线程调试 | **设计基线 v1.0（未实现）**（all-stop/线程表/safepoint） |
 | D33 文件格式与产物总表 | **设计基线 v1.2（未实现）**（`.rcl` 签名待定） |
-| D34 完整执行路线 | **设计索引 v1.0（未实现）**（跨文档执行路线） |
+| D34 完整执行路线 | **设计索引 v1.2（未实现）**（补 Worker 执行） |
+| D35 Context 模型 | **已确认 v1.1（未实现）**（Worker 执行） |
+| D36 Runner JIT与Worker执行 | **已确认 v1.0（未实现）**（Supervisor/Worker） |
 | L0 语言层检查清单 | **已关闭 v4.56**（import/初始化环已检；runtime static；STL/VAL deferred） |
 | L0 语法语义示例 | **对照草案 v0.56**（98 项规则+正反例；L0 关闭） |
 | L0 正反例文件 | **98 组**（positive 90/8 deferred；negative 92/6 deferred） |

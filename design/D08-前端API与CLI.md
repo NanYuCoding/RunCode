@@ -1,6 +1,7 @@
 # D08 前端 API 与 CLI
 
-> **状态**：草案 v0.57（2026-12-10）——sign/verify 格式待定；**待用户确认**
+> **状态**：草案 v0.58（2026-12-10）——Context 模型迁移；**待用户确认**
+> **Context 模型**：以 `D35-Context模型.md` 为准；旧 `RCContextCompile/LoadScript` 属 Environment，API 重命名待完成。
 > **上游**：`D01-架构与技术基线.md`、`D04-执行模型.md`、`D06-库与装载.md`、`D07-库ABI与宿主面.md`、`N01-执行引擎与并发模型.md`
 > **下游**：D09 文档产物、D10 测试
 > **本文件定「宿主/前端怎么用 Runner/Compiler、CLI 怎么调、退出码/诊断/JSON 怎么统一」**；宿主面在 D07，`.rcl` 格式在 D06。
