@@ -1,4 +1,4 @@
-# RunCode Compiler Toolchain Architecture
+# RunCode Toolchain Architecture
 
 > 工具链版本：1。
 > 遵守 `language/` 语言规范版本 1。
@@ -14,7 +14,7 @@
 | `RunCodeCLI` | 可执行程序 | 统一入口 |
 
 ```text
-编译器工具链包含：
+工具链包含：
   Compiler
   Runner
   Builder

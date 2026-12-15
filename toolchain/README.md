@@ -1,7 +1,7 @@
-# RunCode Compiler Toolchain
+# RunCode Toolchain
 
 > 工具链线版本：1。
-> 编译器工具链包含 Compiler / Runner / Builder / Debugger / CLI，不是只有 Compiler。
+> 工具链包含 Compiler / Runner / Builder / Debugger / CLI，不是只有 Compiler。
 > 工具链是 `language/` 与 `stdlib/` 的衍生实现。
 > 本目录不得重新定义语言语义或标准库 API。
 
@@ -10,7 +10,7 @@
 ```text
 language/   语言原生规范
 stdlib/     标准库设计及实现
-toolchain/  编译器工具链
+toolchain/  工具链
 ```
 
 ## 工具链产品

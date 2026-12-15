@@ -1,7 +1,7 @@
 # RunCode
 
 > 状态：设计阶段，零实现。
-> 三条线：语言原生规范 / 标准库设计及实现 / 编译器工具链。
+> 三条线：语言原生规范 / 标准库设计及实现 / 工具链。
 > 版本均为 1。历史设计已归档到 `archive/`，不具规范效力。
 
 ## 三条线
@@ -13,7 +13,7 @@ language/    RC 语言原生
 stdlib/      标准库设计及实现
              标准库 API、内存、平台层、实现
 
-toolchain/   编译器工具链
+toolchain/   工具链
              Compiler / Runner / Builder / Debugger / CLI 等
              格式、执行模型、链接、缓存
 ```
