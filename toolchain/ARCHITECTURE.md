@@ -1,11 +1,11 @@
-# RunCode Toolchain Architecture
+# RunCode Compiler Toolchain Architecture
 
 > 工具链版本：1。
 > 遵守 `language/` 语言规范版本 1。
 
-## 1. 产品
+## 1. 工具链成员
 
-| 产品 | 形态 | 职责 |
+| 成员 | 形态 | 职责 |
 |---|---|---|
 | `RunCodeCompiler` | 可执行程序 | 语言前端、IR、JIT 字节码、AOT 机器码 |
 | `RunCodeRunner` | 库 | JIT 执行、模块链接、代码缓存、宿主 C ABI |
@@ -14,8 +14,19 @@
 | `RunCodeCLI` | 可执行程序 | 统一入口 |
 
 ```text
-产品不重新定义语言
-产品不提供语言级内置能力
+编译器工具链包含：
+  Compiler
+  Runner
+  Builder
+  Debugger
+  CLI
+
+不是只有 Compiler
+```
+
+```text
+工具链成员不重新定义语言
+工具链成员不提供语言级内置能力
 ```
 
 ## 2. 两条执行路线

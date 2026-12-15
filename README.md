@@ -14,7 +14,7 @@ stdlib/      标准库设计及实现
              标准库 API、内存、平台层、实现
 
 toolchain/   编译器工具链
-             Compiler / Runner / Builder / Debugger / CLI
+             Compiler / Runner / Builder / Debugger / CLI 等
              格式、执行模型、链接、缓存
 ```
 
