@@ -559,6 +559,7 @@ sizeof/alignof 结果为 unsigned long 编译期常量
 
 标准库层另行提供：
   定宽整型
+  标准字符 C8/C16/C32/C64
   P32/P64 地址类型
   TP32/TP64
   typeinfo 类型信息
