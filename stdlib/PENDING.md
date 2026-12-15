@@ -31,7 +31,8 @@
   time    : Date Time DateTime
   typeinfo: TypeInfo
   network : TCP UDP
-  input   : Key MouseButton
+  keyboard: Key
+  mouse   : MouseButton
 
 已定范围：
   标准指针、类型信息、初版模块清单见 stdlib/SCOPE.md
@@ -51,7 +52,8 @@
   unordered_set/unordered_map API
   thread/atomic/threadpool API
   typeinfo API
-  input API
+  keyboard API
+  mouse API
   各容器/线程/文件/时间/窗口/网络模块 API
 ```
 

@@ -43,7 +43,8 @@ stdlib/
   file.rc
   time.rc
   window.rc
-  input.rc
+  keyboard.rc
+  mouse.rc
 ```
 
 ```text
@@ -73,7 +74,7 @@ ext：
   math、encode、text
 
 platform：
-  stdio、file、time、thread、network、window、input
+  stdio、file、time、thread、network、window、keyboard、mouse
 ```
 
 ```text
@@ -139,7 +140,8 @@ platform 可以依赖 core/ext 与系统原生库
 | `stdio` | `In` `Out` | **不拆**（成对流） |
 | `memory` | `Byte` `Memory` | **不拆** |
 | `time` | `Date` `Time` `DateTime` | **不拆**（依赖链） |
-| `input` | `Key` `MouseButton` | **不拆**（键鼠共享输入层） |
+| `keyboard` | `Key` | 独立（不拆） |
+| `mouse` | `MouseButton` | 独立（不拆） |
 
 ## 5. 已拆出的独立标准库
 

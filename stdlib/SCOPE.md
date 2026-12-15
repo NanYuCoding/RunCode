@@ -31,7 +31,7 @@ toolchain/   工具链
 ## 2. 初版模块
 
 ```text
-32 个模块
+33 个模块
 51 个类型
 ```
 
@@ -68,7 +68,8 @@ toolchain/   工具链
 | `file` | I/O | `File` |
 | `time` | 时间 | `Date` `Time` `DateTime` |
 | `window` | 窗口 | `Window` |
-| `input` | 输入 | `Key` `MouseButton` |
+| `keyboard` | 键盘 | `Key` |
+| `mouse` | 鼠标 | `MouseButton` |
 
 ```text
 ...
@@ -121,7 +122,7 @@ toolchain/   工具链
 | 线程/并发 | `thread` `atomic` `threadpool` |
 | 时间 | `time` |
 | 窗口 | `window` |
-| 输入 | `input` |
+| 输入 | `keyboard` `mouse` |
 | 系统接口 | 环境、进程、平台信息、OS 服务包装 |
 | 平台层 | 标准库内部按目标拆分的实现层 |
 
