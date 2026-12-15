@@ -68,6 +68,23 @@ toolchain/   工具链
 具体 API/成员签名尚未定
 ```
 
+```text
+所有标准库直接位于：
+  stdlib/<module>/
+
+不建立：
+  stdlib/core/
+  stdlib/ext/
+  stdlib/platform/
+
+分层只是逻辑标签
+```
+
+```text
+拆分独立标准库的评估：
+  见 stdlib/PARTITION.md
+```
+
 ## 3. 范围内分类
 
 | 范围 | 内容 |

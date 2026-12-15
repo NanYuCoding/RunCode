@@ -94,14 +94,34 @@ Worker 退出 OS 回收
 这些已固定
 ```
 
-## 5. 实现前必须关闭
+## 5. 拆分独立标准库
 
 ```text
-标准整型/标准指针 API 名称
+状态：建议，待确认
+```
+
+```text
+见 stdlib/PARTITION.md
+```
+
+```text
+候选：
+  priority_queue
+  unordered_set
+  unordered_map
+  atomic
+  threadpool
+```
+
+## 6. 实现前必须关闭
+
+```text
+标准类型 API
 标准库内存 API
 分配器策略
 标准库全局分配状态
 标准库目标层粒度
+独立标准库拆分
 ```
 
 ```text
