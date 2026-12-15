@@ -1,6 +1,6 @@
-# RunCode Product Architecture
+# RunCode Toolchain Architecture
 
-> 产品族版本：1。
+> 工具链版本：1。
 > 遵守 `language/` 语言规范版本 1。
 
 ## 1. 产品

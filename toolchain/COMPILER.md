@@ -1,6 +1,6 @@
 # RunCode Compiler
 
-> 产品版本：1。
+> 工具链版本：1。
 > 遵守 `language/` 语言规范版本 1。
 
 ## 1. 职责
@@ -166,7 +166,7 @@ AOT 产物不内嵌：
 
 ```text
 语言版本：1
-产品版本：1
+工具链版本：1
 RCS1/RCIF1 格式版本：1
 ```
 
@@ -183,5 +183,5 @@ Builder Backend ABI
 ```
 
 ```text
-见 products/PENDING.md
+见 toolchain/PENDING.md
 ```

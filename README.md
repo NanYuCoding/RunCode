@@ -1,39 +1,67 @@
 # RunCode
 
 > 状态：设计阶段，零实现。
-> 语言规范版本：1。产品族版本：1。格式/ABI/魔数版本：1。
-> 历史设计稿已全部移入 `archive/`，不再具有规范效力。
+> 三条线：语言原生规范 / 标准库设计及实现 / 编译器工具链。
+> 版本均为 1。历史设计已归档到 `archive/`，不具规范效力。
 
-## 仓库边界
+## 三条线
 
 ```text
-language/   语言规范（唯一规范源）
-products/   产品族（语言规范的衍生实现）
-libraries/  标准库/库层（不是语言原生规范）
-archive/    历史设计与旧审计（非规范）
+language/    RC 语言原生
+             语法、类型、语义、一致性
+
+stdlib/      标准库设计及实现
+             标准库 API、内存、平台层、实现
+
+toolchain/   编译器工具链
+             Compiler / Runner / Builder / Debugger / CLI
+             格式、执行模型、链接、缓存
 ```
 
 ```text
-language/ 不依赖 products/ 或 libraries/
-products/ 必须声明并遵循 language/ 的版本
-libraries/ 不是语言原生规范
-archive/ 不参与实现、不参与规范引用
+language/  不依赖 stdlib/、toolchain/
+stdlib/    只依赖 language/ 与系统原生库
+toolchain/ 依赖 language/ 与 stdlib/ 作为库
+toolchain/ 不定义语言语义，不定义标准库 API
 ```
 
-## 现行文档
+## 目录
 
-| 目录 | 内容 |
+| 目录 | 职责 |
 |---|---|
-| `language/` | 词法、语法、类型、语义、一致性、待定项 |
-| `products/` | 产品族、编译器、Runner、格式、缓存、待定项 |
-| `libraries/` | 标准库/库层、内存/目标层待定项 |
-| `archive/` | 2026-12-16 以前的设计、审计、参考；只读 |
+| `language/` | 原生语言规范（语法/类型/语义/一致性） |
+| `stdlib/` | 标准库设计及实现（内存/文本/数学/容器/IO/线程等） |
+| `toolchain/` | 编译器、执行器、构建器、调试器、CLI、格式、缓存 |
+| `archive/` | 2026-12-16 以前全部旧文档；只读 |
+
+## 三线边界
+
+```text
+语言原生：
+  关键字、语法、类型系统、对象模型、值语义、诊断
+
+标准库：
+  使用语言原生能力
+  使用系统原生库
+  不依赖 Runner/Context/缓存/JIT
+
+工具链：
+  实现语言
+  提供执行/构建/调试/CLI
+  使用标准库作为库
+```
+
+```text
+标准库不是语言原生规范
+标准库不是工具链内部实现
+标准库有自己的设计及实现线
+```
 
 ## 版本锁定
 
 ```text
 .rcs        RCS1
-.rcs module RCSM1
+module      RCSM1
 .rci        RCIF1
 code cache  RCC1
 ```
@@ -48,19 +76,15 @@ code cache  RCC1
 
 ```text
 1. language/ 语言规范
-2. products/ 产品族规范
-3. libraries/ 库层规范
-4. archive/ 仅历史参考
+2. stdlib/ 标准库规范
+3. toolchain/ 工具链规范
+4. archive/ 历史参考
 ```
 
 ```text
-产品实现与语言规范冲突：
-  以 language/ 为准
-  修改产品，不修改语言去迁就产品
-
-语言规范与产品文档冲突：
-  以 language/ 为准
-  产品文档必须改写
+工具链实现与语言规范冲突：以 language/ 为准
+标准库 API 与语言规范冲突：以 language/ 为准
+工具链不得重新定义标准库 API
 ```
 
 ## 当前状态
@@ -71,10 +95,10 @@ code cache  RCC1
 ```
 
 ```text
-待定项分散在：
+待定项：
   language/PENDING.md
-  products/PENDING.md
-  libraries/PENDING.md
+  stdlib/PENDING.md
+  toolchain/PENDING.md
 ```
 
 ## 历史

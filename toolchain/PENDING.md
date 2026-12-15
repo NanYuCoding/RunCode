@@ -1,7 +1,7 @@
-# RunCode Product Pending
+# RunCode Toolchain Pending
 
-> 产品版本：1。
-> 只列产品族未定项；语言层见 `language/PENDING.md`。
+> 工具链版本：1。
+> 只列工具链未定项；语言层见 `language/PENDING.md`。
 
 ## 1. 签名格式
 
@@ -121,12 +121,12 @@ AST/表达式深度
 
 ```text
 标准库不是语言原生规范
-也不是产品族五成员
+也不是工具链五成员
 ```
 
 ```text
 标准库待定项见：
-  libraries/PENDING.md
+  stdlib/PENDING.md
 ```
 
 ```text
@@ -141,7 +141,7 @@ RCS1 L 模块/链接：已固定
 Runner Supervisor/Worker：已固定
 Worker 退出 OS 回收：已固定
 版本/魔数锁 1：已固定
-标准库：不属语言原生规范，见 libraries/
+标准库：不属语言原生规范，见 stdlib/
 ```
 
 ## 10. 结论
@@ -159,7 +159,7 @@ Worker 退出 OS 回收：已固定
 ```
 
 ```text
-标准库另见 libraries/PENDING.md
+标准库另见 stdlib/PENDING.md
 当前仍为设计阶段
 未实现
 ```

@@ -769,8 +769,8 @@ main 的签名由实现约定
 
 ```text
 语言层当前没有未定语义
-标准库不属于语言规范；其待定项见 libraries/PENDING.md
-实现限制（深度/数量/诊断上限）不属于语言语义；见 products/PENDING.md
+标准库不属于语言规范；其待定项见 stdlib/PENDING.md
+实现限制（深度/数量/诊断上限）不属于语言语义；见 toolchain/PENDING.md
 ```
 
 ---

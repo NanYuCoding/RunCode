@@ -1,6 +1,6 @@
-# RunCode Libraries Pending
+# RunCode Standard Library Pending
 
-> 库层版本：1。
+> 标准库版本：1。
 > 本文件不是语言规范。
 > 本文件不是 Runner/Context 设计。
 
@@ -16,7 +16,7 @@
 ```text
 边界：
   不属于语言核心语法
-  不属于产品族五成员
+  不属于工具链五成员
   不属于 Runner/Context/缓存
 ```
 

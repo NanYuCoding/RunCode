@@ -2,7 +2,7 @@
 
 > 状态：历史归档，不具规范效力。
 > 归档日期：2026-12-16。
-> 现行规范：`language/`、`products/`。
+> 现行规范：`language/`、`stdlib/`、`toolchain/`。
 
 ## 内容
 
@@ -27,5 +27,6 @@
 
 ```text
 ../language/README.md
-../products/README.md
+../stdlib/README.md
+../toolchain/README.md
 ```

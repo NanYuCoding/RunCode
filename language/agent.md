@@ -3,7 +3,7 @@
 > 给 AI 快速上手 RC 语言语法用。
 > 规范来源：`language/SPEC.md`。本文是速查，不是新增规范。
 > 语言版本：1。
-> 不要从 `archive/` 或 `products/` 推导语言语法。
+> 不要从 `archive/` 或 `toolchain/` 推导语言语法。
 
 ---
 
@@ -644,8 +644,8 @@ RC 的核心语言不内置 I/O/打印/线程
 
 ```text
 语言语法/语义：当前无未决项
-标准库：不属于语言原生规范 → libraries/PENDING.md
-实现限制：不属于语言语义 → products/PENDING.md
+标准库：不属于语言原生规范 → stdlib/PENDING.md
+实现限制：不属于语言语义 → toolchain/PENDING.md
 ```
 
 ```text

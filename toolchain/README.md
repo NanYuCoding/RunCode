@@ -1,10 +1,18 @@
-# RunCode Products
+# RunCode Toolchain
 
-> 产品族版本：1。
-> 产品族是 `language/` 的衍生实现。
-> 本目录不得重新定义语言语义。
+> 工具链线版本：1。
+> 工具链是 `language/` 与 `stdlib/` 的衍生实现。
+> 本目录不得重新定义语言语义或标准库 API。
 
-## 产品族
+## 三条线
+
+```text
+language/   语言原生规范
+stdlib/     标准库设计及实现
+toolchain/  编译器工具链
+```
+
+## 工具链产品
 
 ```text
 RunCodeCompiler
@@ -25,12 +33,13 @@ RunCodeCLI
 
 ```text
 标准库不是语言原生规范
-标准库不是产品族五成员
-标准库见 libraries/
+标准库不是工具链五成员
+标准库见 stdlib/
 ```
 
 ```text
-产品族不定义标准库 API
+工具链不定义标准库 API
+工具链可以消费标准库作为库
 Runner/Context 不定义标准库内存
 ```
 
@@ -38,40 +47,41 @@ Runner/Context 不定义标准库内存
 
 | 文件 | 内容 |
 |---|---|
-| `ARCHITECTURE.md` | 产品边界、JIT/AOT、执行模型、模块化 |
+| `ARCHITECTURE.md` | 工具链、JIT/AOT、执行模型、模块化 |
 | `FORMATS.md` | RCIF1、RCS1、RCL、AOT 产物、缓存 |
 | `COMPILER.md` | 编译管线、前端、后端、AOT |
 | `RUNNER.md` | Supervisor/Worker、链接、JIT、缓存 |
-| `PENDING.md` | 产品族未定项 |
+| `PENDING.md` | 工具链未定项 |
 
 ## 依赖
 
 ```text
-products → language version 1
+toolchain → language version 1
+toolchain → stdlib（作为库）
 ```
 
 ```text
-产品可以新增：
+工具链可以新增：
   执行策略
   文件格式
   ABI
-  工具链
   缓存
   平台支持
 ```
 
 ```text
-产品不能新增：
+工具链不能新增：
   语言关键字/语法
   类型规则
   重载规则
   语言级语义
+  标准库 API
 ```
 
 ## 版本锁
 
 ```text
-产品族版本 = 1
+工具链版本 = 1
 格式版本 = 1
 ABI 主版本 = 1
 魔数后缀 = 1

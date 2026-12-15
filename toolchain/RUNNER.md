@@ -1,6 +1,6 @@
 # RunCode Runner
 
-> 产品版本：1。
+> 工具链版本：1。
 > 遵守 `language/` 语言规范版本 1。
 > 负责 RCS1 模块装载、链接、JIT、执行、缓存。
 
@@ -299,7 +299,7 @@ Worker 退出：
 ## 11. 版本
 
 ```text
-产品版本：1
+工具链版本：1
 格式：RCS1 / RCSM1 / RCC1
 ISA：1
 ```
@@ -318,5 +318,5 @@ opcode 数值注册表
 ```
 
 ```text
-见 products/PENDING.md
+见 toolchain/PENDING.md
 ```
