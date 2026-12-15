@@ -10,6 +10,7 @@
 已定名称：
   stdint  : I8 I16 I32 I64 U8 U16 U32 U64
   stdfloat: F32 F64
+  stdchar : C8 C16 C32 C64
   stdptr  : P32 P64 TP32 TP64
   type    : TypeInfo
 
@@ -19,6 +20,7 @@
 未定：
   stdint API
   stdfloat API
+  stdchar API
   stdptr API
   typeinfo API
   各容器/线程/文件/时间/窗口模块 API

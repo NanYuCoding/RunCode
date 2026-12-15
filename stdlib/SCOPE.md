@@ -34,6 +34,7 @@ toolchain/   工具链
 |---|---|---|
 | `stdint` | 标准整型 | `I8` `I16` `I32` `I64` `U8` `U16` `U32` `U64` |
 | `stdfloat` | 标准浮点 | `F32` `F64` |
+| `stdchar` | 标准字符 | `C8` `C16` `C32` `C64` |
 | `stdptr` | 标准指针 | `P32` `P64` `TP32` `TP64` |
 | `string` | 文本 | `String` |
 | `vector` | 容器 | `Vector` |
@@ -68,6 +69,7 @@ toolchain/   工具链
 |---|---|
 | 标准整型 | `stdint` |
 | 标准浮点 | `stdfloat` |
+| 标准字符 | `stdchar` |
 | 标准指针 | `stdptr` |
 | 字符串/文本 | `string` |
 | 容器 | `vector` `list` `deque` `queue` `set` `map` `stack` `bitset` |

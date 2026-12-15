@@ -57,6 +57,7 @@ toolchain/ → language/ + stdlib/（作为库）
 ```text
 标准整型
 标准浮点
+标准字符
 标准指针
 类型信息
 内存
