@@ -12,36 +12,40 @@
 
 ```text
 stdlib/
-  stdint/
-  stdfloat/
-  stdchar/
-  stdptr/
-  math/
-  encode/
-  string/
-  text/
-  pair/
-  vector/
-  list/
-  deque/
-  queue/
-  set/
-  map/
-  stack/
-  bitset/
-  typeinfo/
-  stdio/
-  memory/
-  thread/
-  network/
-  file/
-  time/
-  window/
+  stdint.rc
+  stdfloat.rc
+  stdchar.rc
+  stdptr.rc
+  math.rc
+  encode.rc
+  string.rc
+  text.rc
+  pair.rc
+  vector.rc
+  list.rc
+  deque.rc
+  queue.rc
+  set.rc
+  map.rc
+  stack.rc
+  bitset.rc
+  typeinfo.rc
+  stdio.rc
+  memory.rc
+  thread.rc
+  network.rc
+  file.rc
+  time.rc
+  window.rc
+```
+
+```text
+每个标准库 = 一个独立 .rc 文件
 ```
 
 ```text
 独立标准库也放在：
-  stdlib/<library>/
+  stdlib/<library>.rc
 ```
 
 ```text
@@ -49,6 +53,7 @@ stdlib/
   stdlib/core/
   stdlib/ext/
   stdlib/platform/
+  目录形式的库
 ```
 
 ## 2. 逻辑分层，不是目录分层
@@ -182,26 +187,23 @@ In/Out 是成对流
 拆开不增加复用价值
 ```
 
-## 7. 目录示例
+## 7. 文件示例
 
 ```text
 stdlib/
-  queue/
-    README.md
-    PENDING.md
-  priority_queue/
-    README.md
-    PENDING.md
+  queue.rc
+  priority_queue.rc
 ```
 
 ```text
 所有标准库都在 stdlib/ 根目录
+每个库是一个独立 .rc 文件
 ```
 
 ## 8. 状态
 
 ```text
-目录扁平：已定
+目录/文件扁平：已定
 逻辑分层：建议
 拆分独立库：建议，待确认
 实现：未开始

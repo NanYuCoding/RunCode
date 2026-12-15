@@ -24,7 +24,7 @@ RunCodeCompiler：
 ## 2. 编译管线
 
 ```text
-源文件 / .rcl
+源文件 / .rcl / 标准库 .rc
   → 预处理
   → 词法
   → 语法
@@ -35,6 +35,17 @@ RunCodeCompiler：
   → RCIF1
       ├─ JIT 后端 → RCS1 模块
       └─ AOT 后端 → 目标机器码
+```
+
+```text
+import <name>;
+  → 解析到 stdlib/<name>.rc
+```
+
+```text
+标准库是独立 .rc 文件
+编译期导入并编译
+不是运行期装载的二进制库
 ```
 
 ```text
@@ -52,6 +63,7 @@ JIT/AOT 不得各自实现一套语言规则
 输入：
   源码
   .rcl 源码包（编译期展开）
+  import <name> → stdlib/<name>.rc
   语言包（只做关键字归一化）
 
 输出：

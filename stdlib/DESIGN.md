@@ -192,11 +192,24 @@ typeid 是语言原生类型
 ## 7. 实现约束
 
 ```text
+每个标准库 = 一个独立 .rc 文件
+位置：stdlib/<name>.rc
+```
+
+```text
 标准库实现：
   不得依赖 Runner Runtime API
   不得依赖 Context 对象
   不得依赖代码缓存
   不得依赖 JIT/Worker 内部结构
+```
+
+```text
+标准库实现：
+  不是二进制库
+  不是预编译库
+  不是 DLL/SO
+  随用户程序在编译期导入并编译
 ```
 
 ```text

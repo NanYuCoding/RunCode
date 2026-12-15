@@ -11,7 +11,7 @@ language/    RC 语言原生
              语法、类型、语义、一致性
 
 stdlib/      标准库设计及实现
-             标准整型、标准浮点、标准字符、标准指针、类型信息、网络、内存、平台层、实现
+             独立 .rc 文件；标准整型、标准浮点、标准字符、标准指针、类型信息、网络、内存、平台层
 
 toolchain/   工具链
              Compiler / Runner / Builder / Debugger / CLI 等

@@ -39,6 +39,52 @@ toolchain/    工具链
 不属于语言、Runner 或 Context
 ```
 
+## 2.1 形式
+
+```text
+每个标准库 = 一个独立 .rc 文件
+位置：stdlib/<name>.rc
+```
+
+```text
+stdlib/
+  stdint.rc
+  stdfloat.rc
+  stdchar.rc
+  stdptr.rc
+  math.rc
+  encode.rc
+  string.rc
+  text.rc
+  pair.rc
+  vector.rc
+  list.rc
+  deque.rc
+  queue.rc
+  set.rc
+  map.rc
+  stack.rc
+  bitset.rc
+  typeinfo.rc
+  stdio.rc
+  memory.rc
+  thread.rc
+  network.rc
+  file.rc
+  time.rc
+  window.rc
+```
+
+```text
+标准库不是：
+  二进制库
+  预编译库
+  DLL/SO
+  独立运行时
+
+标准库随用户程序在编译期导入并编译
+```
+
 ## 3. 设计及实现
 
 ```text

@@ -119,6 +119,7 @@ import "x.rcl";
   必须用 import <name>;
   name 不带扩展名
   name 不是路径
+  标准库是独立 .rc 文件
 
 路径/源码包：
   必须用 import "path";

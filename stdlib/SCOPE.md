@@ -70,7 +70,12 @@ toolchain/   工具链
 
 ```text
 所有标准库直接位于：
-  stdlib/<module>/
+  stdlib/<module>.rc
+
+每个标准库是一个独立 .rc 文件
+不是目录
+不是二进制库
+不是预编译库
 
 不建立：
   stdlib/core/

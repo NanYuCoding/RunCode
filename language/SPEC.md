@@ -535,6 +535,12 @@ import <typeinfo>;
   name 不是文件路径
 ```
 
+```text
+标准库模块由实现提供
+标准库是独立 .rc 文件源
+实现可解析到 stdlib/<name>.rc
+```
+
 ```rc
 import "x.rcl";
 export import "x.rcl";
