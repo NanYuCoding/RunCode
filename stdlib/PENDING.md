@@ -32,7 +32,7 @@
   typeinfo: TypeInfo
   network : TCP UDP
   keyboard: KeyCode Keyboard
-  mouse   : MouseButtonCode Mouse
+  mouse   : MouseCode Mouse
 
 已定范围：
   标准指针、类型信息、初版模块清单见 stdlib/SCOPE.md
