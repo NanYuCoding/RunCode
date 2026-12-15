@@ -71,6 +71,7 @@ toolchain/    工具链
   内存
   文本
   数学
+  编码
   数组/容器
   时间
   I/O
@@ -102,6 +103,7 @@ toolchain/    工具链
 README.md    本文件
 SCOPE.md     标准库范围
 DESIGN.md    标准库设计及实现边界
+PARTITION.md 分层/独立库建议
 PENDING.md   标准库待定项
 ```
 

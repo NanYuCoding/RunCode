@@ -4,7 +4,7 @@
 > 本文件不是语言规范。
 > 本文件不是 Runner/Context 设计。
 
-## 1. 标准整型 / 标准指针 API
+## 1. 标准类型 / 初版模块 API
 
 ```text
 已定名称：
@@ -12,6 +12,14 @@
   stdfloat: F32 F64
   stdchar : C8 C16 C32 C64
   stdptr  : P32 P64 TP32 TP64
+  math    : 数学计算
+  encode  : 编码
+  string  : String
+  text    : 文本处理
+  pair    : Pair
+  queue   : Queue PriorityQueue
+  thread  : Thread Atomic ThreadPool
+  time    : Date Time DateTime
   typeinfo: TypeInfo
   network : TCP UDP
 
@@ -23,6 +31,11 @@
   stdfloat API
   stdchar API
   stdptr API
+  math API
+  encode API
+  pair API
+  text API
+  queue PriorityQueue API
   typeinfo API
   各容器/线程/文件/时间/窗口/网络模块 API
 ```

@@ -36,11 +36,15 @@ toolchain/   工具链
 | `stdfloat` | 标准浮点 | `F32` `F64` |
 | `stdchar` | 标准字符 | `C8` `C16` `C32` `C64` |
 | `stdptr` | 标准指针 | `P32` `P64` `TP32` `TP64` |
+| `math` | 数学计算 | 数学计算标准库 |
+| `encode` | 编码 | 编码标准库 |
 | `string` | 文本 | `String` |
+| `text` | 文本处理 | 文本处理 |
+| `pair` | 容器 | `Pair` |
 | `vector` | 容器 | `Vector` |
 | `list` | 容器 | `List` `ForwardList` |
 | `deque` | 容器 | `Deque` |
-| `queue` | 容器 | `Queue` |
+| `queue` | 容器 | `Queue` `PriorityQueue` |
 | `set` | 容器 | `Set` `Multiset` `UnorderedSet` |
 | `map` | 容器 | `Map` `Multimap` `UnorderedMap` |
 | `stack` | 容器 | `Stack` |
@@ -48,10 +52,10 @@ toolchain/   工具链
 | `typeinfo` | 类型信息 | `TypeInfo` |
 | `stdio` | I/O | `In` `Out` |
 | `memory` | 内存 | `Byte` `Memory` |
-| `thread` | 线程/并发 | `Thread` `Atom` `ThreadPool` |
+| `thread` | 线程/并发 | `Thread` `Atomic` `ThreadPool` |
 | `network` | 网络 | `TCP` `UDP` |
 | `file` | I/O | `File` |
-| `time` | 时间 | `Date` `Time` `DataTime` |
+| `time` | 时间 | `Date` `Time` `DateTime` |
 | `window` | 窗口 | `Window` |
 
 ```text
@@ -72,8 +76,10 @@ toolchain/   工具链
 | 标准浮点 | `stdfloat` |
 | 标准字符 | `stdchar` |
 | 标准指针 | `stdptr` |
-| 字符串/文本 | `string` |
-| 容器 | `vector` `list` `deque` `queue` `set` `map` `stack` `bitset` |
+| 数学 | `math` |
+| 编码 | `encode` |
+| 文本 | `string` `text` |
+| 容器 | `pair` `vector` `list` `deque` `queue` `set` `map` `stack` `bitset` |
 | 类型信息 | `typeinfo` |
 | I/O | `stdio` `file` |
 | 网络 | `network` |
@@ -186,6 +192,11 @@ API：未定
 ```text
 后续添加其他标准库内容
 不改变语言/标准库/工具链三线边界
+```
+
+```text
+是否拆分为独立库：
+  见 stdlib/PARTITION.md
 ```
 
 ```text
