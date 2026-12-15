@@ -55,6 +55,9 @@ toolchain/ → language/ + stdlib/（作为库）
 ## 4. 模块范围
 
 ```text
+标准整型
+标准指针
+类型信息
 内存
 文本
 数学
@@ -71,6 +74,67 @@ I/O
   文件 I/O
   线程
   网络
+```
+
+## 4.1 标准整型
+
+```text
+标准库提供定宽整型/标准整数类型
+具体名称/API 后定
+```
+
+```text
+语言原生标量仍是：
+  bool/char/short/int/long/float/double
+  signed/unsigned 变体
+```
+
+```text
+标准整型不改变语言原生标量语义
+```
+
+## 4.2 标准指针
+
+```text
+标准库提供：
+  P32
+  P64
+  TP32<T>
+  TP64<T>
+```
+
+```text
+P32/P64：
+  无 pointee 的真实地址
+  字节算术
+  不可解引用
+
+TP32<T>/TP64<T>：
+  带 pointee 的地址包装
+  元素单位算术
+  可解引用/索引
+```
+
+```text
+语言原生指针仍是：
+  T*
+  void*
+  T&
+```
+
+```text
+标准指针与原生指针转换必须显式
+```
+
+## 4.3 类型信息
+
+```text
+标准库提供 typeinfo/TypeInfo/TypeKey 库层
+typeid 是语言原生类型
+```
+
+```text
+语言类型语义不依赖 typeinfo 库实现
 ```
 
 ## 5. 内存设计
