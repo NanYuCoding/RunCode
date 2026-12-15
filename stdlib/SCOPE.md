@@ -30,6 +30,11 @@ toolchain/   工具链
 
 ## 2. 初版模块
 
+```text
+31 个模块
+49 个类型
+```
+
 | 模块 | 类型 | 初版内容 |
 |---|---|---|
 | `stdint` | 标准整型 | `I8` `I16` `I32` `I64` `U8` `U16` `U32` `U64` |
@@ -42,17 +47,23 @@ toolchain/   工具链
 | `text` | 文本处理 | 文本处理 |
 | `pair` | 容器 | `Pair` |
 | `vector` | 容器 | `Vector` |
-| `list` | 容器 | `List` `ForwardList` |
+| `list` | 容器 | `List` |
+| `forward_list` | 容器 | `ForwardList` |
 | `deque` | 容器 | `Deque` |
-| `queue` | 容器 | `Queue` `PriorityQueue` |
-| `set` | 容器 | `Set` `Multiset` `UnorderedSet` |
-| `map` | 容器 | `Map` `Multimap` `UnorderedMap` |
+| `queue` | 容器 | `Queue` |
+| `priority_queue` | 容器 | `PriorityQueue` |
+| `set` | 容器 | `Set` `Multiset` |
+| `unordered_set` | 容器 | `UnorderedSet` |
+| `map` | 容器 | `Map` `Multimap` |
+| `unordered_map` | 容器 | `UnorderedMap` |
 | `stack` | 容器 | `Stack` |
 | `bitset` | 容器 | `Bitset` |
 | `typeinfo` | 类型信息 | `TypeInfo` |
 | `stdio` | I/O | `In` `Out` |
 | `memory` | 内存 | `Byte` `Memory` |
-| `thread` | 线程/并发 | `Thread` `Atomic` `ThreadPool` |
+| `thread` | 线程/并发 | `Thread` |
+| `atomic` | 线程/并发 | `Atomic` |
+| `threadpool` | 线程/并发 | `ThreadPool` |
 | `network` | 网络 | `TCP` `UDP` |
 | `file` | I/O | `File` |
 | `time` | 时间 | `Date` `Time` `DateTime` |
@@ -101,12 +112,12 @@ toolchain/   工具链
 | 数学 | `math` |
 | 编码 | `encode` |
 | 文本 | `string` `text` |
-| 容器 | `pair` `vector` `list` `deque` `queue` `set` `map` `stack` `bitset` |
+| 容器 | `pair` `vector` `list` `forward_list` `deque` `queue` `priority_queue` `set` `unordered_set` `map` `unordered_map` `stack` `bitset` |
 | 类型信息 | `typeinfo` |
 | I/O | `stdio` `file` |
 | 网络 | `network` |
 | 内存 | `memory` |
-| 线程/并发 | `thread` |
+| 线程/并发 | `thread` `atomic` `threadpool` |
 | 时间 | `time` |
 | 窗口 | `window` |
 | 系统接口 | 环境、进程、平台信息、OS 服务包装 |

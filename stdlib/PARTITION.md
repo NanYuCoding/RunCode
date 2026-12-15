@@ -1,8 +1,8 @@
 # RunCode Standard Library Partition
 
 > 标准库版本：1。
-> 状态：**建议，待确认**。
-> 目的：保持标准库扁平、可选择性使用；评估多类型库是否拆成独立标准库。
+> 状态：**已确认**。
+> 目的：保持标准库扁平、可选择性使用；记录多类型库拆分成独立标准库的结果。
 
 ## 1. 目录约定
 
@@ -23,16 +23,22 @@ stdlib/
   pair.rc
   vector.rc
   list.rc
+  forward_list.rc
   deque.rc
   queue.rc
+  priority_queue.rc
   set.rc
+  unordered_set.rc
   map.rc
+  unordered_map.rc
   stack.rc
   bitset.rc
   typeinfo.rc
   stdio.rc
   memory.rc
   thread.rc
+  atomic.rc
+  threadpool.rc
   network.rc
   file.rc
   time.rc
@@ -117,30 +123,32 @@ platform 可以依赖 core/ext 与系统原生库
 | `stdfloat` | `F32` `F64` | **不拆** |
 | `stdchar` | `C8`...`C64` | **不拆** |
 | `stdptr` | `P32` `P64` `TP32` `TP64` | **不拆** |
-| `set` | `Set` `Multiset` `UnorderedSet` | 评估拆 `unordered_set` |
-| `map` | `Map` `Multimap` `UnorderedMap` | 评估拆 `unordered_map` |
-| `queue` | `Queue` `PriorityQueue` | 评估拆 `priority_queue` |
-| `thread` | `Thread` `Atomic` `ThreadPool` | 评估拆 `atomic` / `threadpool` |
-| `list` | `List` `ForwardList` | **不拆**（可后评估 `forward_list`） |
+| `queue` | `Queue` | 已拆 `priority_queue` |
+| `priority_queue` | `PriorityQueue` | 独立 |
+| `set` | `Set` `Multiset` | 已拆 `unordered_set` |
+| `unordered_set` | `UnorderedSet` | 独立 |
+| `map` | `Map` `Multimap` | 已拆 `unordered_map` |
+| `unordered_map` | `UnorderedMap` | 独立 |
+| `thread` | `Thread` | 已拆 `atomic` / `threadpool` |
+| `atomic` | `Atomic` | 独立 |
+| `threadpool` | `ThreadPool` | 独立 |
+| `list` | `List` | 已拆 `forward_list` |
+| `forward_list` | `ForwardList` | 独立 |
 | `network` | `TCP` `UDP` | **不拆**（共享地址/网络层） |
 | `stdio` | `In` `Out` | **不拆**（成对流） |
 | `memory` | `Byte` `Memory` | **不拆** |
 | `time` | `Date` `Time` `DateTime` | **不拆**（依赖链） |
 
-## 5. 建议拆出的独立标准库
+## 5. 已拆出的独立标准库
 
 ```text
-优先候选：
-  priority_queue   从 queue 拆出
-  unordered_set    从 set 拆出
-  unordered_map    从 map 拆出
-```
-
-```text
-次选候选：
-  atomic           从 thread 拆出
-  threadpool       从 thread 拆出
-  forward_list     从 list 拆出
+已拆出：
+  priority_queue   从 queue
+  unordered_set    从 set
+  unordered_map    从 map
+  atomic           从 thread
+  threadpool       从 thread
+  forward_list     从 list
 ```
 
 ```text
@@ -149,10 +157,12 @@ platform 可以依赖 core/ext 与系统原生库
   set         只保留 Set/Multiset
   map         只保留 Map/Multimap
   thread      只保留 Thread
+  list        只保留 List
 ```
 
 ```text
 拆分后的库仍放在 stdlib/ 根目录
+仍是独立 .rc 文件
 ```
 
 ## 6. 不建议拆的原因
@@ -205,11 +215,12 @@ stdlib/
 ```text
 目录/文件扁平：已定
 逻辑分层：建议
-拆分独立库：建议，待确认
+拆分独立库：已拆分
 实现：未开始
 ```
 
 ```text
-确认拆分后
-再更新 stdlib/SCOPE.md / PENDING.md
+已同步：
+  stdlib/SCOPE.md
+  stdlib/PENDING.md
 ```

@@ -17,8 +17,17 @@
   string  : String
   text    : 文本处理
   pair    : Pair
-  queue   : Queue PriorityQueue
-  thread  : Thread Atomic ThreadPool
+  list    : List
+  forward_list: ForwardList
+  queue   : Queue
+  priority_queue: PriorityQueue
+  set     : Set Multiset
+  unordered_set: UnorderedSet
+  map     : Map Multimap
+  unordered_map: UnorderedMap
+  thread  : Thread
+  atomic  : Atomic
+  threadpool: ThreadPool
   time    : Date Time DateTime
   typeinfo: TypeInfo
   network : TCP UDP
@@ -35,7 +44,11 @@
   encode API
   pair API
   text API
-  queue PriorityQueue API
+  queue API
+  priority_queue API
+  set/map ordered API
+  unordered_set/unordered_map API
+  thread/atomic/threadpool API
   typeinfo API
   各容器/线程/文件/时间/窗口/网络模块 API
 ```
@@ -97,20 +110,31 @@ Worker 退出 OS 回收
 ## 5. 拆分独立标准库
 
 ```text
-状态：建议，待确认
+状态：已拆分
 ```
 
 ```text
-见 stdlib/PARTITION.md
-```
-
-```text
-候选：
+已拆出：
   priority_queue
   unordered_set
   unordered_map
   atomic
   threadpool
+  forward_list
+```
+
+```text
+父库保留：
+  queue        Queue
+  set          Set/Multiset
+  map          Map/Multimap
+  thread       Thread
+  list         List
+```
+
+```text
+拆分后的标准库仍位于 stdlib/ 根目录
+仍是独立 .rc 文件
 ```
 
 ## 6. 实现前必须关闭
@@ -121,7 +145,6 @@ Worker 退出 OS 回收
 分配器策略
 标准库全局分配状态
 标准库目标层粒度
-独立标准库拆分
 ```
 
 ```text
