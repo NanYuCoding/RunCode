@@ -56,6 +56,7 @@ toolchain/ → language/ + stdlib/（作为库）
 
 ```text
 标准整型
+标准浮点
 标准指针
 类型信息
 内存
@@ -65,7 +66,12 @@ toolchain/ → language/ + stdlib/（作为库）
 时间
 I/O
 线程/并发
-系统接口
+窗口/系统接口
+```
+
+```text
+初版模块清单见 stdlib/SCOPE.md
+范围未封闭，后续可添加
 ```
 
 ```text
@@ -99,8 +105,8 @@ I/O
 标准库提供：
   P32
   P64
-  TP32<T>
-  TP64<T>
+  TP32
+  TP64
 ```
 
 ```text
@@ -109,7 +115,7 @@ P32/P64：
   字节算术
   不可解引用
 
-TP32<T>/TP64<T>：
+TP32/TP64：
   带 pointee 的地址包装
   元素单位算术
   可解引用/索引

@@ -1,7 +1,8 @@
 # RunCode Standard Library Scope
 
 > 标准库版本：1。
-> 本文件定义标准库范围，不定义具体 API。
+> 初版范围，不是最终封闭清单；后续可添加其他模块/类型/API。
+> 本文件定义范围，不定义具体 API。
 > 标准库不是语言原生规范，不是工具链内部实现。
 
 ## 1. 三条线
@@ -27,29 +28,64 @@ toolchain/   工具链
   工具链内部结构
 ```
 
-## 2. 范围内
+## 2. 初版模块
+
+| 模块 | 类型 | 初版内容 |
+|---|---|---|
+| `stdint` | 标准整型 | `I8` `I16` `I32` `I64` `U8` `U16` `U32` `U64` |
+| `stdfloat` | 标准浮点 | `F32` `F64` |
+| `stdptr` | 标准指针 | `P32` `P64` `TP32` `TP64` |
+| `string` | 文本 | `String` |
+| `vector` | 容器 | `Vector` |
+| `list` | 容器 | `List` `ForwardList` |
+| `deque` | 容器 | `Deque` |
+| `queue` | 容器 | `Queue` |
+| `set` | 容器 | `Set` `Multiset` `UnorderedSet` |
+| `map` | 容器 | `Map` `Multimap` `UnorderedMap` |
+| `stack` | 容器 | `Stack` |
+| `bitset` | 容器 | `Bitset` |
+| `type` | 类型信息 | `TypeInfo` |
+| `stdio` | I/O | `In` `Out` |
+| `memory` | 内存 | `Byte` `Memory` |
+| `thread` | 线程/并发 | `Thread` `Atom` `ThreadPool` |
+| `file` | I/O | `File` |
+| `time` | 时间 | `Date` `Time` `DataTime` |
+| `window` | 窗口 | `Window` |
+
+```text
+...
+后续新增模块/类型/API 不改变本条线的边界
+```
+
+```text
+模块名/类型名是初版固定名
+具体 API/成员签名尚未定
+```
+
+## 3. 范围内分类
 
 | 范围 | 内容 |
 |---|---|
-| 标准整型 | 定宽整型/标准整数类型；语言原生 char/short/int/long 之外的库层类型 |
-| 标准指针 | P32/P64、TP32<T>/TP64<T>、地址/指针算术；语言原生 T*/T& 之外的库层类型 |
-| 类型信息 | TypeInfo/TypeKey/typeid 相关库层 |
-| 内存 | 分配/释放、原始内存、分配策略、标准库内存状态 |
-| 文本 | 字符串、字符、UTF-8/编码、文本处理 |
-| 数学 | 整数/浮点数学、数值工具 |
-| 容器 | 动态数组、映射、集合、通用容器 |
-| 时间 | 时钟、时长、日期时间基础 |
-| I/O | 文件、控制台、流、缓冲、路径、错误 |
-| 线程/并发 | 线程、锁、条件变量、原子、并发原语 |
+| 标准整型 | `stdint` |
+| 标准浮点 | `stdfloat` |
+| 标准指针 | `stdptr` |
+| 字符串/文本 | `string` |
+| 容器 | `vector` `list` `deque` `queue` `set` `map` `stack` `bitset` |
+| 类型信息 | `type` |
+| I/O | `stdio` `file` |
+| 内存 | `memory` |
+| 线程/并发 | `thread` |
+| 时间 | `time` |
+| 窗口 | `window` |
 | 系统接口 | 环境、进程、平台信息、OS 服务包装 |
 | 平台层 | 标准库内部按目标拆分的实现层 |
 
 ```text
 标准库 API 以各库规范为准
-上表是范围，不是最终 API 清单
+上表是初版范围，不是最终 API 清单
 ```
 
-## 3. 范围外
+## 4. 范围外
 
 ```text
 语言语法/类型/语义/关键字/诊断
@@ -58,7 +94,7 @@ RCS1/RCIF1/RCC1 等格式
 JIT/AOT/Context/Worker
 宿主 C ABI/工具链内部 API
 第三方生态库
-GUI/Desktop
+完整 GUI/Desktop 应用框架
 网络协议栈
 数据库
 序列化格式
@@ -72,7 +108,12 @@ GUI/Desktop
   外部库
 ```
 
-## 4. 与语言的关系
+```text
+Window 是窗口/系统窗口包装
+不是完整 GUI/Desktop 框架
+```
+
+## 5. 与语言的关系
 
 ```text
 标准库可以使用语言原生的：
@@ -98,7 +139,21 @@ GUI/Desktop
   依赖工具链内部状态
 ```
 
-## 5. 与工具链的关系
+```text
+语言原生标量/裸指针仍是：
+  char short int long float double
+  bool
+  T*
+  T&
+  void*
+```
+
+```text
+标准整型/标准浮点/标准指针是库层类型
+不是语言原生类型
+```
+
+## 6. 与工具链的关系
 
 ```text
 工具链可以：
@@ -114,13 +169,19 @@ GUI/Desktop
   把标准库内存设计变成语言规则
 ```
 
-## 6. 状态
+## 7. 状态
 
 ```text
-范围：已定
+范围：初版，未封闭
+模块/类型名：初版固定
 API：未定
 内存设计：后置
 实现：未开始
+```
+
+```text
+后续添加其他标准库内容
+不改变语言/标准库/工具链三线边界
 ```
 
 ```text
