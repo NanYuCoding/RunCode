@@ -45,7 +45,7 @@ toolchain/   工具链
 | `map` | 容器 | `Map` `Multimap` `UnorderedMap` |
 | `stack` | 容器 | `Stack` |
 | `bitset` | 容器 | `Bitset` |
-| `type` | 类型信息 | `TypeInfo` |
+| `typeinfo` | 类型信息 | `TypeInfo` |
 | `stdio` | I/O | `In` `Out` |
 | `memory` | 内存 | `Byte` `Memory` |
 | `thread` | 线程/并发 | `Thread` `Atom` `ThreadPool` |
@@ -74,7 +74,7 @@ toolchain/   工具链
 | 标准指针 | `stdptr` |
 | 字符串/文本 | `string` |
 | 容器 | `vector` `list` `deque` `queue` `set` `map` `stack` `bitset` |
-| 类型信息 | `type` |
+| 类型信息 | `typeinfo` |
 | I/O | `stdio` `file` |
 | 网络 | `network` |
 | 内存 | `memory` |

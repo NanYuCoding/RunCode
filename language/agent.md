@@ -102,6 +102,45 @@ using void while
   int f() { ... }
 ```
 
+### 2.1 导入
+
+```rc
+import <stdint>;
+import <stdptr>;
+import <vector>;
+import <network>;
+import <typeinfo>;
+
+import "x.rcl";
+```
+
+```text
+标准库/系统模块：
+  必须用 import <name>;
+  name 不带扩展名
+  name 不是路径
+
+路径/源码包：
+  必须用 import "path";
+```
+
+```text
+import <name>：
+  只导入，不重导出
+  不允许 export import <name>
+
+export import：
+  只用于路径/源码包
+```
+
+```text
+type 是语言关键字
+不能 import <type>
+类型信息模块用：
+  import <typeinfo>;
+  TypeInfo
+```
+
 ---
 
 ## 3. 类型写法

@@ -517,6 +517,59 @@ if/else/for/while 分支必须使用 {}
 不接受单语句分支
 ```
 
+### 3.12 导入
+
+```rc
+import <stdint>;
+import <stdfloat>;
+import <stdchar>;
+import <stdptr>;
+import <network>;
+import <typeinfo>;
+```
+
+```text
+标准库/系统模块：
+  必须使用 <name>
+  name 不带扩展名
+  name 不是文件路径
+```
+
+```rc
+import "x.rcl";
+export import "x.rcl";
+```
+
+```text
+路径/源码包：
+  使用 "path"
+  必须带文件或包路径
+```
+
+```text
+import <name>：
+  只导入，不重导出
+  不允许 export import <name>
+
+export import：
+  只用于路径/源码包
+```
+
+```text
+导入后使用：
+  I32
+  Vector
+  TypeInfo
+  TCP
+```
+
+```text
+模块名是 canonical 小写
+type 是语言关键字
+不存在 import <type>
+类型信息模块使用 typeinfo
+```
+
 ---
 
 ## 4. 类型系统

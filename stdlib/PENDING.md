@@ -12,7 +12,7 @@
   stdfloat: F32 F64
   stdchar : C8 C16 C32 C64
   stdptr  : P32 P64 TP32 TP64
-  type    : TypeInfo
+  typeinfo: TypeInfo
   network : TCP UDP
 
 已定范围：
