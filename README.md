@@ -9,12 +9,14 @@
 ```text
 language/   语言规范（唯一规范源）
 products/   产品族（语言规范的衍生实现）
+libraries/  标准库/库层（不是语言原生规范）
 archive/    历史设计与旧审计（非规范）
 ```
 
 ```text
-language/ 不依赖 products/
+language/ 不依赖 products/ 或 libraries/
 products/ 必须声明并遵循 language/ 的版本
+libraries/ 不是语言原生规范
 archive/ 不参与实现、不参与规范引用
 ```
 
@@ -24,6 +26,7 @@ archive/ 不参与实现、不参与规范引用
 |---|---|
 | `language/` | 词法、语法、类型、语义、一致性、待定项 |
 | `products/` | 产品族、编译器、Runner、格式、缓存、待定项 |
+| `libraries/` | 标准库/库层、内存/目标层待定项 |
 | `archive/` | 2026-12-16 以前的设计、审计、参考；只读 |
 
 ## 版本锁定
@@ -46,7 +49,8 @@ code cache  RCC1
 ```text
 1. language/ 语言规范
 2. products/ 产品族规范
-3. archive/ 仅历史参考
+3. libraries/ 库层规范
+4. archive/ 仅历史参考
 ```
 
 ```text
@@ -70,6 +74,7 @@ code cache  RCC1
 待定项分散在：
   language/PENDING.md
   products/PENDING.md
+  libraries/PENDING.md
 ```
 
 ## 历史
