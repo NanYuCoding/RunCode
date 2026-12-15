@@ -34,10 +34,10 @@
   工具链内部结构
 ```
 
-## 2. `ButtonCode` 枚举
+## 2. `MouseButtonCode` 枚举
 
 ```text
-enum ButtonCode
+enum MouseButtonCode
 ```
 
 ```text
@@ -49,7 +49,7 @@ X2
 ```
 
 ```text
-ButtonCode 是标准库枚举
+MouseButtonCode 是标准库枚举
 不是语言原生类型
 ```
 
@@ -60,11 +60,11 @@ Mouse 是标准库对象（单例）
 ```
 
 ```rc
-void press(ButtonCode button);
-void release(ButtonCode button);
-void click(ButtonCode button);
+void press(MouseButtonCode button);
+void release(MouseButtonCode button);
+void click(MouseButtonCode button);
 void scroll(long dx, long dy);
-bool is_pressed(ButtonCode button);
+bool is_pressed(MouseButtonCode button);
 ```
 
 ```text
@@ -124,7 +124,7 @@ mouse 是平台标准库
 
 ```text
 模块名：mouse
-类型名：ButtonCode
+类型名：MouseButtonCode
 对象名：Mouse
 自由函数：无
 API 细节：待定
