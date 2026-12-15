@@ -124,6 +124,7 @@ stdlib/
   网络
   线程/并发
   窗口/系统接口
+  输入
 ```
 
 ```text
@@ -150,6 +151,7 @@ README.md    本文件
 SCOPE.md     标准库范围
 DESIGN.md    标准库设计及实现边界
 PARTITION.md 分层/独立库建议
+INPUT.md     键鼠输入标准库设计
 PENDING.md   标准库待定项
 ```
 
