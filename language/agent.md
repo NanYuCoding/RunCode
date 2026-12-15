@@ -643,10 +643,12 @@ RC 的核心语言不内置 I/O/打印/线程
 ## 18. 待定
 
 ```text
-标准库内存设计
-实现限制（深度/数量/诊断上限）
+语言语法/语义：当前无未决项
+标准库：不属于语言原生规范 → libraries/PENDING.md
+实现限制：不属于语言语义 → products/PENDING.md
+```
 
-见：
-  language/PENDING.md
-  products/PENDING.md
+```text
+不要因为标准库未定
+就修改语言规范
 ```
