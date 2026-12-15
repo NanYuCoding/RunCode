@@ -1,8 +1,8 @@
 # D36 Runner JIT 与 Worker 执行模型
 
-> **状态**：**已确认 v1.0（2026-12-10）**——Supervisor + Worker；**未实现**
+> **状态**：**已确认 v1.3（2026-12-15）**——Supervisor + Worker + D37 ISA + D38 cache + D39 L link；**未实现**
 > **性质**：Runner 内部执行模型；不改变语言语义。
-> **上游**：D04 JIT、D10 测试、D14 AOT、D34 执行路线、D35 Context。
+> **上游**：D04 JIT、D10 测试、D14 AOT、D34 执行路线、D35 Context、D37 ISA、D38 磁盘缓存、D39 RCS-L。
 > **范围**：`.rcs` JIT、code cache、预热、Worker 执行、OS 回收、错误隔离。
 
 ---
@@ -104,6 +104,7 @@ Supervisor 不执行用户代码
 
 ```text
 .rcs 字节码
+  → 按 D37 ISA 验证
   → 每 opcode 固定机器码模板
   → patch 分支/函数/常量/系统 import
   → 生成 relocatable code image
@@ -130,15 +131,47 @@ Supervisor 不执行用户代码
 
 ---
 
+## 4.1 RCS-L 模块链接
+
+```text
+.rcs RCS1
+  → 选 common + exact target modules
+  → 符号解析
+  → 类型/布局解析
+  → 重定位
+  → 链接
+  → D37 验证
+  → JIT
+```
+
+```text
+链接在 Supervisor 装载/预热阶段完成
+每次执行不再链接
+```
+
+```text
+详见 D39。
+```
+
+---
+
 ## 5. Code Cache
 
 ```text
+磁盘 cache 的目录/entry/key/index/原子写/校验/LRU
+见 D38。
+```
+
+```text
 键：
-  .rcs 指纹
+  base/common module hashes
+  + selected target module hashes
+  + link plan
   + target
   + JIT 版本
   + ABI 版本
   + 编译选项
+  + ISA 版本
 ```
 
 ```text

@@ -43,7 +43,7 @@ std_origin：不得进入最终 EXPORTS
 
 | 偏移 | 大小 | 字段 |
 |---:|---:|---|
-| 0 | 4 | magic `RCIF` |
+| 0 | 4 | magic `RCIF1` |
 | 4 | 2 | format_major = 1 |
 | 6 | 2 | format_minor = 0 |
 | 8 | 2 | reserved |

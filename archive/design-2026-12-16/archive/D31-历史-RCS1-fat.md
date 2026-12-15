@@ -1,9 +1,10 @@
 # D31 .rcs 格式规范
 
-> **状态**：设计基线 v1.2（2026-12-10）——签名位保留；**未实现**
-> **范围**：`.rcs` 容器、target block、压缩、EXTINFO、DEBUG、Runner 选择。
-> **下游**：D04 JIT、D06 装载、D20 目标变体、D29 错误。
-> **性质**：`.rcs` 字节格式与加载规则的唯一规范；D06/D20 中的 `.rcs` 细节以本文为准。
+> **状态**：历史归档，不具规范效力
+> **来源**：原 D31 `.rcs` 格式规范（RCS1 fat）
+> **现行口径**：D39 RCS-L 模块与链接（RCS1，L 模块）
+> **归档日期**：2026-12-15
+> **说明**：本文件只保留旧 RCS1 fat 方案记录；Runner 不支持旧 fat。当前 RCS1 magic 由 D39 使用。
 
 ---
 
@@ -47,7 +48,7 @@ u32 reserved
 u64 file_size
 u8  fingerprint[16]
 u32 compiler_version
-u32 reserved2
+u32 isa_version    = 0x00010000  // 1.0，见 D37
 u32 reserved3
 ```
 

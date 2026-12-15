@@ -1,6 +1,6 @@
 # D08 前端 API 与 CLI
 
-> **状态**：草案 v0.58（2026-12-10）——Context 模型迁移；**待用户确认**
+> **状态**：草案 v0.59（2026-12-15）——root 增加 cache 目录；**待用户确认**
 > **Context 模型**：以 `D35-Context模型.md` 为准；旧 `RCContextCompile/LoadScript` 属 Environment，API 重命名待完成。
 > **上游**：`D01-架构与技术基线.md`、`D04-执行模型.md`、`D06-库与装载.md`、`D07-库ABI与宿主面.md`、`N01-执行引擎与并发模型.md`
 > **下游**：D09 文档产物、D10 测试
@@ -80,7 +80,7 @@ typedef struct RCCtxOptions {   // 首字段 size
 |---|---|
 | A11 | `size` 版本协商；新增字段只追加；旧前端传旧 size 仍可用。 |
 | A11a | `limits.*`（递归/栈/帧上限）由 ProjectModel 在构建期写入 Program；v1 不提供 Context/Invoke 级覆盖，宿主不通过 ABI 改这些值。 |
-| A12 | `root` 决定 `stl/lib/libraries/langs/configs/data/temp`；`rc`/`rcs` 依赖释放目录为 `<root>/temp/core/<pid>_<序号>/`；exe 为 `<exe_dir>/temp/<pid>_<序号>/`。 |
+| A12 | `root` 决定 `stl/lib/libraries/langs/configs/data/cache/temp`；`rc`/`rcs` 依赖释放目录为 `<root>/temp/core/<pid>_<序号>/`；exe 为 `<exe_dir>/temp/<pid>_<序号>/`。 |
 | A13 | 语言包只由根入口 `.rc` 第 1 行 `--lang <id>` 选择；无声明 → canonical；CLI/Context 不提供语言包覆盖；该指令不得出现在 `.rcl`/被包含文件。 |
 | A14 | `prewarm`：`none` 懒 JIT；`verify` 只校验；`baseline-all` 装载期编译全部函数；`selected` 只编译 `prewarm_functions`；`background` 后台编译，未完成按需编译。预热不执行用户代码。 |
 | A15 | `flags.ALLOW_NATIVE` 只控制原生库/原生依赖；JIT 代码由 Runner 生成，不需要该标志。JIT 缓存校验失败 → 重新编译，不改变语义。 |
@@ -405,7 +405,7 @@ RunCodeCLI debug config <key> ...
 | 选项 | 作用 |
 |---|---|
 | `--target <target>` | `build -execute`/`-shared` 目标：`win-x86`/`win-x64`/`linux-x86`/`linux-x64`；决定格式/位数/后缀 |
-| `--root <dir>` | 核心根（stl/lib/libraries/langs/configs/data/temp） |
+| `--root <dir>` | 核心根（stl/lib/libraries/langs/configs/data/cache/temp） |
 | `--config <file>` | 替换全局配置文件；与 `config` 子命令不同 |
 | `--raw` | `config` 读取目标文件原值，不合并 |
 | `--include <dir>` | 额外 include 目录（可重复） |
