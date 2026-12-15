@@ -68,7 +68,7 @@ toolchain/   工具链
 | `file` | I/O | `File` |
 | `time` | 时间 | `Date` `Time` `DateTime` |
 | `window` | 窗口 | `Window` |
-| `keyboard` | 键盘 | `Key` `Keyboard` |
+| `keyboard` | 键盘 | `KeyCode` `Keyboard` |
 | `mouse` | 鼠标 | `MouseButton` `Mouse` |
 
 ```text
