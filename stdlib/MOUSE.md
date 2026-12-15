@@ -54,6 +54,48 @@ MouseButton 是标准库枚举
 不是语言原生类型
 ```
 
+## 2.1 `Mouse` 对象
+
+```text
+Mouse 是标准库对象（单例）
+```
+
+```rc
+void press(MouseButton button);
+void release(MouseButton button);
+void click(MouseButton button);
+void scroll(long dx, long dy);
+bool is_pressed(MouseButton button);
+```
+
+```text
+press：
+  将鼠标键置为按下
+
+release：
+  将鼠标键置为弹起
+
+click：
+  press + release
+
+scroll：
+  增加滚轮位移 dx/dy
+
+is_pressed：
+  当前是否被按下
+```
+
+```text
+Mouse 对象操作标准库鼠标输入状态
+平台层向该对象注入物理鼠标事件
+应用也可以调用 press/release/click/scroll 模拟输入
+```
+
+```text
+Mouse 对象不是语言原生对象
+不依赖 Runner/Context
+```
+
 ## 3. 自由函数
 
 ```text
@@ -150,6 +192,7 @@ mouse 是平台标准库
 ```text
 模块名：mouse
 类型名：MouseButton
+对象名：Mouse
 自由函数：已列
 API 细节：待定
 实现：未开始

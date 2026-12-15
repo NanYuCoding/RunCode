@@ -32,7 +32,7 @@ toolchain/   工具链
 
 ```text
 33 个模块
-51 个类型
+53 个类型
 ```
 
 | 模块 | 类型 | 初版内容 |
@@ -68,8 +68,8 @@ toolchain/   工具链
 | `file` | I/O | `File` |
 | `time` | 时间 | `Date` `Time` `DateTime` |
 | `window` | 窗口 | `Window` |
-| `keyboard` | 键盘 | `Key` |
-| `mouse` | 鼠标 | `MouseButton` |
+| `keyboard` | 键盘 | `Key` `Keyboard` |
+| `mouse` | 鼠标 | `MouseButton` `Mouse` |
 
 ```text
 ...

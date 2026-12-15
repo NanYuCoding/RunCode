@@ -88,6 +88,44 @@ Key 是标准库枚举
 键值数值映射由平台层负责
 ```
 
+## 2.1 `Keyboard` 对象
+
+```text
+Keyboard 是标准库对象（单例）
+```
+
+```rc
+void press(Key key);
+void release(Key key);
+void click(Key key);
+bool is_pressed(Key key);
+```
+
+```text
+press：
+  将按键置为按下
+
+release：
+  将按键置为弹起
+
+click：
+  press + release
+
+is_pressed：
+  当前是否被按下
+```
+
+```text
+Keyboard 对象操作标准库键盘输入状态
+平台层向该对象注入物理键盘事件
+应用也可以调用 press/release/click 模拟输入
+```
+
+```text
+Keyboard 对象不是语言原生对象
+不依赖 Runner/Context
+```
+
 ## 3. 自由函数
 
 ```text
@@ -159,6 +197,7 @@ keyboard 是平台标准库
 ```text
 模块名：keyboard
 类型名：Key
+对象名：Keyboard
 自由函数：已列
 API 细节：待定
 实现：未开始
