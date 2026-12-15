@@ -34,10 +34,10 @@
   工具链内部结构
 ```
 
-## 2. `KeyCode` 枚举
+## 2. `KeyboardCode` 枚举
 
 ```text
-enum KeyCode
+enum KeyboardCode
 ```
 
 ```text
@@ -83,7 +83,7 @@ enum KeyCode
 ```
 
 ```text
-KeyCode 是标准库枚举
+KeyboardCode 是标准库枚举
 不是语言原生类型
 键值数值映射由平台层负责
 ```
@@ -95,10 +95,10 @@ Keyboard 是标准库对象（单例）
 ```
 
 ```rc
-void press(KeyCode key);
-void release(KeyCode key);
-void click(KeyCode key);
-bool is_pressed(KeyCode key);
+void press(KeyboardCode key);
+void release(KeyboardCode key);
+void click(KeyboardCode key);
+bool is_pressed(KeyboardCode key);
 ```
 
 ```text
@@ -154,7 +154,7 @@ keyboard 是平台标准库
 
 ```text
 模块名：keyboard
-类型名：KeyCode
+类型名：KeyboardCode
 对象名：Keyboard
 自由函数：无
 API 细节：待定

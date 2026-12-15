@@ -140,7 +140,7 @@ platform 可以依赖 core/ext 与系统原生库
 | `stdio` | `In` `Out` | **不拆**（成对流） |
 | `memory` | `Byte` `Memory` | **不拆** |
 | `time` | `Date` `Time` `DateTime` | **不拆**（依赖链） |
-| `keyboard` | `KeyCode` `Keyboard` | 独立（不拆） |
+| `keyboard` | `KeyboardCode` `Keyboard` | 独立（不拆） |
 | `mouse` | `MouseCode` `Mouse` | 独立（不拆） |
 
 ## 5. 已拆出的独立标准库

@@ -31,7 +31,7 @@
   time    : Date Time DateTime
   typeinfo: TypeInfo
   network : TCP UDP
-  keyboard: KeyCode Keyboard
+  keyboard: KeyboardCode Keyboard
   mouse   : MouseCode Mouse
 
 已定范围：

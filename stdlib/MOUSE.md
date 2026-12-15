@@ -63,6 +63,8 @@ Mouse 是标准库对象（单例）
 void press(MouseCode button);
 void release(MouseCode button);
 void click(MouseCode button);
+void click(MouseCode button, long x, long y);
+void move(long x, long y);
 void scroll(long dx, long dy);
 bool is_pressed(MouseCode button);
 ```
@@ -75,7 +77,13 @@ release：
   将鼠标键置为弹起
 
 click：
-  press + release
+  当前点击一次
+
+click(button, x, y)：
+  移动到 (x, y) 后点击一次
+
+move：
+  移动到 (x, y)
 
 scroll：
   增加滚轮位移 dx/dy
