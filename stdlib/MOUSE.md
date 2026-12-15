@@ -17,9 +17,8 @@
 
 负责：
   鼠标键值枚举
-  鼠标状态查询
-  鼠标位置/位移/滚轮
-  鼠标输入帧边界
+  Mouse 对象
+  鼠标输入状态
 ```
 
 ```text
@@ -96,77 +95,12 @@ Mouse 对象不是语言原生对象
 不依赖 Runner/Context
 ```
 
-## 3. 自由函数
-
 ```text
-bool is_mouse_button_down(MouseButton button);
-bool was_mouse_button_pressed(MouseButton button);
-bool was_mouse_button_released(MouseButton button);
+鼠标不提供自由函数
+输入操作只经 Mouse 对象方法
 ```
 
-```text
-long mouse_x();
-long mouse_y();
-long mouse_delta_x();
-long mouse_delta_y();
-long mouse_wheel_x();
-long mouse_wheel_y();
-```
-
-```text
-void begin_frame();
-void end_frame();
-```
-
-```text
-以上都是自由函数
-不是方法
-不需要 Runner/Context
-```
-
-## 4. 语义
-
-```text
-is_mouse_button_down：
-  当前是否按住
-
-was_mouse_button_pressed：
-  当前鼠标输入帧内是否刚按下
-
-was_mouse_button_released：
-  当前鼠标输入帧内是否刚释放
-
-mouse_x/mouse_y：
-  当前鼠标位置
-
-mouse_delta_x/mouse_delta_y：
-  当前帧鼠标位移
-
-mouse_wheel_x/mouse_wheel_y：
-  当前帧滚轮增量
-
-begin_frame/end_frame：
-  鼠标输入帧边界
-```
-
-```text
-鼠标坐标/位移单位：
-  由平台输入层定义
-  不在语言规范中固定
-```
-
-```text
-mouse 的帧状态属于 mouse
-keyboard 的帧状态属于 keyboard
-两者各自独立
-```
-
-```text
-如果同时使用 mouse 和 keyboard：
-  各自调用自己的 begin_frame/end_frame
-```
-
-## 5. 平台层
+## 3. 平台层
 
 ```text
 mouse 是平台标准库
@@ -175,9 +109,8 @@ mouse 是平台标准库
 ```text
 平台实现负责：
   鼠标键映射
-  状态查询
+  鼠标输入状态
   位置/位移/滚轮
-  输入帧边界
 ```
 
 ```text
@@ -187,13 +120,13 @@ mouse 是平台标准库
   改变语言语义
 ```
 
-## 6. 状态
+## 4. 状态
 
 ```text
 模块名：mouse
 类型名：MouseButton
 对象名：Mouse
-自由函数：已列
+自由函数：无
 API 细节：待定
 实现：未开始
 ```
