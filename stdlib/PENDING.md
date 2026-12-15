@@ -12,6 +12,14 @@
   stdfloat: F32 F64
   stdchar : C8 C16 C32 C64
   stdptr  : P32 P64 TP32 TP64
+  option  : Option
+  result  : Result
+  span    : Span
+  algorithm: 排序/查找/变换/比较
+  random  : Random
+  path    : Path
+  sync    : Mutex RwLock Condition Semaphore Channel
+  system  : Env Process Platform
   math    : 数学计算
   encode  : 编码
   string  : String
@@ -42,6 +50,14 @@
   stdfloat API
   stdchar API
   stdptr API
+  option API
+  result API
+  span API
+  algorithm API
+  random API
+  path API
+  sync API
+  system API
   math API
   encode API
   pair API

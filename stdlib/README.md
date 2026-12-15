@@ -52,6 +52,14 @@ stdlib/
   stdfloat.rc
   stdchar.rc
   stdptr.rc
+  option.rc
+  result.rc
+  span.rc
+  algorithm.rc
+  random.rc
+  path.rc
+  sync.rc
+  system.rc
   math.rc
   encode.rc
   string.rc
@@ -59,20 +67,28 @@ stdlib/
   pair.rc
   vector.rc
   list.rc
+  forward_list.rc
   deque.rc
   queue.rc
+  priority_queue.rc
   set.rc
+  unordered_set.rc
   map.rc
+  unordered_map.rc
   stack.rc
   bitset.rc
   typeinfo.rc
   stdio.rc
   memory.rc
   thread.rc
+  atomic.rc
+  threadpool.rc
   network.rc
   file.rc
   time.rc
   window.rc
+  keyboard.rc
+  mouse.rc
 ```
 
 ```text
@@ -113,6 +129,13 @@ stdlib/
   标准浮点
   标准字符
   标准指针
+  可选/结果
+  视图
+  算法
+  随机
+  路径
+  同步
+  系统
   类型信息
   内存
   文本

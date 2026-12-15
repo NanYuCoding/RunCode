@@ -31,8 +31,8 @@ toolchain/   工具链
 ## 2. 初版模块
 
 ```text
-33 个模块
-53 个类型
+41 个模块
+66 个类型
 ```
 
 | 模块 | 类型 | 初版内容 |
@@ -41,6 +41,14 @@ toolchain/   工具链
 | `stdfloat` | 标准浮点 | `F32` `F64` |
 | `stdchar` | 标准字符 | `C8` `C16` `C32` `C64` |
 | `stdptr` | 标准指针 | `P32` `P64` `TP32` `TP64` |
+| `option` | 可选 | `Option` |
+| `result` | 结果 | `Result` |
+| `span` | 视图 | `Span` |
+| `algorithm` | 算法 | 排序/查找/变换/比较 |
+| `random` | 随机 | `Random` |
+| `path` | 路径 | `Path` |
+| `sync` | 同步 | `Mutex` `RwLock` `Condition` `Semaphore` `Channel` |
+| `system` | 系统接口 | `Env` `Process` `Platform` |
 | `math` | 数学计算 | 数学计算标准库 |
 | `encode` | 编码 | 编码标准库 |
 | `string` | 文本 | `String` |
@@ -111,6 +119,11 @@ toolchain/   工具链
 | 标准浮点 | `stdfloat` |
 | 标准字符 | `stdchar` |
 | 标准指针 | `stdptr` |
+| 可选/结果 | `option` `result` |
+| 视图 | `span` |
+| 算法 | `algorithm` |
+| 随机 | `random` |
+| 路径 | `path` |
 | 数学 | `math` |
 | 编码 | `encode` |
 | 文本 | `string` `text` |
@@ -119,11 +132,11 @@ toolchain/   工具链
 | I/O | `stdio` `file` |
 | 网络 | `network` |
 | 内存 | `memory` |
-| 线程/并发 | `thread` `atomic` `threadpool` |
+| 线程/并发 | `thread` `atomic` `threadpool` `sync` |
 | 时间 | `time` |
 | 窗口 | `window` |
 | 输入 | `keyboard` `mouse` |
-| 系统接口 | 环境、进程、平台信息、OS 服务包装 |
+| 系统接口 | `system` |
 | 平台层 | 标准库内部按目标拆分的实现层 |
 
 ```text

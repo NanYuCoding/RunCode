@@ -16,6 +16,14 @@ stdlib/
   stdfloat.rc
   stdchar.rc
   stdptr.rc
+  option.rc
+  result.rc
+  span.rc
+  algorithm.rc
+  random.rc
+  path.rc
+  sync.rc
+  system.rc
   math.rc
   encode.rc
   string.rc
@@ -69,12 +77,13 @@ stdlib/
 ```text
 core：
   基础类型、容器、内存、类型信息
+  option、result、span、algorithm、path
 
 ext：
-  math、encode、text
+  math、encode、text、random
 
 platform：
-  stdio、file、time、thread、network、window、keyboard、mouse
+  stdio、file、time、thread、network、window、keyboard、mouse、sync、system
 ```
 
 ```text
@@ -142,6 +151,8 @@ platform 可以依赖 core/ext 与系统原生库
 | `time` | `Date` `Time` `DateTime` | **不拆**（依赖链） |
 | `keyboard` | `KeyboardCode` `Keyboard` | 独立（不拆） |
 | `mouse` | `MouseCode` `Mouse` | 独立（不拆） |
+| `sync` | `Mutex` `RwLock` `Condition` `Semaphore` `Channel` | **不拆**（同步原语） |
+| `system` | `Env` `Process` `Platform` | **不拆**（系统接口） |
 
 ## 5. 已拆出的独立标准库
 
