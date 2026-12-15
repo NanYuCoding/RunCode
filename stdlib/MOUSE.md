@@ -65,7 +65,7 @@ void release(MouseCode button);
 void click(MouseCode button);
 void click(MouseCode button, long x, long y);
 void move(long x, long y);
-void scroll(long dx, long dy);
+void scroll(long delta);
 bool is_pressed(MouseCode button);
 ```
 
@@ -86,7 +86,8 @@ move：
   移动到 (x, y)
 
 scroll：
-  增加滚轮位移 dx/dy
+  增加滚轮步进 delta
+  正负方向由平台定义
 
 is_pressed：
   当前是否被按下
