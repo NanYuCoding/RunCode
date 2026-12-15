@@ -1,0 +1,167 @@
+# RunCode Product Pending
+
+> 产品版本：1。
+> 只列产品族未定项；语言层见 `language/PENDING.md`。
+
+## 1. 签名格式
+
+```text
+.rcl detached signature
+.rcs signature block
+```
+
+```text
+未定：
+  覆盖范围
+  内嵌/分离
+  算法
+  密钥来源
+  验证失败行为
+```
+
+```text
+当前 RCS1 flags.bit0 仅保留
+不实现未定义签名块
+```
+
+## 2. 代码缓存细节
+
+```text
+RCC1 entry/index 精确字节布局
+默认容量
+LRU 写回策略
+锁协议
+tombstone 生命周期
+tmp sweep 时机
+```
+
+```text
+已定：
+  最终机器码 + 重定位
+  index
+  原子写
+  checksum
+  LRU
+```
+
+## 3. ISA 数值注册表
+
+```text
+opcode 名字/分组已定
+opcode 具体数值表需实现前冻结
+```
+
+```text
+冻结后不重排
+版本锁 1
+```
+
+## 4. 宿主 API 迁移
+
+```text
+旧上下文编译/装载 API → Environment 模型
+```
+
+```text
+需要统一：
+  Environment
+  Program
+  Context
+```
+
+```text
+语言规范不定义 API
+```
+
+## 5. 库线程模型
+
+```text
+Runner 不实现线程
+线程由库实现
+```
+
+```text
+未定：
+  库线程如何进入一次调用上下文
+  跨线程内存可见性
+  主线程保活
+  数据竞争责任
+```
+
+## 6. Builder Backend ABI
+
+```text
+目标机器码后端如何接入 Builder
+系统链接器如何被调用
+后端版本/能力声明
+```
+
+```text
+未定：
+  Backend ABI 名称/字段
+  请求/结果形状
+  link/destroy
+```
+
+## 7. 实现限制
+
+```text
+组类型嵌套深度
+模板多级展开深度
+AST/表达式深度
+同文件多错误上限/去重
+```
+
+```text
+这些限制不改变语言语义
+但需要实现前确定
+```
+
+## 8. 标准库内存
+
+```text
+见 language/PENDING.md
+```
+
+```text
+标准库内存设计后置
+不属于语言核心语法
+不属于 Runner/Context
+```
+
+## 9. 标准库目标层
+
+```text
+L 模块化目标变体已定
+标准库平台层的模块拆分/粒度
+仍需在实现前确定
+```
+
+## 10. 不在待定项内
+
+```text
+语言语法/语义：已固定为 language/SPEC.md
+RCS1 L 模块/链接：已固定
+Runner Supervisor/Worker：已固定
+Worker 退出 OS 回收：已固定
+版本/魔数锁 1：已固定
+```
+
+## 11. 结论
+
+```text
+产品可以开始实现前
+先关闭：
+  签名
+  缓存字节布局
+  ISA 数值表
+  宿主 API
+  库线程
+  Builder ABI
+  实现限制
+```
+
+```text
+当前仍为设计阶段
+未实现
+```

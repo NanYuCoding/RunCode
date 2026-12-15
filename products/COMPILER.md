@@ -1,0 +1,187 @@
+# RunCode Compiler
+
+> 产品版本：1。
+> 遵守 `language/` 语言规范版本 1。
+
+## 1. 职责
+
+```text
+RunCodeCompiler：
+  读取源码/源码包
+  语言前端
+  类型检查
+  RCIF1 生成
+  RCS1 生成
+  AOT 机器码生成
+
+不负责：
+  执行
+  Runner 调度
+  系统链接编排
+  代码缓存
+```
+
+## 2. 编译管线
+
+```text
+源文件 / .rcl
+  → 预处理
+  → 词法
+  → 语法
+  → 名称解析
+  → 类型检查
+  → 重载决议
+  → 常量求值
+  → RCIF1
+      ├─ JIT 后端 → RCS1 模块
+      └─ AOT 后端 → 目标机器码
+```
+
+```text
+语义只做一次
+JIT/AOT 共用同一前端和同一语义结论
+```
+
+```text
+JIT/AOT 不得各自实现一套语言规则
+```
+
+## 3. 前端
+
+```text
+输入：
+  源码
+  .rcl 源码包（编译期展开）
+  语言包（只做关键字归一化）
+
+输出：
+  AST
+  类型/符号/常量
+  RCIF1
+  诊断
+```
+
+```text
+语言包不改变：
+  标识符
+  字符串
+  注释
+  产物字节
+  指纹
+```
+
+```text
+前端不做：
+  JIT 机器码
+  运行期调度
+  缓存
+  模块链接
+```
+
+## 4. RCIF1
+
+```text
+前端输出 RCIF1
+RCIF1 是 JIT/AOT 共同输入
+RCIF1 不保留 DOCS
+RCIF1 不带身份签名
+```
+
+```text
+RCIF1 不是可执行文件
+RCIF1 不直接交给 Runner
+```
+
+## 5. JIT 后端
+
+```text
+RCIF1
+  → RCS1 模块
+  → target_id
+```
+
+```text
+每个 target 模块独立编译
+common 模块只放 target 无关内容
+exact 模块只放对应 target 内容
+```
+
+```text
+不生成完整 fat target
+```
+
+```text
+目标差异：
+  common 模块
+  exact 模块
+  TARGETS
+```
+
+## 6. AOT 后端
+
+```text
+RCIF1
+  → 目标机器码
+  → .o/.obj
+  → Builder 调系统链接器
+  → .exe/.dll/.so
+```
+
+```text
+AOT 不依赖：
+  .rcs
+  Runner
+  JIT
+  字节码分派
+```
+
+```text
+AOT 产物不内嵌：
+  .rcs
+  .rcl
+  解释器
+  JIT/VM
+```
+
+## 7. 错误
+
+```text
+编译错误：
+  语言错误
+  类型错误
+  名称错误
+  重载错误
+  常量错误
+  目标/ABI 不支持
+```
+
+```text
+不允许：
+  把编译错误推迟为运行期错误
+  静默生成错误产物
+  JIT 失败回退解释器
+```
+
+## 8. 版本
+
+```text
+语言版本：1
+产品版本：1
+RCS1/RCIF1 格式版本：1
+```
+
+```text
+前端必须声明支持的语言版本
+```
+
+## 9. 待定
+
+```text
+.sign 格式
+实现限制（深度/数量/诊断上限）
+Builder Backend ABI
+```
+
+```text
+见 products/PENDING.md
+```
