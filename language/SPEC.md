@@ -114,7 +114,7 @@ _ 单独出现不是普通标识符的有效名字
 实际关键字集：
   alignof alias auto bool break case catch char class const continue
   default delete do double else embed enum explicit export false finally
-  float for if import int long namespace new null operator private
+  float for if import int long namespace new nullptr operator private
   protected public return short signed sizeof static struct switch
   template this throw true try typecast type typeid typeof unsigned
   using void while
@@ -154,7 +154,7 @@ object/function/method：
 
 ```text
 true / false
-null
+nullptr
 
 整数：
   十进制

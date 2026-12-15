@@ -1,0 +1,652 @@
+# RC Language Agent Guide
+
+> 给 AI 快速上手 RC 语言语法用。
+> 规范来源：`language/SPEC.md`。本文是速查，不是新增规范。
+> 语言版本：1。
+> 不要从 `archive/` 或 `products/` 推导语言语法。
+
+---
+
+## 0. 先记住
+
+```text
+RC 不是 C++ 子集
+RC 是独立语言
+```
+
+```text
+语法冻结：
+  不再新增关键字
+  不再新增声明形式
+  不再新增运算符
+```
+
+```text
+写代码前先查：
+  1. language/SPEC.md
+  2. 本速查
+  3. 找不到的特性 → 标记待定，不要自行发明
+```
+
+```text
+禁止把产品概念写进语言代码：
+  Runner
+  Context
+  JIT
+  字节码
+  ABI
+  缓存
+```
+
+---
+
+## 1. 源码与注释
+
+```rc
+// 行注释
+//! @function name > documentation
+//! @returns > result
+int add(int a, int b) {
+    return a + b;
+}
+```
+
+```text
+只允许 // 和 //!
+禁止 /* ... */ 块注释
+```
+
+```text
+关键字统一 ASCII 小写
+语言包可把本地词映射为关键字
+但不改变标识符/字符串/注释
+```
+
+---
+
+## 2. 关键字
+
+```text
+alignof alias auto bool break case catch char class const continue
+default delete do double else embed enum explicit export false finally
+float for if import int long namespace new nullptr operator private
+protected public return short signed sizeof static struct switch
+template this throw true try typecast type typeid typeof unsigned
+using void while
+```
+
+```text
+上下文说明符，不是关键字：
+  main
+  pack(N)
+  virtual
+  override
+  final
+```
+
+```text
+不是关键字，不要当关键字用：
+  object
+  function
+  method
+```
+
+```text
+错误写法：
+  object A { ... }
+  function f() { ... }
+
+正确写法：
+  class A { ... }
+  int f() { ... }
+```
+
+---
+
+## 3. 类型写法
+
+```rc
+int x;
+long n;
+double d;
+bool ok;
+char c;
+
+int* p;
+int& r = x;
+const int* cp;
+const (int*) q;
+
+int[3] a;
+int[] b = { 1, 2, 3 };
+int[2][3] m;
+```
+
+```text
+类型在前，变量名在后
+数组符写在 {
+  类型名之后
+  变量名之前
+}
+```
+
+```text
+错误：
+  int a[3];
+
+正确：
+  int[3] a;
+```
+
+```text
+函数类型：
+  int(int)
+函数指针：
+  int(int)*
+方法值：
+  C::R(Args...)
+方法指针：
+  C::R(Args...)*
+组类型：
+  (int, bool)
+```
+
+```text
+const 修饰其后的完整类型表达式
+单个 (T) 只是消歧
+(T1, T2) 两个以上才是组类型
+```
+
+---
+
+## 4. 变量与常量
+
+```rc
+int x = 1;
+const int n = 3;
+static int counter = 0;
+```
+
+```text
+const：
+  只读
+  初始化器是编译期常量时，可用于数组长度/索引
+
+static：
+  只用于局部变量
+  不控制可见性
+```
+
+```text
+const int n = 3;
+int[n] a;
+
+const int m = f();   // f() 不是编译期
+int[m] b;            // 错误
+```
+
+---
+
+## 5. 函数
+
+```rc
+int add(int a, int b) {
+    return a + b;
+}
+
+void hello() {
+}
+```
+
+```text
+返回类型必须写
+参数类型必须写
+```
+
+```text
+函数名在值语境可退化为函数指针
+& 可省略
+```
+
+```text
+方法指针必须写：
+  &C::method
+```
+
+---
+
+## 6. 结构体
+
+```rc
+struct Point {
+    int x;
+    int y;
+}
+```
+
+```text
+struct：
+  纯数据
+  只有字段
+  无方法
+  无构造/析构
+  值语义
+  单继承
+  基类只能是 struct
+  隐式 public 继承
+```
+
+```text
+顺序初始化：
+  Point p = { 1, 2 };
+
+指定初始化：
+  Point q = { .x = 0, .y = 1 };
+
+不可：
+  中间空位
+  重复字段
+  未知字段
+```
+
+```text
+数组指定初始化：
+  int[3] arr = { [0] = 1, [2] = 3 };
+
+不可与顺序混写
+不可重复/越界
+```
+
+```text
+struct 派生 → 基：
+  值切片允许
+  只复制基类子对象
+  B& / B* 仍需显式
+```
+
+---
+
+## 7. 类
+
+```rc
+class Worker {
+    public {
+        Worker();
+        ~Worker();
+        int run(int a);
+    }
+    private {
+        int state;
+    }
+}
+```
+
+```text
+class：
+  字段/方法/构造/析构/运算符
+  单继承
+  public/private/protected 访问块
+  无基类时写 class C { ... }
+```
+
+```text
+访问块写法：
+  public { ... }
+  private { ... }
+  protected { ... }
+
+不是：
+  public:
+```
+
+```text
+构造：
+  Foo f(1);
+  Foo g = Foo(1);
+
+不支持：
+  Foo f = { ... }
+  .field = ...
+```
+
+```text
+构造初始化列表：
+  Foo f(1) : Base(2), x(3) {
+  }
+```
+
+```text
+class 值切片：
+  class → class 允许
+  class → struct 禁止
+```
+
+---
+
+## 8. 虚函数
+
+```rc
+class Base {
+    public {
+        virtual void run(int x);
+        virtual ~Base();
+    }
+}
+
+class Derived final : public Base {
+    public {
+        void run(int x) override;
+        ~Derived() override;
+    }
+}
+```
+
+```text
+virtual / override / final 是上下文说明符
+不是关键字
+```
+
+```text
+final 类：
+  class Derived final : Base { }
+
+final 方法：
+  void run() final;
+```
+
+```text
+override：
+  参数表后
+  必须匹配基类 virtual
+```
+
+```text
+纯虚：
+  virtual void run() = 0;
+```
+
+```text
+class 有纯虚方法 → 抽象类
+抽象类不能值实例化
+派生必须实现全部纯虚
+```
+
+---
+
+## 9. 命名空间
+
+```rc
+namespace math {
+    int add(int a, int b) {
+        return a + b;
+    }
+}
+
+using math::add;
+
+int x = math::add(1, 2);
+```
+
+```text
+限定符：::
+成员访问：.
+```
+
+```text
+命名空间可合并
+同名块合并
+```
+
+---
+
+## 10. 模板
+
+```rc
+template<T> {
+    T id(T x) {
+        return x;
+    }
+}
+```
+
+```text
+模板组：
+  template<...> { ... }
+
+组内：
+  只允许声明
+  参数不泄漏到组外
+  空组非法
+
+不支持：
+  默认模板参数
+  模板模板参数（非包）
+  类模板实参省略
+```
+
+```text
+函数模板可推断类型参数
+值参数/参数包不推断
+```
+
+---
+
+## 11. 语句
+
+```rc
+if (x > 0) {
+    return 1;
+} else {
+    return 0;
+}
+
+while (x > 0) {
+    x--;
+}
+
+do {
+    x++;
+} while (x < 10);
+
+for (int i = 0; i < 10; i++) {
+}
+
+switch (x) {
+case 1:
+    break;
+default:
+    break;
+}
+```
+
+```text
+if/else/for/while 分支必须用 {}
+不接受单语句分支
+```
+
+```text
+异常：
+  try { } catch (...) { } finally { }
+  throw e;
+```
+
+---
+
+## 12. 指针与引用
+
+```rc
+int x = 1;
+
+int* p = &x;
+int& r = x;
+
+*p = 2;
+r = 3;
+```
+
+```text
+指针/引用是地址语义
+空指针使用 nullptr
+```
+
+```text
+显式转换才允许：
+  不相关指针
+  继承层次指针
+  class/struct 之间
+```
+
+```text
+引用写的是被引用对象的值
+不是地址
+```
+
+---
+
+## 13. lambda
+
+```rc
+auto f = [base]int(int x) {
+    return base + x;
+};
+```
+
+```text
+语法：
+  [捕获] 返回类型(参数) { 体 }
+
+必须写：
+  捕获列表
+  返回类型
+  参数列表
+  函数体
+
+捕获：
+  [] 无捕获
+  [x] 值
+  [&x] 引用
+  [this]
+  [x, &y] 混合
+
+不支持：
+  [=]
+  [&]
+  mutable
+```
+
+```text
+无捕获 lambda 可带调用约定
+捕获 lambda 不能带调用约定
+```
+
+---
+
+## 14. 重载与转换
+
+```text
+匹配等级：
+  精确
+  宽化
+  值切片
+  用户定义转换
+```
+
+```text
+唯一最优 → 调用
+并列最优 → 歧义
+无可行 → 未解析
+```
+
+```text
+隐式窄化禁止
+隐式丢弃 const 禁止
+class → struct 隐式切片禁止
+```
+
+---
+
+## 15. 不要这样写
+
+```text
+错误：
+  object A { ... }
+  function f() { ... }
+  method m() { ... }
+
+错误：
+  int a[3];
+
+错误：
+  Foo f = { ... };
+
+错误：
+  /* block comment */
+
+错误：
+  内建 print/printf/length
+
+错误：
+  public:
+
+错误：
+  [=] / [&] 捕获
+
+错误：
+  从 archive/ 抄旧语法
+```
+
+```text
+RC 的核心语言不内置 I/O/打印/线程
+这些属于标准库/外部库
+```
+
+---
+
+## 16. AI 生成代码前检查
+
+```text
+[ ] 关键字是 canonical ASCII 小写
+[ ] 没有把 object/function/method 当关键字
+[ ] 函数有返回类型
+[ ] 数组类型写在变量名前
+[ ] const 作用域明确
+[ ] struct 初始化用 .field，不是 名: 值
+[ ] class 只能构造初始化
+[ ] 访问控制用 public { }，不是 public:
+[ ] 分支都有 {}
+[ ] 没有 /* */
+[ ] 没有内建 print/I/O
+[ ] 没有把 Runner/Context/ABI/格式写进语言语义
+```
+
+---
+
+## 17. 不确定时
+
+```text
+1. 查 language/SPEC.md
+2. 查本速查
+3. 查 language/CONFORMANCE.md
+4. 仍不确定 → 标为待定
+```
+
+```text
+不要：
+ 用 C++ 推断
+ 用 Java 推断
+ 用旧 archive 推断
+ 自己发明语法
+```
+
+---
+
+## 18. 待定
+
+```text
+标准库内存设计
+实现限制（深度/数量/诊断上限）
+
+见：
+  language/PENDING.md
+  products/PENDING.md
+```
