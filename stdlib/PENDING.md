@@ -13,6 +13,7 @@
   stdchar : C8 C16 C32 C64
   stdptr  : P32 P64 TP32 TP64
   type    : TypeInfo
+  network : TCP UDP
 
 已定范围：
   标准指针、类型信息、初版模块清单见 stdlib/SCOPE.md
@@ -23,7 +24,7 @@
   stdchar API
   stdptr API
   typeinfo API
-  各容器/线程/文件/时间/窗口模块 API
+  各容器/线程/文件/时间/窗口/网络模块 API
 ```
 
 ```text

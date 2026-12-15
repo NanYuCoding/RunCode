@@ -49,6 +49,7 @@ toolchain/   工具链
 | `stdio` | I/O | `In` `Out` |
 | `memory` | 内存 | `Byte` `Memory` |
 | `thread` | 线程/并发 | `Thread` `Atom` `ThreadPool` |
+| `network` | 网络 | `TCP` `UDP` |
 | `file` | I/O | `File` |
 | `time` | 时间 | `Date` `Time` `DataTime` |
 | `window` | 窗口 | `Window` |
@@ -75,6 +76,7 @@ toolchain/   工具链
 | 容器 | `vector` `list` `deque` `queue` `set` `map` `stack` `bitset` |
 | 类型信息 | `type` |
 | I/O | `stdio` `file` |
+| 网络 | `network` |
 | 内存 | `memory` |
 | 线程/并发 | `thread` |
 | 时间 | `time` |
@@ -97,7 +99,7 @@ JIT/AOT/Context/Worker
 宿主 C ABI/工具链内部 API
 第三方生态库
 完整 GUI/Desktop 应用框架
-网络协议栈
+高层网络协议/应用协议
 数据库
 序列化格式
 领域框架
