@@ -199,6 +199,39 @@ const 修饰其后的完整类型表达式
 (T1, T2) 两个以上才是组类型
 ```
 
+### 3.1 声明与定义
+
+```text
+type / struct / class 声明即定义
+v1 不支持 opaque/incomplete type
+```
+
+```rc
+int f(int x);          // 函数声明
+int f(int x) { ... }   // 函数定义
+
+class C {
+    int x;             // 数据成员定义
+    void g();          // 方法声明
+    void h() { ... }   // 方法定义
+};
+
+void C::g() { ... }    // 类外定义
+```
+
+```text
+class 数据成员 = 定义（布局）
+方法有实现体 = 定义
+方法无实现体 = 声明
+函数无实现体 = 声明
+```
+
+```text
+透明别名：
+  using 别名 目标;
+type 是 nominal 类型定义，不是透明别名
+```
+
 ---
 
 ## 4. 变量与常量

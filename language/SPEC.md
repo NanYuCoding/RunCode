@@ -248,7 +248,7 @@ declaration ::= var-decl | func-decl | type-decl | struct-decl
               | alias-decl | template-decl | import-decl | export-decl
 
 var-decl     ::= modifiers? type declarator ( '=' expr )? ';'
-func-decl    ::= modifiers? type name '(' params? ')' block
+func-decl    ::= modifiers? type name '(' params? ')' ( block | ';' )
 struct-decl  ::= 'struct' name ( ':' base-list )? 'pack' '(' n ')'? '{' field* '}'
 class-decl   ::= 'class' name final? ( ':' base-list )? '{' class-member* '}'
 enum-decl    ::= 'enum' name ( ':' enum-base )? '{' enum-item* '}'
@@ -257,7 +257,39 @@ enum-decl    ::= 'enum' name ( ':' enum-base )? '{' enum-item* '}'
 ```text
 声明顺序：
   先声明后使用
-  类型/模板/命名空间/函数可前向声明
+  模板/命名空间可前向声明
+  函数/方法可声明；实现体可在实现文件
+```
+
+```text
+定义与声明：
+  type T underlying;        → 定义
+  struct S { ... };         → 定义
+  class C { ... };          → 定义
+  enum E { ... };           → 定义
+  R f(Args...) { ... }      → 定义
+  R f(Args...);             → 声明
+
+  class 数据成员             → 定义（布局）
+  class 方法/构造/析构/运算符：
+    有实现体                → 定义
+    无实现体                → 声明
+```
+
+```text
+不透明/前向类型：
+  type T;                   → 非法
+  struct S; / class C;      → 不能声明不透明/不完整类型
+  class C : Base;           → 空定义，不是前向声明
+  struct S : Base;          → 空定义，不是前向声明
+
+  RC v1 不提供 opaque/incomplete type
+```
+
+```text
+透明别名：
+  using 别名 目标;           → 同一类型，透明
+  type T underlying;         → 新 nominal 类型，不是透明别名
 ```
 
 ### 3.3 变量与常量
@@ -309,6 +341,17 @@ int add(int a, int b) {
 ```text
 省略返回类型不允许
 函数重载按签名区分
+```
+
+```text
+函数声明：
+  R f(Args...);
+
+函数定义：
+  R f(Args...) { ... }
+
+声明可有多个，定义只能一个
+实现必须匹配声明签名
 ```
 
 ### 3.5 命名空间
@@ -369,6 +412,59 @@ class 无基类时：
 
 ```text
 省略访问控制 = public
+```
+
+### 3.6.1 类成员声明与类外定义
+
+```text
+class 定义本身是完整类型：
+  字段决定布局
+  方法声明不改变布局
+  方法无实现体仍是声明
+```
+
+```rc
+class C {
+    int x;
+    void f();
+    void g() { }
+    C();
+    ~C();
+    C operator+(C& rhs);
+};
+```
+
+```text
+数据成员：
+  声明即定义（属于对象布局）
+
+方法/构造/析构/运算符：
+  有实现体 → 定义
+  无实现体 → 声明
+```
+
+```text
+类外定义：
+  void C::f() { ... }
+  C::C() { ... }
+  C::~C() { ... }
+  C C::operator+(C& rhs) { ... }
+```
+
+```text
+类外定义必须：
+  匹配类内声明
+  只能定义一个实现
+  不能改变参数/返回/签名
+  属于实现文件，可放在 src
+```
+
+```text
+class 成员声明即定义：
+  仅适用于数据成员/布局
+
+方法无实现体：
+  是声明，不是定义
 ```
 
 ### 3.7 构造初始化
