@@ -90,7 +90,6 @@ stdlib/
   network.rc
   file.rc
   time.rc
-  delay.rc
   window.rc
   keyboard.rc
   mouse.rc
@@ -152,7 +151,6 @@ stdlib/
   类型擦除
   函数工具
   时间
-  延时
   I/O
   网络
   线程/并发

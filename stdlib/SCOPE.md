@@ -31,7 +31,7 @@ toolchain/   工具链
 ## 2. 初版模块
 
 ```text
-46 个模块
+45 个模块
 68 个类型
 ```
 
@@ -78,8 +78,7 @@ toolchain/   工具链
 | `threadpool` | 线程/并发 | `ThreadPool` |
 | `network` | 网络 | `TCP` `UDP` |
 | `file` | I/O | `File` |
-| `time` | 时间 | `Date` `Time` `DateTime` |
-| `delay` | 延时 | 延时/休眠 |
+| `time` | 时间 | `Date` `Time` `DateTime` + 延时/休眠 |
 | `window` | 窗口 | `Window` |
 | `keyboard` | 键盘 | `KeyboardCode` `Keyboard` |
 | `mouse` | 鼠标 | `MouseCode` `Mouse` |
@@ -143,7 +142,6 @@ toolchain/   工具链
 | 内存 | `memory` |
 | 线程/并发 | `thread` `atomic` `threadpool` `sync` |
 | 时间 | `time` |
-| 延时 | `delay` |
 | 窗口 | `window` |
 | 输入 | `keyboard` `mouse` |
 | 系统接口 | `os` |

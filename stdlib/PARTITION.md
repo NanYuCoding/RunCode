@@ -54,7 +54,6 @@ stdlib/
   network.rc
   file.rc
   time.rc
-  delay.rc
   window.rc
   keyboard.rc
   mouse.rc
@@ -88,7 +87,7 @@ ext：
   math、hash、encoding、format、random
 
 platform：
-  stdio、file、time、delay、thread、network、window、keyboard、mouse、sync、os
+  stdio、file、time、thread、network、window、keyboard、mouse、sync、os
 ```
 
 ```text

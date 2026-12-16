@@ -40,8 +40,7 @@
   thread  : Thread
   atomic  : Atomic
   threadpool: ThreadPool
-  time    : Date Time DateTime
-  delay   : 延时/休眠
+  time    : Date Time DateTime + 延时/休眠
   typeinfo: TypeInfo
   network : TCP UDP
   keyboard: KeyboardCode Keyboard
@@ -71,7 +70,7 @@
   any API
   functional API
   pair API
-  delay API
+  time API
   queue API
   priority_queue API
   set/map ordered API
