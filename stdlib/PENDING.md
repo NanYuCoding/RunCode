@@ -40,7 +40,7 @@
   thread  : Thread
   atomic  : Atomic
   threadpool: ThreadPool
-  time    : Date Time DateTime + 延时/休眠
+  time    : Date Time DateTime
   typeinfo: TypeInfo
   network : TCP UDP
 

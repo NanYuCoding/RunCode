@@ -78,7 +78,7 @@ toolchain/   工具链
 | `threadpool` | 线程/并发 | `ThreadPool` |
 | `network` | 网络 | `TCP` `UDP` |
 | `file` | I/O | `File` |
-| `time` | 时间 | `Date` `Time` `DateTime` + 延时/休眠 |
+| `time` | 时间 | `Date` `Time` `DateTime` |
 
 ```text
 ...

@@ -1,7 +1,7 @@
 # RunCode Standard Library Functional Layers
 
 > 标准库版本：1。
-> 状态：建议，待确认。
+> 状态：分层建议，待确认；调用形态已定。
 > 当前规模：42 个模块、63 个类型。
 > 约束：所有标准库都是 `stdlib/<name>.rc` 单文件，平铺；本文件只定义逻辑分层。
 
@@ -174,7 +174,7 @@ network
 
 ```text
 说明：
-  time 包含延时/休眠
+  time 只提供 Date/Time/DateTime
   network 只到 TCP/UDP 与低层地址/连接
   高层 HTTP/TLS/JSON 等不在本层
 ```
@@ -213,7 +213,7 @@ F3
   platform = F3
 ```
 
-## 4. 调用形态
+## 4. 调用形态（已定）
 
 ```text
 纯计算、无状态：
@@ -221,12 +221,18 @@ F3
   hash
   encoding
   algorithm
-  random
+  format
   → 自由函数为主
 ```
 
 ```text
-值类型：
+基础/值类型：
+  stdint
+  stdfloat
+  stdchar
+  stdptr
+  memory
+  typeinfo
   option
   result
   span
@@ -234,16 +240,24 @@ F3
   any
   pair
   string
+  path
+  time
   containers
-  → 类型/方法为主
+  → 类型 + 方法/构造
 ```
 
 ```text
-资源对象：
+资源/状态对象：
+  stdio
   file
+  os
   thread
+  atomic
   threadpool
-  → 对象/方法为主
+  sync
+  network
+  random
+  → 对象 + 方法
 ```
 
 ```text
@@ -254,6 +268,15 @@ F3
   可失败用 Result
   显式 import
   不依赖 Runner/Context
+  不隐藏 Runner/Context 生命周期
+  分配行为由 memory 设计决定
+```
+
+```text
+对象与自由函数的分界：
+  有状态、有生命周期、有资源：对象 + 方法
+  纯输入到输出、无状态：自由函数
+  不要求每个库都提供单例
 ```
 
 ## 5. 文件布局
@@ -317,19 +340,11 @@ stdlib/
 ## 6. 待确认
 
 ```text
-1. delay 当前在 time
-   C++/Java/C#/Rust 放 thread
-   Go/Python 放 time
-
-   需要决定：
-     保留 time
-     还是移到 thread/os
-
-2. platform 依赖越界
+1. platform 依赖越界
    F3 可以依赖 F2
    但必须避免 platform 反向污染 core
 
-3. 未加入模块
+2. 未加入模块
    crypto
    url
    unicode
@@ -342,7 +357,7 @@ stdlib/
    tls
    compress
 
-4. 待补 API
+3. 待补 API
    hash/encoding 的类型/函数/错误语义
    sync/os/path/random 的 API
 ```
@@ -351,6 +366,7 @@ stdlib/
 
 ```text
 文件布局：已定，平铺
+调用形态：已定
 功能分层：建议，待确认
 core/ext/platform：已定，逻辑标签
 实现：未开始
