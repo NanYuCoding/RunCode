@@ -182,6 +182,8 @@ README.md    本文件
 SCOPE.md     标准库范围
 DESIGN.md    标准库设计及实现边界
 PARTITION.md 分层/独立库建议
+REFERENCES.md 其他语言标准库调研
+LAYERS.md    标准库功能分层方案
 KEYBOARD.md  键盘标准库设计
 MOUSE.md     鼠标标准库设计
 PENDING.md   标准库待定项

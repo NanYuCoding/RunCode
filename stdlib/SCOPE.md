@@ -113,6 +113,9 @@ toolchain/   工具链
 ```text
 拆分独立标准库的评估：
   见 stdlib/PARTITION.md
+
+功能分层：
+  见 stdlib/LAYERS.md
 ```
 
 ## 3. 范围内分类

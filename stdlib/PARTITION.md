@@ -76,6 +76,11 @@ stdlib/
   目录形式的库
 ```
 
+```text
+功能分层：
+  见 stdlib/LAYERS.md
+```
+
 ## 2. 逻辑分层，不是目录分层
 
 ```text
