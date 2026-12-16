@@ -60,6 +60,15 @@
   stdlib/src/<name>.rc 提供
 ```
 
+```text
+普通项目：
+  API 文件提供声明
+  src 实现文件由 Builder 源清单给出
+  Compiler 编译 API 导入与实现源码
+  Linker 按声明/定义匹配
+  import 不负责选择实现
+```
+
 ## 2. 两条执行路线
 
 ```text
