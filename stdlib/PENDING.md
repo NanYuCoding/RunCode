@@ -19,12 +19,15 @@
   random  : Random
   path    : Path
   sync    : Mutex RwLock Condition Semaphore Channel
-  system  : Env Process Platform
+  os      : Env Process Platform
   math    : 数学计算
   hash    : MD5 SHA1 SHA256 SHA512 CRC32
   encoding: Base64 Hex UTF-8 UTF-16 UTF-32
-  string  : String
-  text    : 文本处理
+  string  : String + 文本处理
+  format  : 格式化
+  tuple   : Tuple
+  any     : Any
+  functional: 函数对象/组合/适配器
   pair    : Pair
   list    : List
   forward_list: ForwardList
@@ -38,6 +41,7 @@
   atomic  : Atomic
   threadpool: ThreadPool
   time    : Date Time DateTime
+  delay   : 延时/休眠
   typeinfo: TypeInfo
   network : TCP UDP
   keyboard: KeyboardCode Keyboard
@@ -58,12 +62,16 @@
   random API
   path API
   sync API
-  system API
+  os API
   math API
   hash API
   encoding API
+  format API
+  tuple API
+  any API
+  functional API
   pair API
-  text API
+  delay API
   queue API
   priority_queue API
   set/map ordered API

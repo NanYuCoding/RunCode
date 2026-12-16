@@ -59,12 +59,15 @@ stdlib/
   random.rc
   path.rc
   sync.rc
-  system.rc
+  os.rc
   math.rc
   hash.rc
   encoding.rc
   string.rc
-  text.rc
+  format.rc
+  tuple.rc
+  any.rc
+  functional.rc
   pair.rc
   vector.rc
   list.rc
@@ -87,6 +90,7 @@ stdlib/
   network.rc
   file.rc
   time.rc
+  delay.rc
   window.rc
   keyboard.rc
   mouse.rc
@@ -136,15 +140,19 @@ stdlib/
   随机
   路径
   同步
-  系统
+  系统接口（os）
   类型信息
   内存
   文本
+  格式化
   数学
   哈希
   文本编码
   数组/容器
+  类型擦除
+  函数工具
   时间
+  延时
   I/O
   网络
   线程/并发

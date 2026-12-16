@@ -31,8 +31,8 @@ toolchain/   工具链
 ## 2. 初版模块
 
 ```text
-42 个模块
-66 个类型
+46 个模块
+68 个类型
 ```
 
 | 模块 | 类型 | 初版内容 |
@@ -48,12 +48,15 @@ toolchain/   工具链
 | `random` | 随机 | `Random` |
 | `path` | 路径 | `Path` |
 | `sync` | 同步 | `Mutex` `RwLock` `Condition` `Semaphore` `Channel` |
-| `system` | 系统接口 | `Env` `Process` `Platform` |
+| `os` | 系统接口 | `Env` `Process` `Platform` |
 | `math` | 数学计算 | 数学计算标准库 |
 | `hash` | 哈希 | MD5/SHA1/SHA256/SHA512/CRC32 |
 | `encoding` | 文本编码 | Base64/Hex/UTF-8/UTF-16/UTF-32 转换 |
-| `string` | 文本 | `String` |
-| `text` | 文本处理 | 文本处理 |
+| `string` | 文本 | `String` + 文本处理 |
+| `format` | 格式化 | 格式化文本 |
+| `tuple` | 容器 | `Tuple` |
+| `any` | 类型擦除 | `Any` |
+| `functional` | 函数工具 | 函数对象/组合/适配器 |
 | `pair` | 容器 | `Pair` |
 | `vector` | 容器 | `Vector` |
 | `list` | 容器 | `List` |
@@ -76,6 +79,7 @@ toolchain/   工具链
 | `network` | 网络 | `TCP` `UDP` |
 | `file` | I/O | `File` |
 | `time` | 时间 | `Date` `Time` `DateTime` |
+| `delay` | 延时 | 延时/休眠 |
 | `window` | 窗口 | `Window` |
 | `keyboard` | 键盘 | `KeyboardCode` `Keyboard` |
 | `mouse` | 鼠标 | `MouseCode` `Mouse` |
@@ -128,17 +132,21 @@ toolchain/   工具链
 | 数学 | `math` |
 | 哈希 | `hash` |
 | 文本编码 | `encoding` |
-| 文本 | `string` `text` |
-| 容器 | `pair` `vector` `list` `forward_list` `deque` `queue` `priority_queue` `set` `unordered_set` `map` `unordered_map` `stack` `bitset` |
+| 文本 | `string` |
+| 格式化 | `format` |
+| 容器 | `pair` `tuple` `vector` `list` `forward_list` `deque` `queue` `priority_queue` `set` `unordered_set` `map` `unordered_map` `stack` `bitset` |
+| 类型擦除 | `any` |
+| 函数工具 | `functional` |
 | 类型信息 | `typeinfo` |
 | I/O | `stdio` `file` |
 | 网络 | `network` |
 | 内存 | `memory` |
 | 线程/并发 | `thread` `atomic` `threadpool` `sync` |
 | 时间 | `time` |
+| 延时 | `delay` |
 | 窗口 | `window` |
 | 输入 | `keyboard` `mouse` |
-| 系统接口 | `system` |
+| 系统接口 | `os` |
 | 平台层 | 标准库内部按目标拆分的实现层 |
 
 ```text

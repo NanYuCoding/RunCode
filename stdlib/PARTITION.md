@@ -23,12 +23,15 @@ stdlib/
   random.rc
   path.rc
   sync.rc
-  system.rc
+  os.rc
   math.rc
   hash.rc
   encoding.rc
   string.rc
-  text.rc
+  format.rc
+  tuple.rc
+  any.rc
+  functional.rc
   pair.rc
   vector.rc
   list.rc
@@ -51,6 +54,7 @@ stdlib/
   network.rc
   file.rc
   time.rc
+  delay.rc
   window.rc
   keyboard.rc
   mouse.rc
@@ -78,13 +82,13 @@ stdlib/
 ```text
 core：
   基础类型、容器、内存、类型信息
-  option、result、span、algorithm、path
+  option、result、span、algorithm、path、tuple、any、functional
 
 ext：
-  math、hash、encoding、text、random
+  math、hash、encoding、format、random
 
 platform：
-  stdio、file、time、thread、network、window、keyboard、mouse、sync、system
+  stdio、file、time、delay、thread、network、window、keyboard、mouse、sync、os
 ```
 
 ```text
@@ -153,7 +157,7 @@ platform 可以依赖 core/ext 与系统原生库
 | `keyboard` | `KeyboardCode` `Keyboard` | 独立（不拆） |
 | `mouse` | `MouseCode` `Mouse` | 独立（不拆） |
 | `sync` | `Mutex` `RwLock` `Condition` `Semaphore` `Channel` | **不拆**（同步原语） |
-| `system` | `Env` `Process` `Platform` | **不拆**（系统接口） |
+| `os` | `Env` `Process` `Platform` | **不拆**（系统接口） |
 
 ## 5. 已拆出的独立标准库
 
