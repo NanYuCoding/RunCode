@@ -54,16 +54,25 @@ stdlib/
   stdptr.rc
   option.rc
   result.rc
+  error.rc
   span.rc
+  range.rc
+  iterator.rc
   algorithm.rc
+  numeric.rc
+  bit.rc
   random.rc
   path.rc
   sync.rc
   os.rc
   math.rc
+  bigint.rc
+  decimal.rc
+  crypto.rc
   hash.rc
   encoding.rc
   string.rc
+  unicode.rc
   format.rc
   tuple.rc
   any.rc
@@ -84,10 +93,13 @@ stdlib/
   typeinfo.rc
   stdio.rc
   memory.rc
+  allocator.rc
   thread.rc
   atomic.rc
   threadpool.rc
   network.rc
+  url.rc
+  logging.rc
   file.rc
   time.rc
 ```
@@ -131,18 +143,25 @@ stdlib/
   标准字符
   标准指针
   可选/结果
+  错误
   视图
+  范围/迭代器
   算法
+  数值算法
+  位操作
   随机
   路径
   同步
   系统接口（os）
   类型信息
-  内存
+  内存/分配器
   文本
+  Unicode
   格式化
   数学
+  大整数/十进制小数
   哈希
+  加密
   文本编码
   数组/容器
   类型擦除
@@ -150,6 +169,8 @@ stdlib/
   时间
   I/O
   网络
+  URL
+  日志
   线程/并发
 ```
 

@@ -31,8 +31,8 @@ toolchain/   工具链
 ## 2. 初版模块
 
 ```text
-42 个模块
-63 个类型
+54 个模块
+71 个类型
 ```
 
 | 模块 | 类型 | 初版内容 |
@@ -43,13 +43,24 @@ toolchain/   工具链
 | `stdptr` | 标准指针 | `P32` `P64` `TP32` `TP64` |
 | `option` | 可选 | `Option` |
 | `result` | 结果 | `Result` |
+| `error` | 错误 | `Error` |
 | `span` | 视图 | `Span` |
+| `range` | 范围 | `Range` |
+| `iterator` | 迭代器 | `Iterator` |
 | `algorithm` | 算法 | 排序/查找/变换/比较 |
+| `numeric` | 数值算法 | 数值算法 |
+| `bit` | 位操作 | 位操作 |
 | `random` | 随机 | `Random` |
 | `path` | 路径 | `Path` |
 | `sync` | 同步 | `Mutex` `RwLock` `Condition` `Semaphore` `Channel` |
 | `os` | 系统接口 | `Env` `Process` `Platform` |
 | `math` | 数学计算 | 数学计算标准库 |
+| `bigint` | 大整数 | `BigInt` |
+| `decimal` | 十进制小数 | `Decimal` |
+| `crypto` | 密码学 | HMAC/KDF/AEAD/安全随机 |
+| `unicode` | Unicode | Unicode 规范化/字素/大小写 |
+| `url` | URL | `URL` |
+| `logging` | 日志 | `Logger` |
 | `hash` | 哈希 | MD5/SHA1/SHA256/SHA512/CRC32 |
 | `encoding` | 文本编码 | Base64/Hex/UTF-8/UTF-16/UTF-32 转换 |
 | `string` | 文本 | `String` + 文本处理 |
@@ -73,6 +84,7 @@ toolchain/   工具链
 | `typeinfo` | 类型信息 | `TypeInfo` |
 | `stdio` | I/O | `In` `Out` |
 | `memory` | 内存 | `Byte` `Memory` |
+| `allocator` | 分配器 | `Allocator` |
 | `thread` | 线程/并发 | `Thread` |
 | `atomic` | 线程/并发 | `Atomic` |
 | `threadpool` | 线程/并发 | `ThreadPool` |
@@ -123,23 +135,26 @@ toolchain/   工具链
 | 标准浮点 | `stdfloat` |
 | 标准字符 | `stdchar` |
 | 标准指针 | `stdptr` |
-| 可选/结果 | `option` `result` |
+| 可选/结果/错误 | `option` `result` `error` |
 | 视图 | `span` |
-| 算法 | `algorithm` |
+| 迭代 | `range` `iterator` |
+| 算法 | `algorithm` `numeric` `bit` |
 | 随机 | `random` |
 | 路径 | `path` |
-| 数学 | `math` |
+| 数学 | `math` `bigint` `decimal` |
 | 哈希 | `hash` |
+| 密码学 | `crypto` |
 | 文本编码 | `encoding` |
-| 文本 | `string` |
+| 文本 | `string` `unicode` |
 | 格式化 | `format` |
 | 容器 | `pair` `tuple` `vector` `list` `forward_list` `deque` `queue` `priority_queue` `set` `unordered_set` `map` `unordered_map` `stack` `bitset` |
 | 类型擦除 | `any` |
 | 函数工具 | `functional` |
 | 类型信息 | `typeinfo` |
 | I/O | `stdio` `file` |
-| 网络 | `network` |
-| 内存 | `memory` |
+| 网络 | `network` `url` |
+| 日志 | `logging` |
+| 内存 | `memory` `allocator` |
 | 线程/并发 | `thread` `atomic` `threadpool` `sync` |
 | 时间 | `time` |
 | 系统接口 | `os` |

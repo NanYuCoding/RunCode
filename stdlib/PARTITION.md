@@ -18,16 +18,25 @@ stdlib/
   stdptr.rc
   option.rc
   result.rc
+  error.rc
   span.rc
+  range.rc
+  iterator.rc
   algorithm.rc
+  numeric.rc
+  bit.rc
   random.rc
   path.rc
   sync.rc
   os.rc
   math.rc
+  bigint.rc
+  decimal.rc
+  crypto.rc
   hash.rc
   encoding.rc
   string.rc
+  unicode.rc
   format.rc
   tuple.rc
   any.rc
@@ -48,10 +57,13 @@ stdlib/
   typeinfo.rc
   stdio.rc
   memory.rc
+  allocator.rc
   thread.rc
   atomic.rc
   threadpool.rc
   network.rc
+  url.rc
+  logging.rc
   file.rc
   time.rc
 ```
@@ -93,13 +105,15 @@ stdlib/
 ```text
 core：
   基础类型、容器、内存、类型信息
-  option、result、span、algorithm、path、tuple、any、functional
+  option、result、error、span、algorithm、path、tuple、any、functional
+  range、iterator、numeric、bit、allocator
 
 ext：
   math、hash、encoding、format、random
+  crypto、unicode、url、bigint、decimal
 
 platform：
-  stdio、file、time、thread、network、sync、os
+  stdio、file、time、thread、network、sync、os、logging
 ```
 
 ```text

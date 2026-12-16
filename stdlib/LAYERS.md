@@ -2,7 +2,7 @@
 
 > 标准库版本：1。
 > 状态：分层建议，待确认；调用形态已定。
-> 当前规模：42 个模块、63 个类型。
+> 当前规模：54 个模块、71 个类型。
 > 约束：所有标准库都是 `stdlib/<name>.rc` 单文件，平铺；本文件只定义逻辑分层。
 
 ## 1. 方案
@@ -38,6 +38,7 @@ stdint
 stdfloat
 stdchar
 stdptr
+error
 memory
 typeinfo
 ```
@@ -59,6 +60,9 @@ typeinfo
 option
 result
 span
+range
+iterator
+allocator
 tuple
 any
 functional
@@ -84,17 +88,24 @@ pair
 ```text
 算法：
   algorithm
+  numeric
+  bit
 
 文本：
   string
+  unicode
   format
   encoding
 
 数据：
   math
+  bigint
+  decimal
+  crypto
   random
   hash
   path
+  url
 
 容器：
   vector
@@ -114,11 +125,14 @@ pair
 ```text
 职责：
   通用算法
+  数值算法/位操作
   字符串与格式化
+  Unicode
   文本/二进制编码
-  数学与随机
+  数学/大整数/十进制
+  密码学
   哈希
-  路径
+  路径/URL
   容器
 ```
 
@@ -130,8 +144,8 @@ pair
 
 ```text
 逻辑标签：
-  core：algorithm、string、path、容器
-  ext：math、random、hash、format、encoding
+  core：algorithm、numeric、bit、string、unicode、path、url、容器
+  ext：math、bigint、decimal、crypto、random、hash、format、encoding
 ```
 
 ### F3 运行服务
@@ -146,6 +160,7 @@ atomic
 threadpool
 sync
 network
+logging
 ```
 
 ```text
@@ -159,6 +174,7 @@ network
   线程池
   同步
   网络
+  日志
 ```
 
 ```text
@@ -221,7 +237,11 @@ F3
   hash
   encoding
   algorithm
+  numeric
+  bit
   format
+  crypto
+  unicode
   → 自由函数为主
 ```
 
@@ -235,12 +255,19 @@ F3
   typeinfo
   option
   result
+  error
   span
+  range
+  iterator
   tuple
   any
   pair
   string
+  unicode
   path
+  url
+  bigint
+  decimal
   time
   containers
   → 类型 + 方法/构造
@@ -257,6 +284,8 @@ F3
   sync
   network
   random
+  logging
+  allocator
   → 对象 + 方法
 ```
 
@@ -287,25 +316,36 @@ stdlib/
   stdfloat.rc
   stdchar.rc
   stdptr.rc
+  error.rc
   memory.rc
   typeinfo.rc
 
   option.rc
   result.rc
   span.rc
+  range.rc
+  iterator.rc
+  allocator.rc
   tuple.rc
   any.rc
   functional.rc
   pair.rc
 
   algorithm.rc
+  numeric.rc
+  bit.rc
   string.rc
+  unicode.rc
   format.rc
   encoding.rc
   math.rc
+  bigint.rc
+  decimal.rc
+  crypto.rc
   random.rc
   hash.rc
   path.rc
+  url.rc
   vector.rc
   list.rc
   forward_list.rc
@@ -328,6 +368,7 @@ stdlib/
   threadpool.rc
   sync.rc
   network.rc
+  logging.rc
 
 ```
 
@@ -345,12 +386,6 @@ stdlib/
    但必须避免 platform 反向污染 core
 
 2. 未加入模块
-   crypto
-   url
-   unicode
-   bigint
-   decimal
-   logging
    regex
    json
    http
@@ -358,7 +393,8 @@ stdlib/
    compress
 
 3. 待补 API
-   hash/encoding 的类型/函数/错误语义
+   hash/encoding/crypto/unicode/url/logging 的 API
+   bigint/decimal/range/iterator/numeric/bit 的 API
    sync/os/path/random 的 API
 ```
 

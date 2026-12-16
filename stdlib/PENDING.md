@@ -14,13 +14,24 @@
   stdptr  : P32 P64 TP32 TP64
   option  : Option
   result  : Result
+  error   : Error
   span    : Span
+  range   : Range
+  iterator: Iterator
   algorithm: 排序/查找/变换/比较
+  numeric : 数值算法
+  bit     : 位操作
   random  : Random
   path    : Path
   sync    : Mutex RwLock Condition Semaphore Channel
   os      : Env Process Platform
   math    : 数学计算
+  bigint  : BigInt
+  decimal : Decimal
+  crypto  : HMAC KDF AEAD 安全随机
+  unicode : Unicode 规范化/字素/大小写
+  url     : URL
+  logging : Logger
   hash    : MD5 SHA1 SHA256 SHA512 CRC32
   encoding: Base64 Hex UTF-8 UTF-16 UTF-32
   string  : String + 文本处理
@@ -43,6 +54,7 @@
   time    : Date Time DateTime
   typeinfo: TypeInfo
   network : TCP UDP
+  allocator: Allocator
 
 已定范围：
   标准指针、类型信息、初版模块清单见 stdlib/SCOPE.md
@@ -54,13 +66,24 @@
   stdptr API
   option API
   result API
+  error API
   span API
+  range API
+  iterator API
   algorithm API
+  numeric API
+  bit API
   random API
   path API
   sync API
   os API
   math API
+  bigint API
+  decimal API
+  crypto API
+  unicode API
+  url API
+  logging API
   hash API
   encoding API
   format API
@@ -75,6 +98,7 @@
   unordered_set/unordered_map API
   thread/atomic/threadpool API
   typeinfo API
+  allocator API
   各容器/线程/文件/时间/网络模块 API
 ```
 
