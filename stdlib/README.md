@@ -90,9 +90,6 @@ stdlib/
   network.rc
   file.rc
   time.rc
-  window.rc
-  keyboard.rc
-  mouse.rc
 ```
 
 ```text
@@ -154,8 +151,6 @@ stdlib/
   I/O
   网络
   线程/并发
-  窗口/系统接口
-  输入：键盘/鼠标
 ```
 
 ```text
@@ -172,7 +167,13 @@ stdlib/
 ```
 
 ```text
-这些能力由标准库/外部库提供
+窗口/键盘/鼠标：
+  不属于标准库
+  由外部库实现
+```
+
+```text
+标准库/外部库提供
 ```
 
 ## 5. 文档
@@ -184,8 +185,6 @@ DESIGN.md    标准库设计及实现边界
 PARTITION.md 分层/独立库建议
 REFERENCES.md 其他语言标准库调研
 LAYERS.md    标准库功能分层方案
-KEYBOARD.md  键盘标准库设计
-MOUSE.md     鼠标标准库设计
 PENDING.md   标准库待定项
 ```
 

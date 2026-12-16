@@ -43,8 +43,6 @@
   time    : Date Time DateTime + 延时/休眠
   typeinfo: TypeInfo
   network : TCP UDP
-  keyboard: KeyboardCode Keyboard
-  mouse   : MouseCode Mouse
 
 已定范围：
   标准指针、类型信息、初版模块清单见 stdlib/SCOPE.md
@@ -77,11 +75,7 @@
   unordered_set/unordered_map API
   thread/atomic/threadpool API
   typeinfo API
-  keyboard API
-  Keyboard object API
-  mouse API
-  Mouse object API
-  各容器/线程/文件/时间/窗口/网络模块 API
+  各容器/线程/文件/时间/网络模块 API
 ```
 
 ```text
@@ -142,6 +136,15 @@ Worker 退出 OS 回收
 
 ```text
 状态：已拆分
+```
+
+```text
+不属于标准库：
+  window
+  keyboard
+  mouse
+
+由外部库实现
 ```
 
 ```text

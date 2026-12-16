@@ -54,9 +54,6 @@ stdlib/
   network.rc
   file.rc
   time.rc
-  window.rc
-  keyboard.rc
-  mouse.rc
 ```
 
 ```text
@@ -66,6 +63,16 @@ stdlib/
 ```text
 独立标准库也放在：
   stdlib/<library>.rc
+```
+
+```text
+窗口/键盘/鼠标：
+  不属于标准库
+  由外部库实现
+```
+
+```text
+没有 window.rc / keyboard.rc / mouse.rc
 ```
 
 ```text
@@ -92,7 +99,7 @@ ext：
   math、hash、encoding、format、random
 
 platform：
-  stdio、file、time、thread、network、window、keyboard、mouse、sync、os
+  stdio、file、time、thread、network、sync、os
 ```
 
 ```text
@@ -158,8 +165,6 @@ platform 可以依赖 core/ext 与系统原生库
 | `stdio` | `In` `Out` | **不拆**（成对流） |
 | `memory` | `Byte` `Memory` | **不拆** |
 | `time` | `Date` `Time` `DateTime` | **不拆**（依赖链） |
-| `keyboard` | `KeyboardCode` `Keyboard` | 独立（不拆） |
-| `mouse` | `MouseCode` `Mouse` | 独立（不拆） |
 | `sync` | `Mutex` `RwLock` `Condition` `Semaphore` `Channel` | **不拆**（同步原语） |
 | `os` | `Env` `Process` `Platform` | **不拆**（系统接口） |
 

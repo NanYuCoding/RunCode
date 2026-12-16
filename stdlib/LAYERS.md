@@ -2,18 +2,17 @@
 
 > 标准库版本：1。
 > 状态：建议，待确认。
-> 当前规模：45 个模块、68 个类型。
+> 当前规模：42 个模块、63 个类型。
 > 约束：所有标准库都是 `stdlib/<name>.rc` 单文件，平铺；本文件只定义逻辑分层。
 
 ## 1. 方案
 
 ```text
-按功能依赖分 5 层：
+按功能依赖分 4 层：
   F0 基础
   F1 抽象
   F2 数据与算法
   F3 运行服务
-  F4 交互
 ```
 
 ```text
@@ -23,7 +22,6 @@
   stdlib/F1/
   stdlib/F2/
   stdlib/F3/
-  stdlib/F4/
 ```
 
 ```text
@@ -127,7 +125,7 @@ pair
 ```text
 约束：
   只依赖 F0/F1
-  不依赖 F3/F4
+  不依赖 F3
 ```
 
 ```text
@@ -167,7 +165,6 @@ network
 约束：
   可依赖 F0/F1/F2
   可依赖系统原生库
-  不依赖 F4
 ```
 
 ```text
@@ -182,33 +179,6 @@ network
   高层 HTTP/TLS/JSON 等不在本层
 ```
 
-### F4 交互
-
-```text
-window
-keyboard
-mouse
-```
-
-```text
-职责：
-  窗口
-  键盘
-  鼠标
-```
-
-```text
-约束：
-  可依赖 F0-F3
-  属于平台层
-  不进入 core
-```
-
-```text
-逻辑标签：
-  platform
-```
-
 ## 3. 依赖方向
 
 ```text
@@ -219,8 +189,6 @@ F1
 F2
  ↓
 F3
- ↓
-F4
 ```
 
 ```text
@@ -229,7 +197,6 @@ F4
   F1 只依赖 F0
   F2 只依赖 F0/F1
   F3 可依赖 F0/F1/F2
-  F4 可依赖 F0/F1/F2/F3
 ```
 
 ```text
@@ -243,7 +210,7 @@ F4
 对应的逻辑标签：
   core     = F0 + F1 + F2 的 core 部分
   ext      = F2 的 ext 部分
-  platform = F3 + F4
+  platform = F3
 ```
 
 ## 4. 调用形态
@@ -276,9 +243,6 @@ F4
   file
   thread
   threadpool
-  window
-  keyboard
-  mouse
   → 对象/方法为主
 ```
 
@@ -290,13 +254,6 @@ F4
   可失败用 Result
   显式 import
   不依赖 Runner/Context
-```
-
-```text
-平台对象：
-  Keyboard/Mouse 是标准库对象
-  Window 是平台对象
-  不要求所有标准库都提供对象单例
 ```
 
 ## 5. 文件布局
@@ -349,9 +306,6 @@ stdlib/
   sync.rc
   network.rc
 
-  window.rc
-  keyboard.rc
-  mouse.rc
 ```
 
 ```text
@@ -372,7 +326,7 @@ stdlib/
      还是移到 thread/os
 
 2. platform 依赖越界
-   F3/F4 可以依赖 F2
+   F3 可以依赖 F2
    但必须避免 platform 反向污染 core
 
 3. 未加入模块
@@ -387,7 +341,6 @@ stdlib/
    http
    tls
    compress
-   gamepad/touch/clipboard/text_input
 
 4. 待补 API
    hash/encoding 的类型/函数/错误语义

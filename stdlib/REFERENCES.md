@@ -1,7 +1,7 @@
 # RunCode Standard Library References
 
 > 调研文档，不是规范。
-> 当前 RC 标准库：45 个模块、68 个类型。
+> 当前 RC 标准库：42 个模块、63 个类型。
 > 目的：调研其他语言标准库的范围、功能、调用形态、模块拆分；为 RC 分层提供参考。
 
 ## 1. 调研口径
@@ -585,6 +585,6 @@ RC 应参考：
   Span 独立
   algorithm 独立
   sync/os/path/random 独立
-  window/keyboard/mouse 属平台层
+  window/keyboard/mouse 由外部库实现
   crypto/JSON/HTTP/TLS/compress 不进入核心
 ```
