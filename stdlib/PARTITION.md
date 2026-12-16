@@ -25,7 +25,8 @@ stdlib/
   sync.rc
   system.rc
   math.rc
-  encode.rc
+  hash.rc
+  encoding.rc
   string.rc
   text.rc
   pair.rc
@@ -80,7 +81,7 @@ core：
   option、result、span、algorithm、path
 
 ext：
-  math、encode、text、random
+  math、hash、encoding、text、random
 
 platform：
   stdio、file、time、thread、network、window、keyboard、mouse、sync、system

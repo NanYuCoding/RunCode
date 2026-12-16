@@ -61,7 +61,8 @@ stdlib/
   sync.rc
   system.rc
   math.rc
-  encode.rc
+  hash.rc
+  encoding.rc
   string.rc
   text.rc
   pair.rc
@@ -140,7 +141,8 @@ stdlib/
   内存
   文本
   数学
-  编码
+  哈希
+  文本编码
   数组/容器
   时间
   I/O

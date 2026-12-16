@@ -21,7 +21,8 @@
   sync    : Mutex RwLock Condition Semaphore Channel
   system  : Env Process Platform
   math    : 数学计算
-  encode  : 编码
+  hash    : MD5 SHA1 SHA256 SHA512 CRC32
+  encoding: Base64 Hex UTF-8 UTF-16 UTF-32
   string  : String
   text    : 文本处理
   pair    : Pair
@@ -59,7 +60,8 @@
   sync API
   system API
   math API
-  encode API
+  hash API
+  encoding API
   pair API
   text API
   queue API

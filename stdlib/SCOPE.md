@@ -31,7 +31,7 @@ toolchain/   工具链
 ## 2. 初版模块
 
 ```text
-41 个模块
+42 个模块
 66 个类型
 ```
 
@@ -50,7 +50,8 @@ toolchain/   工具链
 | `sync` | 同步 | `Mutex` `RwLock` `Condition` `Semaphore` `Channel` |
 | `system` | 系统接口 | `Env` `Process` `Platform` |
 | `math` | 数学计算 | 数学计算标准库 |
-| `encode` | 编码 | 编码标准库 |
+| `hash` | 哈希 | MD5/SHA1/SHA256/SHA512/CRC32 |
+| `encoding` | 文本编码 | Base64/Hex/UTF-8/UTF-16/UTF-32 转换 |
 | `string` | 文本 | `String` |
 | `text` | 文本处理 | 文本处理 |
 | `pair` | 容器 | `Pair` |
@@ -125,7 +126,8 @@ toolchain/   工具链
 | 随机 | `random` |
 | 路径 | `path` |
 | 数学 | `math` |
-| 编码 | `encode` |
+| 哈希 | `hash` |
+| 文本编码 | `encoding` |
 | 文本 | `string` `text` |
 | 容器 | `pair` `vector` `list` `forward_list` `deque` `queue` `priority_queue` `set` `unordered_set` `map` `unordered_map` `stack` `bitset` |
 | 类型信息 | `typeinfo` |

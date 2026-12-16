@@ -70,7 +70,8 @@ toolchain/ → language/ + stdlib/（作为库）
 内存
 文本
 数学
-编码
+哈希
+文本编码
 数组/容器
 时间
 I/O
