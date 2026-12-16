@@ -7,7 +7,15 @@
 ## 1. 目录约定
 
 ```text
-所有标准库直接放在标准库根目录下
+所有标准库 API 直接放在标准库根目录下
+实现放在 stdlib/src/
+```
+
+```text
+stdlib/
+  <name>.rc        # API
+  src/
+    <name>.rc      # 实现（可选）
 ```
 
 ```text
@@ -69,12 +77,15 @@ stdlib/
 ```
 
 ```text
-每个标准库 = 一个独立 .rc 文件
+每个标准库 = API 文件 + 可选实现文件
+API：stdlib/<library>.rc
+实现：stdlib/src/<library>.rc
 ```
 
 ```text
 独立标准库也放在：
   stdlib/<library>.rc
+  实现：stdlib/src/<library>.rc
 ```
 
 ```text
@@ -93,6 +104,12 @@ stdlib/
   stdlib/ext/
   stdlib/platform/
   目录形式的库
+```
+
+```text
+src/ 是实现目录
+不是独立标准库
+不是用户 import 面
 ```
 
 ```text
@@ -204,8 +221,9 @@ platform 可以依赖 core/ext 与系统原生库
 ```
 
 ```text
-拆分后的库仍放在 stdlib/ 根目录
-仍是独立 .rc 文件
+拆分后的库：
+  API 仍在 stdlib/ 根目录
+  实现放在 stdlib/src/
 ```
 
 ## 6. 不建议拆的原因
@@ -246,17 +264,20 @@ In/Out 是成对流
 stdlib/
   queue.rc
   priority_queue.rc
+  src/
+    queue.rc
+    priority_queue.rc
 ```
 
 ```text
-所有标准库都在 stdlib/ 根目录
-每个库是一个独立 .rc 文件
+API 在 stdlib/ 根目录
+实现在 stdlib/src/
 ```
 
 ## 8. 状态
 
 ```text
-目录/文件扁平：已定
+API 根目录 + src 实现：已定
 逻辑分层：建议
 拆分独立库：已拆分
 实现：未开始
@@ -266,4 +287,9 @@ stdlib/
 已同步：
   stdlib/SCOPE.md
   stdlib/PENDING.md
+
+C++ 风格：
+  API 文件不 import 普通 src 实现
+  模板/inline 定义在 API 中可见
+  工具链选择 src 实现
 ```

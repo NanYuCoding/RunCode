@@ -32,14 +32,16 @@
 ## 1a. 标准库
 
 ```text
-标准库是独立 .rc 文件
-位置：stdlib/<name>.rc
+标准库：
+  API：stdlib/<name>.rc
+  实现：stdlib/src/<name>.rc
 ```
 
 ```text
 工具链：
-  import <name> → 解析 stdlib/<name>.rc
-  编译期导入并编译
+  import <name> → 解析 stdlib/<name>.rc 公共 API
+  选择 stdlib/src/<name>.rc 实现
+  编译期编译并链接
 
 工具链不：
   在运行期装载标准库
@@ -55,7 +57,7 @@
   目标代码生成
 
 标准库实现由：
-  stdlib/<name>.rc 提供
+  stdlib/src/<name>.rc 提供
 ```
 
 ## 2. 两条执行路线

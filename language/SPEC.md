@@ -537,8 +537,16 @@ import <typeinfo>;
 
 ```text
 标准库模块由实现提供
-标准库是独立 .rc 文件源
-实现可解析到 stdlib/<name>.rc
+公共 API：stdlib/<name>.rc
+实现：stdlib/src/<name>.rc
+import <name> 导入公共 API
+实现由工具链选择
+```
+
+```text
+公共 API 不 import 普通实现
+实现单向 import 公共 API
+模板/inline 定义在公共 API 中可见
 ```
 
 ```rc

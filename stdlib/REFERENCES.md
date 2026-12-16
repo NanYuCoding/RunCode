@@ -637,7 +637,8 @@ C++ 标准：
 
 ```text
 对 RC：
-  stdlib/<name>.rc 是实际实现
+  stdlib/<name>.rc 是公共 API
+  stdlib/src/<name>.rc 是实现
   不是只写调用形态等编译器内置
   编译器可提供 intrinsic/ABI 支持
   工具链不提供标准库语义

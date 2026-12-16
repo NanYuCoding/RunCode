@@ -39,13 +39,16 @@ RunCodeCompiler：
 
 ```text
 import <name>;
-  → 解析到 stdlib/<name>.rc
+  → 解析 stdlib/<name>.rc（公共 API）
+  → 选择 stdlib/src/<name>.rc（实现）
 ```
 
 ```text
-标准库是独立 .rc 文件
-编译期导入并编译
-不是运行期装载的二进制库
+标准库：
+  API 文件与实现文件分离
+  编译期编译并链接
+  不是运行期装载的二进制库
+  API 不 import 普通实现
 ```
 
 ```text
@@ -63,7 +66,8 @@ JIT/AOT 不得各自实现一套语言规则
 输入：
   源码
   .rcl 源码包（编译期展开）
-  import <name> → stdlib/<name>.rc
+  import <name> → stdlib/<name>.rc API
+  import <name> 的实现 → stdlib/src/<name>.rc
   语言包（只做关键字归一化）
 
 输出：

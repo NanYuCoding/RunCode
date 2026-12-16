@@ -42,9 +42,19 @@
 
 ```text
 实现位置：
-  stdlib/<name>.rc
-  编译期导入并编译
+  API：stdlib/<name>.rc
+  实现：stdlib/src/<name>.rc
+  编译期选择并编译
   不是预编译二进制库
+```
+
+```text
+C++ 风格：
+  API 文件类比头文件
+  模板/inline 定义可见
+  非模板实现放 src
+  工具链选择实现
+  API 不 import 普通 src 实现
 ```
 
 ```text
@@ -257,8 +267,25 @@ typeid 是语言原生类型
 ## 7. 实现约束
 
 ```text
-每个标准库 = 一个独立 .rc 文件
-位置：stdlib/<name>.rc
+每个标准库 = API 文件 + 可选实现文件
+API：stdlib/<name>.rc
+实现：stdlib/src/<name>.rc
+```
+
+```text
+API 文件：
+  公开类型/布局/枚举/常量
+  函数/方法/运算符声明
+  模板/必须可见的 inline 定义
+
+实现文件：
+  非模板函数/方法定义
+  私有辅助
+  平台实现
+
+模板/inline 实现：
+  必须让用户编译时可见
+  属于 API/头文件面
 ```
 
 ```text

@@ -103,11 +103,14 @@ toolchain/   工具链
 ```
 
 ```text
-所有标准库直接位于：
+公共 API 位于：
   stdlib/<module>.rc
 
-每个标准库是一个独立 .rc 文件
-不是目录
+实现位于：
+  stdlib/src/<module>.rc
+
+每个标准库 = API 文件 + 可选实现文件
+不是目录形式的库
 不是二进制库
 不是预编译库
 
@@ -115,6 +118,8 @@ toolchain/   工具链
   stdlib/core/
   stdlib/ext/
   stdlib/platform/
+
+src/ 是实现目录，不是独立库
 
 分层只是逻辑标签
 ```

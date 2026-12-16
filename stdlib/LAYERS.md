@@ -3,7 +3,7 @@
 > 标准库版本：1。
 > 状态：分层建议，待确认；调用形态已定。
 > 当前规模：54 个模块、71 个类型。
-> 约束：所有标准库都是 `stdlib/<name>.rc` 单文件，平铺；本文件只定义逻辑分层。
+> 约束：API 为 `stdlib/<name>.rc`，实现为 `stdlib/src/<name>.rc`；本文件只定义逻辑分层。
 
 ## 1. 方案
 
@@ -25,8 +25,15 @@
 ```
 
 ```text
-所有文件仍是：
+API 文件：
   stdlib/<name>.rc
+
+实现文件：
+  stdlib/src/<name>.rc
+
+模板/inline 定义在 API 中可见
+API 不 import 普通 src 实现
+工具链选择实现源
 ```
 
 ## 2. 分层
@@ -387,9 +394,10 @@ stdlib/
 ```
 
 ```text
-所有库都在 stdlib/ 根目录
-没有 package 子目录
+API 都在 stdlib/ 根目录
+实现在 stdlib/src/
 没有 core/ext/platform 子目录
+src/ 是实现目录，不是独立库
 ```
 
 ## 6. 待确认
@@ -406,7 +414,11 @@ stdlib/
    tls
    compress
 
-3. 待补 API
+3. 实现选择
+   默认 stdlib/src/<name>.rc
+   目标/平台实现选择规则待定
+
+4. 待补 API
    hash/encoding/crypto/unicode/url/logging 的 API
    bigint/decimal/range/iterator/numeric/bit 的 API
    sync/os/path/random 的 API

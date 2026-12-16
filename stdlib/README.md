@@ -42,8 +42,24 @@ toolchain/    工具链
 ## 2.1 形式
 
 ```text
-每个标准库 = 一个独立 .rc 文件
-位置：stdlib/<name>.rc
+每个标准库 = API 文件 + 可选实现文件
+API：stdlib/<name>.rc
+实现：stdlib/src/<name>.rc
+```
+
+```text
+C++ 风格：
+  API 文件 ⇒ 头文件
+  非模板实现 ⇒ src
+  模板/inline ⇒ 可见 API 定义
+  工具链选择实现
+```
+
+```text
+stdlib/
+  <name>.rc        # API
+  src/
+    <name>.rc      # 实现（可选）
 ```
 
 ```text
@@ -105,6 +121,14 @@ stdlib/
 ```
 
 ```text
+实现文件：
+  stdlib/src/<name>.rc
+
+API 文件不 import 普通实现
+由工具链选择实现源
+```
+
+```text
 标准库不是：
   二进制库
   预编译库
@@ -130,7 +154,9 @@ stdlib/
 标准库不只是调用形态约定
 也不是让编译器内置实现
 
-实现由 stdlib/<name>.rc 提供
+API 由 stdlib/<name>.rc 提供
+非模板实现由 stdlib/src/<name>.rc 提供
+模板/inline 定义在 API 中可见
 ```
 
 ```text
