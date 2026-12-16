@@ -589,3 +589,56 @@ RC 应参考：
   crypto 作为可选 ext 已加入
   JSON/HTTP/TLS/compress 不进入核心
 ```
+
+## 13. C++ STL 的实现边界
+
+```text
+C++ 标准：
+  规定 API、类型、语义、行为要求
+  不提供具体实现
+  不规定统一二进制 ABI
+```
+
+```text
+标准库实现：
+  libstdc++
+  libc++
+  MSVC STL
+```
+
+```text
+模板部分：
+  vector/map/sort 等
+  头文件模板实现
+  在用户编译单元实例化
+
+运行时部分：
+  iostream/filesystem/thread 等
+  标准库运行时库/实现库
+```
+
+```text
+编译器提供：
+  语言支持
+  ABI
+  intrinsics
+  优化
+
+编译器不提供：
+  整套 STL 语义
+```
+
+```text
+调用形态：
+  API 层约定
+  不是二进制 ABI 约定
+  不能替代实现
+```
+
+```text
+对 RC：
+  stdlib/<name>.rc 是实际实现
+  不是只写调用形态等编译器内置
+  编译器可提供 intrinsic/ABI 支持
+  工具链不提供标准库语义
+```
