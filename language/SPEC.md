@@ -440,7 +440,7 @@ declaration ::= var-decl | func-decl | type-decl | struct-decl
 
 var-decl     ::= modifiers? type declarator ( '=' expr )? ';'
 type-decl    ::= 'type' name type ';'
-func-decl    ::= modifiers? type name '(' params? ')' ( block | ';' )
+func-decl    ::= modifiers? type name '(' params? ')' ( block | ';' | ':' forward-target ';' )
 struct-decl  ::= 'struct' name ( ':' base-list )? 'pack' '(' n ')'? '{' field* '}'
                | 'struct' name ':' base-list ';'
 class-decl   ::= 'class' name final? ( ':' base-list )? 'pack' '(' n ')'? ( '{' class-member* '}' | ';' )
@@ -556,6 +556,17 @@ int add(int a, int b) {
 ```
 
 ```text
+返回类型括号消歧：
+  (R)(Args...)
+
+int(int) f;                 // 函数(int) -> int
+int(int)* fp;               // 函数指针
+(int(int)*)(int) g;         // 函数(int) -> int(int)*
+(int(int)*)(int)* gp;       // 指向 g 的指针
+(int[3]*)(int) h;           // 函数(int) -> int[3]*
+```
+
+```text
 函数名在值语境可退化为函数指针
 & 可省略
 方法指针必须写 &C::m
@@ -596,6 +607,48 @@ explicit 关闭隐式转换
 ```text
 拷贝初始化/隐式实参排除 explicit
 不引入 implicit 关键字
+```
+
+### 3.4.2 函数转发
+
+```rc
+int g(int x);
+int f(int x) : g;              // 新符号，转发 g
+
+#cmd "mylib" int native_fn(int);
+export int api(int x) : native_fn;   // 转发 #cmd 导入
+```
+
+```text
+f 是新符号、新 ABI
+alias 仍是同一符号
+只在顶层/namespace
+f 与目标都是自由函数或 #cmd
+```
+
+```text
+签名必须精确匹配
+默认参数不继承
+this 不参与
+#cmd 目标只允许 C ABI 兼容类型
+#cmd 本身仍不可 export
+f 可以 export
+```
+
+```text
+模板目标必须显式写 g<T>
+不从 f 的签名反推模板参数
+g<T> 是实例，不是模板模式
+签名 = 模板实参替换后的签名
+```
+
+```text
+不能写成 int g<T>(int)
+<T> 只出现在转发目标
+转发目标不是表达式
+g<T> 固定为模板实例
+不允许 g < T 比较/移位
+禁止循环
 ```
 
 ### 3.5 命名空间
@@ -976,6 +1029,50 @@ operator== 可生成 != 取反
 < 等不自动生成
 ```
 
+### 3.6.4 方法转发
+
+```rc
+class C {
+    public {
+        int f(int x) : g;
+        int h(int x) : C::g;
+        int k(int x) : Base::g;
+        int m(int x) : ns::g;
+        int n(int x) : ::g;
+    }
+}
+```
+
+```text
+裸名分层：
+  当前类方法
+  → 基类方法
+  → 自由函数
+某层有可行候选即停，不再向下回退
+层内歧义 → 编译错误
+```
+
+```text
+C::g      只查当前类
+Base::g   只查基类
+ns::g     只查命名空间自由函数
+::g       只查顶层自由函数
+: native_fn 转发到 #cmd；不转发 this
+: g<int>  转发到模板实例；必须显式写模板实参
+```
+
+```text
+不支持 this.g / this.Base::g 作为转发目标
+同类/基类目标隐式转发 this
+自由函数/#cmd 目标不转发 this
+签名精确匹配
+默认参数不继承
+访问控制先过滤
+转发调用为直接调用，不做虚分派
+禁止构造/析构/运算符转发
+禁止循环
+```
+
 ### 3.7 构造初始化
 
 ```text
@@ -1057,6 +1154,26 @@ template<R, T> {
 ```
 
 ```text
+函数模板推断：
+  T
+  T&
+  const T&
+  T*
+  const T*
+
+只推断类型参数
+推断阶段不做隐式转换
+同一 T 多处出现必须一致
+返回类型不参与推断
+显式实参优先
+值参数/参数包不推断
+数组不退化
+推断失败 → 该候选不可行
+非模板优先于模板
+并列最优 → 歧义
+```
+
+```text
 模板参数：
   裸标识符 = 类型参数
   不写 class / typename
@@ -1086,6 +1203,35 @@ template<R, T> {
   无 SFINAE/Concepts
   不做显式实例化（template class X<int>; 非法）
   不导出模板实例
+```
+
+```text
+折叠表达式必须带括号：
+  (T op ...)
+  (... op T)
+  (init op ... + T)
+  (T op ... + init)
+```
+
+```text
+一个折叠只能一个包
+<> 不作折叠符号
+左/右折叠保留方向
+包必须列表最后
+一列表一包
+同形转发
+包展开只允许：
+  调用实参
+  模板实参
+  初始化列表
+  字段包声明
+  折叠操作数
+  countof
+禁止：
+  return
+  基类包
+  多包
+  包后普通参数
 ```
 
 ```text
@@ -1317,6 +1463,16 @@ int a[3] / int b[] 非法
   组是 structural 值类型
   有固定顺序/宽度
   不支持方法/继承/虚函数
+  不进 C ABI
+  可嵌套
+```
+
+```text
+组字面量：
+  (e1, e2)
+  只在组类型上下文成立
+  (x) 不是组
+  () 不是组
 ```
 
 ```text
@@ -1463,6 +1619,17 @@ Name：
   隐式丢弃 const
   隐式 class → struct 切片
   隐式不相关指针转换
+```
+
+```text
+组类型转换：
+  不做隐式组转换
+  目标组类型显式转换：(T1,T2)src
+  也可逐成员显式转换构造
+  必须保持组数/组宽/顺序
+  逐成员递归转换
+  对应成员位宽不一致合法但不建议
+  不支持 (bool)[0] 简写
 ```
 
 ### 4.4 值切片
@@ -1630,6 +1797,16 @@ new：
   创建对象/数组
 delete：
   释放但只释放明确拥有的对象
+```
+
+```text
+new T          → 分配并构造 T，返回 T*
+new T[n]       → 分配并构造 n 个，返回首元素 T*
+delete p       → 释放一个对象/数组
+delete nullptr → no-op
+没有 delete[]
+void 不能 new
+未登记/无效指针 delete → 运行期错误
 ```
 
 ```text
