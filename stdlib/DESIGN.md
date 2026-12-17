@@ -275,7 +275,7 @@ API：stdlib/<name>.rc
 ```text
 API 文件：
   公开类型/布局/枚举/常量
-  类型/struct/class 定义完整（v1 不支持 opaque）
+  类型/struct/class 定义完整；class 可前向声明
   函数/方法/运算符声明
   模板/必须可见的 inline 定义
 

@@ -69,7 +69,7 @@ int add(int a, int b) {
 
 ```text
 alignof alias auto bool break case catch char class const continue
-default delete do double else embed enum explicit export false finally
+countof default delete do double else embed enum explicit export false finally
 float for if import int long namespace new nullptr operator private
 protected public return short signed sizeof static struct switch
 template this throw true try typecast type typeid typeof unsigned
@@ -143,6 +143,42 @@ type 是语言关键字
   TypeInfo
 ```
 
+### 2.2 预处理与 #cmd
+
+```text
+指令：
+  #cmd
+  #define
+  #ifdef / #ifndef / #if
+  #else / #else if / #else ifdef / #else ifndef
+  #endif
+```
+
+```text
+import / export 是声明关键字，不是预处理指令
+不支持 #include / #undef / #elif / defined / 函数宏
+```
+
+```rc
+#define MAX 10
+
+#ifdef MAX
+    int n = MAX;
+#else ifdef TEST
+    int n = 1;
+#endif
+
+#cmd "lib.dll" STDCALL int add(int, int);
+```
+
+```text
+#define 只做对象宏文本替换
+符号别名用 alias
+类型别名用 using
+#cmd 不是 export
+#cmd 使用 C ABI
+```
+
 ---
 
 ## 3. 类型写法
@@ -202,8 +238,9 @@ const 修饰其后的完整类型表达式
 ### 3.1 声明与定义
 
 ```text
-type / struct / class 声明即定义
-v1 不支持 opaque/incomplete type
+class C; 合法（无基类前向声明）
+type T; / struct S; 不能作前向声明
+class C : Base; / struct S : Base; 是空定义
 ```
 
 ```rc

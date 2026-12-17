@@ -95,13 +95,16 @@ UTF-8
 
 ```text
 标识符：
-  以字母或 _ 开头
-  后续可为字母、数字、_
-  支持 Unicode XID 时按 Unicode XID 规则
+  以 _ 或 Unicode XID_Start 开头
+  后续为 Unicode XID_Continue
+  唯一允许的符号是 _
+  $ 不是标识符字符
+  允许 Unicode；必须是合法 UTF-8
 ```
 
 ```text
-_ 单独出现不是普通标识符的有效名字
+:: 限定名在词法层拼成一个 IDENT
+:: 不是通用标识符字符
 ```
 
 ### 2.5 关键字
@@ -113,7 +116,7 @@ _ 单独出现不是普通标识符的有效名字
 ```text
 实际关键字集：
   alignof alias auto bool break case catch char class const continue
-  default delete do double else embed enum explicit export false finally
+  countof default delete do double else embed enum explicit export false finally
   float for if import int long namespace new nullptr operator private
   protected public return short signed sizeof static struct switch
   template this throw true try typecast type typeid typeof unsigned
@@ -158,18 +161,36 @@ nullptr
 
 整数：
   十进制
-  后缀按实现支持范围
+  0x / 0X 十六进制
+  0b / 0B 二进制
+  无八进制
+  无后缀（u/U、l/L、ul/lu、ll/LL、i32/u64 等非法）
   负数由一元负号表达
 
+数字分隔符：
+  只允许 _
+  只能夹在数字之间
+  不能开头/结尾/连续/紧邻前缀/小数点/指数符号
+  逗号不是数字分隔符
+
 浮点：
-  十进制浮点
-  f 后缀用于单精度字面量
+  十进制浮点 / 指数
+  无后缀
+  无目标默认 f64
+  有目标按 f32/f64 检查/舍入
+  1.0f / 1f / 1.0L 非法
 
 字符：
   单字符字面量
+  char 只有 1B，只能容纳单字节 UTF-8 字符
+  多字节字符不能初始化 char
 
 字符串：
   双引号字符串
+  类型是 const char[N]
+  N = UTF-8 字节数 + 1（含 NUL）
+  静态、只读、NUL 结尾
+  不支持 \u、宽/UTF 前缀、raw string、相邻字面量拼接
 ```
 
 ```text
@@ -181,7 +202,7 @@ nullptr
 
 ```text
 ( ) { } [ ]
-. :: ; , ? :
+. -> :: ; , ? :
 + - * / % ++ --
 == != < > <= >=
 && || !
@@ -191,30 +212,200 @@ nullptr
 ```
 
 ```text
-具体优先级与结合性由实现按语言规则固定
+优先级从低到高（照 C++20）：
+  1  = += -= *= /= %= &= |= ^= <<= >>=   右
+  2  ?:                                  右
+  3  ||                                  左
+  4  &&                                  左
+  5  |                                   左
+  6  ^                                   左
+  7  &                                   左
+  8  == !=                               左
+  9  < > <= >=                           左
+ 10  << >>                               左
+ 11  + -                                 左
+ 12  * / %                               左
+ 13  一元 + - ! ~ & * ++ -- (类型) sizeof typeof typecast new delete  右
+ 14  后缀 () [] . -> ++ --             左
+ 15  ::                                  左
+```
+
+```text
+不允许自定义优先级
+RC 删除 .* / ->* / <=> / co_await
+:: 最高
+&& / || 只接受 bool；左侧决定结果时右侧完全不求值
+?: 只求一个分支
+求值顺序左到右
+```
+
+```text
 不引入新的运算符优先级
 ```
 
 ### 2.8 预处理
 
 ```text
-预处理阶段可处理：
-  import
-  export
-  if
-  elif
-  else
-  endif
-  define
-  embed
+预处理指令：
+  #cmd
+  #define
+  #ifdef
+  #ifndef
+  #if
+  #else
+  #else if
+  #else ifdef
+  #else ifndef
+  #endif
+```
 
-预处理不能改变标识符身份
-预处理结果必须可由本规范语法解析
+```text
+import / export 是声明关键字
+不是预处理指令
+export 不是预处理
+```
+
+```text
+不支持：
+  #include
+  #undef
+  #elif
+  defined
+  函数宏
+```
+
+```text
+#cmd [RC名] <库来源> [调用约定] 返回类型 导出名(参数...);
+```
+
+```text
+库来源：
+  "path"
+  embed("vpath")
+
+调用约定：
+  DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
+
+RC名省略 = 导出名
+RC名不同 = RC 别名
+```
+
+```text
+#define NAME
+#define NAME 值
+```
+
+```text
+#define 是对象宏/文本替换
+无值按 1
+重复定义报错
+不参与类型检查
+符号别名用 alias
+类型别名用 using
+```
+
+```text
+条件：
+  #if 只支持编译期常量表达式
+  #ifdef/#ifndef 只接一个标识符
+  支持 && || ! 比较/算术/括号
+  条件表达式按 64 位有符号求值
+  未定义标识符按 0
+  除零/溢出报错
+  不支持 defined
+  嵌套条件块允许
+  #else if... 必须在最终 #else 之前
 ```
 
 ```text
 条件编译条件必须是编译期可判定条件
 条件结果不得进入运行期分派
+预处理不能改变标识符身份
+预处理结果必须可由本规范语法解析
+```
+
+### 2.9 `#cmd`
+
+```rc
+#cmd "lib.dll" CDECL int api(int);
+#cmd "lib.dll" STDCALL int win_api(int);
+#cmd "foo.dll" STDCALL int add(int, int);
+
+#cmd "foo.dll" int "add"(int, int);
+#cmd "foo.dll" STDCALL int "add"(int, int);
+```
+
+```text
+#cmd [RC名] <库来源> [调用约定] 返回类型 导出名(参数...);
+```
+
+```text
+库来源：
+  "path"
+  embed("vpath")
+
+调用约定：
+  DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
+
+RC名省略 = 导出名
+RC名不同 = RC 别名
+```
+
+```text
+#cmd 不是 export
+#cmd 不产生普通 RC 导出符号
+#cmd 依赖 C ABI
+#cmd 目标不可为模板
+#cmd 只能出现在顶层/namespace
+```
+
+```text
+#cmd 同 RC 名可重载
+  每个重载独立绑定 native 符号
+  同一签名重复声明 → 错误
+  不同重载不得共享同一 native 符号
+  参与普通函数重载决议
+
+#cmd 参数可有默认值
+  默认值必须编译期常量
+  空位只对应有默认值的参数
+  native 调用始终传全参数
+
+调用约定只用于 #cmd
+  是 Builder 预定义宏，不是用户关键字
+  目标不支持的约定 → 编译错误
+  省略 = DEFAULT
+
+不写 arch
+  位数由 loader 读 PE/ELF 头推导
+  不匹配 → 运行期错误
+```
+
+```text
+导出名：
+  标识符 + 约定 → 生成修饰名
+  字符串       → 精确名，不修饰
+  修饰名不写回 RC 符号表/调用点/重载决议
+  省略约定 = DEFAULT ABI
+```
+
+### 2.10 `embed`
+
+```rc
+embed("res/logo.png", "assets/logo.png");   // 注册文件
+embed("res/", "assets");                    // 注册目录
+const unsigned char[] data = embed("res/logo.png"); // 编译期字节
+Image img = embed<Image>("res/logo.png");          // 编译期构造
+bool ok = embed(vfile, p, n);                       // 运行期字节
+bool ok2 = embed<Image>(vfile, img);                // 运行期构造
+```
+
+```text
+embed 是关键字
+embed 路径是字面量
+编译期资源注册/读取/构造
+运行期读取/构造返回 bool
+路径不本地化
 ```
 
 ---
@@ -227,7 +418,7 @@ nullptr
 type        ::= base-type type-suffix*
 base-type   ::= scalar | named-type | enum-type | class-type
               | function-type | group-type
-type-suffix ::= '*' | '&' | '[' const-expr? ']'
+type-suffix ::= '*' | '&' | '&&' | '[' const-expr? ']'
 function-type ::= type '(' type-list? ')'
 group-type  ::= '(' type ( ',' type )+ ')'
 ```
@@ -248,10 +439,12 @@ declaration ::= var-decl | func-decl | type-decl | struct-decl
               | alias-decl | template-decl | import-decl | export-decl
 
 var-decl     ::= modifiers? type declarator ( '=' expr )? ';'
+type-decl    ::= 'type' name type ';'
 func-decl    ::= modifiers? type name '(' params? ')' ( block | ';' )
 struct-decl  ::= 'struct' name ( ':' base-list )? 'pack' '(' n ')'? '{' field* '}'
-class-decl   ::= 'class' name final? ( ':' base-list )? '{' class-member* '}'
-enum-decl    ::= 'enum' name ( ':' enum-base )? '{' enum-item* '}'
+               | 'struct' name ':' base-list ';'
+class-decl   ::= 'class' name final? ( ':' base-list )? 'pack' '(' n ')'? ( '{' class-member* '}' | ';' )
+enum-decl    ::= 'enum' name ( '(' type ')' )? ( ':' enum-base )? ( '{' enum-item* '}' | ';' )
 ```
 
 ```text
@@ -278,12 +471,13 @@ enum-decl    ::= 'enum' name ( ':' enum-base )? '{' enum-item* '}'
 
 ```text
 不透明/前向类型：
-  type T;                   → 非法
-  struct S; / class C;      → 不能声明不透明/不完整类型
-  class C : Base;           → 空定义，不是前向声明
-  struct S : Base;          → 空定义，不是前向声明
+  class C;                   → 合法（无基类前向声明，不完整类型）
+  type T;                    → 非法
+  struct S;                  → 不能声明不透明/不完整类型
+  class C : Base;            → 空定义，不是前向声明
+  struct S : Base;           → 空定义，不是前向声明
 
-  RC v1 不提供 opaque/incomplete type
+  class C; 只有后续定义后才可用于值布局
 ```
 
 ```text
@@ -313,6 +507,35 @@ const (const char*) r;
 const 重复 → 错误
 const 不自动等于编译期常量
 只有初始化器是编译期常量表达式时，const 才可用于长度/索引
+```
+
+```text
+非法：
+  char* const p;          // 末尾 const
+  char const* p;          // const 夹在中间
+  const const char* p;    // 同层重复 const
+  const (const char)* p;  // 同层重复 const
+
+方法 const 写在参数表后
+不属于类型后缀
+```
+
+### 3.3.1 `auto`
+
+```rc
+auto x = e;
+auto* p = &x;
+auto& r = x;
+auto[] a = { 1, 2, 3 };
+```
+
+```text
+auto 只用于局部变量
+函数声明必须写完整签名
+auto* 要求指针
+auto& 保留引用
+auto[] 推导固定数组元素类型/长度
+auto 不进入 ABI
 ```
 
 ### 3.4 函数
@@ -354,6 +577,27 @@ int add(int a, int b) {
 实现必须匹配声明签名
 ```
 
+### 3.4.1 `explicit`
+
+```rc
+explicit C(int);
+explicit R operator() const;
+explicit R operator(T);
+```
+
+```text
+explicit 关闭隐式转换
+只允许：
+  直接初始化
+  显式转换
+  语境 bool
+```
+
+```text
+拷贝初始化/隐式实参排除 explicit
+不引入 implicit 关键字
+```
+
 ### 3.5 命名空间
 
 ```rc
@@ -371,6 +615,76 @@ int x = math::add(1, 2);
 同名块可合并
 限定符用 ::
 成员访问用 .
+```
+
+### 3.5.1 别名、static 与 export
+
+```text
+alias 别名 标识符 [签名];
+using 别名 目标;
+```
+
+```text
+alias：
+  只接受标识符/限定标识符/模板名/成员名
+  目标不能是类型表达式
+  裸名覆盖整个重载集
+  带签名只绑定一个重载
+  同一别名名只能声明一次
+  alias 不新增符号/id/ABI 导出
+  不用于构造/析构/运算符
+```
+
+```text
+using：
+  当前作用域的透明别名
+  不产生新类型/符号
+  不写 =
+  不前向、不提升
+  可用于类型表达式、命名空间、成员
+  不能用于引入枚举成员
+```
+
+```text
+不推荐用 #define 做别名
+#define 只做文本替换，不参与类型检查
+```
+
+```rc
+static int x;
+static const int k = 1;
+static int[4] a;
+```
+
+```text
+static 只允许修饰变量
+只用于局部变量
+顶层 static 已移除
+每个 Context 一份
+零初始化；带初始化器时首次执行到声明时初始化一次
+生命周期到 Context/进程退出
+不能修饰函数/成员/参数/类型
+不能是引用/void
+数组必须定长
+书写顺序：static [const]* <类型表达式> name
+```
+
+```text
+export：
+  顶层/命名空间声明第一个 token
+  可用于声明或定义
+  可放在前向声明上
+  同一实体任一 export 即导出
+  重复 export 不报错
+  不能用于成员、局部、#cmd、模板组本身
+  与 static 互斥
+  必须位于 const/static/类型/template 之前
+```
+
+```text
+export import：
+  只用于路径/源码包重导出
+  不能 export import <name>
 ```
 
 ### 3.6 结构体与类
@@ -396,6 +710,29 @@ class：
   顶层无 public/private
   class 内 public/private/protected
   struct 无访问控制节
+```
+
+```text
+struct 布局/初始化：
+  基类字段在前
+  派生字段在后
+  空基类 EBO
+  无初始化项
+  基类/派生字段名全链唯一
+  指定初始化器扁平书写
+  不支持 .base = {}
+  顺序初始化可尾部省略
+  不可中间空位
+```
+
+```text
+class 构造：
+  只支持构造初始化
+  不支持 Foo f = { ... }
+  不支持 .field = 聚合初始化
+  const 字段必须初始化
+  含 const 字段的对象不能整体赋值
+  拷贝构造仍可
 ```
 
 ```text
@@ -465,6 +802,178 @@ class 成员声明即定义：
 
 方法无实现体：
   是声明，不是定义
+```
+
+### 3.6.2 继承、虚函数、enum 与 pack
+
+```rc
+class C;                       // 前向声明
+class C : Base;                // 完整空派生定义
+struct S : Base;               // 完整空派生定义
+class D final : public Base {  // 类定义
+};
+```
+
+```text
+class C; 合法：无基类前向声明
+class C : Base; 是完整空派生定义
+struct S : Base; 是完整空派生定义
+struct S; 不能作前向声明
+type T; 不能作前向声明
+```
+
+```text
+class 继承：
+  基类子句用 :
+  省略访问控制 = public
+  显式：public / private / protected
+  单继承
+  final 写在类名后、: 前
+```
+
+```text
+struct 继承：
+  基类只能是 struct
+  隐式 public
+  不写访问控制
+  无多态
+```
+
+```text
+virtual：
+  只用于 class 方法/析构
+  写在返回类型前
+
+override：
+  写在参数表后
+  必须匹配基类 virtual
+
+final：
+  写在类名后（类）
+  写在参数表后（方法）
+
+纯虚：
+  virtual R f(...) = 0;
+```
+
+```text
+enum Name {
+  A,
+  B
+}
+
+enum Name(int) {
+  A,
+  B
+}
+
+enum Name : BaseEnum {
+  C
+}
+
+enum Name(int) : BaseEnum {
+  C
+}
+```
+
+```text
+enum 无 {}（带 : BaseEnum）：
+  复制基枚举成员，无新增
+```
+
+```text
+enum：
+  继承整型底层
+  默认 int
+  (整型) 只能是整型标量
+  : BaseEnum 继承成员与底层
+  无 enum class / enum struct
+  无匿名 enum
+  成员只能 Name::A 访问
+  不能 using Name::A
+  派生与基枚举互转必须显式
+  枚举可隐式退化为底层整型
+```
+
+```text
+pack(N)：
+  允许 struct / class
+  N=0 自然布局
+  N=1/2/4/8/16 为对齐上限
+  多态 class 的 vptr 参与 pack
+  所有声明一致
+  定义重复 N
+  嵌套只 cap 成员
+  数组 stride 不变
+  基类不重排
+  最终布局由 Builder/target 决定
+```
+
+```text
+不支持：
+  嵌套 struct/class/enum/type/namespace
+  class/struct 体内声明嵌套类型
+  多重继承
+  虚继承
+```
+
+```text
+this：
+  方法/构造/析构的隐式接收者
+  类型是当前 class 的指针
+  自由函数没有 this
+  类内裸成员等价 this->成员
+  this 不写进参数表
+```
+
+### 3.6.3 运算符重载
+
+```text
+成员二元:   R operator@(Arg);
+非成员二元: R operator@(L, R);
+成员一元:   R operator@();
+非成员一元: R operator@(Arg);
+```
+
+```text
+必须成员：
+  operator=
+  operator[]
+  operator()
+  operator->
+```
+
+```text
+可成员或非成员：
+  + - * / %
+  == != < <= > >=
+  & | ^ ~ !
+  << >>
+  ++ --
+  += -= *= /= %= ...
+```
+
+```text
+转换：
+  class 源用成员 R operator() const
+  struct 源用自由函数 R operator(S)
+  explicit 关闭隐式转换
+```
+
+```text
+禁止：
+  && || , & 的重载
+  operator new / operator delete
+  同一签名同时成员和非成员
+  成员与非成员重复转换
+```
+
+```text
+重载候选统一使用同一转换等级
+并列最优 → 歧义
+成员不优先
+operator== 可生成 != 取反
+< 等不自动生成
 ```
 
 ### 3.7 构造初始化
@@ -545,6 +1054,48 @@ template<R, T> {
 不支持模板模板参数（非包）
 函数模板可推断类型参数
 类模板实参必须显式给出
+```
+
+```text
+模板参数：
+  裸标识符 = 类型参数
+  不写 class / typename
+  类型 名字 = 值参数
+  值参数必须编译期常量
+  参数包：T... / long... N
+  参数不泄漏到组外
+  不允许空位/尾逗号/重复参数名
+```
+
+```text
+模板组：
+  只在顶层/namespace
+  类内只允许方法模板组
+  组内只允许声明
+  组内可 export/using/alias
+  组内禁止 import/全局变量
+```
+
+```text
+模板特化：
+  类模板支持主模板/偏特化/显式全特化
+  函数模板不支持偏特化，改用重载
+  偏特化模式可含类型、具体类型、值参数、最后一个包
+  全特化优先于偏特化
+  不可比较 → 歧义
+  无 SFINAE/Concepts
+  不做显式实例化（template class X<int>; 非法）
+  不导出模板实例
+```
+
+```text
+不支持：
+  CTAD
+  模板别名
+  默认模板参数
+  模板模板参数（非包）
+  类内类型模板/namespace/全局变量
+  虚方法模板/构造模板/析构模板/运算符模板
 ```
 
 ### 3.10 函数值、方法值与 lambda
@@ -660,9 +1211,15 @@ export import "x.rcl";
 import <name>：
   只导入，不重导出
   不允许 export import <name>
+  只用于顶层
+  不进入函数体/类型体
+```
 
+```text
 export import：
   只用于路径/源码包
+  只用于顶层
+  不允许 export import <name>
 ```
 
 ```text
@@ -712,9 +1269,73 @@ typeid
 ```
 
 ```text
+宽度/对齐：
+  bool 1/1
+  char 1/1（有符号）
+  short 2/2
+  int 4/4
+  long 8/8
+  float 4/4
+  double 8/8
+
+short/long 是一等类型
+signed 是默认
+unsigned 只能用于整型
+short int / long int / int short / int long 非法
+long long / unsigned long long 非法
+long double 非法
+```
+
+```text
 bool 不可作为数组长度/索引
 数组长度必须是编译期正整型常量
 sizeof/alignof 结果为 unsigned long 编译期常量
+```
+
+### 4.1.1 数组、组、包、变参
+
+```rc
+int[3] a;
+int[] b = { 1, 2, 3 };
+int[][2] m = { {1, 2}, {3, 4} };
+```
+
+```text
+数组符必须写在类型名之后、变量名之前
+int a[3] / int b[] 非法
+数组是定长对象
+只有第一维可用 [] 推断
+内层维度必须固定
+不存在动态数组
+```
+
+```text
+组类型：
+  (T1, T2)
+  2 个以上才是组类型
+  (T) 只是单类型消歧
+  组是 structural 值类型
+  有固定顺序/宽度
+  不支持方法/继承/虚函数
+```
+
+```text
+变参：
+  ... 是唯一变参标记
+  T... args 是函数参数包
+  T... 是类型参数包
+  args... 是包展开
+  countof(args) 取数量
+  变参必须是最后一个参数
+  一个函数最多一组变参
+```
+
+```text
+不支持：
+  动态数组
+  T[] 作为无限数组类型
+  中间/尾部静态数组空位
+  组方法/继承/虚函数
 ```
 
 ```text
@@ -730,6 +1351,44 @@ sizeof/alignof 结果为 unsigned long 编译期常量
 这些不属于语言原生类型
 ```
 
+### 4.1.2 指针与成员访问
+
+```text
+值/引用:   obj.member
+指针:      p->member
+解引用后:  (*p).member
+```
+
+```text
+p->m 是指针访问指向类型成员的唯一隐式写法
+取消“指针也能用 .”的自动解引用
+p.m 编译错误
+obj->m 编译错误
+(*p).m 合法
+this->m 合法
+类内裸 m 等价 this->m
+-> 只用于对象指针，不用于函数指针
+链式：p->next->value
+operator-> 必须成员
+```
+
+```text
+引用折叠：
+  T& &    → T&
+  T& &&   → T&
+  T&& &   → T&
+  T&& &&  → T&&
+
+有任一 & → &
+全部 && → &&
+
+T&& 只用于参数/返回类型
+T&& 变量仍禁止
+折叠后仍是单层引用
+不存在“引用的引用”对象
+T& const 非法
+```
+
 ### 4.2 类型身份
 
 ```text
@@ -740,6 +1399,51 @@ struct/class/type 为 nominal 类型
 ```text
 type 定义新 nominal 类型
 alias 只建立别名，不产生新类型
+```
+
+### 4.2.1 `type` 的底层类型
+
+```rc
+type UserID int;
+type UserID2 UserID;
+type Handle void*;
+type Callback int(int)*;
+type Buffer char[16];
+type Matrix int[4][4];
+```
+
+```text
+type Name Base;
+```
+
+```text
+Base 允许：
+  标量
+  指针
+  函数指针
+  方法指针
+  定长数组（元素递归满足）
+  已有 type
+```
+
+```text
+Base 禁止：
+  struct
+  enum
+  class
+  引用
+  void
+  含 struct/enum/class 元素的数组
+  非定长数组
+```
+
+```text
+Name：
+  是新 nominal 类型
+  布局/对齐继承 Base
+  与 Base 必须显式转换
+  不新增构造/析构/方法/运算符
+  不自动转发 Base 的特殊成员
 ```
 
 ### 4.3 转换
@@ -795,6 +1499,85 @@ class → struct：禁止
 模板与非模板：
   非模板优先
   模板按普通候选排序
+```
+
+### 4.6 `sizeof` / `countof` / `alignof`
+
+```text
+sizeof(T)     → 类型布局字节数，编译期常量
+sizeof(expr)  → 值/对象字节数
+countof(x)    → 数量，编译期常量或运行期值
+alignof(T)    → 对齐，编译期常量
+alignof(expr) → 对齐，编译期常量
+```
+
+```text
+sizeof：
+  标量按类型宽度
+  指针/引用按目标指针
+  数组 = 元素数 × 元素宽度
+  struct/class 按布局
+  void/函数/不完整类型非法
+
+countof：
+  数组 = 最外层元素数
+  字符串字面量 = 含 NUL 的 char[N]
+  组 = 组宽
+  包 = 元素数
+  标量/struct/class = 1
+  只数当前层
+  不展开包
+
+sizeof/alignof：
+  标量按自然对齐
+  指针/引用按目标指针
+  数组按元素
+  struct/class 取最大成员
+  空 struct = 1
+  enum/type 按底层
+  void/函数/不完整类型非法
+
+sizeof(T...) → unsigned long[N]   // 仅类型参数包
+countof(pack...) → int[N]          // 逐成员数量
+```
+
+```text
+sizeof/alignof 结果是 unsigned long 编译期常量
+countof 结果是 int
+sizeof/countof 可作为数组长度
+```
+
+### 4.7 `typeof` / `typeid` / `typecast`
+
+```text
+typeof(类型)        → typeid
+typeof<T>(类型)     → T(typeid)
+typeof<TypeInfo>(T) → const TypeInfo&
+```
+
+```text
+typeid 是内建 nominal 类型
+布局/大小/对齐 = unsigned long（8B/8）
+0 为无效
+与 unsigned long 必须显式转换
+只支持 == / !=
+```
+
+```text
+typecast<T>(p)：
+  p 必须是多态 class 指针
+  T 是 class 或 void
+  返回 T*，失败返回 nullptr
+  只做指针，不做值/引用
+  运行期检查 vtable/TypeInfo
+  不做 dynamic_cast 关键字
+  空源返回 nullptr
+```
+
+```text
+typeof 只取静态类型
+不自动改变多态分派
+TypeInfo 的公开接口在标准库 typeinfo 中定义
 ```
 
 ---

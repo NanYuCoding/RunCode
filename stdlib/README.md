@@ -157,7 +157,7 @@ API 文件不 import 普通实现
 API 由 stdlib/<name>.rc 提供
 非模板实现由 stdlib/src/<name>.rc 提供
 模板/inline 定义在 API 中可见
-API 的公开类型必须是完整定义（v1 无 opaque）
+API 的公开类型必须是完整定义；class 可前向声明
 ```
 
 ```text

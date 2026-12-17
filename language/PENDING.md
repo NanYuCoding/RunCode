@@ -13,8 +13,10 @@
   类外定义
   声明与实现定义合并
   模板/inline 定义在 API 中可见
-  type/struct/class 声明即定义
-  不透明/前向类型在 v1 不支持
+  type/struct 声明即定义
+  class 定义即定义；class C; 可作无基类前向声明
+  class C : Base; / struct S : Base; 是空定义
+  type T; / struct S; 不能作前向声明
 ```
 
 ```text
