@@ -45,7 +45,9 @@ RC 是独立语言
 
 ```rc
 // 行注释
-//! @function name > documentation
+//! @function int add(int, int) > documentation
+//! @parameter a > first
+//! @parameter b > second
 //! @returns > result
 int add(int a, int b) {
     return a + b;
@@ -55,6 +57,20 @@ int add(int a, int b) {
 ```text
 只允许 // 和 //!
 禁止 /* ... */ 块注释
+```
+
+```text
+无 >：只选中，不设置/不覆盖
+> 空：清空
+> 文本：设置/覆盖
+
+子 tag：@parameter / @returns
+  必须在主 tag 之后
+  父必须选中单个可调用目标
+  裸名重载集不能带子 tag，即使只有一个重载
+  @parameter 写形参名，必须存在
+  @returns 不写名字
+  构造/析构禁止 @returns
 ```
 
 ```rc

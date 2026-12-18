@@ -106,6 +106,9 @@ explicit 与隐式转换分离
 裸名仍选定整个重载集
 @operator C::operator() 裸名只选调用运算符重载
 @operator C::operator 裸名只选转换重载
+无 > 只选中不覆盖已有说明；> 空清空
+子 tag @parameter / @returns 挂在主 tag 之后
+裸名重载集不能作为子 tag 的父目标
 sizeof / countof / alignof
 typeof / typeid / typecast
 ```

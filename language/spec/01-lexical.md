@@ -74,7 +74,7 @@ int x = 1; int y = 2;
 结构化文档注释的写入方式：
 
 ```text
-//! @tag [名字] > 说明
+//! @tag [名字] [> 说明]
 ```
 
 ```text
@@ -106,6 +106,53 @@ tag 必须是 ASCII canonical 小写
   @constant     常量
   @variable     变量
   @namespace    命名空间
+```
+
+```text
+说明文本与选择：
+  不带 >：
+    只选中目标
+    不设置、不覆盖已有说明
+  带 > 且后面有文本：
+    设置/覆盖该目标的说明
+  > 后为空：
+    清空该目标的说明
+
+无 > 与 > 空不同：
+  无 >  = 只选中
+  > 空  = 清空
+```
+
+```text
+主 tag：
+  @function @method @operator @constructor @destructor
+  @member @type @object @constant @variable @namespace
+
+子 tag：
+  @parameter @returns
+
+子 tag 只用于函数/方法/运算符/构造函数：
+  必须出现在同一文档块内、主 tag 之后
+  归属于它前面最近的主 tag 选中的目标
+  主 tag 必须选中单个可调用目标
+  裸名选中的整个重载集不能作为子 tag 的父目标
+  即使只有一个重载，也要写特定签名
+
+@parameter：
+  写参数名，不写类型
+  参数名必须存在于父声明
+  同名重复 → 错误
+
+@returns：
+  不写名字
+  只用于有返回值的函数/方法/运算符/转换函数
+  构造函数/析构函数 → 错误
+  重复 @returns → 错误
+```
+
+```text
+@member / @method / @operator / @constructor / @destructor
+都是主 tag，不是子 tag
 ```
 
 ```text
@@ -347,12 +394,68 @@ operator([param])：
 **用法**
 
 ```rc
-//! @function add > 两数相加
+//! @function int add(int, int) > 两数相加
 //! @parameter a > 第一个数
 //! @parameter b > 第二个数
 //! @returns > 两数之和
 int add(int a, int b) {
     return a + b;
+}
+```
+
+```rc
+// 父 tag 不带 >：只选中，不覆盖函数说明
+//! @function int add(int, int)
+//! @parameter a > 左操作数
+//! @parameter b > 右操作数
+//! @returns > 和
+int add(int a, int b);
+```
+
+```rc
+// 父 tag 与子 tag 都可以不带 >：只选中对应目标
+//! @function int add(int, int)
+//! @parameter a
+//! @parameter b > 右操作数
+//! @returns
+int add(int a, int b);
+```
+
+```rc
+// > 后为空：清空函数说明
+//! @function int add(int, int) >
+int add(int a, int b);
+```
+
+```rc
+// 错误：裸名选中整个重载集，不能作为子 tag 的父目标
+//! @function add
+//! @parameter a > 左操作数
+int add(int a, int b);
+```
+
+```rc
+// 错误：子 tag 不能先于主 tag
+//! @parameter a > 左操作数
+//! @function int add(int, int)
+int add(int a, int b);
+```
+
+```rc
+// 错误：参数名不存在
+//! @function int add(int, int)
+//! @parameter x > 左操作数
+int add(int a, int b);
+```
+
+```rc
+class C {
+    public {
+        // 错误：构造函数没有返回值
+        //! @constructor C(int)
+        //! @returns > 不可写
+        C(int);
+    }
 }
 ```
 
@@ -457,6 +560,11 @@ class Counter {
 文档签名包含 R 且 R 在限定名之前
 裸名选中整个重载集，特定签名只选中匹配重载
 @operator C::operator() 选调用重载集，@operator C::operator 选转换重载集
+无 > 只选中、不覆盖已有说明
+> 后为空清空目标说明
+子 tag 必须在主 tag 之后，父必须是单个可调用目标
+@parameter 名字必须存在；重复 @returns/@parameter 报错
+@constructor/@destructor 不得写 @returns
 ```
 
 ## 1.4 标识符
