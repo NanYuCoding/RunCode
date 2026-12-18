@@ -116,6 +116,7 @@ operator() 带 R = 特定转换；不带 R = 调用重载集
 
 特定签名：
   必须写返回类型 R + 限定名
+  R 必须在 namespace::/class:: 之前
   函数/方法/调用运算符再写参数列表
   @function int name(int)
   @method int name(int)
@@ -142,6 +143,9 @@ R name() = 零参重载，不是整个集合
 namespace math 内：
   @function add      → math::add
   @function ::add    → 顶层 add（允许，但不推荐）
+  @operator operator → math 内所有自由转换重载
+  @operator operator+ → math 内所有自由 + 重载
+  @operator int operator(S) → math 内 S 转 int 重载
 
 当前 class/struct 内：
   @method get        → 当前类型的方法

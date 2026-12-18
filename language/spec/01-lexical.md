@@ -169,6 +169,8 @@ R 必须在限定名之前
   正确：@function int math::add(int, int)
   正确：@method int C::get(int)
   正确：@operator Vec& C::operator+=(const Vec&)
+  正确：@operator int math::C::operator()
+  正确：@operator int math::operator(S)
   错误：@function math::int add(int, int)
 ```
 
@@ -251,6 +253,23 @@ operator()(...) 带 R = 特定调用
   @operator int C::operator()()  // C 下零参调用重载
   @operator int C::operator()(int) // C 下单参 int 调用重载
   @operator C::operator+         // C 下所有 + 运算重载
+  @operator operator+            // namespace 内所有自由 + 运算重载
+```
+
+```text
+namespace 内：
+  @operator operator             // namespace 内所有自由转换重载
+  @operator operator+            // namespace 内所有自由 + 重载
+  @operator int operator(S)      // namespace 内 S 转 int 重载
+  @operator Vec operator+(Vec, Vec) // namespace 内自由 + 的特定重载
+
+限定到某个 namespace/class：
+  @operator math::operator       // math 内所有自由转换重载
+  @operator math::operator+      // math 内所有自由 + 重载
+  @operator int math::operator(S) // math 内 S 转 int 的重载
+  @operator math::C::operator()  // math::C 下所有调用重载
+  @operator math::C::operator    // math::C 下所有转换重载
+  @operator int math::C::operator() // math::C 下转换到 int 的重载
 ```
 
 ```text
@@ -309,20 +328,20 @@ int add(int a, int b) {
 ```
 
 ```rc
-// 省略参数列表：整个重载集
+// 裸名：整个重载集
 //! @function add > 所有 add 重载
 int add(int a, int b);
 int add(int a, int b, int c);
 ```
 
 ```rc
-// 带参数列表：只选这个重载
+// 完整签名：只选这个重载
 //! @function int add(int, int, int) > 三数相加
 int add(int a, int b, int c);
 ```
 
 ```rc
-// 空参数列表：零参重载，不是整个重载集
+// 零参重载：R name()，不是整个重载集
 //! @function int add() > 零参重载
 int add();
 ```
@@ -330,7 +349,7 @@ int add();
 ```rc
 class Counter {
     public {
-        // 省略参数列表：整个方法重载集
+        // 裸名：整个方法重载集
         //! @method get > 所有 get 重载
         int get();
         int get(int delta);
@@ -341,7 +360,7 @@ class Counter {
 ```rc
 class Counter {
     public {
-        // 带参数列表：只选这个重载
+        // 完整签名：只选这个重载
         //! @method int get(int) > 带参 get
         int get(int delta);
     }
