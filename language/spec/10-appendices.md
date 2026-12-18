@@ -1,4 +1,4 @@
-# 附录 A. 关键字
+# 附录 A. 关键字与结构化注释 tag
 
 ```text
 字面量：
@@ -33,20 +33,57 @@
   main pack(N) virtual override final
 ```
 
+## A.1 结构化注释 tag
+
+```text
+调用目标：
+  @function @method @operator @constructor @destructor
+
+类型：
+  @type @struct @class @enum
+
+成员与数据：
+  @member @constant @variable
+
+命名空间：
+  @namespace
+
+子 tag：
+  @parameter @returns
+```
+
+```text
+tag 名受语言包控制
+@ 符号不映射
+说明正文不映射
+```
+
 # 附录 B. 预处理与 `#cmd`
 
 ```text
-指令：
-  #cmd
+指令（按功能分类）：
+
+宏定义：
   #define
+
+条件编译：
+  #if
   #ifdef
   #ifndef
-  #if
   #else
   #else if
   #else ifdef
   #else ifndef
   #endif
+
+原生绑定：
+  #cmd
+```
+
+```text
+命令名受语言包控制
+# 符号不映射
+命令参数不映射
 ```
 
 ```text

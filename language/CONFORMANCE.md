@@ -35,11 +35,14 @@
 
 ```text
 关键字 canonical
-语言包别名
+语言包别名：关键字、tag 名、预处理命令名
 标识符不变
 注释
 结构化注释 tag：@operator / @constructor / @destructor
 类型 tag：@type / @struct / @class / @enum；成员 tag：@member；不存在 @object
+tag 分类：调用目标 / 类型 / 成员与数据 / 命名空间 / 子 tag
+预处理分类：宏定义 / 条件编译 / 原生绑定
+语言包不能引入新 tag 或新预处理命令
 @function/@method 裸名 = 整个重载集；R name() = 零参重载
 tag 内裸名 = 当前 namespace/当前类型；::name = 顶层（不推荐）
 数字/字符/字符串字面量

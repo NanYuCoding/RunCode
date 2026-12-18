@@ -92,22 +92,38 @@ tag 必须是 ASCII canonical 小写
 ```
 
 ```text
-支持的 tag：
+支持的 tag（按功能分类）：
+
+调用目标：
   @function     自由函数；裸名选定整个重载集
   @method       方法；裸名选定整个重载集
+  @operator     运算符（成员或非成员）
   @constructor  构造
   @destructor   析构
-  @operator     运算符（成员或非成员）
-  @parameter    参数
-  @returns      返回值
+
+类型：
+  @type         type 定义
+  @struct       struct 定义
+  @class        class 定义
+  @enum         enum 定义
+
+成员与数据：
   @member       成员（struct/class/enum 成员）
-  @type         类型
-  @struct       struct
-  @class        class
-  @enum         枚举
   @constant     常量
   @variable     变量
+
+命名空间：
   @namespace    命名空间
+
+子 tag：
+  @parameter    参数
+  @returns      返回值
+```
+
+```text
+tag 名受语言包控制
+@ 符号不映射
+说明正文不映射
 ```
 
 ```text
@@ -735,7 +751,7 @@ template<T> {
 ```text
 块注释不得被接受为注释
 文档注释不得改变程序语义
-语言包只能归一化 tag 的关键字/别名，不得改写说明正文
+语言包只能归一化关键字、tag 名、预处理命令名，不得改写说明正文
 @operator 不得用 @function/@method 代替
 @constructor/@destructor 不得用 @method 代替
 文档签名包含 R 且 R 在限定名之前
@@ -858,7 +874,7 @@ int x-y;                // - 不是标识符字符
 
 ```text
 语言包：
-  只映射关键字别名
+  对关键字只映射名字
   不改变用户标识符、字符串、注释的文本
   关键字归一化不影响产物字节、指纹或缓存键
 ```
@@ -1070,25 +1086,47 @@ bool b = 1 && true;         // 编号 1：&& 不接受 int
 
 ## 1.8 语言包
 
-**设计意图**：语言包只负责读入本地关键字，不进入语言语义、类型信息、ABI 或产物字节。
+**设计意图**：语言包只负责读入本地关键字、结构化注释 tag 名和预处理命令名，不进入语言语义、类型信息、ABI 或产物字节。
 
 **规则 RC-LEX-08**
 
 ```text
 语言包是词法层配置
-只把本地词映射为 canonical 关键字
+控制三类名字：
+  关键字
+  结构化注释的 tag 名（@ 之后）
+  预处理命令名（# 之后）
+
+只把本地名字映射为 canonical 名字
 不改变标识符
 不改变字符串
-不改变注释
+不改变注释正文
+不改变宏体
+不改变命令参数
 不改变语义
 不改变产物字节
 不改变缓存键
 ```
 
 ```text
+映射单位：
+  关键字：一个完整关键字
+  tag：@ 后的完整 tag 名
+  预处理命令：# 后的完整命令名
+  #else if 等多词命令作为一个完整命令名匹配
+
+@/# 符号本身不映射
+tag 的说明正文不映射
+#define 的宏名、宏体不映射
+#cmd 的库名、native 名、参数不映射
+```
+
+```text
 未定义的关键字别名 → 词法错误
-语言包不能引入新的关键字
-语言包不能改变关键字的大小写/组合规则
+未定义的 tag 别名 → 文档注释错误
+未定义的预处理命令别名 → 预处理错误
+语言包不能引入新的关键字、tag 或预处理命令
+语言包不能改变关键字、tag、预处理命令的大小写/组合规则
 ```
 
 **用法**
@@ -1098,6 +1136,12 @@ bool b = 1 && true;         // 编号 1：&& 不接受 int
   整数 → int
   如果 → if
   否则 → else
+  @方法 → @method
+  @参数 → @parameter
+  @返回值 → @returns
+  #定义 → #define
+  #如果 → #if
+  #否则 → #else
 ```
 
 ```text
@@ -1105,6 +1149,8 @@ bool b = 1 && true;         // 编号 1：&& 不接受 int
   变量名
   字符串内容
   //! 的说明正文
+  宏名与宏体
+  预处理命令的参数
 ```
 
 ## 1.9 预处理
@@ -1114,17 +1160,29 @@ bool b = 1 && true;         // 编号 1：&& 不接受 int
 **规则 RC-PRE-01**
 
 ```text
-预处理指令：
-  #cmd
+预处理指令（按功能分类）：
+
+宏定义：
   #define
+
+条件编译：
+  #if
   #ifdef
   #ifndef
-  #if
   #else
   #else if
   #else ifdef
   #else ifndef
   #endif
+
+原生绑定：
+  #cmd
+```
+
+```text
+预处理命令名受语言包控制
+# 符号不映射
+命令参数不映射
 ```
 
 ```text

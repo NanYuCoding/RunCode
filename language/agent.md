@@ -89,6 +89,19 @@ int add(int a, int b) {
 ```
 
 ```text
+tag 按功能分类：
+  调用目标：@function @method @operator @constructor @destructor
+  类型：@type @struct @class @enum
+  成员与数据：@member @constant @variable
+  命名空间：@namespace
+  子 tag：@parameter @returns
+
+tag 名受语言包控制
+@ 符号不映射
+说明正文不映射
+```
+
+```text
 类型/成员：
   @type    type 定义
   @struct  struct 定义
@@ -201,8 +214,16 @@ namespace math 内：
 
 ```text
 关键字统一 ASCII 小写
-语言包可把本地词映射为关键字
-但不改变标识符/字符串/注释
+语言包控制：
+  关键字名
+  @ 后的 tag 名
+  # 后的预处理命令名
+不映射：
+  @/# 符号
+  说明正文
+  宏名/宏体
+  命令参数
+  标识符/字符串
 ```
 
 ---
@@ -309,12 +330,14 @@ type 是语言关键字
 ### 2.2 预处理与 #cmd
 
 ```text
-指令：
-  #cmd
-  #define
-  #ifdef / #ifndef / #if
-  #else / #else if / #else ifdef / #else ifndef
-  #endif
+指令按功能分类：
+  宏定义：#define
+  条件编译：#if #ifdef #ifndef #else #else if #else ifdef #else ifndef #endif
+  原生绑定：#cmd
+
+命令名受语言包控制
+# 符号不映射
+命令参数不映射
 ```
 
 ```text
