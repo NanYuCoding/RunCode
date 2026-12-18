@@ -194,6 +194,12 @@ R 必须在限定名之前
   @function add
   @method get
   @operator C::operator+
+  @operator C::operator()
+
+裸名 @operator C::operator()：
+  选中 C 中所有名为 operator() 的成员
+  包括全部转换重载和全部调用运算符重载
+  不是“只选转换”
 ```
 
 ```text

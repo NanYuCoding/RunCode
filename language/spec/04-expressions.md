@@ -302,6 +302,13 @@ class：
 ```
 
 ```text
+@operator C::operator() 裸名：
+  选中 C 中所有名为 operator() 的成员
+  包括全部转换重载与全部调用运算符重载
+  不是只选转换
+```
+
+```text
 调用运算符：
   R operator()()
   R operator()(Args...)

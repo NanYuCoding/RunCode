@@ -104,6 +104,7 @@ explicit 与隐式转换分离
 结构化注释签名包含返回类型 R
 结构化注释转换形式：@operator R C::operator() / @operator R operator(S)
 裸名仍选定整个重载集
+@operator C::operator() 裸名包括转换重载与调用重载
 sizeof / countof / alignof
 typeof / typeid / typecast
 ```

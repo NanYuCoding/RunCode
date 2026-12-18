@@ -88,7 +88,13 @@ int add(int a, int b) {
   @function name
   @method name
   @operator C::operator+
+  @operator C::operator()
   不写返回/参数列表 → 整个重载集
+
+@operator C::operator() 裸名：
+  所有 operator() 成员
+  包括转换重载和调用运算符重载
+  不是只选转换
 
 特定签名：
   必须写返回类型 R + 名字 + 参数列表
