@@ -746,6 +746,30 @@ auto f = [base]int(int x) {
 class → struct 隐式切片禁止
 ```
 
+```text
+转换函数：
+  class 成员：R operator() const
+  struct 自由：R operator(S)
+  explicit 可选
+
+目标 R 属于转换函数身份：
+  多个转换函数可有不同 R
+  相同 source/target 只能有一个
+  一个序列最多一次用户定义转换
+  不得 A → B → C 链式
+  explicit 不属于签名
+  不能同时声明 explicit 与隐式版本
+```
+
+```text
+区分：
+  R operator() const     转换到 R
+  R operator()(Args...)  调用运算符
+  R operator()()         零参调用运算符
+  R operator(S)          struct 自由转换
+  R operator-(S)         一元运算符
+```
+
 ---
 
 ## 15. 不要这样写

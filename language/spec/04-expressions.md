@@ -257,10 +257,70 @@ class：
 ```
 
 ```text
-转换：
-  class 源用成员 R operator() const
-  struct 源用自由函数 R operator(S)
-  explicit 关闭隐式转换
+转换函数：
+  class 成员：R operator() const       // 转换到 R
+  struct 自由：R operator(S)           // 从 S 转换到 R
+  explicit 可选
+```
+
+```text
+转换函数的目标类型 R 属于转换函数的身份：
+  可以有多个转换函数，目标 R 不同
+  相同 source/target 只能有一个
+  目标 R 是普通函数“返回类型不参与签名”的例外
+  explicit 不属于签名
+  不能同时声明 explicit 与隐式版本
+```
+
+```text
+区分：
+  R operator() const        → 成员转换到 R
+  R operator()(Args...)     → 调用运算符
+  R operator()()            → 零参调用运算符
+  R operator(S)             → struct 自由转换
+  R operator-(S)            → 一元运算符
+```
+
+```text
+构造函数转换：
+  Target(Source) 非 explicit → 参与隐式转换
+  Target(Source) explicit    → 只参与直接初始化/显式转换
+```
+
+```text
+用户定义转换序列：
+  source 的标准转换
+  → 一个用户定义转换（构造或转换函数）
+  → 结果的标准转换
+
+一个序列最多一次用户定义转换
+不得 A → B → C 链式
+```
+
+```text
+候选与排名：
+  源类型的转换函数
+  目标类型的单参数构造
+  成员/非成员共用一个转换等级
+  成员不优先
+  标准转换优先于用户定义转换
+  两个不同用户定义转换同时可行 → 歧义
+  同一转换再比较结果的标准转换
+```
+
+```text
+explicit：
+  拷贝初始化/隐式实参/返回值排除
+  直接初始化/显式转换允许
+  语境 bool 允许 explicit operator bool
+  bool b = value 不允许 explicit
+```
+
+```text
+禁止：
+  同一 source/target 成员转换与自由转换重复
+  转换函数带普通参数或默认参数
+  转换函数链式调用另一个用户定义转换
 ```
 
 ```text
@@ -296,6 +356,49 @@ class Vec {
 
 Vec operator+(const Vec& a, const Vec& b);
 bool operator==(const Vec& a, const Vec& b);
+```
+
+```rc
+class Celsius {
+    public {
+        int operator() const;       // 转换到 int
+        double operator() const;    // 转换到 double
+    }
+}
+
+Celsius c;
+int n = c;              // 选中 int 转换
+double d = c;           // 选中 double 转换
+```
+
+```rc
+struct Temperature {
+    int value;
+}
+
+int operator(Temperature t);       // 从 Temperature 转到 int
+double operator(Temperature t);    // 从 Temperature 转到 double
+```
+
+```rc
+class Flag {
+    public {
+        explicit bool operator() const;
+    }
+}
+
+Flag f;
+bool b = f;             // 非法：explicit 不参与隐式转换
+if (f) {                // 合法：语境 bool 允许 explicit
+}
+```
+
+```rc
+class Target {
+    public {
+        Target(Source);
+    }
+}
 ```
 
 **反例**

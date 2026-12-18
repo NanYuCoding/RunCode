@@ -638,6 +638,19 @@ const 字段不可写
 ```
 
 ```text
+转换函数：
+  class 成员：R operator() const
+  struct 自由：R operator(S)
+  目标 R 属于转换函数身份
+  多个转换函数可以有不同目标 R
+  相同 source/target 只能有一个
+  一个转换序列最多一次用户定义转换
+  不得 A → B → C 链式
+  explicit 不参与签名
+  不能同时声明 explicit 与隐式版本
+```
+
+```text
 重载选择：
   精确匹配
   宽化
