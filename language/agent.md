@@ -210,12 +210,33 @@ namespace math 内：
 ## 2. 关键字
 
 ```text
-alignof alias auto bool break case catch char class const continue
-countof default delete do double else embed enum exit explicit export false finally
-float for if import int long namespace new null nullptr operator private
-protected public return short signed sizeof static struct switch
-template this throw true try typecast type typeid typeof unsigned
-using void while
+字面量：
+  true false null nullptr
+
+流程控制：
+  if else while do for switch case default break continue return exit
+
+异常：
+  try catch finally throw
+
+类型与类型声明：
+  void bool char short int long float double signed unsigned auto
+  class struct enum type
+
+声明与作用域：
+  const static explicit namespace using alias template
+
+模块与扩展：
+  import export embed
+
+访问与对象：
+  public private protected this
+
+内存管理：
+  new delete
+
+运算符与查询：
+  operator sizeof countof typeof typecast alignof typeid
 ```
 
 ```text

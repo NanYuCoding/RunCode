@@ -1,29 +1,33 @@
 # 附录 A. 关键字
 
 ```text
-控制：
+字面量：
+  true false null nullptr
+
+流程控制：
   if else while do for switch case default break continue return exit
 
 异常：
   try catch finally throw
 
-类型：
-  void bool char short int long signed unsigned float double
-  struct class enum type typeid
+类型与类型声明：
+  void bool char short int long float double signed unsigned auto
+  class struct enum type
 
-声明/可见性：
-  const static auto template explicit
-  namespace using alias export import operator
-  public protected private
+声明与作用域：
+  const static explicit namespace using alias template
 
-内存：
+模块与扩展：
+  import export embed
+
+访问与对象：
+  public private protected this
+
+内存管理：
   new delete
 
-字面量：
-  true false null nullptr
-
-查询与资源：
-  sizeof countof typeof typecast alignof embed this
+运算符与查询：
+  operator sizeof countof typeof typecast alignof typeid
 
 关键字外的上下文说明符：
   main pack(N) virtual override final
