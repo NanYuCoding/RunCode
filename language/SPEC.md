@@ -116,8 +116,8 @@ UTF-8
 ```text
 实际关键字集：
   alignof alias auto bool break case catch char class const continue
-  countof default delete do double else embed enum explicit export false finally
-  float for if import int long namespace new nullptr operator private
+  countof default delete do double else embed enum exit explicit export false finally
+  float for if import int long namespace new null nullptr operator private
   protected public return short signed sizeof static struct switch
   template this throw true try typecast type typeid typeof unsigned
   using void while
@@ -157,7 +157,26 @@ object/function/method：
 
 ```text
 true / false
+null
 nullptr
+
+null：
+  普通类型的零值字面量
+  标量 → 0
+  bool → false
+  struct / 定长数组 → 全零
+  class / 引用 / 指针不允许
+
+nullptr：
+  仅用于指针
+  空指针
+  不能用于标量
+
+null 与 nullptr 不互换：
+  int x = null;       ✅
+  int x = nullptr;    ❌
+  T* p = nullptr;     ✅
+  T* p = null;        ❌
 
 整数：
   十进制
@@ -1301,8 +1320,19 @@ for
 switch / case / default
 break / continue
 return
+exit
 throw
 try / catch / finally
+```
+
+```text
+exit(expr);
+
+expr 必须是整数表达式
+退出码按 0–255；超出取模
+终止当前执行
+不跑析构
+不能被 catch
 ```
 
 ```text
@@ -1862,6 +1892,10 @@ void 不能 new
 ```text
 脚本入口是顶层 main
 main 的签名由实现约定
+main 允许执行到末尾，等价 return 0
+return 表达式; 可选
+return; 非法
+exit(n) 仍可终止
 库/模块不执行顶层语句
 ```
 

@@ -69,8 +69,8 @@ int add(int a, int b) {
 
 ```text
 alignof alias auto bool break case catch char class const continue
-countof default delete do double else embed enum explicit export false finally
-float for if import int long namespace new nullptr operator private
+countof default delete do double else embed enum exit explicit export false finally
+float for if import int long namespace new null nullptr operator private
 protected public return short signed sizeof static struct switch
 template this throw true try typecast type typeid typeof unsigned
 using void while
@@ -295,6 +295,20 @@ int[n] a;
 
 const int m = f();   // f() 不是编译期
 int[m] b;            // 错误
+```
+
+```text
+null：
+  标量/bool/struct/定长数组的零值
+  不能用于 class/引用/指针
+
+nullptr：
+  只用于指针
+
+int x = null;       ✅
+int x = nullptr;    ❌
+T* p = nullptr;     ✅
+T* p = null;        ❌
 ```
 
 ---
@@ -574,6 +588,15 @@ default:
 ```text
 if/else/for/while 分支必须用 {}
 不接受单语句分支
+```
+
+```text
+exit(expr);
+  expr 必须是整数
+  退出码 0–255，超出取模
+  终止当前执行
+  不跑析构
+  不能被 catch
 ```
 
 ```text
