@@ -278,7 +278,7 @@ int(int)* fp;               // 函数指针
   T... args 是函数参数包
   T... 是类型参数包
   args... 是包展开
-  countof(args) 取数量
+  countof(args) 取数量，结果 unsigned long
   变参必须是最后一个参数
   一个函数最多一组变参
 ```
@@ -732,7 +732,7 @@ countof(pack...) → unsigned long[N] // 逐成员数量
 
 ```text
 sizeof/alignof 结果是 unsigned long 编译期常量
-countof 单值结果是 int
+countof 单值结果是 unsigned long
 countof(pack...) 的逐成员结果元素类型是 unsigned long
 sizeof/countof 可作为数组长度
 ```
@@ -742,7 +742,7 @@ sizeof/countof 可作为数组长度
 ```rc
 unsigned long x = sizeof(int);       // 4
 int[3] arr = { 1, 2, 3 };
-int n = countof(arr);                // 3
+unsigned long n = countof(arr);      // 3
 unsigned long a = alignof(double);   // 8
 ```
 
@@ -761,6 +761,7 @@ sizeof/alignof 必须为编译期常量
 countof(string) 包含 NUL
 countof 本身不展开包
 countof(pack...) 的元素类型必须是 unsigned long，不是 int
+countof 单值结果也必须是 unsigned long
 ```
 
 ## 2.12 `typeof`、`typeid`、`typecast`

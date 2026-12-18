@@ -120,6 +120,7 @@ explicit 与隐式转换分离
 子 tag @parameter / @returns 挂在主 tag 之后
 裸名重载集不能作为子 tag 的父目标
 sizeof / countof / alignof
+countof 单值结果类型为 unsigned long
 countof(pack...) 逐成员结果类型为 unsigned long[N]
 typeof / typeid / typecast
 ```

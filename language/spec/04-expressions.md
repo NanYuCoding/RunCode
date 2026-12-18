@@ -561,7 +561,7 @@ auto g = []int(int x) mutable { return x; }; // mutable 不支持
 
 ```rc
 template<T...> {
-    int count() {
+    unsigned long count() {
         return countof(T);
     }
 }

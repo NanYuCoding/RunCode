@@ -420,6 +420,11 @@ int[2][3] m;
 ```
 
 ```text
+sizeof / alignof / countof 单值结果：unsigned long
+countof(pack...)：unsigned long[N]
+```
+
+```text
 函数类型：
   int(int)
 函数指针：

@@ -592,7 +592,7 @@ id<int>(1);   // 显式
 
 ```rc
 template<T...> {
-    int count() { return countof(T); }
+    unsigned long count() { return countof(T); }
 }
 ```
 
