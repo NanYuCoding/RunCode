@@ -238,6 +238,47 @@ R 必须在限定名之前
 ```
 
 ```text
+模板 tag：
+  @function R name<T>([Param])
+  @class C<T>
+  @method R name<T>([Param])
+
+<T>：
+  模板参数列表，按声明写
+  只去掉 template 关键字
+  不是实例化实参
+  例子：template<T, U> → name<T, U>
+        template<T...>  → name<T...>
+        template<long N> → name<long N>
+
+模板外：
+  必须写 <...>
+  写在 template<...> { ... } 之前
+  用名字选中组内声明
+模板内：
+  可省略 <...>
+  模板内 = 引入这些参数的 template<...> { ... } 作用域内
+
+模板外例子：
+  @function R id<T>(T x)
+  @class Box<T>
+  @method R map<T>(T x)
+
+模板内例子：
+  @function R id(T x)
+  @class Box
+  @method R map(T x)
+```
+
+```text
+类模板的成员：
+  类体内用 @member / @method / @operator
+  不写类模板限定，不写类模板参数 <T>
+  类外仍按限定名规则
+  方法模板自己的 <U> 仍按模板外/内规则
+```
+
+```text
 文档签名包含返回类型 R
 特定重载必须写 R + 限定名
 函数/方法/调用运算符还要写参数列表
@@ -582,6 +623,56 @@ enum Color {
 }
 ```
 
+```rc
+// 模板外：写 <T>
+//! @function T id<T>(T x) > 恒等
+template<T> {
+    T id(T x) { return x; }
+}
+
+//! @class Box<T> > 盒子
+template<T> {
+    class Box {
+        //! @member value > 值
+        T value;
+        //! @method T get() > 取值
+        T get();
+    }
+}
+
+class C {
+    //! @method T map<T>(T x) > 映射
+    template<T> {
+        T map(T x);
+    }
+}
+```
+
+```rc
+// 模板内：可省略 <T>
+template<T> {
+    //! @function T id(T x) > 恒等
+    T id(T x) { return x; }
+}
+
+template<T> {
+    //! @class Box > 盒子
+    class Box {
+        //! @member value > 值
+        T value;
+        //! @method T get() > 取值
+        T get();
+    }
+}
+
+class C {
+    template<T> {
+        //! @method T map(T x) > 映射
+        T map(T x);
+    }
+}
+```
+
 **反例**
 
 ```rc
@@ -613,6 +704,8 @@ enum Color {
 @constructor/@destructor 不得写 @returns
 @object 不是 tag；类型用 @type/@struct/@class/@enum
 struct/class/enum 成员用 @member
+模板外 tag 必须写 <...>；模板内可省略
+模板 <...> 是模板参数列表，不是实例化实参
 ```
 
 ## 1.4 标识符

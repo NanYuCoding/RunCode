@@ -114,6 +114,18 @@ int add(int a, int b) {
   @function R [namespace::]name([param])
   @method R [namespace::][class/struct::]name([param])
 
+模板：
+  @function R name<T>([param])
+  @class C<T>
+  @method R name<T>([param])
+
+  模板外：必须写 <...>
+  模板内：可省略 <...>
+  <...> 是模板参数列表，不是实例化实参
+  只去掉 template 关键字：template<T, U> → name<T, U>
+  类模板类体内：不写类模板限定，不写类模板参数
+  方法模板自己的 <U> 仍按模板外/内规则
+
 裸名：
   @function name
   @method name
