@@ -151,9 +151,36 @@ namespace math 内：
 ```text
 //! @operator [namespace::][class/struct::]operator[symbol]([param]) > ...
 
+//! @operator [namespace::][class/struct::]operator([target])() > ...
+
+//! @operator [namespace::]operator([target])([source]) > ...
+
 //! @constructor [namespace::][class/struct::]Type([param]) > ...
 
 //! @destructor [namespace::][class/struct::]~Type() > ...
+```
+
+```text
+operator[symbol]：
+  普通运算符，如 operator+ / operator+= / operator[] / operator->
+
+operator([target])()：
+  class 成员转换到 target
+  第二个 () 是空参数列表；源是 this
+
+operator([target])([source])：
+  struct 自由转换到 target
+  source 是源类型参数
+
+operator()()：
+  零参调用运算符；target 位置为空
+
+operator()([param])：
+  带参调用运算符
+
+@operator 文档标签不写返回类型 R
+  转换的目标 R 写在 operator(R) 中
+  不采用 R operator(R)(S) 形式，避免重复目标类型
 ```
 
 ```text
@@ -234,6 +261,15 @@ Vec& Vec::operator+=(const Vec& other);
 
 //! @operator math::operator+(Vec, Vec) > 向量加法
 Vec math::operator+(Vec a, Vec b);
+```
+
+```rc
+//! @operator C::operator(int)() > 转换到 int
+//! @operator C::operator(double)() > 转换到 double
+//! @operator C::operator()() > 零参调用
+
+//! @operator operator(int)(Temperature) > 从 Temperature 转换到 int
+int operator(Temperature t);
 ```
 
 ```rc

@@ -282,13 +282,18 @@ class：
 ```
 
 ```text
-不采用：
+语言源码不采用：
   R operator(R)(S)
   R operator(R)()
 
 目标 R 已经由返回类型确定
-再写 operator(R) 会重复目标类型
-并且会与调用运算符的语法混淆
+语言源码再写 operator(R) 会重复目标类型
+```
+
+```text
+文档 tag 不写返回 R：
+  class 成员转换：@operator C::operator(R)()
+  struct 自由转换：@operator operator(R)(S)
 ```
 
 ```text
@@ -299,6 +304,15 @@ class：
 转换函数：
   R operator() const
   R operator(S)
+```
+
+```text
+结构化注释 tag（不是语言语法）：
+  class 成员转换：@operator C::operator(R)()
+  struct 自由转换：@operator operator(R)(S)
+
+  调用运算符：@operator C::operator()()
+  零参转换与零参调用由 target 位置区分
 ```
 
 ```text

@@ -61,6 +61,8 @@ int add(int a, int b) {
 //! @function add > 两数相加
 //! @operator Vec::operator+=(const Vec&) > 累加
 //! @operator math::operator+(Vec, Vec) > 向量加法
+//! @operator C::operator(int)() > 转换到 int
+//! @operator operator(int)(Temperature) > 从 Temperature 转换到 int
 //! @constructor Counter::Counter(int) > 初始化
 //! @destructor Counter::~Counter() > 释放
 ```
@@ -71,6 +73,12 @@ int add(int a, int b) {
   @operator [namespace::][class/struct::]operator[symbol]([param])
   @constructor [namespace::][class/struct::]Type([param])
   @destructor [namespace::][class/struct::]~Type()
+
+转换运算符：
+  class 成员：@operator C::operator(R)()
+  struct 自由：@operator operator(R)(S)
+  调用运算符：@operator C::operator()()
+  不写返回 R；目标 R 写在 operator(R) 中
 
 函数/方法：
   @function [namespace::]name([param])
@@ -771,10 +779,14 @@ class → struct 隐式切片禁止
 ```
 
 ```text
-不采用：
+语言源码不采用：
   R operator(R)(S)
   R operator(R)()
-目标 R 已由返回类型确定，operator(R) 重复目标并与调用运算符混淆
+目标 R 已由返回类型确定
+
+文档 tag 不写返回 R：
+  @operator C::operator(R)()
+  @operator operator(R)(S)
 ```
 
 ---
