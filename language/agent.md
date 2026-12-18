@@ -329,7 +329,7 @@ type 是语言关键字
 类型信息：
   typeid 不是关键字/不是原生类型
   typeof(T) → const (void*)
-  typeof<TypeInfo>(T) → 等价于 TypeInfo(typeof(T))
+  typeof<TypeInfo>(T) = TypeInfo(typeof(T))
   TypeInfo 构造签名：TypeInfo(const (void*))
   vtable[-1] 存 const void* 描述符指针
   typecast<T> 使用描述符指针，不依赖 TypeInfo 库

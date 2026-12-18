@@ -777,9 +777,8 @@ typeof(类型) → const (void*)
   描述符数据结构由 typeinfo 标准库定义
   语言不读取、不定义描述符内部布局
 
-typeof<TypeInfo>(类型) → TypeInfo
+typeof<TypeInfo>(类型) = TypeInfo(typeof(类型))
   运行期构造 TypeInfo
-  等价于 TypeInfo(typeof(类型))
   构造签名：TypeInfo(const (void*))
   需要 import <typeinfo> 且 TypeInfo 可见
 
@@ -841,7 +840,7 @@ typeid id = 0;                          // typeid 不是关键字/类型
 
 ```text
 typeof(类型) 的结果类型是 const (void*)
-typeof<TypeInfo>(类型) 等价于 TypeInfo(typeof(类型))
+typeof<TypeInfo>(类型) = TypeInfo(typeof(类型))
 typeof<TypeInfo>(类型) 使用 TypeInfo(const (void*)) 构造函数
 typeof<TypeInfo> 需要 TypeInfo 可见
 不提供 typeof<T> 的通用形式
