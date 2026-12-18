@@ -793,6 +793,8 @@ typeinfo 标准库定义：
   TypeInfo* TypeInfo::From(const (void*))
 
   名称、基类、字段等数据结构属于 typeinfo 库
+  描述符字段与布局由 typeinfo ABI 定义
+  编译器/运行时/装载器必须生成并归一化符合该 ABI 的描述符
   语言层只提供 const (void*) 描述符指针
 ```
 

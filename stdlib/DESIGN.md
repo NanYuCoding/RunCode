@@ -83,12 +83,23 @@ toolchain/ → language/ + stdlib/（作为库）
   stdlib/ → Runner/Context/缓存/JIT
   stdlib/ → toolchain 内部结构
   language/ → stdlib/
+
+唯一例外：
+  typeof<TypeInfo>(T) = TypeInfo(typeof(T))
+  language 只通过该形式使用 TypeInfo 名字和 const (void*) 构造
+  不读取 TypeInfo 字段，不依赖它的内部结构
 ```
 
 ```text
 工具链可以编译/装载标准库
 不能重新定义标准库 API
 不能把工具链内部状态注入标准库
+```
+
+```text
+标准库可以对工具链/运行期提出 ABI 约定
+例如 typeinfo 描述符字段与布局
+工具链必须实现这些约定，否则该标准库能力不可用
 ```
 
 ## 3. 设计原则
@@ -214,9 +225,91 @@ TP32/TP64：
 
 ```text
 标准库提供 typeinfo/TypeInfo/TypeKey 库层
-语言层使用 const void* 运行期类型描述符
+语言层使用 const (void*) 运行期类型描述符
 TypeInfo 由 const (void*) 构造/From 转换
 语言类型语义不依赖 typeinfo 库实现
+```
+
+```text
+TypeInfo(const (void*))
+TypeInfo* TypeInfo::From(const (void*))
+
+TypeInfo 是描述符的视图/包装
+描述符本身由编译器/运行时生成
+```
+
+## 4.3.1 类型描述符 ABI
+
+```text
+typeinfo ABI 版本：1
+描述符字段、布局、偏移由 typeinfo 标准库定义
+编译器/运行时/装载器必须实现
+语言层只把它当作不透明 const (void*)
+```
+
+```text
+描述符必填信息（按 kind 取用）：
+  abi_major
+  kind
+  flags
+  name
+  size
+  align
+
+类型关系：
+  base           class/struct 基类描述符
+  underlying     enum/type 底层类型描述符
+  target         指针/引用目标类型描述符
+  element        数组元素类型描述符
+  rank           数组维数
+  group          组成员类型描述符表
+  return         函数返回类型描述符
+  params         函数参数类型描述符表
+
+成员：
+  fields         字段名、偏移、类型描述符、访问级别
+  methods        方法名、函数类型描述符、访问级别
+  enumerators    枚举名、枚举值
+```
+
+```text
+编译器必须保证：
+  每种类型生成一份描述符
+  描述符包含该 kind 所需字段
+  typeof(T) 返回规范化描述符指针
+  vtable[-1] 指向规范化描述符
+  不要求先创建 TypeInfo 运行时对象
+```
+
+```text
+运行时/装载器必须保证：
+  跨模块装载时归一化描述符
+  同一类型的描述符指针一致
+  vtable[-1] 重定位到规范化描述符
+```
+
+```text
+TypeInfo 库必须保证：
+  不读取描述符以外的语言内部信息
+  通过 const (void*) 构造/From 转换
+  名称、基类、字段、方法、枚举等查询只依赖描述符
+```
+
+```text
+引导关系：
+  编译器生成描述符字节
+  TypeInfo 库消费描述符
+  编译器不依赖 TypeInfo 对象
+
+没有循环：
+  语言 → 不透明描述符指针
+  编译器/运行时 → 描述符 ABI
+  typeinfo 库 → 描述符 ABI
+```
+
+```text
+TypeInfo 自己的描述符也由同一机制生成
+不要求先有 TypeInfo 实例才能生成它的描述符
 ```
 
 ## 5. 内存设计

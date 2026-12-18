@@ -333,6 +333,8 @@ type 是语言关键字
   TypeInfo 构造签名：TypeInfo(const (void*))
   vtable[-1] 存 const void* 描述符指针
   typecast<T> 使用描述符指针，不依赖 TypeInfo 库
+  描述符字段/布局由 typeinfo ABI 定义
+  编译器/运行时/装载器必须生成并归一化
 ```
 
 ### 2.2 预处理与 #cmd

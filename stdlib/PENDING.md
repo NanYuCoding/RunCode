@@ -97,7 +97,7 @@
   set/map ordered API
   unordered_set/unordered_map API
   thread/atomic/threadpool API
-  typeinfo API
+  typeinfo 公开 API（描述符 ABI v1 已定，见 DESIGN §4.3.1）
   allocator API
   各容器/线程/文件/时间/网络模块 API
 ```

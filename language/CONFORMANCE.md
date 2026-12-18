@@ -128,6 +128,8 @@ typeof<TypeInfo>(T) = TypeInfo(typeof(T))
 TypeInfo 构造签名：TypeInfo(const (void*))
 vtable[-1] 存 const void* 描述符指针
 跨模块装载必须归一化类型描述符
+描述符字段/布局由 typeinfo ABI 定义
+编译器/运行时/装载器必须生成并归一化符合 ABI 的描述符
 ```
 
 ### 2.5 语义
