@@ -727,12 +727,13 @@ sizeof/alignof：
   void/函数/不完整类型非法
 
 sizeof(T...) → unsigned long[N]   // 仅类型参数包
-countof(pack...) → int[N]          // 逐成员数量
+countof(pack...) → unsigned long[N] // 逐成员数量
 ```
 
 ```text
 sizeof/alignof 结果是 unsigned long 编译期常量
-countof 结果是 int
+countof 单值结果是 int
+countof(pack...) 的逐成员结果元素类型是 unsigned long
 sizeof/countof 可作为数组长度
 ```
 
@@ -759,6 +760,7 @@ countof(T...);          // 结果规则由包形式决定，不误解为展开
 sizeof/alignof 必须为编译期常量
 countof(string) 包含 NUL
 countof 本身不展开包
+countof(pack...) 的元素类型必须是 unsigned long，不是 int
 ```
 
 ## 2.12 `typeof`、`typeid`、`typecast`
