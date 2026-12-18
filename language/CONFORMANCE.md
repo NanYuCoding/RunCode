@@ -38,6 +38,7 @@
 语言包别名
 标识符不变
 注释
+结构化注释 tag：@operator / @constructor / @destructor
 数字/字符/字符串字面量
 null / nullptr 区分
 无数字后缀/无八进制

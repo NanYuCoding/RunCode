@@ -57,6 +57,22 @@ int add(int a, int b) {
 禁止 /* ... */ 块注释
 ```
 
+```rc
+//! @function add > 两数相加
+//! @operator Vec::operator+=(const Vec&) > 累加
+//! @operator math::operator+(Vec, Vec) > 向量加法
+//! @constructor Counter::Counter(int) > 初始化
+//! @destructor Counter::~Counter() > 释放
+```
+
+```text
+运算符/析构/构造不能用 @function/@method
+必须使用：
+  @operator [namespace::][class/struct::]operator[symbol]([param])
+  @constructor [namespace::][class/struct::]Type([param])
+  @destructor [namespace::][class/struct::]~Type()
+```
+
 ```text
 关键字统一 ASCII 小写
 语言包可把本地词映射为关键字

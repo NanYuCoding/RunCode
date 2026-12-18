@@ -87,17 +87,52 @@ tag 必须是 ASCII canonical 小写
 
 ```text
 支持的 tag：
-  @function  自由函数
-  @method    方法；构造写 @method 类型名，析构写 @method ~类型名
-  @operator  运算符；名字只写运算符符号
-  @parameter 参数
-  @returns   返回值
-  @member    成员
-  @type      类型
-  @object    对象
-  @constant  常量
-  @variable  变量
-  @namespace 命名空间
+  @function     自由函数（不含运算符）
+  @method       方法（不含构造/析构/运算符）
+  @constructor  构造
+  @destructor   析构
+  @operator     运算符（成员或非成员）
+  @parameter    参数
+  @returns      返回值
+  @member       成员
+  @type         类型
+  @object       对象
+  @constant     常量
+  @variable     变量
+  @namespace    命名空间
+```
+
+```text
+运算符/析构/构造不得用 @method 或 @function 表示
+必须使用各自的专用 tag
+```
+
+```text
+//! @operator [namespace::][class/struct::]operator[symbol]([param]) > ...
+
+//! @constructor [namespace::][class/struct::]Type([param]) > ...
+
+//! @destructor [namespace::][class/struct::]~Type() > ...
+```
+
+```text
+[namespace::]：
+  可选，可重复；表示命名空间限定
+[class/struct::]：
+  可选；仅成员运算符/成员构造/成员析构使用
+[param]：
+  参数类型列表；可以是空
+  多个参数用逗号分隔
+  operator 的符号写在 operator 后，如 operator+ / operator()
+  构造/析构使用类型名；析构使用 ~类型名
+```
+
+```text
+@function → 自由函数
+@method → 普通方法
+@constructor → 构造
+@destructor → 析构
+@operator → 运算符
 ```
 
 **用法**
@@ -113,11 +148,26 @@ int add(int a, int b) {
 ```
 
 ```rc
-//! @operator + > 向量加法
-Vec operator+(Vec a, Vec b);
+//! @operator Vec::operator+=(const Vec&) > 累加
+Vec& Vec::operator+=(const Vec& other);
+
+//! @operator math::operator+(Vec, Vec) > 向量加法
+Vec math::operator+(Vec a, Vec b);
+```
+
+```rc
+//! @constructor Counter::Counter(int) > 初始化计数器
+//! @destructor Counter::~Counter() > 释放计数器
 ```
 
 **反例**
+
+```rc
+//! @method Counter > 错误：构造不用 @method
+//! @method ~Counter > 错误：析构不用 @method
+//! @function operator+ > 错误：运算符不用 @function
+//! @method operator+ > 错误：运算符不用 @method
+```
 
 ```rc
 /* block comment is not allowed */
@@ -129,6 +179,8 @@ Vec operator+(Vec a, Vec b);
 块注释不得被接受为注释
 文档注释不得改变程序语义
 语言包只能归一化 tag 的关键字/别名，不得改写说明正文
+@operator 不得用 @function/@method 代替
+@constructor/@destructor 不得用 @method 代替
 ```
 
 ## 1.4 标识符
