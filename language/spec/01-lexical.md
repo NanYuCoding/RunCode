@@ -93,8 +93,8 @@ tag 必须是 ASCII canonical 小写
 
 ```text
 支持的 tag：
-  @function     自由函数；参数列表可省略，省略时选定整个重载集
-  @method       方法；参数列表可省略，省略时选定整个重载集
+  @function     自由函数；裸名选定整个重载集
+  @method       方法；裸名选定整个重载集
   @constructor  构造
   @destructor   析构
   @operator     运算符（成员或非成员）
@@ -115,18 +115,21 @@ tag 必须是 ASCII canonical 小写
 
 ```text
 @function / @method 的文档目标：
-  //! @function [namespace::]name([param]) > ...
-  //! @method [namespace::][class/struct::]name([param]) > ...
+  //! @function R [namespace::]name([param]) > ...
+  //! @method R [namespace::][class/struct::]name([param]) > ...
 
-省略参数列表：
+裸名（不写 R、不写参数列表）：
   选定该名字的整个重载集
   文档块可放在集合中任一重载前
   文档归属于整个重载集
-写参数列表：
-  只选定参数类型匹配的单个重载
-  文档归属于该单个重载
-()：
-  选定零参数重载；不是省略参数列表
+
+特定签名：
+  必须包含返回类型 R、名字、参数列表
+  只写参数列表不写返回类型不是完整签名
+  文档归属于参数类型匹配的单个重载
+
+R name()：
+  选定零参数重载；不是整个重载集
 ```
 
 ```text
@@ -145,42 +148,75 @@ namespace math 内：
 
 当前 class/struct 内：
   //! @method get > 当前类型的方法
-  //! @operator operator+=(const C&) > 当前类型的成员运算符
+  //! @operator Counter& operator+=(const Counter&) > 当前类型的成员运算符
 ```
 
 ```text
-//! @operator [namespace::][class/struct::]operator[symbol]([param]) > ...
+@function R [namespace::]name([param]) > ...
+@method   R [namespace::][class/struct::]name([param]) > ...
 
-//! @operator [namespace::][class/struct::]operator([target])() > ...
+@operator R [namespace::][class/struct::]operator[symbol]([param]) > ...
+@operator R [namespace::][class/struct::]operator() > ...
+@operator R [namespace::]operator([param]) > ...
 
-//! @operator [namespace::]operator([target])([source]) > ...
+@constructor [namespace::][class/struct::]Type([param]) > ...
+@destructor  [namespace::][class/struct::]~Type() > ...
+```
 
-//! @constructor [namespace::][class/struct::]Type([param]) > ...
+```text
+R 必须在限定名之前
+  正确：@function int math::add(int, int)
+  正确：@method int C::get(int)
+  正确：@operator Vec& C::operator+=(const Vec&)
+  错误：@function math::int add(int, int)
+```
 
-//! @destructor [namespace::][class/struct::]~Type() > ...
+```text
+文档签名包含返回类型 R
+特定重载必须写 R + 名字 + 参数列表
+裸名（不写 R、不写参数列表）= 整个重载集
+只写参数列表不写返回类型不是完整签名
+```
+
+```text
+普通运算符：
+  @operator Vec& Vec::operator+=(const Vec&)
+
+调用运算符：
+  @operator int C::operator()()
+  @operator int C::operator()(int)
+
+转换运算符：
+  @operator int C::operator()          // class 成员转换到 int
+  @operator int operator(Temperature)  // struct 自由转换到 int
+
+裸名：
+  @function add
+  @method get
+  @operator C::operator+
 ```
 
 ```text
 operator[symbol]：
-  普通运算符，如 operator+ / operator+= / operator[] / operator->
+  普通运算符符号，如 operator+ / operator+= / operator[] / operator->
 
-operator([target])()：
-  class 成员转换到 target
-  第二个 () 是空参数列表；源是 this
+operator()：
+  class 成员转换，返回类型 R 是转换目标；源是 this
 
-operator([target])([source])：
-  struct 自由转换到 target
-  source 是源类型参数
+operator([param])：
+  struct 自由转换，返回类型 R 是转换目标；参数是源类型
 
 operator()()：
-  零参调用运算符；target 位置为空
+  零参调用运算符
 
 operator()([param])：
   带参调用运算符
+```
 
-@operator 文档标签不写返回类型 R
-  转换的目标 R 写在 operator(R) 中
-  不采用 R operator(R)(S) 形式，避免重复目标类型
+```text
+@operator 不再使用 operator(R) 表示转换
+  转换目标 R 写入文档签名的返回类型
+  operator(R) 形式删除
 ```
 
 ```text
@@ -224,13 +260,13 @@ int add(int a, int b, int c);
 
 ```rc
 // 带参数列表：只选这个重载
-//! @function add(int, int, int) > 三数相加
+//! @function int add(int, int, int) > 三数相加
 int add(int a, int b, int c);
 ```
 
 ```rc
 // 空参数列表：零参重载，不是整个重载集
-//! @function add() > 零参重载
+//! @function int add() > 零参重载
 int add();
 ```
 
@@ -249,26 +285,26 @@ class Counter {
 class Counter {
     public {
         // 带参数列表：只选这个重载
-        //! @method get(int) > 带参 get
+        //! @method int get(int) > 带参 get
         int get(int delta);
     }
 }
 ```
 
 ```rc
-//! @operator Vec::operator+=(const Vec&) > 累加
+//! @operator Vec& Vec::operator+=(const Vec&) > 累加
 Vec& Vec::operator+=(const Vec& other);
 
-//! @operator math::operator+(Vec, Vec) > 向量加法
+//! @operator Vec math::operator+(Vec, Vec) > 向量加法
 Vec math::operator+(Vec a, Vec b);
 ```
 
 ```rc
-//! @operator C::operator(int)() > 转换到 int
-//! @operator C::operator(double)() > 转换到 double
-//! @operator C::operator()() > 零参调用
+//! @operator int C::operator() > 转换到 int
+//! @operator double C::operator() > 转换到 double
+//! @operator int C::operator()() > 零参调用
 
-//! @operator operator(int)(Temperature) > 从 Temperature 转换到 int
+//! @operator int operator(Temperature) > 从 Temperature 转换到 int
 int operator(Temperature t);
 ```
 
@@ -281,7 +317,7 @@ class Counter {
         //! @destructor ~Counter() > 释放
         ~Counter();
 
-        //! @operator operator+=(const Counter&) > 累加
+        //! @operator Counter& operator+=(const Counter&) > 累加
         Counter& operator+=(const Counter& other);
     }
 }

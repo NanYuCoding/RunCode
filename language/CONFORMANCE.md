@@ -101,7 +101,9 @@ const
 一次转换最多一个用户定义转换
 explicit 与隐式转换分离
 不采用 operator(R) 转换写法
-结构化注释转换形式：@operator C::operator(R)() / @operator operator(R)(S)
+结构化注释签名包含返回类型 R
+结构化注释转换形式：@operator R C::operator() / @operator R operator(S)
+裸名仍选定整个重载集
 sizeof / countof / alignof
 typeof / typeid / typecast
 ```

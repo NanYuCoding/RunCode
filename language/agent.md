@@ -59,10 +59,10 @@ int add(int a, int b) {
 
 ```rc
 //! @function add > 两数相加
-//! @operator Vec::operator+=(const Vec&) > 累加
-//! @operator math::operator+(Vec, Vec) > 向量加法
-//! @operator C::operator(int)() > 转换到 int
-//! @operator operator(int)(Temperature) > 从 Temperature 转换到 int
+//! @operator Vec& Vec::operator+=(const Vec&) > 累加
+//! @operator Vec math::operator+(Vec, Vec) > 向量加法
+//! @operator int C::operator() > 转换到 int
+//! @operator int operator(Temperature) > 从 Temperature 转换到 int
 //! @constructor Counter::Counter(int) > 初始化
 //! @destructor Counter::~Counter() > 释放
 ```
@@ -70,29 +70,39 @@ int add(int a, int b) {
 ```text
 运算符/析构/构造不能用 @function/@method
 必须使用：
-  @operator [namespace::][class/struct::]operator[symbol]([param])
+  @operator R [namespace::][class/struct::]operator[symbol]([param])
   @constructor [namespace::][class/struct::]Type([param])
   @destructor [namespace::][class/struct::]~Type()
 
 转换运算符：
-  class 成员：@operator C::operator(R)()
-  struct 自由：@operator operator(R)(S)
-  调用运算符：@operator C::operator()()
-  不写返回 R；目标 R 写在 operator(R) 中
+  class 成员：@operator R C::operator()
+  struct 自由：@operator R operator(S)
+  调用运算符：@operator R C::operator()()
+  返回类型 R 写在签名前
 
 函数/方法：
-  @function [namespace::]name([param])
-  @method [namespace::][class/struct::]name([param])
+  @function R [namespace::]name([param])
+  @method R [namespace::][class/struct::]name([param])
 
-省略参数列表 = 整个重载集
-  文档块放在任一重载前，归属于整个集合
-写参数列表 = 单个重载
-() = 零参重载，不是省略
+裸名：
+  @function name
+  @method name
+  @operator C::operator+
+  不写返回/参数列表 → 整个重载集
+
+特定签名：
+  必须写返回类型 R + 名字 + 参数列表
+  @function int name(int)
+  @method int name(int)
+  @operator int C::operator++(int)
+
+只写参数列表不写返回类型不是完整签名
+R name() = 零参重载，不是整个集合
 
 在 class/struct 体内：
   可省略当前类型的限定前缀
   裸名 = 当前类型成员
-  仍需写 operator/类型名/参数列表
+  仍需写 R/operator/类型名/参数列表
 
 在 namespace 内：
   裸名 = 当前 namespace
@@ -109,7 +119,7 @@ namespace math 内：
 
 当前 class/struct 内：
   @method get        → 当前类型的方法
-  @operator operator+=(const C&) → 当前类型的成员运算符
+  @operator Counter& operator+=(const Counter&) → 当前类型的成员运算符
 ```
 
 ```text
@@ -784,9 +794,10 @@ class → struct 隐式切片禁止
   R operator(R)()
 目标 R 已由返回类型确定
 
-文档 tag 不写返回 R：
-  @operator C::operator(R)()
-  @operator operator(R)(S)
+文档 tag 签名包含 R：
+  @operator R C::operator()       // class 成员转换
+  @operator R operator(S)         // struct 自由转换
+  @operator R C::operator()()     // 零参调用
 ```
 
 ---

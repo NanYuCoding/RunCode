@@ -291,9 +291,14 @@ class：
 ```
 
 ```text
-文档 tag 不写返回 R：
-  class 成员转换：@operator C::operator(R)()
-  struct 自由转换：@operator operator(R)(S)
+文档 tag 签名包含返回类型 R：
+  class 成员转换：@operator R C::operator()
+  struct 自由转换：@operator R operator(S)
+  零参调用：      @operator R C::operator()()
+  带参调用：      @operator R C::operator()(Arg)
+
+  裸名：@operator C::operator()
+  裸名选定整个重载集，不指定返回/参数
 ```
 
 ```text
@@ -304,15 +309,6 @@ class：
 转换函数：
   R operator() const
   R operator(S)
-```
-
-```text
-结构化注释 tag（不是语言语法）：
-  class 成员转换：@operator C::operator(R)()
-  struct 自由转换：@operator operator(R)(S)
-
-  调用运算符：@operator C::operator()()
-  零参转换与零参调用由 target 位置区分
 ```
 
 ```text
