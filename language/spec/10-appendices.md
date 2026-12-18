@@ -1,0 +1,160 @@
+# 附录 A. 关键字
+
+```text
+控制：
+  if else while do for switch case default break continue return exit
+
+异常：
+  try catch finally throw
+
+类型：
+  void bool char short int long signed unsigned float double
+  struct class enum type typeid
+
+声明/可见性：
+  const static auto template explicit
+  namespace using alias export import operator
+  public protected private
+
+内存：
+  new delete
+
+字面量：
+  true false null nullptr
+
+查询与资源：
+  sizeof countof typeof typecast alignof embed this
+
+关键字外的上下文说明符：
+  main pack(N) virtual override final
+```
+
+# 附录 B. 预处理与 `#cmd`
+
+```text
+指令：
+  #cmd
+  #define
+  #ifdef
+  #ifndef
+  #if
+  #else
+  #else if
+  #else ifdef
+  #else ifndef
+  #endif
+```
+
+```text
+不支持：
+  #include
+  #undef
+  #elif
+  defined
+  函数宏
+
+import / export 是声明关键字，不是预处理指令
+```
+
+```text
+#cmd [RC名] <库来源> [调用约定] 返回类型 导出名(参数...);
+
+库来源：
+  "path"
+  embed("vpath")
+
+调用约定：
+  DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
+```
+
+# 附录 C. 优先级速查
+
+```text
+1  = += -= *= /= %= &= |= ^= <<= >>=       右
+2  ?:                                      右
+3  ||                                      左
+4  &&                                      左
+5  |                                       左
+6  ^                                       左
+7  &                                       左
+8  == !=                                   左
+9  < > <= >=                               左
+10 << >>                                   左
+11 + -                                     左
+12 * / %                                   左
+13 一元 + - ! ~ & * ++ -- (类型) sizeof typeof typecast new delete  右
+14 后缀 () [] . -> ++ --                  左
+15 ::                                      左
+```
+
+```text
+&& / || 只接受 bool
+?: 只求一个分支
+求值顺序左到右
+```
+
+# 附录 D. 语法速查
+
+```rc
+// 类型
+int[3] a;
+int[] b = { 1, 2, 3 };
+int* p = nullptr;
+int& r = a[0];
+
+// 函数
+int add(int a, int b);
+int add(int a, int b) { return a + b; }
+
+// 默认参数
+int f(int a = 0, int b = 1);
+f(, 5);
+
+// 转发
+int plus(int a, int b) : add;
+
+// struct
+struct Point {
+    int x;
+    int y;
+}
+
+// class
+class Counter {
+    private {
+        int value;
+    }
+    public {
+        Counter(int initial);
+        void increment();
+        int get() const;
+    }
+}
+
+// 类外定义
+Counter::Counter(int initial) : value(initial) { }
+void Counter::increment() { value = value + 1; }
+
+// enum
+enum Color {
+    Red,
+    Green
+}
+
+// type
+type UserID int;
+```
+
+```text
+本附录是速查，不替代正文规则；冲突时以正文为准
+```
+
+---
+
+# 参考
+
+- [C++ Core Guidelines](https://github.com/isocpp/CppCoreGuidelines)
+- [C++ Core Guidelines — rendered](https://isocpp.github.io/CppCoreGuidelines/)
+- [isocpp.org](https://isocpp.org/)
+
+> RC 语言规范版本 1。未实现。语言规范不定义执行器、文件格式、ABI、标准库 API 或工具链命令。

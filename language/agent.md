@@ -1,7 +1,7 @@
 # RC Language Agent Guide
 
 > 给 AI 快速上手 RC 语言语法用。
-> 规范来源：`language/SPEC.md`。本文是速查，不是新增规范。
+> 规范来源：`language/SPEC.md` 及其 `spec/` 章节。本文是速查，不是新增规范。
 > 语言版本：1。
 > 不要从 `archive/` 或 `toolchain/` 推导语言语法。
 > 标准整型/标准浮点/标准字符/标准指针/typeinfo 属于标准库，不属于语言原生类型。

@@ -1,0 +1,689 @@
+# 1. 源码与词法
+
+## 1.1 源文件
+
+**设计意图**：源文件是 UTF-8 字节流；语言不依赖路径、文件系统或构建系统。
+
+**规则 RC-LEX-01**
+
+```text
+源文件按 UTF-8 读取
+语言本身不依赖文件路径
+源文件扩展名由实现定义
+产品约定使用 .rc
+实现可以接受文件开头的 BOM，但 BOM 不属于任何标记
+```
+
+**用法**
+
+```rc
+// hello.rc
+int main() {
+    return 0;
+}
+```
+
+**检查**
+
+```text
+非法 UTF-8 → 词法错误
+源文件字节内容不因文件路径或语言包改变
+```
+
+## 1.2 空白与换行
+
+**设计意图**：空白只用于分隔标记。换行不强制结束语句，避免 C++ 风格之外隐藏的行语义。
+
+**规则 RC-LEX-02**
+
+```text
+空格、Tab、CR、LF 用于分隔标记
+连续语句可以写在同一行
+换行不自动结束声明或表达式
+语句结束由 ; 或语法结构决定
+```
+
+**用法**
+
+```rc
+int x = 1; int y = 2;
+```
+
+## 1.3 注释
+
+**设计意图**：只保留行注释和文档注释；文档注释只供文档工具收集，不参与执行。块注释容易嵌套并隐藏代码，因此不支持。
+
+**规则 RC-LEX-03**
+
+```text
+只允许：
+  // 行注释
+  //! 结构化注释
+
+禁止：
+  /* ... */
+```
+
+```text
+// 行注释到行尾结束
+//! 结构化注释到行尾结束
+//! 不影响执行语义，只供文档工具收集
+//! 不进中间产物
+```
+
+结构化文档注释的写入方式：
+
+```text
+//! @tag [名字] > 说明
+```
+
+```text
+tag 必须是 ASCII canonical 小写
+名字可以省略；省略时回落到所挂声明的名字
+> 之后是说明文本
+一组连续 //! 组成一个文档块
+文档块挂到下一行最近的声明
+```
+
+```text
+支持的 tag：
+  @function  自由函数
+  @method    方法；构造写 @method 类型名，析构写 @method ~类型名
+  @operator  运算符；名字只写运算符符号
+  @parameter 参数
+  @returns   返回值
+  @member    成员
+  @type      类型
+  @object    对象
+  @constant  常量
+  @variable  变量
+  @namespace 命名空间
+```
+
+**用法**
+
+```rc
+//! @function add > 两数相加
+//! @parameter a > 第一个数
+//! @parameter b > 第二个数
+//! @returns > 两数之和
+int add(int a, int b) {
+    return a + b;
+}
+```
+
+```rc
+//! @operator + > 向量加法
+Vec operator+(Vec a, Vec b);
+```
+
+**反例**
+
+```rc
+/* block comment is not allowed */
+```
+
+**检查**
+
+```text
+块注释不得被接受为注释
+文档注释不得改变程序语义
+语言包只能归一化 tag 的关键字/别名，不得改写说明正文
+```
+
+## 1.4 标识符
+
+**设计意图**：标识符支持 Unicode 名称，但关键字只使用 ASCII canonical 形式。限定名在词法层合成一个标识符，简化名称解析。
+
+**规则 RC-LEX-04**
+
+```text
+标识符：
+  起始：_ 或 Unicode XID_Start
+  后续：Unicode XID_Continue
+  唯一允许的符号是 _
+  $ 不是标识符字符
+  必须是合法 UTF-8
+```
+
+```text
+:: 限定名：
+  在词法层拼成一个 IDENT
+  A::B::C 是一个限定标识符
+  :: 不是通用标识符字符
+```
+
+**用法**
+
+```rc
+int 变量 = 1;
+int x = 数学::加(1, 2);
+```
+
+**反例**
+
+```rc
+int $x;                 // $ 非法
+int x-y;                // - 不是标识符字符
+```
+
+**检查**
+
+```text
+标识符的文本不经过语言包归一化
+标识符只按源码文本和 Unicode 规则解析
+```
+
+## 1.5 关键字
+
+**设计意图**：关键字使用 ASCII canonical 小写；语言包可以提供本地词别名，但只在词法层把本地词映射成同一个 canonical 关键字，不改变用户标识符、字符串或注释。
+
+**规则 RC-LEX-05**
+
+```text
+实际关键字（ASCII canonical 小写）：
+  alignof alias auto bool break case catch char class const continue
+  countof default delete do double else embed enum exit explicit export false finally
+  float for if import int long namespace new null nullptr operator private
+  protected public return short signed sizeof static struct switch
+  template this throw true try typecast type typeid typeof unsigned
+  using void while
+```
+
+```text
+上下文说明符（不是关键字）：
+  main
+  pack(N)
+  virtual
+  override
+  final
+```
+
+```text
+已移除的词：
+  object / function / method
+
+它们现在是普通标识符，不保留兼容语法。
+```
+
+```text
+语言包：
+  只映射关键字别名
+  不改变用户标识符、字符串、注释的文本
+  关键字归一化不影响产物字节、指纹或缓存键
+```
+
+**用法**
+
+```rc
+// 中文语言包可以把“如果”映射为 if
+if (x > 0) {
+    return 1;
+}
+```
+
+**反例**
+
+```rc
+object A { ... }       // object 不是关键字
+function f() { ... }   // function 不是关键字
+method m() { ... }     // method 不是关键字
+```
+
+**检查**
+
+```text
+语言包不得改变用户标识符
+语言包不得改变错误分类
+关键字必须只匹配 canonical 形式或语言包提供的别名
+```
+
+## 1.6 字面量
+
+**设计意图**：字面量必须能直接表达语言值，但避免数字后缀带来的隐式类型和 ABI 歧义。`null` 表示普通零值，`nullptr` 表示空指针，两者不互换。
+
+**规则 RC-LEX-06**
+
+```text
+布尔：
+  true / false
+
+空值：
+  null     普通类型零值
+  nullptr  空指针
+
+整数：
+  十进制
+  0x / 0X 十六进制
+  0b / 0B 二进制
+  无八进制
+  无后缀
+  负数由一元负号表达
+
+浮点：
+  十进制浮点
+  指数形式
+  无后缀
+  无目标默认 f64
+
+字符：
+  单字符字面量
+  char 只有 1 字节，只能容纳单字节 UTF-8 字符
+  多字节字符不能初始化 char
+
+字符串：
+  双引号字符串
+  类型为 const char[N]
+  N = UTF-8 字节数 + 1（含 NUL）
+  静态、只读、NUL 结尾
+```
+
+```text
+数字分隔符：
+  只允许 _
+  只能夹在数字之间
+  不能开头/结尾/连续
+  不能紧邻前缀、小数点、指数符号
+  逗号不是数字分隔符
+
+数字后缀：
+  u/U、l/L、ul/lu、ll/LL、i32/u64、f/F 等全部非法
+  需要宽度或无符号类型时写声明类型或显式转换
+```
+
+```text
+null：
+  标量 → 0
+  bool → false
+  struct / 定长数组 → 全零
+  class / 引用 / 指针不允许
+
+nullptr：
+  只用于指针
+  不能用于标量
+
+null 与 nullptr 不互换：
+  int x = null;       // 合法
+  int x = nullptr;    // 非法
+  T* p = nullptr;     // 合法
+  T* p = null;        // 非法
+```
+
+**用法**
+
+```rc
+int a = 42;
+int b = 0b1010;
+unsigned long c = 0xFFFF_0000;
+float f = 1.5;                     // 字面量无后缀；需要按目标类型检查
+```
+
+```rc
+int x = null;
+Point p = null;
+char[4] buf = null;
+int* p = nullptr;
+```
+
+**反例**
+
+```rc
+int a = 1f;          // f 后缀非法
+int b = 0123;        // 十进制 123，不是八进制
+int c = 1_000;       // 合法：_ 在数字之间
+int d = 1__000;      // 非法：连续分隔符
+int* p = null;       // 非法：null 不是指针
+int x = nullptr;     // 非法：nullptr 不是标量
+```
+
+**检查**
+
+```text
+字面量必须先按语法分类，再按目标类型检查
+数字字面量不得接受任何后缀
+null 与 nullptr 的类型规则不得合并
+字符串字面量不可写
+```
+
+## 1.7 运算符与标点
+
+**设计意图**：运算符优先级与结合性照 C++20，减少学习成本；但不引入 C++ 中与 RC 对象模型无关的运算符。
+
+**规则 RC-LEX-07**
+
+```text
+标点：
+  ( ) { } [ ]
+  . -> :: ; , ? :
+  + - * / % ++ --
+  == != < > <= >=
+  && || !
+  & | ^ ~ << >>
+  = += -= *= /= %= &= |= ^= <<= >>=
+  ...
+```
+
+```text
+优先级从低到高（照 C++20）：
+  1  = += -= *= /= %= &= |= ^= <<= >>=   右
+  2  ?:                                  右
+  3  ||                                  左
+  4  &&                                  左
+  5  |                                   左
+  6  ^                                   左
+  7  &                                   左
+  8  == !=                               左
+  9  < > <= >=                           左
+ 10  << >>                               左
+ 11  + -                                 左
+ 12  * / %                               左
+ 13  一元 + - ! ~ & * ++ -- (类型) sizeof typeof typecast new delete  右
+ 14  后缀 () [] . -> ++ --              左
+ 15  ::                                  左
+```
+
+```text
+不允许自定义优先级
+RC 删除 .* / ->* / <=> / co_await
+:: 最高
+```
+
+```text
+求值：
+  求值顺序左到右
+  && / || 只接受 bool
+  左侧决定结果时右侧完全不求值
+  ?: 只求一个分支
+```
+
+**用法**
+
+```rc
+int x = a + b * c;          // 先乘后加
+bool ok = p != nullptr;     // 指针比较
+bool yes = x > 0 && f();    // f() 在 x <= 0 时不求值
+```
+
+**反例**
+
+```rc
+bool b = 1 && true;         // 编号 1：&& 不接受 int
+```
+
+**检查**
+
+```text
+优先级/结合性不可由实现改变
+&& / || 的操作数必须可转换为 bool
+短路求值不得产生副作用
+```
+
+## 1.8 语言包
+
+**设计意图**：语言包只负责读入本地关键字，不进入语言语义、类型信息、ABI 或产物字节。
+
+**规则 RC-LEX-08**
+
+```text
+语言包是词法层配置
+只把本地词映射为 canonical 关键字
+不改变标识符
+不改变字符串
+不改变注释
+不改变语义
+不改变产物字节
+不改变缓存键
+```
+
+```text
+未定义的关键字别名 → 词法错误
+语言包不能引入新的关键字
+语言包不能改变关键字的大小写/组合规则
+```
+
+**用法**
+
+```text
+中文语言包：
+  整数 → int
+  如果 → if
+  否则 → else
+```
+
+```text
+不映射：
+  变量名
+  字符串内容
+  //! 的说明正文
+```
+
+## 1.9 预处理
+
+**设计意图**：预处理只做文本宏和条件编译。导入/导出是声明关键字，不是文本替换；因此没有 `#include`、`#elif` 或 `defined`。
+
+**规则 RC-PRE-01**
+
+```text
+预处理指令：
+  #cmd
+  #define
+  #ifdef
+  #ifndef
+  #if
+  #else
+  #else if
+  #else ifdef
+  #else ifndef
+  #endif
+```
+
+```text
+import / export 是声明关键字，不是预处理指令
+export 不是预处理
+```
+
+```text
+不支持：
+  #include
+  #undef
+  #elif
+  defined
+  函数宏
+```
+
+```text
+#define NAME
+#define NAME 值
+```
+
+```text
+#define 是对象宏/文本替换
+无值按 1
+重复定义报错
+不参与类型检查
+符号别名用 alias
+类型别名用 using
+```
+
+```text
+条件：
+  #if 只支持编译期常量表达式
+  #ifdef / #ifndef 只接一个标识符
+  支持 && || ! 比较/算术/括号
+  条件表达式按 64 位有符号求值
+  未定义标识符按 0
+  除零/溢出报错
+  不支持 defined
+  嵌套条件块允许
+  #else if... 必须在最终 #else 之前
+```
+
+**用法**
+
+```rc
+#define MAX 10
+
+#ifdef MAX
+    int n = MAX;
+#else ifdef TEST
+    int n = 1;
+#endif
+```
+
+**反例**
+
+```rc
+#define MAX 10
+#define MAX 10           // 重复定义，即使值相同也报错
+
+#define F(x) (x)         // 函数宏不支持
+
+#if defined(MAX)         // defined 不支持
+```
+
+**检查**
+
+```text
+预处理不能改变标识符身份
+预处理结果必须可由本规范语法解析
+条件结果不得进入运行期分派
+```
+
+## 1.10 `#cmd`
+
+**设计意图**：让 RC 调用普通平台原生库，同时把 native 符号名、调用约定、库位数与 RC 名字分开。`#cmd` 不是 export；需要导出的 RC 函数应另行声明。
+
+**规则 RC-PRE-02**
+
+```rc
+#cmd "lib.dll" CDECL int api(int);
+#cmd "lib.dll" STDCALL int win_api(int);
+#cmd rc_add "foo.dll" STDCALL int add(int, int);
+#cmd "foo.dll" int "add"(int, int);
+```
+
+```text
+#cmd [RC名] <库来源> [调用约定] 返回类型 导出名(参数...);
+
+库来源：
+  "path"
+  embed("vpath")
+
+调用约定：
+  DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
+
+RC名省略 = 导出名
+RC名不同 = RC 别名
+```
+
+```text
+#cmd 不是 export
+#cmd 不产生普通 RC 导出符号
+#cmd 依赖 C ABI
+#cmd 目标不可为模板
+#cmd 只能出现在顶层/namespace
+```
+
+```text
+#cmd 同 RC 名可重载
+  每个重载独立绑定 native 符号
+  同一签名重复声明 → 错误
+  不同重载不得共享同一 native 符号
+  参与普通函数重载决议
+
+#cmd 参数可有默认值
+  默认值必须编译期常量
+  空位只对应有默认值的参数
+  native 调用始终传全参数
+
+调用约定只用于 #cmd
+  是实现/工具链预定义宏，不是用户关键字
+  目标不支持的约定 → 编译错误
+  省略 = DEFAULT
+
+不写 arch
+  位数由 loader 读 PE/ELF 头推导
+  不匹配 → 运行期错误
+
+导出名：
+  标识符 + 约定 → 生成修饰名
+  字符串 → 精确名，不修饰
+  修饰名不写回 RC 符号表/调用点/重载决议
+```
+
+**用法**
+
+```rc
+#cmd "foo.dll" STDCALL int add(int, int);
+
+int main() {
+    return add(1, 2);
+}
+```
+
+```rc
+#cmd "mylib" int native_fn(int);
+export int api(int x) : native_fn;
+```
+
+**反例**
+
+```rc
+#cmd int add(int, int);              // 缺库来源
+#cmd "foo.dll" int add;              // 缺参数列表/声明格式不完整
+```
+
+**检查**
+
+```text
+#cmd 的目标按 C ABI 签名检查
+#cmd 的 native 名和 RC 名不得混用
+#cmd 不进入 export 面
+```
+
+## 1.11 `embed`
+
+**设计意图**：编译期资源以类型化方式进入程序；路径必须编译期确定，避免运行期查找和路径穿越。
+
+**规则 RC-PRE-03**
+
+```rc
+embed("res/logo.png", "assets/logo.png");      // 注册文件
+embed("res/", "assets");                      // 注册目录
+const unsigned char[] data = embed("res/logo.png"); // 编译期字节
+Image img = embed<Image>("res/logo.png");           // 编译期构造
+bool ok = embed(vfile, p, n);                       // 运行期字节
+bool ok2 = embed<Image>(vfile, img);                // 运行期构造
+```
+
+```text
+embed 是关键字
+embed 路径是字面量
+编译期资源注册/读取/构造
+运行期读取/构造返回 bool
+路径不本地化
+```
+
+**用法**
+
+```rc
+Image logo = embed<Image>("assets/logo.png");
+```
+
+**反例**
+
+```rc
+const char* p = "assets/logo.png";
+Image img = embed<Image>(p);   // 路径必须是字面量
+```
+
+**检查**
+
+```text
+embed 路径必须编译期确定
+资源不存在 → 编译错误
+运行期读取失败 → 返回 false
+```
+
+---
+

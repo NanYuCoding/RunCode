@@ -1,0 +1,753 @@
+# 3. 声明、函数与模板
+
+## 3.1 声明与定义
+
+**设计意图**：声明只暴露名字和签名；定义提供布局或实现。API 文件只放声明和可见定义，实现文件提供定义。C++ 风格分离使实现源可替换。
+
+**规则 RC-DEC-01**
+
+```text
+type/struct/enum 声明即定义
+class 定义即定义
+class C; 是前向声明（不完整类型）
+函数/方法/构造/析构/运算符可以不写实现体 → 声明
+有实现体 → 定义
+```
+
+```text
+type T underlying;        → 定义
+struct S { ... };         → 定义
+class C { ... };          → 定义
+enum E { ... };           → 定义
+R f(Args...) { ... }      → 定义
+R f(Args...);             → 声明
+
+class 数据成员             → 定义（布局）
+class 方法/构造/析构/运算符：
+  有实现体                → 定义
+  无实现体                → 声明
+```
+
+```text
+不透明/前向类型：
+  class C;                   → 合法（无基类前向声明，不完整类型）
+  type T;                    → 非法
+  struct S;                  → 不能声明不透明/不完整类型
+  class C : Base;            → 空定义，不是前向声明
+  struct S : Base;           → 空定义，不是前向声明
+```
+
+**用法**
+
+```text
+api.rc:
+  class Counter {
+      int value;
+      Counter();
+      void increment();
+      int get();
+  };
+
+src.rc:
+  import "api.rc";
+  Counter::Counter() { value = 0; }
+  void Counter::increment() { value = value + 1; }
+  int Counter::get() { return value; }
+```
+
+**反例**
+
+```rc
+type T;              // 非法：type 必须有底层
+struct S;            // 非法：struct 不能作不透明前向声明
+class C;             // 合法：前向声明
+class C : Base;      // 空定义，不是前向声明
+```
+
+**检查**
+
+```text
+声明和定义的签名必须匹配
+同一实体不得有多个定义
+无定义的声明只有在链接时使用才报未定义
+```
+
+## 3.2 变量与常量
+
+**设计意图**：`const` 是只读，不是编译期常量；只有初始化器是编译期常量表达式时才可用于数组长度/索引。`static` 只用于局部变量，是执行上下文级存储。
+
+**规则 RC-DEC-02**
+
+```rc
+int x = 1;
+const int n = 3;
+static int counter = 0;
+```
+
+```text
+const：
+  只读
+  不自动等于编译期常量
+
+static：
+  只用于局部变量
+  顶层 static 已移除
+  每个执行上下文一份
+  零初始化
+  带初始化器时首次执行到声明时初始化一次
+  生命周期到执行上下文/进程退出
+  逆初始化顺序析构
+  不能修饰函数/成员/参数/类型
+  不能是引用/void
+  数组必须定长
+  书写顺序：static [const]* <类型表达式> name
+```
+
+**用法**
+
+```rc
+const int n = 3;
+int[n] a;
+
+static int counter = 0;
+counter++;
+```
+
+**反例**
+
+```rc
+const int m = f();   // f() 不是编译期
+int[m] b;            // 错误
+
+const static int x;  // static 必须在最前
+static void f();     // 不能修饰函数
+```
+
+**检查**
+
+```text
+const 只读语义不可被破坏
+static 初始化只执行一次
+顶层 static 应被拒绝
+```
+
+## 3.3 `auto`
+
+**设计意图**：只用于局部变量类型推导；函数签名、字段和 ABI 必须显式，避免接口依赖推断规则。
+
+**规则 RC-DEC-03**
+
+```rc
+auto x = e;
+auto* p = &x;
+auto& r = x;
+auto[] a = { 1, 2, 3 };
+```
+
+```text
+auto 只用于局部变量
+函数声明必须写完整签名
+auto* 要求指针
+auto& 保留引用
+auto[] 推导固定数组元素类型/长度
+auto 不进入 ABI
+```
+
+**用法**
+
+```rc
+auto x = 1;          // int
+auto& r = x;         // int&
+auto* p = &x;        // int*
+```
+
+**反例**
+
+```rc
+auto f();            // 函数返回类型不能 auto
+auto* p = 1;         // auto* 要求指针
+```
+
+**检查**
+
+```text
+auto 必须能推导出唯一具体类型
+auto 不得出现在函数/字段/ABI 签名
+```
+
+## 3.4 函数
+
+**设计意图**：函数签名显式；函数名在值语境退化为函数指针；声明可以有多个，定义只能一个。
+
+**规则 RC-DEC-04**
+
+```rc
+int add(int a, int b) {
+    return a + b;
+}
+```
+
+```text
+返回类型显式
+参数类型显式
+函数类型：
+  R(Args...)
+函数指针：
+  R(Args...)*
+```
+
+```text
+函数名在值语境可退化为函数指针
+& 可省略
+方法指针必须写 &C::m
+```
+
+```text
+函数声明：
+  R f(Args...);
+
+函数定义：
+  R f(Args...) { ... }
+
+声明可有多个，定义只能一个
+实现必须匹配声明签名
+```
+
+```text
+返回类型括号消歧：
+  (R)(Args...)
+```
+
+**用法**
+
+```rc
+int add(int a, int b) { return a + b; }
+
+int main() {
+    int(int) f = add;
+    return f(1, 2);
+}
+```
+
+**反例**
+
+```rc
+int f();                 // 声明合法，但未定义/未使用时不报错
+int f(int) { ... }       // 与上面的 f() 是不同签名
+```
+
+**检查**
+
+```text
+返回类型/参数类型必须完整
+重载按签名区分
+声明与定义必须匹配
+```
+
+## 3.5 默认参数
+
+**设计意图**：默认值在编译期补齐；默认参数可以出现在任意位置；空位调用、重载和 `#cmd` 使用同一套规则。
+
+**规则 RC-DEC-05**
+
+```rc
+int f(int a = 0, int b = 1);
+f(, 5);
+```
+
+```text
+默认可出现在任意形参位置
+跳过实参用空位
+空位对应形参必须有默认值
+否则报 missing required argument
+补齐在编译期完成
+运行期 argc 完整
+默认值必须编译期常量
+默认值不进入函数签名/导出名
+```
+
+```text
+重载选择：
+  先匹配零参重载
+  否则匹配唯一的全默认候选
+  多个全默认候选 → 歧义错误
+```
+
+**用法**
+
+```rc
+int f(int a = 0, int b = 1) {
+    return a + b;
+}
+
+f();       // 0 + 1
+f(, 5);    // 跳过 a，b = 5
+```
+
+**反例**
+
+```rc
+int g(int a, int b = 0);
+g(, 1);    // a 无默认值，空位不合法
+```
+
+**检查**
+
+```text
+空位必须对应有默认值的参数
+默认参数不得改变运行期调用约定
+默认参数不得被转发继承
+```
+
+## 3.6 `explicit`
+
+**设计意图**：构造函数和转换函数默认参与转换；`explicit` 只允许直接初始化/显式转换/语境 bool，关闭隐式转换。
+
+**规则 RC-DEC-06**
+
+```rc
+explicit C(int);
+explicit R operator() const;
+explicit R operator(T);
+```
+
+```text
+explicit 关闭隐式转换
+只允许：
+  直接初始化
+  显式转换
+  语境 bool
+
+拷贝初始化/隐式实参排除 explicit
+不引入 implicit 关键字
+```
+
+**用法**
+
+```rc
+C c(1);          // 直接初始化，合法
+C c2 = 1;        // 非法：explicit 关闭隐式
+```
+
+**检查**
+
+```text
+explicit 只能在构造/转换函数声明上
+explicit 不得改变直接初始化可用性
+```
+
+## 3.7 命名空间
+
+**设计意图**：命名空间用于组织名字；可嵌套，同名块可合并；限定符使用 `::`，成员访问使用 `.`。
+
+**规则 RC-DEC-07**
+
+```rc
+namespace math {
+    int add(int a, int b) { return a + b; }
+}
+
+using math::add;
+
+int x = math::add(1, 2);
+```
+
+```text
+命名空间可嵌套
+同名块可合并
+限定符用 ::
+成员访问用 .
+```
+
+```text
+namespace 不能嵌套在 struct/class 体内
+命名空间名必须是 ASCII canonical
+```
+
+**用法**
+
+```rc
+namespace A {
+    int x = 1;
+}
+
+namespace A {
+    int y = 2;
+}
+
+using A::x;
+```
+
+**使用**
+
+```rc
+using A;
+using A::x;
+```
+
+**反例**
+
+```rc
+namespace A.B { ... }   // 限定符不是 .
+```
+
+## 3.8 别名、`static`、`export`
+
+**设计意图**：类型透明别名、符号别名、命名空间导入分开表达；`static` 表示存储期，`export` 表示导出面；三者和 `#define` 文本宏不可混用。
+
+**规则 RC-DEC-08**
+
+```text
+alias 别名 标识符 [签名];
+using 别名 目标;
+```
+
+```text
+alias：
+  只接受标识符/限定标识符/模板名/成员名
+  目标不能是类型表达式
+  裸名覆盖整个重载集
+  带签名只绑定一个重载
+  同一别名名只能声明一次
+  不用于构造/析构/运算符
+  alias 不新增符号/id/ABI 导出
+  不扩大/缩小目标可见性
+
+using：
+  当前作用域的透明别名
+  不产生新类型/符号
+  不写 =
+  不前向、不提升
+  可用于类型表达式、命名空间、成员
+  不能用于引入枚举成员
+```
+
+```text
+不推荐用 #define 做别名
+#define 只做文本替换，不参与类型检查
+```
+
+```text
+export：
+  顶层/命名空间声明第一个 token
+  可用于声明或定义
+  可放在前向声明上
+  同一实体任一 export 即导出
+  重复 export 不报错
+  不能用于成员、局部、#cmd、模板组本身
+  与 static 互斥
+  必须位于 const/static/类型/template 之前
+
+无 export：
+  对外不可见
+  不进入导入方的名字空间
+  实现源中的辅助符号可以由工具链保持私有
+```
+
+```text
+export import：
+  只用于路径/源码包
+  只用于顶层
+  不允许 export import <name>
+```
+
+**用法**
+
+```rc
+using MyInt int;
+alias show print;
+export int api(int x);
+```
+
+**反例**
+
+```rc
+alias 整数 int;          // 类型表达式不能作 alias 目标
+using A = T;              // using 不写 =
+static export int x;      // static 与 export 互斥
+export static int y;      // 顺序错误
+```
+
+## 3.9 模板
+
+**设计意图**：模板是编译期声明组；类模板显式实参，函数模板可推断；不使用概念、模板别名、CTAD 和显式实例化。
+
+**规则 RC-DEC-09**
+
+```rc
+template<R, T> {
+    R id(R x) { return x; }
+}
+```
+
+```text
+模板组：
+  模板参数列表后跟整个声明组
+  组内只允许声明
+  参数不泄漏到组外
+  空组非法
+```
+
+```text
+模板参数：
+  裸标识符 = 类型参数
+  不写 class / typename
+  类型 名字 = 值参数
+  值参数必须编译期常量
+  参数包：T... / long... N
+  参数不泄漏到组外
+  不允许空位/尾逗号/重复参数名
+```
+
+```text
+类型参数与值参数可混排
+不支持默认模板参数
+不支持模板模板参数（非包）
+函数模板可推断类型参数
+类模板实参必须显式给出
+```
+
+```text
+函数模板推断：
+  T
+  T&
+  const T&
+  T*
+  const T*
+
+只推断类型参数
+推断阶段不做隐式转换
+同一 T 多处出现必须一致
+返回类型不参与推断
+显式实参优先
+值参数/参数包不推断
+数组不退化
+推断失败 → 该候选不可行
+非模板优先于模板
+并列最优 → 歧义
+```
+
+```text
+模板组：
+  只在顶层/namespace
+  类内只允许方法模板组
+  组内只允许声明
+  组内可 export/using/alias
+  组内禁止 import/全局变量
+```
+
+```text
+模板特化：
+  类模板支持主模板/偏特化/显式全特化
+  函数模板不支持偏特化，改用重载
+  偏特化模式可含类型、具体类型、值参数、最后一个包
+  全特化优先于偏特化
+  不可比较 → 歧义
+  无 SFINAE/Concepts
+  不做显式实例化（template class X<int>; 非法）
+  不导出模板实例
+```
+
+```text
+折叠表达式必须带括号：
+  (T op ...)
+  (... op T)
+  (init op ... + T)
+  (T op ... + init)
+
+一个折叠只能一个包
+<> 不作折叠符号
+左/右折叠保留方向
+包必须列表最后
+一列表一包
+同形转发
+包展开只允许：
+  调用实参
+  模板实参
+  初始化列表
+  字段包声明
+  折叠操作数
+  countof
+禁止：
+  return
+  基类包
+  多包
+  包后普通参数
+```
+
+**用法**
+
+```rc
+template<T> {
+    T id(T x) { return x; }
+}
+
+id(1);        // T = int
+id<int>(1);   // 显式
+```
+
+```rc
+template<T...> {
+    int count() { return countof(T); }
+}
+```
+
+**反例**
+
+```rc
+template<T = int> { ... }                  // 默认模板参数不支持
+template<template<T> class C> { ... }      // 模板模板参数不支持
+Box b(1);                                  // CTAD 不支持
+```
+
+## 3.10 函数/方法转发
+
+**设计意图**：转发声明创建一个新符号，目标可以是一个已有函数、基类方法、命名空间自由函数或 `#cmd`。转发是直接调用，不是虚分派，也不同于 `alias`。
+
+**规则 RC-DEC-10**
+
+```rc
+int g(int x);
+int f(int x) : g;              // 新符号，转发 g
+
+#cmd "mylib" int native_fn(int);
+export int api(int x) : native_fn;
+
+class C {
+    public {
+        int f(int x) : g;
+        int h(int x) : C::g;
+        int k(int x) : Base::g;
+        int m(int x) : ns::g;
+        int n(int x) : ::g;
+    }
+}
+```
+
+```text
+f 是新符号、新 ABI
+alias 仍是同一符号
+只在顶层/namespace（函数转发）
+方法转发可在 class 内
+f 与目标都是自由函数或 #cmd（自由函数转发）
+```
+
+```text
+签名必须精确匹配
+默认参数不继承
+this 不参与（自由函数）
+#cmd 目标只允许 C ABI 兼容类型
+#cmd 本身仍不可 export
+f 可以 export
+```
+
+```text
+方法转发：
+  裸名分层：当前类方法 → 基类方法 → 自由函数
+  某层有可行候选即停，不再向下回退
+  C::g 只查当前类
+  Base::g 只查基类
+  ns::g 只查命名空间自由函数
+  ::g 只查顶层自由函数
+  同类/基类目标隐式转发 this
+  自由函数/#cmd 目标不转发 this
+  访问控制先过滤
+  转发调用为直接调用，不做虚分派
+  禁止构造/析构/运算符转发
+  禁止循环
+  不支持 this.g / this.Base::g 作为转发目标
+```
+
+```text
+模板目标必须显式写 g<T>
+不从 f 的签名反推模板参数
+g<T> 是实例，不是模板模式
+签名 = 模板实参替换后的签名
+```
+
+**用法**
+
+```rc
+int add(int a, int b);
+int plus(int a, int b) : add;
+```
+
+**反例**
+
+```rc
+int g<T>(int);         // 不能写成这样
+int f(int x) : g;     // 模板目标必须显式写 g<T>
+```
+
+## 3.11 导入
+
+**设计意图**：标准库/系统模块用 `<name>`，路径/源码包用 `"path"`。导入只导入 API，不导入实现源。
+
+**规则 RC-DEC-11**
+
+```rc
+import <stdint>;
+import <vector>;
+import <network>;
+import <typeinfo>;
+
+import "x.rcl";
+export import "x.rcl";
+```
+
+```text
+标准库/系统模块：
+  必须使用 <name>
+  name 不带扩展名
+  name 不是文件路径
+
+公共 API：
+  stdlib/<name>.rc
+实现：
+  stdlib/src/<name>.rc
+
+import <name> 导入公共 API
+实现由工具链选择
+公共 API 不 import 普通实现
+实现单向 import 公共 API
+模板/inline 定义在公共 API 中可见
+```
+
+```text
+import <name>：
+  只导入，不重导出
+  不允许 export import <name>
+  只用于顶层
+  不进入函数体/类型体
+
+export import：
+  只用于路径/源码包
+  只用于顶层
+  不允许 export import <name>
+```
+
+**用法**
+
+```rc
+import <vector>;
+import "my_module.rcl";
+```
+
+**反例**
+
+```rc
+import "vector";          // 标准库不能用路径
+export import <vector>;   // 不允许
+```
+
+**检查**
+
+```text
+模块名是 canonical 小写
+name 不带扩展名
+不存在 import <type>
+类型信息模块使用 typeinfo
+```
+
+---
+
