@@ -85,7 +85,9 @@ tag 必须是 ASCII canonical 小写
 文档块挂到下一行最近的声明
 
 @operator / @constructor / @destructor：
-  必须写限定声明名/签名，不适用“名字省略”
+  必须写名字/签名，不适用“名字省略”
+  在 class/struct 体内可省略 namespace:: 和 class/struct:: 限定前缀
+  成员体外必须写限定名
 ```
 
 ```text
@@ -156,6 +158,21 @@ Vec& Vec::operator+=(const Vec& other);
 
 //! @operator math::operator+(Vec, Vec) > 向量加法
 Vec math::operator+(Vec a, Vec b);
+```
+
+```rc
+class Counter {
+    public {
+        //! @constructor Counter(int) > 初始化
+        Counter(int x);
+
+        //! @destructor ~Counter() > 释放
+        ~Counter();
+
+        //! @operator operator+=(const Counter&) > 累加
+        Counter& operator+=(const Counter& other);
+    }
+}
 ```
 
 ```rc

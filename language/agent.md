@@ -71,6 +71,12 @@ int add(int a, int b) {
   @operator [namespace::][class/struct::]operator[symbol]([param])
   @constructor [namespace::][class/struct::]Type([param])
   @destructor [namespace::][class/struct::]~Type()
+
+在 class/struct 体内：
+  可省略 namespace:: 和 class/struct:: 限定前缀
+  仍需写 operator/类型名/参数列表
+在成员体外：
+  必须写限定名
 ```
 
 ```text
