@@ -100,9 +100,11 @@ tag 必须是 ASCII canonical 小写
   @operator     运算符（成员或非成员）
   @parameter    参数
   @returns      返回值
-  @member       成员
+  @member       成员（struct/class/enum 成员）
   @type         类型
-  @object       对象
+  @struct       struct
+  @class        class
+  @enum         枚举
   @constant     常量
   @variable     变量
   @namespace    命名空间
@@ -126,7 +128,7 @@ tag 必须是 ASCII canonical 小写
 ```text
 主 tag：
   @function @method @operator @constructor @destructor
-  @member @type @object @constant @variable @namespace
+  @member @type @struct @class @enum @constant @variable @namespace
 
 子 tag：
   @parameter @returns
@@ -148,6 +150,20 @@ tag 必须是 ASCII canonical 小写
   只用于有返回值的函数/方法/运算符/转换函数
   构造函数/析构函数 → 错误
   重复 @returns → 错误
+```
+
+```text
+@object 不是 tag
+类型声明使用：
+  @type    type 定义
+  @struct  struct 定义
+  @class   class 定义
+  @enum    enum 定义
+
+@member 用于：
+  struct 成员
+  class 成员
+  enum 成员
 ```
 
 ```text
@@ -536,6 +552,36 @@ class Counter {
 //! @destructor Counter::~Counter() > 释放计数器
 ```
 
+```rc
+//! @type UserID > 用户 ID
+type UserID int;
+
+//! @struct Point > 点
+struct Point {
+    //! @member x > X 坐标
+    int x;
+    //! @member y > Y 坐标
+    int y;
+}
+
+//! @class Counter > 计数器
+class Counter {
+    //! @member value > 当前值
+    int value;
+    public {
+        //! @method int get() > 取值
+        int get();
+    }
+}
+
+//! @enum Color > 颜色
+enum Color {
+    //! @member Red > 红
+    Red,
+    Green
+}
+```
+
 **反例**
 
 ```rc
@@ -565,6 +611,8 @@ class Counter {
 子 tag 必须在主 tag 之后，父必须是单个可调用目标
 @parameter 名字必须存在；重复 @returns/@parameter 报错
 @constructor/@destructor 不得写 @returns
+@object 不是 tag；类型用 @type/@struct/@class/@enum
+struct/class/enum 成员用 @member
 ```
 
 ## 1.4 标识符

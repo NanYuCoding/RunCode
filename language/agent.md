@@ -79,11 +79,25 @@ int add(int a, int b) {
 //! @operator Vec math::operator+(Vec, Vec) > 向量加法
 //! @operator int C::operator() > 转换到 int
 //! @operator int operator(Temperature) > 从 Temperature 转换到 int
+//! @type UserID > 类型
+//! @struct Point > 结构体
+//! @class Counter > 类
+//! @enum Color > 枚举
+//! @member value > 成员
 //! @constructor Counter::Counter(int) > 初始化
 //! @destructor Counter::~Counter() > 释放
 ```
 
 ```text
+类型/成员：
+  @type    type 定义
+  @struct  struct 定义
+  @class   class 定义
+  @enum    enum 定义
+  @member  struct/class/enum 成员
+
+@object 不是 tag
+
 运算符/析构/构造不能用 @function/@method
 必须使用：
   @operator R [namespace::][class/struct::]operator[symbol]([param])
