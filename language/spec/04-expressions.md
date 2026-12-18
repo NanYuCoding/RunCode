@@ -292,20 +292,24 @@ class：
 
 ```text
 文档 tag 签名包含返回类型 R：
-  class 成员转换：@operator R C::operator()
+  class 成员转换：@operator R C::operator
   struct 自由转换：@operator R operator(S)
   零参调用：      @operator R C::operator()()
   带参调用：      @operator R C::operator()(Arg)
 
-  裸名：@operator C::operator()
-  裸名选定整个重载集，不指定返回/参数
+  裸名：@operator C::operator()      // 所有调用运算符重载
+  裸名：@operator C::operator        // 所有转换重载
+  裸名不指定返回/参数
 ```
 
 ```text
 @operator C::operator() 裸名：
-  选中 C 中所有名为 operator() 的成员
-  包括全部转换重载与全部调用运算符重载
-  不是只选转换
+  选中 C 中所有调用运算符重载
+  不包括转换函数
+
+@operator C::operator 裸名：
+  选中 C 中所有转换重载
+  不包括调用运算符
 ```
 
 ```text

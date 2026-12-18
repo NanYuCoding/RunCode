@@ -61,7 +61,7 @@ int add(int a, int b) {
 //! @function add > 两数相加
 //! @operator Vec& Vec::operator+=(const Vec&) > 累加
 //! @operator Vec math::operator+(Vec, Vec) > 向量加法
-//! @operator int C::operator() > 转换到 int
+//! @operator int C::operator > 转换到 int
 //! @operator int operator(Temperature) > 从 Temperature 转换到 int
 //! @constructor Counter::Counter(int) > 初始化
 //! @destructor Counter::~Counter() > 释放
@@ -75,7 +75,7 @@ int add(int a, int b) {
   @destructor [namespace::][class/struct::]~Type()
 
 转换运算符：
-  class 成员：@operator R C::operator()
+  class 成员：@operator R C::operator
   struct 自由：@operator R operator(S)
   调用运算符：@operator R C::operator()()
   返回类型 R 写在签名前
@@ -88,16 +88,21 @@ int add(int a, int b) {
   @function name
   @method name
   @operator C::operator+
-  @operator C::operator()
+  @operator C::operator()        // 所有调用运算符重载
+  @operator C::operator          // 所有转换重载
   不写返回/参数列表 → 整个重载集
 
 @operator C::operator() 裸名：
-  所有 operator() 成员
-  包括转换重载和调用运算符重载
-  不是只选转换
+  所有调用运算符重载
+  不包括转换函数
+
+@operator C::operator 裸名：
+  所有转换重载
+  不包括调用运算符
 
 特定签名：
-  必须写返回类型 R + 名字 + 参数列表
+  必须写返回类型 R + 限定名
+  函数/方法/调用运算符再写参数列表
   @function int name(int)
   @method int name(int)
   @operator int C::operator++(int)
@@ -801,9 +806,9 @@ class → struct 隐式切片禁止
 目标 R 已由返回类型确定
 
 文档 tag 签名包含 R：
-  @operator R C::operator()       // class 成员转换
-  @operator R operator(S)         // struct 自由转换
-  @operator R C::operator()()     // 零参调用
+  @operator R C::operator        // class 成员转换
+  @operator R operator(S)        // struct 自由转换
+  @operator R C::operator()()    // 零参调用
 ```
 
 ---

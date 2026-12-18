@@ -39,7 +39,7 @@
 标识符不变
 注释
 结构化注释 tag：@operator / @constructor / @destructor
-@function/@method 省略参数列表 = 整个重载集；() = 零参重载
+@function/@method 裸名 = 整个重载集；R name() = 零参重载
 tag 内裸名 = 当前 namespace/当前类型；::name = 顶层（不推荐）
 数字/字符/字符串字面量
 null / nullptr 区分
@@ -102,9 +102,10 @@ const
 explicit 与隐式转换分离
 不采用 operator(R) 转换写法
 结构化注释签名包含返回类型 R
-结构化注释转换形式：@operator R C::operator() / @operator R operator(S)
+结构化注释转换形式：@operator R C::operator / @operator R operator(S)
 裸名仍选定整个重载集
-@operator C::operator() 裸名包括转换重载与调用重载
+@operator C::operator() 裸名只选调用运算符重载
+@operator C::operator 裸名只选转换重载
 sizeof / countof / alignof
 typeof / typeid / typecast
 ```

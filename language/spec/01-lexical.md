@@ -156,7 +156,8 @@ namespace math 内：
 @method   R [namespace::][class/struct::]name([param]) > ...
 
 @operator R [namespace::][class/struct::]operator[symbol]([param]) > ...
-@operator R [namespace::][class/struct::]operator() > ...
+@operator R [namespace::][class/struct::]operator()([param]) > ...
+@operator R [namespace::][class/struct::]operator > ...
 @operator R [namespace::]operator([param]) > ...
 
 @constructor [namespace::][class/struct::]Type([param]) > ...
@@ -173,7 +174,9 @@ R 必须在限定名之前
 
 ```text
 文档签名包含返回类型 R
-特定重载必须写 R + 名字 + 参数列表
+特定重载必须写 R + 限定名
+函数/方法/调用运算符还要写参数列表
+class 转换的 operator 不写参数列表
 裸名（不写 R、不写参数列表）= 整个重载集
 只写参数列表不写返回类型不是完整签名
 ```
@@ -187,36 +190,42 @@ R 必须在限定名之前
   @operator int C::operator()(int)
 
 转换运算符：
-  @operator int C::operator()          // class 成员转换到 int
-  @operator int operator(Temperature)  // struct 自由转换到 int
+  @operator int C::operator             // class 成员转换到 int
+  @operator int operator(Temperature)   // struct 自由转换到 int
 
 裸名：
   @function add
   @method get
-  @operator C::operator+
-  @operator C::operator()
+  @operator C::operator+                // 所有 operator+ 重载
+  @operator C::operator()               // 所有调用运算符重载
+  @operator C::operator                 // 所有转换重载
+```
 
+```text
 裸名 @operator C::operator()：
-  选中 C 中所有名为 operator() 的成员
-  包括全部转换重载和全部调用运算符重载
-  不是“只选转换”
+  选中 C 中所有调用运算符重载
+  不包括转换函数
+
+裸名 @operator C::operator：
+  选中 C 中所有转换重载
+  不包括调用运算符
+
+@operator C::operator+
+  选中所有 operator+ 重载
 ```
 
 ```text
 operator[symbol]：
   普通运算符符号，如 operator+ / operator+= / operator[] / operator->
 
-operator()：
+operator()([param])：
+  调用运算符；参数列表可为空
+
+operator：
   class 成员转换，返回类型 R 是转换目标；源是 this
 
 operator([param])：
   struct 自由转换，返回类型 R 是转换目标；参数是源类型
-
-operator()()：
-  零参调用运算符
-
-operator()([param])：
-  带参调用运算符
 ```
 
 ```text
@@ -306,8 +315,8 @@ Vec math::operator+(Vec a, Vec b);
 ```
 
 ```rc
-//! @operator int C::operator() > 转换到 int
-//! @operator double C::operator() > 转换到 double
+//! @operator int C::operator > 转换到 int
+//! @operator double C::operator > 转换到 double
 //! @operator int C::operator()() > 零参调用
 
 //! @operator int operator(Temperature) > 从 Temperature 转换到 int
