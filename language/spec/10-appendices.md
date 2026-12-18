@@ -200,10 +200,12 @@ enum Color {
 // type
 type UserID int;
 
-// 注册语句：单行，不带 ;
+// import / export import：单行，不带 ;
 import <typeinfo>
 import "x.rcl"
 export import "x.rcl"
+
+// embed 注册：不带 ;，允许跨行，匹配的 ) 结束
 embed("res/logo.png", "assets/logo.png")
 
 // embed 读取/构造表达式仍按普通语法带 ;
