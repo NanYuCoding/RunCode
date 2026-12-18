@@ -122,7 +122,11 @@ explicit 与隐式转换分离
 sizeof / countof / alignof
 countof 单值结果类型为 unsigned long
 countof(pack...) 逐成员结果类型为 unsigned long[N]
-typeof / typeid / typecast
+typeof / typecast
+typeof(T) 返回 const (void*) 类型描述符指针
+typeof<TypeInfo>(T) 运行期调用 TypeInfo(const void*) 构造
+vtable[-1] 存 const void* 描述符指针
+跨模块装载必须归一化类型描述符
 ```
 
 ### 2.5 语义

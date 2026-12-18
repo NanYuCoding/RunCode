@@ -66,7 +66,7 @@ int[3] b = a;     // 数组不能整体复制
 显式转换
 new / delete
 sizeof / countof / alignof
-typeof / typeid / typecast
+typeof / typecast
 lambda
 包展开
 ```

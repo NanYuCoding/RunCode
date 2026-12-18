@@ -257,7 +257,7 @@ namespace math 内：
   new delete
 
 运算符与查询：
-  operator sizeof countof typeof typecast alignof typeid
+  operator sizeof countof typeof typecast alignof
 ```
 
 ```text
@@ -325,6 +325,13 @@ type 是语言关键字
 类型信息模块用：
   import <typeinfo>;
   TypeInfo
+
+类型信息：
+  typeid 不是关键字/不是原生类型
+  typeof(T) → const (void*)
+  typeof<TypeInfo>(T) → 运行期调用 TypeInfo(const void*) 构造
+  vtable[-1] 存 const void* 描述符指针
+  typecast<T> 使用描述符指针，不依赖 TypeInfo 库
 ```
 
 ### 2.2 预处理与 #cmd

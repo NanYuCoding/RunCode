@@ -27,7 +27,7 @@
   new delete
 
 运算符与查询：
-  operator sizeof countof typeof typecast alignof typeid
+  operator sizeof countof typeof typecast alignof
 
 关键字外的上下文说明符：
   main pack(N) virtual override final

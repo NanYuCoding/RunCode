@@ -356,7 +356,7 @@ enum Name(int) : BaseEnum {
 枚举可隐式退化为底层整型
 整数 → 枚举必须显式
 位运算按整数转换，结果是整数
-派生枚举与基枚举 typeid 不同
+派生枚举与基枚举的类型描述符不同
 sizeof(enum) = sizeof(底层)
 ```
 
@@ -764,24 +764,37 @@ countof(pack...) 的元素类型必须是 unsigned long，不是 int
 countof 单值结果也必须是 unsigned long
 ```
 
-## 2.12 `typeof`、`typeid`、`typecast`
+## 2.12 `typeof` 与 `typecast`
 
-**设计意图**：`typeid` 是类型标识值，`typeof` 取静态类型，`typecast` 做运行期安全转型；不使用 `dynamic_cast` 关键字。
+**设计意图**：`typeof` 只返回运行期类型描述符指针；`TypeInfo` 由 `typeinfo` 标准库封装；`typecast` 做运行期安全转型。`typeid` 不再是原生类型或关键字。
 
 **规则 RC-TYP-11**
 
 ```text
-typeof(类型)        → typeid
-typeof<T>(类型)     → T(typeid)
-typeof<TypeInfo>(T) → const TypeInfo&
+typeof(类型) → const (void*)
+  返回该类型的运行期类型描述符指针
+  合法类型的结果非空
+  描述符数据结构由 typeinfo 标准库定义
+  语言不读取、不定义描述符内部布局
+
+typeof<TypeInfo>(类型) → TypeInfo
+  运行期构造 TypeInfo
+  调用 TypeInfo(const void*) 构造
+  等价于 TypeInfo(typeof(类型))
+  需要 import <typeinfo> 且 TypeInfo 可见
+
+不提供其它 typeof<T> 形式
+typeid 不是关键字
+typeid 不是内建类型
 ```
 
 ```text
-typeid 是内建 nominal 类型
-布局/大小/对齐 = unsigned long（8B/8）
-0 为无效
-与 unsigned long 必须显式转换
-只支持 == / !=
+typeinfo 标准库定义：
+  TypeInfo(const void*)
+  TypeInfo* TypeInfo::From(const void*)
+
+  名称、基类、字段等数据结构属于 typeinfo 库
+  语言层只提供 const (void*) 描述符指针
 ```
 
 ```text
@@ -790,22 +803,24 @@ typecast<T>(p)：
   T 是 class 或 void
   返回 T*，失败返回 nullptr
   只做指针，不做值/引用
-  运行期检查 vtable/TypeInfo
-  不做 dynamic_cast 关键字
+  使用 vtable 的类型描述符指针检查
+  不依赖 TypeInfo 标准库类型
   空源返回 nullptr
 ```
 
 ```text
 typeof 只取静态类型
 不自动改变多态分派
-TypeInfo 的公开接口在标准库 typeinfo 中定义
 ```
 
 **用法**
 
 ```rc
-typeid id = typeof(Point);
-const TypeInfo& ti = typeof<TypeInfo>(Point);
+import <typeinfo>;
+
+const (void*) desc = typeof(Point);
+TypeInfo* ti = TypeInfo::From(typeof(Point));
+TypeInfo value = typeof<TypeInfo>(Point);
 
 Derived* d = typecast<Derived>(base);
 void* most = typecast<void>(base);
@@ -814,15 +829,24 @@ void* most = typecast<void>(base);
 **反例**
 
 ```rc
-typeid id = 0;              // 需要转换
+TypeInfo* ti = typeof(Point);           // void* 不能隐式转 TypeInfo*
 Derived* d = typecast<Derived>(value);  // 源必须是指针
+```
+
+```rc
+typeid id = 0;                          // typeid 不是关键字/类型
 ```
 
 **检查**
 
 ```text
-typeid 不可与 unsigned long 隐式互换
+typeof(类型) 的结果类型是 const (void*)
+typeof<TypeInfo>(类型) 调用 TypeInfo(const void*) 构造
+typeof<TypeInfo> 需要 TypeInfo 可见
+不提供 typeof<T> 的通用形式
 typecast 源必须指向多态 class
 typecast 失败返回 nullptr
+typeid 不再是关键字或内建类型
+描述符在跨模块装载时必须归一化
 ```
 

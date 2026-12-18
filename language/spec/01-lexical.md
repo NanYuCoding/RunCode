@@ -847,7 +847,7 @@ int x-y;                // - 不是标识符字符
   new delete
 
 运算符与查询：
-  operator sizeof countof typeof typecast alignof typeid
+  operator sizeof countof typeof typecast alignof
 ```
 
 ```text

@@ -214,10 +214,8 @@ TP32/TP64：
 
 ```text
 标准库提供 typeinfo/TypeInfo/TypeKey 库层
-typeid 是语言原生类型
-```
-
-```text
+语言层使用 const void* 运行期类型描述符
+TypeInfo 由 const void* 构造/From 转换
 语言类型语义不依赖 typeinfo 库实现
 ```
 
