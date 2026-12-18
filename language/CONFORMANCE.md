@@ -100,6 +100,7 @@ const
 转换目标 R 属于转换函数身份
 一次转换最多一个用户定义转换
 explicit 与隐式转换分离
+不采用 operator(R) 转换写法
 sizeof / countof / alignof
 typeof / typeid / typecast
 ```

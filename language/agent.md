@@ -770,6 +770,13 @@ class → struct 隐式切片禁止
   R operator-(S)         一元运算符
 ```
 
+```text
+不采用：
+  R operator(R)(S)
+  R operator(R)()
+目标 R 已由返回类型确定，operator(R) 重复目标并与调用运算符混淆
+```
+
 ---
 
 ## 15. 不要这样写

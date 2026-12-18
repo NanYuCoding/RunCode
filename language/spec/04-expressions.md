@@ -282,6 +282,26 @@ class：
 ```
 
 ```text
+不采用：
+  R operator(R)(S)
+  R operator(R)()
+
+目标 R 已经由返回类型确定
+再写 operator(R) 会重复目标类型
+并且会与调用运算符的语法混淆
+```
+
+```text
+调用运算符：
+  R operator()()
+  R operator()(Args...)
+
+转换函数：
+  R operator() const
+  R operator(S)
+```
+
+```text
 构造函数转换：
   Target(Source) 非 explicit → 参与隐式转换
   Target(Source) explicit    → 只参与直接初始化/显式转换
