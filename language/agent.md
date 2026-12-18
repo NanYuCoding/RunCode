@@ -126,6 +126,11 @@ int add(int a, int b) {
   类模板类体内：不写类模板限定，不写类模板参数
   方法模板自己的 <U> 仍按模板外/内规则
 
+  类模板 + 方法模板：
+    @method R C<T>::name<U>([param])   // 模板外
+    @method R name<U>([param])         // 类模板内、方法模板外
+    @method R name([param])            // 方法模板内
+
 裸名：
   @function name
   @method name

@@ -242,6 +242,25 @@ R 必须在限定名之前
   @function R name<T>([Param])
   @class C<T>
   @method R name<T>([Param])
+  @method R [namespace::]C<T>::name<U>([Param])
+
+类模板 + 方法模板：
+  C<T>   类模板参数列表
+  name<U> 方法模板参数列表
+  R 仍必须在限定名之前
+  实际 tag 必须写 R：@method R C<T>::name<U>(...)
+
+  模板外：
+    @method R C<T>::name<U>([Param])
+  类模板内、方法模板外：
+    @method R name<U>([Param])
+  方法模板内：
+    @method R name([Param])
+
+  非模板方法：
+    @method R C<T>::name([Param])
+  非模板类的方法模板：
+    @method R C::name<U>([Param])
 
 <T>：
   模板参数列表，按声明写
@@ -669,6 +688,31 @@ class C {
     template<T> {
         //! @method T map(T x) > 映射
         T map(T x);
+    }
+}
+```
+
+```rc
+// 模板外：类模板 + 方法模板
+//! @method U Box<T>::map<U>(U x) > 映射
+
+// 类模板内、方法模板外：省略类模板 T，保留方法模板 U
+template<T> {
+    class Box {
+        //! @method U map<U>(U x) > 映射
+        template<U> {
+            U map(U x);
+        }
+    }
+}
+
+// 方法模板内：省略 U
+template<T> {
+    class Box {
+        template<U> {
+            //! @method U map(U x) > 映射
+            U map(U x);
+        }
     }
 }
 ```

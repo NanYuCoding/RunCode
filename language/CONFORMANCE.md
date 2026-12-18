@@ -105,6 +105,7 @@ explicit 与隐式转换分离
 结构化注释签名包含返回类型 R
 模板 tag 模板外写 <...>，模板内可省略 <...>
 模板 <...> 是模板参数列表，不是实例化实参
+类模板 + 方法模板：@method R C<T>::name<U>([Param])
 结构化注释转换形式：@operator R C::operator() / @operator R operator(S)
 裸名仍选定整个重载集
 @operator C::operator() 裸名只选调用运算符重载
