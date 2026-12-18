@@ -102,7 +102,7 @@ const
 explicit 与隐式转换分离
 不采用 operator(R) 转换写法
 结构化注释签名包含返回类型 R
-结构化注释转换形式：@operator R C::operator / @operator R operator(S)
+结构化注释转换形式：@operator R C::operator() / @operator R operator(S)
 裸名仍选定整个重载集
 @operator C::operator() 裸名只选调用运算符重载
 @operator C::operator 裸名只选转换重载

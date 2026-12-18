@@ -157,7 +157,7 @@ namespace math 内：
 
 @operator R [namespace::][class/struct::]operator[symbol]([param]) > ...
 @operator R [namespace::][class/struct::]operator()([param]) > ...
-@operator R [namespace::][class/struct::]operator > ...
+@operator R [namespace::][class/struct::]operator() > ...
 @operator R [namespace::]operator([param]) > ...
 
 @constructor [namespace::][class/struct::]Type([param]) > ...
@@ -176,9 +176,22 @@ R 必须在限定名之前
 文档签名包含返回类型 R
 特定重载必须写 R + 限定名
 函数/方法/调用运算符还要写参数列表
-class 转换的 operator 不写参数列表
+class 转换写 operator()，不写参数列表
 裸名（不写 R、不写参数列表）= 整个重载集
 只写参数列表不写返回类型不是完整签名
+```
+
+```text
+裸名：
+  @operator [namespace::][class/struct::]operator[symbol]
+  @operator [namespace::][class/struct::]operator()
+  @operator [namespace::][class/struct::]operator
+  @operator [namespace::]operator
+
+operator() 无 R = 所有调用运算符重载
+operator 无 R  = 所有转换重载
+operator() 带 R = 特定转换
+operator()(...) 带 R = 特定调用
 ```
 
 ```text
@@ -190,8 +203,8 @@ class 转换的 operator 不写参数列表
   @operator int C::operator()(int)
 
 转换运算符：
-  @operator int C::operator             // class 成员转换到 int
-  @operator int operator(Temperature)   // struct 自由转换到 int
+  @operator int C::operator()            // class 成员转换到 int
+  @operator int operator(Temperature)    // struct 自由转换到 int
 
 裸名：
   @function add
@@ -199,6 +212,7 @@ class 转换的 operator 不写参数列表
   @operator C::operator+                // 所有 operator+ 重载
   @operator C::operator()               // 所有调用运算符重载
   @operator C::operator                 // 所有转换重载
+  @operator operator                    // 命名空间内所有自由转换重载
 ```
 
 ```text
@@ -210,8 +224,33 @@ class 转换的 operator 不写参数列表
   选中 C 中所有转换重载
   不包括调用运算符
 
+裸名 @operator operator：
+  选中 namespace 内所有自由转换重载
+
 @operator C::operator+
   选中所有 operator+ 重载
+```
+
+```text
+成员内（省略 C::）：
+  @operator operator             // 所有转换重载
+  @operator operator()           // 所有调用重载
+  @operator int operator()       // int 转换重载
+  @operator int operator()()     // 零参调用重载
+  @operator int operator()(int)  // 单参 int 调用重载
+  @operator operator+            // 所有 + 运算重载
+```
+
+```text
+成员外：
+  @operator C::operator()        // C 下所有调用重载
+  @operator C::operator          // C 下所有转换重载
+  @operator operator             // namespace 内所有转换重载
+  @operator int C::operator()    // C 下 int 转换重载
+  @operator int operator(S)      // namespace 内 S 转 int 重载
+  @operator int C::operator()()  // C 下零参调用重载
+  @operator int C::operator()(int) // C 下单参 int 调用重载
+  @operator C::operator+         // C 下所有 + 运算重载
 ```
 
 ```text
@@ -221,8 +260,11 @@ operator[symbol]：
 operator()([param])：
   调用运算符；参数列表可为空
 
-operator：
+operator()：
   class 成员转换，返回类型 R 是转换目标；源是 this
+
+operator：
+  裸名转换重载集；不带 R
 
 operator([param])：
   struct 自由转换，返回类型 R 是转换目标；参数是源类型
@@ -315,8 +357,8 @@ Vec math::operator+(Vec a, Vec b);
 ```
 
 ```rc
-//! @operator int C::operator > 转换到 int
-//! @operator double C::operator > 转换到 double
+//! @operator int C::operator() > 转换到 int
+//! @operator double C::operator() > 转换到 double
 //! @operator int C::operator()() > 零参调用
 
 //! @operator int operator(Temperature) > 从 Temperature 转换到 int
