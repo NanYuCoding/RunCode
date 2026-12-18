@@ -72,6 +72,15 @@ int add(int a, int b) {
   @constructor [namespace::][class/struct::]Type([param])
   @destructor [namespace::][class/struct::]~Type()
 
+函数/方法：
+  @function [namespace::]name([param])
+  @method [namespace::][class/struct::]name([param])
+
+省略参数列表 = 整个重载集
+  文档块放在任一重载前，归属于整个集合
+写参数列表 = 单个重载
+() = 零参重载，不是省略
+
 在 class/struct 体内：
   可省略 namespace:: 和 class/struct:: 限定前缀
   仍需写 operator/类型名/参数列表

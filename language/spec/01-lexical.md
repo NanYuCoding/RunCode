@@ -92,8 +92,8 @@ tag 必须是 ASCII canonical 小写
 
 ```text
 支持的 tag：
-  @function     自由函数（不含运算符）
-  @method       方法（不含构造/析构/运算符）
+  @function     自由函数；参数列表可省略，省略时选定整个重载集
+  @method       方法；参数列表可省略，省略时选定整个重载集
   @constructor  构造
   @destructor   析构
   @operator     运算符（成员或非成员）
@@ -110,6 +110,29 @@ tag 必须是 ASCII canonical 小写
 ```text
 运算符/析构/构造不得用 @method 或 @function 表示
 必须使用各自的专用 tag
+```
+
+```text
+@function / @method 的文档目标：
+  //! @function [namespace::]name([param]) > ...
+  //! @method [namespace::][class/struct::]name([param]) > ...
+
+省略参数列表：
+  选定该名字的整个重载集
+  文档块可放在集合中任一重载前
+  文档归属于整个重载集
+写参数列表：
+  只选定参数类型匹配的单个重载
+  文档归属于该单个重载
+()：
+  选定零参数重载；不是省略参数列表
+```
+
+```text
+函数/方法名在作用域内解析
+成员体内可省略 namespace:: 与 class/struct:: 限定前缀
+成员体外必须写限定名
+参数列表使用参数类型，不使用形参名
 ```
 
 ```text
@@ -149,6 +172,46 @@ tag 必须是 ASCII canonical 小写
 //! @returns > 两数之和
 int add(int a, int b) {
     return a + b;
+}
+```
+
+```rc
+// 省略参数列表：整个重载集
+//! @function add > 所有 add 重载
+int add(int a, int b);
+int add(int a, int b, int c);
+```
+
+```rc
+// 带参数列表：只选这个重载
+//! @function add(int, int, int) > 三数相加
+int add(int a, int b, int c);
+```
+
+```rc
+// 空参数列表：零参重载，不是整个重载集
+//! @function add() > 零参重载
+int add();
+```
+
+```rc
+class Counter {
+    public {
+        // 省略参数列表：整个方法重载集
+        //! @method get > 所有 get 重载
+        int get();
+        int get(int delta);
+    }
+}
+```
+
+```rc
+class Counter {
+    public {
+        // 带参数列表：只选这个重载
+        //! @method get(int) > 带参 get
+        int get(int delta);
+    }
 }
 ```
 

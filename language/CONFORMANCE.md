@@ -39,6 +39,7 @@
 标识符不变
 注释
 结构化注释 tag：@operator / @constructor / @destructor
+@function/@method 省略参数列表 = 整个重载集；() = 零参重载
 数字/字符/字符串字面量
 null / nullptr 区分
 无数字后缀/无八进制
