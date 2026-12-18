@@ -39,10 +39,28 @@
 标识符不变
 注释
 数字/字符/字符串字面量
+null / nullptr 区分
+无数字后缀/无八进制
 非法字符
 ```
 
-### 2.2 语法
+### 2.2 预处理与声明
+
+```text
+#define / #if / #ifdef / #ifndef / #else / #else if / #endif
+#cmd
+embed
+不支持 #include / #undef / #elif / defined / 函数宏
+import / export 是声明关键字
+导出位置与前向声明
+class 前向声明与 struct/type 前向拒绝
+默认参数与空位调用
+函数/方法转发
+模板包与折叠表达式
+exit
+```
+
+### 2.3 语法
 
 ```text
 声明
@@ -53,13 +71,14 @@ struct/class
 enum
 namespace
 using/import/export
+alias
 模板
 lambda
 控制流
 初始化器
 ```
 
-### 2.3 类型与重载
+### 2.4 类型与重载
 
 ```text
 标量
@@ -68,28 +87,34 @@ lambda
 函数类型
 组
 struct/class/type
+enum
 切片的允许/禁止
 const
 转换等级
 重载歧义
 模板推断
+sizeof / countof / alignof
+typeof / typeid / typecast
 ```
 
-### 2.4 语义
+### 2.5 语义
 
 ```text
 值语义
 引用语义
+拷贝/移动
 构造/析构
 new/delete
 数组初始化
 指定初始化
 异常
+exit 不跑析构
 虚函数/覆盖
 捕获
+null / nullptr 的零值与空指针语义
 ```
 
-### 2.5 诊断
+### 2.6 诊断
 
 ```text
 每个拒绝用例必须对应确定的错误类别

@@ -751,6 +751,9 @@ RC 的核心语言不内置 I/O/打印/线程
 [ ] 访问控制用 public { }，不是 public:
 [ ] 分支都有 {}
 [ ] 没有 /* */
+[ ] null 与 nullptr 不混用
+[ ] 数字字面量没有后缀
+[ ] struct 没有方法/构造/析构/成员运算符
 [ ] 没有内建 print/I/O
 [ ] 没有把 Runner/Context/ABI/格式写进语言语义
 ```
