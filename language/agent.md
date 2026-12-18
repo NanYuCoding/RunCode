@@ -82,10 +82,26 @@ int add(int a, int b) {
 () = 零参重载，不是省略
 
 在 class/struct 体内：
-  可省略 namespace:: 和 class/struct:: 限定前缀
+  可省略当前类型的限定前缀
+  裸名 = 当前类型成员
   仍需写 operator/类型名/参数列表
-在成员体外：
+
+在 namespace 内：
+  裸名 = 当前 namespace
+  ::name = 顶层名字（允许，但不推荐）
+
+跨 namespace/跨作用域：
   必须写限定名
+```
+
+```text
+namespace math 内：
+  @function add      → math::add
+  @function ::add    → 顶层 add（允许，但不推荐）
+
+当前 class/struct 内：
+  @method get        → 当前类型的方法
+  @operator operator+=(const C&) → 当前类型的成员运算符
 ```
 
 ```text

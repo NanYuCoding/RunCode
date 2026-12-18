@@ -86,8 +86,9 @@ tag 必须是 ASCII canonical 小写
 
 @operator / @constructor / @destructor：
   必须写名字/签名，不适用“名字省略”
-  在 class/struct 体内可省略 namespace:: 和 class/struct:: 限定前缀
-  成员体外必须写限定名
+  在 class/struct 体内可省略当前类型的限定前缀
+  当前 namespace 内裸名 = 当前 namespace
+  ::name = 顶层（允许，但不推荐）
 ```
 
 ```text
@@ -130,9 +131,21 @@ tag 必须是 ASCII canonical 小写
 
 ```text
 函数/方法名在作用域内解析
-成员体内可省略 namespace:: 与 class/struct:: 限定前缀
-成员体外必须写限定名
+当前 namespace 内裸名 = 当前 namespace 内的名字
+当前 class/struct 体内裸名 = 当前 class/struct 的成员
+::name = 顶层名字（允许，但不推荐）
+跨 namespace/跨作用域必须写限定名
 参数列表使用参数类型，不使用形参名
+```
+
+```text
+namespace math 内：
+  //! @function add > math::add
+  //! @function ::add > 顶层 add（允许，但不推荐）
+
+当前 class/struct 内：
+  //! @method get > 当前类型的方法
+  //! @operator operator+=(const C&) > 当前类型的成员运算符
 ```
 
 ```text
