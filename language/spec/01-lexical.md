@@ -184,6 +184,20 @@ class 转换写 operator()，不写参数列表
 ```
 
 ```text
+文档签名与语言源码签名分离
+  文档签名：tag 选择与归属；包含 R，R 必须在限定名前
+  语言源码签名：仍由 03/04 定义；普通函数返回类型不参与重载
+  转换函数：目标 R 是语言函数身份的例外
+  文档 tag 不改变语言语法或重载规则
+```
+
+```text
+@constructor / @destructor 没有返回类型
+  不套用 R 签名规则
+  仍写完整名字/签名
+```
+
+```text
 裸名：
   @operator [namespace::][class/struct::]operator[symbol]
   @operator [namespace::][class/struct::]operator()
@@ -287,6 +301,21 @@ operator：
 
 operator([param])：
   struct 自由转换，返回类型 R 是转换目标；参数是源类型
+```
+
+```text
+语言源码与文档 tag 的对照：
+  语言源码 class 转换：R operator() const
+  文档 tag 转换：@operator R C::operator()
+
+  语言源码 struct 转换：R operator(S)
+  文档 tag 转换：@operator R operator(S)
+
+  语言源码调用：R operator()() / R operator()(Args...)
+  文档 tag 调用：@operator R C::operator()() / @operator R C::operator()(Args...)
+
+  文档 tag 转换重载集：@operator C::operator
+  文档 tag 调用重载集：@operator C::operator()
 ```
 
 ```text
@@ -425,6 +454,9 @@ class Counter {
 语言包只能归一化 tag 的关键字/别名，不得改写说明正文
 @operator 不得用 @function/@method 代替
 @constructor/@destructor 不得用 @method 代替
+文档签名包含 R 且 R 在限定名之前
+裸名选中整个重载集，特定签名只选中匹配重载
+@operator C::operator() 选调用重载集，@operator C::operator 选转换重载集
 ```
 
 ## 1.4 标识符

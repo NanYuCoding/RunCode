@@ -26,7 +26,7 @@
 ```text
 SPEC.md              入口、阅读方式、规则卡格式、总览
 spec/00-overview.md  设计目标、语言取舍、与 C++ 的关系
-spec/01-lexical.md   源码、词法、字面量、预处理、#cmd、embed
+spec/01-lexical.md   源码、词法、结构化注释、字面量、预处理、#cmd、embed
 spec/02-types.md     标量、数组、指针/引用、枚举、type、const、转换、查询
 spec/03-declarations.md  声明、函数、默认参数、命名空间、别名、模板、转发、导入
 spec/04-expressions.md   表达式模型、调用、转换、运算符、lambda、包、求值顺序
