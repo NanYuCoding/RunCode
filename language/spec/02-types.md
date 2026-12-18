@@ -779,8 +779,8 @@ typeof(类型) → const (void*)
 
 typeof<TypeInfo>(类型) → TypeInfo
   运行期构造 TypeInfo
-  调用 TypeInfo(const void*) 构造
   等价于 TypeInfo(typeof(类型))
+  构造签名：TypeInfo(const (void*))
   需要 import <typeinfo> 且 TypeInfo 可见
 
 不提供其它 typeof<T> 形式
@@ -790,8 +790,8 @@ typeid 不是内建类型
 
 ```text
 typeinfo 标准库定义：
-  TypeInfo(const void*)
-  TypeInfo* TypeInfo::From(const void*)
+  TypeInfo(const (void*))
+  TypeInfo* TypeInfo::From(const (void*))
 
   名称、基类、字段等数据结构属于 typeinfo 库
   语言层只提供 const (void*) 描述符指针
@@ -841,7 +841,8 @@ typeid id = 0;                          // typeid 不是关键字/类型
 
 ```text
 typeof(类型) 的结果类型是 const (void*)
-typeof<TypeInfo>(类型) 调用 TypeInfo(const void*) 构造
+typeof<TypeInfo>(类型) 等价于 TypeInfo(typeof(类型))
+typeof<TypeInfo>(类型) 使用 TypeInfo(const (void*)) 构造函数
 typeof<TypeInfo> 需要 TypeInfo 可见
 不提供 typeof<T> 的通用形式
 typecast 源必须指向多态 class
