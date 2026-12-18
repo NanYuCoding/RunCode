@@ -766,6 +766,7 @@ struct：
   纯数据
   仅字段
   无方法/构造/析构
+  无成员运算符
   单继承，基类必须是 struct
   值语义
 
@@ -1005,6 +1006,16 @@ this：
 非成员二元: R operator@(L, R);
 成员一元:   R operator@();
 非成员一元: R operator@(Arg);
+```
+
+```text
+struct/type：
+  无成员运算符
+  只能定义非成员运算符
+
+class：
+  成员或非成员运算符
+  按访问控制决定成员可见性
 ```
 
 ```text
