@@ -817,7 +817,7 @@ typeof 只取静态类型
 **用法**
 
 ```rc
-import <typeinfo>;
+import <typeinfo>
 
 const (void*) desc = typeof(Point);
 TypeInfo* ti = TypeInfo::From(typeof(Point));

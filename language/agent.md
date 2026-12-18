@@ -289,25 +289,35 @@ namespace math 内：
 ### 2.1 导入
 
 ```rc
-import <stdint>;
-import <stdptr>;
-import <vector>;
-import <network>;
-import <typeinfo>;
+import <stdint>
+import <stdptr>
+import <vector>
+import <network>
+import <typeinfo>
 
-import "x.rcl";
+import "x.rcl"
 ```
 
 ```text
 标准库/系统模块：
-  必须用 import <name>;
+  必须用 import <name>
   name 不带扩展名
   name 不是路径
   标准库公共 API 是 .rc 文件
   实现由工具链选择 src 文件
 
 路径/源码包：
-  必须用 import "path";
+  必须用 import "path"
+  export import "path" 是重导出
+  import / export import 写单行、不带 ;
+  export 是声明修饰符，export 声明仍用 ;
+```
+
+```text
+embed 注册：
+  embed("源", "目标")
+  单行、顶层、不带 ;
+  embed 读取/构造表达式仍按普通语法写 ;
 ```
 
 ```text
@@ -323,7 +333,7 @@ export import：
 type 是语言关键字
 不能 import <type>
 类型信息模块用：
-  import <typeinfo>;
+  import <typeinfo>
   TypeInfo
 
 类型信息：

@@ -199,6 +199,15 @@ enum Color {
 
 // type
 type UserID int;
+
+// 注册语句：单行，不带 ;
+import <typeinfo>
+import "x.rcl"
+export import "x.rcl"
+embed("res/logo.png", "assets/logo.png")
+
+// embed 读取/构造表达式仍按普通语法带 ;
+const unsigned char[] logo = embed("res/logo.png");
 ```
 
 ```text

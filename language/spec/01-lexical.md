@@ -41,12 +41,30 @@ int main() {
 连续语句可以写在同一行
 换行不自动结束声明或表达式
 语句结束由 ; 或语法结构决定
+
+例外：
+  注册语句 import / export import / embed(源, 目标)
+  不写 ;
+  必须保持单行
+  换行结束该语句
 ```
 
 **用法**
 
 ```rc
 int x = 1; int y = 2;
+```
+
+```rc
+import <typeinfo>
+```
+
+```text
+注册语句：
+  一行一条
+  不写 ;
+  不允许跨行
+  尾随 // 注释仍按行注释处理
 ```
 
 ## 1.3 注释
@@ -1380,12 +1398,27 @@ export int api(int x) : native_fn;
 **规则 RC-PRE-03**
 
 ```rc
-embed("res/logo.png", "assets/logo.png");      // 注册文件
-embed("res/", "assets");                      // 注册目录
+embed("res/logo.png", "assets/logo.png")       // 注册文件
+embed("res/", "assets")                       // 注册目录
 const unsigned char[] data = embed("res/logo.png"); // 编译期字节
 Image img = embed<Image>("res/logo.png");           // 编译期构造
 bool ok = embed(vfile, p, n);                       // 运行期字节
 bool ok2 = embed<Image>(vfile, img);                // 运行期构造
+```
+
+```text
+embed 注册语句：
+  两参数注册形式
+  只能出现在顶层
+  必须保持单行
+  不写 ;
+  换行结束
+  一行一条
+
+embed 表达式：
+  读取/构造形式
+  仍作为表达式使用
+  语句/声明仍按普通语法写 ;
 ```
 
 ```text
@@ -1415,6 +1448,8 @@ Image img = embed<Image>(p);   // 路径必须是字面量
 embed 路径必须编译期确定
 资源不存在 → 编译错误
 运行期读取失败 → 返回 false
+embed 注册语句写 ; 或跨行 → 错误
+embed 表达式仍使用普通语句分号
 ```
 
 ---

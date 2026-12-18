@@ -49,7 +49,7 @@ api.rc:
   };
 
 src.rc:
-  import "api.rc";
+  import "api.rc"
   Counter::Counter() { value = 0; }
   void Counter::increment() { value = value + 1; }
   int Counter::get() { return value; }
@@ -450,9 +450,19 @@ export：
 
 ```text
 export import：
+  是注册语句
   只用于路径/源码包
   只用于顶层
+  单行
+  不写 ;
+  换行结束
   不允许 export import <name>
+```
+
+```text
+export 是声明修饰符，不是注册语句
+  export 声明仍用 ;
+  export import 是注册语句，不用 ;
 ```
 
 **用法**
@@ -701,13 +711,13 @@ int f(int x) : g;     // 模板目标必须显式写 g<T>
 **规则 RC-DEC-11**
 
 ```rc
-import <stdint>;
-import <vector>;
-import <network>;
-import <typeinfo>;
+import <stdint>
+import <vector>
+import <network>
+import <typeinfo>
 
-import "x.rcl";
-export import "x.rcl";
+import "x.rcl"
+export import "x.rcl"
 ```
 
 ```text
@@ -734,25 +744,36 @@ import <name>：
   不允许 export import <name>
   只用于顶层
   不进入函数体/类型体
+  单行
+  不写 ;
+  换行结束
 
 export import：
   只用于路径/源码包
   只用于顶层
+  单行
+  不写 ;
+  换行结束
   不允许 export import <name>
 ```
 
 **用法**
 
 ```rc
-import <vector>;
-import "my_module.rcl";
+import <vector>
+import "my_module.rcl"
 ```
 
 **反例**
 
 ```rc
-import "vector";          // 标准库不能用路径
-export import <vector>;   // 不允许
+import "vector"          // 标准库不能用路径
+export import <vector>   // 不允许
+```
+
+```text
+注册语句写 ; 或跨行 → 错误
+export 声明不写 ; → 错误
 ```
 
 **检查**
