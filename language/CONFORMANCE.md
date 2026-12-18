@@ -56,6 +56,8 @@ null / nullptr 区分
 ```text
 #define / #if / #ifdef / #ifndef / #else / #else if / #endif
 #cmd
+调用约定预定义宏：DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
+调用约定不是语言原生能力；不是关键字；不受语言包控制
 embed
 不支持 #include / #undef / #elif / defined / 函数宏
 import / export 是声明关键字
@@ -81,6 +83,7 @@ using/import/export
 alias
 模板
 lambda
+lambda 不携带调用约定
 控制流
 初始化器
 ```

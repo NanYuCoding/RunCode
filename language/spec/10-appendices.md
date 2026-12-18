@@ -98,13 +98,28 @@ import / export 是声明关键字，不是预处理指令
 ```
 
 ```text
-#cmd [RC名] <库来源> [调用约定] 返回类型 导出名(参数...);
+预定义宏（编译器必须提供）：
+  DEFAULT
+  CDECL
+  STDCALL
+  FASTCALL
+  WIN64
+  SYSV64
+
+调用约定不是语言原生能力
+不是关键字
+不受语言包控制
+只用于 #cmd 的调用约定宏位置
+```
+
+```text
+#cmd [RC名] <库来源> [调用约定宏] 返回类型 导出名(参数...);
 
 库来源：
   "path"
   embed("vpath")
 
-调用约定：
+调用约定宏（编译器预定义，非关键字，不受语言包控制）：
   DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
 ```
 

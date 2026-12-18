@@ -341,6 +341,23 @@ type 是语言关键字
 ```
 
 ```text
+预定义宏（编译器必须提供）：
+  DEFAULT
+  CDECL
+  STDCALL
+  FASTCALL
+  WIN64
+  SYSV64
+
+调用约定不是语言原生能力
+  由预定义宏提供
+  不是关键字
+  不受语言包控制
+  只用于 #cmd 的调用约定宏位置
+  ABI 语义由实现/工具链定义
+```
+
+```text
 import / export 是声明关键字，不是预处理指令
 不支持 #include / #undef / #elif / defined / 函数宏
 ```
@@ -857,8 +874,8 @@ auto f = [base]int(int x) {
 ```
 
 ```text
-无捕获 lambda 可带调用约定
-捕获 lambda 不能带调用约定
+lambda 不携带调用约定
+调用约定只由 #cmd 的预定义宏位置使用
 ```
 
 ---
