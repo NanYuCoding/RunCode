@@ -83,6 +83,9 @@ tag 必须是 ASCII canonical 小写
 > 之后是说明文本
 一组连续 //! 组成一个文档块
 文档块挂到下一行最近的声明
+
+@operator / @constructor / @destructor：
+  必须写限定声明名/签名，不适用“名字省略”
 ```
 
 ```text
