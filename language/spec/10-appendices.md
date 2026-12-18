@@ -205,10 +205,10 @@ import <typeinfo>
 import "x.rcl"
 export import "x.rcl"
 
-// embed 注册：不带 ;，允许跨行，匹配的 ) 结束
-embed("res/logo.png", "assets/logo.png")
+// embed 注册：不带 ;，允许跨行，第二个字符串后结束
+embed "res/logo.png" "assets/logo.png"
 
-// embed 读取/构造表达式仍按普通语法带 ;
+// embed 使用表达式仍按普通语法带 ;
 const unsigned char[] logo = embed("res/logo.png");
 ```
 

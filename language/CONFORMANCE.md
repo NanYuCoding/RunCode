@@ -59,8 +59,8 @@ null / nullptr 区分
 调用约定预定义宏：DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
 调用约定不是语言原生能力；不是关键字；不受语言包控制
 embed
-embed(源, 目标) 注册：不带 ;、允许跨行、匹配的 ) 结束
-embed 读取/构造表达式仍按普通语法带 ;
+embed "源" "目标" 注册：不带 ;、允许跨行、第二字符串结束
+embed 使用表达式仍按普通语法带 ;
 不支持 #include / #undef / #elif / defined / 函数宏
 import / export 是声明关键字
 import / export import 是单行注册语句，不带 ;

@@ -50,8 +50,9 @@ int main() {
 
   embed 注册语句：
     不写 ;
+    embed "vpath" "sourcepath"
     允许跨行
-    匹配的 ) 结束
+    第二个字符串字面量后结束
 ```
 
 **用法**
@@ -72,10 +73,10 @@ import <typeinfo>
     不允许跨行
     尾随 // 注释仍按行注释处理
 
-  embed(源, 目标)：
+  embed "vpath" "sourcepath"：
     不写 ;
     允许跨行
-    匹配的 ) 结束
+    第二个字符串字面量后结束
 ```
 
 ## 1.3 注释
@@ -1409,8 +1410,8 @@ export int api(int x) : native_fn;
 **规则 RC-PRE-03**
 
 ```rc
-embed("res/logo.png", "assets/logo.png")       // 注册文件
-embed("res/", "assets")                       // 注册目录
+embed "res/logo.png" "assets/logo.png"       // 注册文件
+embed "res/" "assets"                       // 注册目录
 const unsigned char[] data = embed("res/logo.png"); // 编译期字节
 Image img = embed<Image>("res/logo.png");           // 编译期构造
 bool ok = embed(vfile, p, n);                       // 运行期字节
@@ -1419,23 +1420,26 @@ bool ok2 = embed<Image>(vfile, img);                // 运行期构造
 
 ```text
 embed 注册语句：
-  两参数注册形式
+  embed "vpath" "sourcepath"
+  两个字符串字面量
+  不带括号
+  不带逗号
   只能出现在顶层
   不写 ;
   允许跨行
-  匹配的 ) 结束
+  第二个字符串字面量后结束
 
-embed 表达式：
-  读取/构造形式
+embed 使用表达式：
+  必须带括号或模板实参
+  embed("源") / embed<Image>("源") / embed(vfile, p, n)
   仍作为表达式使用
   语句/声明仍按普通语法写 ;
 ```
 
 ```rc
-embed(
-    "res/logo.png",
+embed
+    "res/logo.png"
     "assets/logo.png"
-)
 ```
 
 ```text
@@ -1466,9 +1470,10 @@ embed 路径必须编译期确定
 资源不存在 → 编译错误
 运行期读取失败 → 返回 false
 embed 注册语句写 ; → 错误
-embed 注册语句的括号不匹配 → 错误
+embed 注册语句不能写括号或逗号
+embed 注册语句必须有两个字符串字面量
 embed 注册语句允许跨行
-embed 表达式仍使用普通语句分号
+embed 使用表达式仍使用普通语句分号
 ```
 
 ---
