@@ -600,9 +600,18 @@ const 不自动等于编译期常量
   char const* p;          // const 夹在中间
   const const char* p;    // 同层重复 const
   const (const char)* p;  // 同层重复 const（不是 const 指针）
+  const void;             // void 没有可读对象，不能 const
+  const void*;            // 指向 const void；const void 非法
 
 方法 const 写在参数表后
 不属于类型后缀
+```
+
+```text
+void 本身不可读：
+  void 不能作对象、不能 const
+  void* 合法（指向 void 的指针）
+  const (void*) 合法（只读 void 指针）
 ```
 
 **用法**
@@ -845,11 +854,11 @@ typecast<T>(p)：
 ```text
 描述符指针类型：
   const (void*) = 只读 void 指针（const 指针）
-  const void*   = 指向 const void 的指针（指向内容只读）
+  const void*   = 指向 const void 的指针；非法（const void 非法）
 
   typeof / TypeInfo 使用 const (void*)
-  vtable[-1] 使用 const void*
-  两者不是同一类型，不互换
+  vtable[-1] 使用 const (void*)
+  描述符内容只读由 typeinfo ABI 约束，不由 const (void*) 类型表达
 ```
 
 ```text

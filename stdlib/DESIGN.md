@@ -248,8 +248,8 @@ typeinfo ABI 版本：1
 
 描述符指针：
   typeof / TypeInfo：const (void*)（只读 void 指针）
-  vtable[-1]：const void*（指向 const void 的指针）
-  两者不是同一类型，不互换
+  vtable[-1]：const (void*)（只读 void 指针）
+  描述符内容只读由 typeinfo ABI 约束，不由类型拼写表达
 ```
 
 ```text

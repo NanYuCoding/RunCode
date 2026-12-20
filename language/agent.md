@@ -344,10 +344,11 @@ type 是语言关键字
   typeof(T) → const (void*)
   typeof<TypeInfo>(T) = TypeInfo(typeof(T))
   TypeInfo 构造签名：TypeInfo(const (void*))
-  vtable[-1] 存 const void* 描述符指针
-  typeof / TypeInfo 使用 const (void*)
-  const (void*) 是只读指针；const void* 是指向 const void 的指针
-  两者不是同一类型
+  vtable[-1] 存 const (void*) 描述符指针
+  const (void*) 是只读 void 指针（const 指针）
+  const void 非法；因此 const void* 非法
+  typeof / TypeInfo / vtable[-1] 都使用 const (void*)
+  描述符内容只读由 typeinfo ABI 约束
   typecast<T> 使用描述符指针，不依赖 TypeInfo 库
   描述符字段/布局由 typeinfo ABI 定义
   编译器/运行时/装载器必须生成并归一化

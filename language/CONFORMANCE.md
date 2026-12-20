@@ -135,8 +135,10 @@ typeof / typecast
 typeof(T) 返回 const (void*) 类型描述符指针
 typeof<TypeInfo>(T) = TypeInfo(typeof(T))
 TypeInfo 构造签名：TypeInfo(const (void*))
-vtable[-1] 存 const void* 描述符指针
-const (void*) 是只读指针；const void* 是指向 const void 的指针；两者不互换
+vtable[-1] 存 const (void*) 描述符指针
+const (void*) 是只读 void 指针；const void 非法，因此 const void* 非法
+typeof / TypeInfo / vtable[-1] 统一使用 const (void*)
+描述符内容只读由 typeinfo ABI 约束
 跨模块装载必须归一化类型描述符
 不完整类型 typeof 返回 INCOMPLETE 描述符
 TypeInfo 对不完整类型布局查询报告不可用

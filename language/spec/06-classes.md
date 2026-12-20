@@ -453,8 +453,8 @@ class 虚函数：
   override 同槽
   virtual 引入多态
 
-vtable[-1] 存 const void* 类型描述符指针
-  指向 const 描述符，不是 const 指针
+vtable[-1] 存 const (void*) 类型描述符指针
+  只读 void 指针（const 指针）
   指针宽度随目标平台
   跨模块装载时描述符必须归一化
 vtable[0..] 存 virtual 函数指针
