@@ -7,9 +7,9 @@
 **规则 RC-DEC-01**
 
 ```text
-type/struct/enum 声明即定义
-class 定义即定义
-class C; 是前向声明（不完整类型）
+type/struct/enum 可以前向声明，也可以完整定义
+class 可以前向声明，也可以完整定义
+class C; / struct S; / type T; / enum E; → 前向声明，不完整类型
 函数/方法/构造/析构/运算符可以不写实现体 → 声明
 有实现体 → 定义
 ```
@@ -30,11 +30,39 @@ class 方法/构造/析构/运算符：
 
 ```text
 不透明/前向类型：
-  class C;                   → 合法（无基类前向声明，不完整类型）
-  type T;                    → 非法
-  struct S;                  → 不能声明不透明/不完整类型
-  class C : Base;            → 空定义，不是前向声明
-  struct S : Base;           → 空定义，不是前向声明
+  class C;                   → 合法（前向声明，不完整类型）
+  struct S;                  → 合法（前向声明，不完整类型）
+  type T;                    → 合法（前向声明，不完整类型）
+  enum E;                    → 合法（前向声明，不完整类型）
+  class C : Base;            → 完整空派生定义，不是前向声明
+  struct S : Base;           → 完整空派生定义，不是前向声明
+  enum E : BaseEnum;         → 完整复制定义，不是前向声明
+```
+
+```text
+不完整类型：
+  可以：
+    作为指针目标
+    作为引用目标
+    出现在只要求指针/引用的函数声明中
+    typeof（返回不完整描述符）
+    export 声明
+
+  不可以：
+    按值定义对象
+    作为字段
+    作为数组元素
+    作为基类
+    按值作为函数参数或返回值
+    sizeof / alignof / countof
+    new / delete
+    typecast
+
+  完成：
+    同一作用域可以多次前向声明
+    只允许一个完整定义
+    完整定义必须与之前的前向声明一致
+    type 完成时仍受 type Base 规则限制
 ```
 
 **用法**
@@ -55,13 +83,38 @@ src.rc:
   int Counter::get() { return value; }
 ```
 
+```rc
+// 四类均可前向声明
+class C;
+struct S;
+type T;
+enum E;
+
+// 后续完整定义
+class C { int x; }
+struct S { int x; }
+type T int;
+enum E { A, B }
+
+// 只可先作不完整使用
+C* pc;
+S* ps;
+T* pt;
+E* pe;
+```
+
 **反例**
 
 ```rc
-type T;              // 非法：type 必须有底层
-struct S;            // 非法：struct 不能作不透明前向声明
-class C;             // 合法：前向声明
-class C : Base;      // 空定义，不是前向声明
+struct S;
+S s;                    // 非法：按值定义不完整类型
+struct X { S s; }      // 非法：字段不能是不完整类型
+S[3] arr;              // 非法：数组元素不能是不完整类型
+sizeof(S);             // 非法：不完整类型无布局
+
+class C : Base;        // 完整空定义，不是前向声明
+struct S : Base;       // 完整空定义，不是前向声明
+enum E : BaseEnum;     // 完整复制定义，不是前向声明
 ```
 
 **检查**
@@ -70,6 +123,9 @@ class C : Base;      // 空定义，不是前向声明
 声明和定义的签名必须匹配
 同一实体不得有多个定义
 无定义的声明只有在链接时使用才报未定义
+前向声明只产生不完整类型
+不完整类型不能按值定义对象/字段/数组/基类
+不完整类型不能 sizeof/alignof/countof/new/delete/typecast
 ```
 
 ## 3.2 变量与常量

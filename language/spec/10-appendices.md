@@ -200,6 +200,12 @@ enum Color {
 // type
 type UserID int;
 
+// 前向声明：不完整类型
+class C;
+struct S;
+type T;
+enum E;
+
 // import / export import：单行，不带 ;
 import <typeinfo>
 import "x.rcl"

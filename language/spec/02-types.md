@@ -340,8 +340,12 @@ enum Name(int) : BaseEnum {
 唯一形式：
   enum Name [(整型)] [: BaseEnum] { ... }
   enum Name : BaseEnum;
+  enum Name;                    // 前向声明，不完整类型
 
 无 {}（带 : BaseEnum）= 复制基枚举成员，无新增
+enum Name; = 前向声明，不完整类型
+前向声明没有成员/值/底层布局
+完整定义必须补上
 没有 enum class / enum struct
 没有匿名 enum
 (整型) 可省略，默认 int
@@ -406,7 +410,8 @@ type Matrix int[4][4];
 ```
 
 ```text
-type Name Base;
+type Name;          // 前向声明，不完整类型
+type Name Base;     // 完整定义
 ```
 
 ```text
@@ -466,7 +471,7 @@ type 不产生成员/方法
 
 ## 2.8 `struct` 与 `class` 的类型身份
 
-**设计意图**：struct 是纯数据，class 是带行为对象；两者都是 nominal 类型。class 可以前向声明；struct 和 type 不能。
+**设计意图**：struct 是纯数据，class 是带行为对象；两者都是 nominal 类型。class、struct、type、enum 都可以前向声明为不完整类型。
 
 **规则 RC-TYP-07**
 
@@ -487,11 +492,21 @@ class Worker {
 ```
 
 ```text
-class C;                 // 合法：无基类前向声明，不完整类型
-type T;                  // 非法
-struct S;                // 不能作前向声明
+class C;                 // 前向声明，不完整类型
+struct S;                // 前向声明，不完整类型
+type T;                  // 前向声明，不完整类型
+enum E;                  // 前向声明，不完整类型
 class C : Base;          // 完整空派生定义
 struct S : Base;         // 完整空派生定义
+enum E : BaseEnum;       // 完整复制定义
+```
+
+```text
+class / struct / type / enum：
+  可以前向声明
+  前向声明是不完整类型
+  完整定义可以后补
+  同一作用域只允许一个完整定义
 ```
 
 ```text
@@ -550,7 +565,8 @@ struct S {
 ```text
 struct/type 不得有成员运算符
 struct 不得有方法/构造/析构
-class C; 只能作为不完整类型使用
+class/struct/type/enum 前向声明只能作为不完整类型使用
+不完整类型不能按值定义对象、字段、数组、基类
 ```
 
 ## 2.9 `const`
@@ -799,8 +815,17 @@ typeinfo 标准库定义：
 ```
 
 ```text
+不完整类型：
+  typeof(不完整类型) 返回不完整描述符
+  描述符带 INCOMPLETE 标记
+  TypeInfo 构造可以成功
+  size/align/字段/基类等查询必须报告不可用
+  完整定义加载后由装载器合并为完整描述符
+```
+
+```text
 typecast<T>(p)：
-  p 必须是多态 class 指针
+  p 必须是完整的多态 class 指针
   T 是 class 或 void
   返回 T*，失败返回 nullptr
   只做指针，不做值/引用
@@ -846,7 +871,9 @@ typeof<TypeInfo>(类型) = TypeInfo(typeof(类型))
 typeof<TypeInfo>(类型) 使用 TypeInfo(const (void*)) 构造函数
 typeof<TypeInfo> 需要 TypeInfo 可见
 不提供 typeof<T> 的通用形式
-typecast 源必须指向多态 class
+typeof(不完整类型) 返回 INCOMPLETE 描述符
+TypeInfo 对不完整类型布局查询必须报告不可用
+typecast 源必须指向完整的多态 class
 typecast 失败返回 nullptr
 typeid 不再是关键字或内建类型
 描述符在跨模块装载时必须归一化

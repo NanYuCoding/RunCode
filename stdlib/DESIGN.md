@@ -273,6 +273,20 @@ typeinfo ABI 版本：1
 ```
 
 ```text
+不完整类型描述符：
+  flags 含 INCOMPLETE 标记
+  size / align 不可用
+  base / underlying / target / element / group 不可知
+  fields / methods / enumerators 为空
+  typeof(不完整类型) 返回该描述符
+  TypeInfo 对布局相关查询必须报告不可用
+
+  完整定义加载后：
+    由装载器合并为完整描述符
+    同一类型描述符指针保持一致
+```
+
+```text
 编译器必须保证：
   每种类型生成一份描述符
   描述符包含该 kind 所需字段
@@ -285,6 +299,8 @@ typeinfo ABI 版本：1
 运行时/装载器必须保证：
   跨模块装载时归一化描述符
   同一类型的描述符指针一致
+  incomplete 与 complete 描述符合并
+  合并后保持同一类型指针
   vtable[-1] 重定位到规范化描述符
 ```
 
@@ -293,6 +309,8 @@ TypeInfo 库必须保证：
   不读取描述符以外的语言内部信息
   通过 const (void*) 构造/From 转换
   名称、基类、字段、方法、枚举等查询只依赖描述符
+  不完整类型不得伪造成完整布局
+  size/align/字段等查询必须报告不可用
 ```
 
 ```text

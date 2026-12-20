@@ -66,7 +66,9 @@ import / export 是声明关键字
 import / export import 是单行注册语句，不带 ;
 export 声明仍用 ;
 导出位置与前向声明
-class 前向声明与 struct/type 前向拒绝
+class/struct/type/enum 前向声明与不完整类型限制
+前向声明只能指针/引用使用；按值/字段/数组/基类/sizeof/new/delete/typecast 拒绝
+空定义不是前向声明
 默认参数与空位调用
 函数/方法转发
 模板包与折叠表达式
@@ -132,6 +134,8 @@ typeof<TypeInfo>(T) = TypeInfo(typeof(T))
 TypeInfo 构造签名：TypeInfo(const (void*))
 vtable[-1] 存 const void* 描述符指针
 跨模块装载必须归一化类型描述符
+不完整类型 typeof 返回 INCOMPLETE 描述符
+TypeInfo 对不完整类型布局查询报告不可用
 描述符字段/布局由 typeinfo ABI 定义
 编译器/运行时/装载器必须生成并归一化符合 ABI 的描述符
 ```

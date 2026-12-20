@@ -348,6 +348,8 @@ type 是语言关键字
   typecast<T> 使用描述符指针，不依赖 TypeInfo 库
   描述符字段/布局由 typeinfo ABI 定义
   编译器/运行时/装载器必须生成并归一化
+  不完整类型 typeof 返回 INCOMPLETE 描述符
+  TypeInfo 布局查询对不完整类型报告不可用
 ```
 
 ### 2.2 预处理与 #cmd
@@ -469,9 +471,21 @@ const 修饰其后的完整类型表达式
 ### 3.1 声明与定义
 
 ```text
-class C; 合法（无基类前向声明）
-type T; / struct S; 不能作前向声明
-class C : Base; / struct S : Base; 是空定义
+class C; / struct S; / type T; / enum E; 合法（不完整类型）
+class C : Base; / struct S : Base; 是完整空定义
+enum E : BaseEnum; 是完整复制定义
+
+不完整类型只能：
+  指针/引用
+  指针/引用函数声明
+  typeof
+  export
+
+不完整类型不能：
+  按值对象/字段/数组/基类
+  按值参数/返回值
+  sizeof/alignof/countof
+  new/delete/typecast
 ```
 
 ```rc
