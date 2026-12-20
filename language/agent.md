@@ -345,6 +345,9 @@ type 是语言关键字
   typeof<TypeInfo>(T) = TypeInfo(typeof(T))
   TypeInfo 构造签名：TypeInfo(const (void*))
   vtable[-1] 存 const void* 描述符指针
+  typeof / TypeInfo 使用 const (void*)
+  const (void*) 是只读指针；const void* 是指向 const void 的指针
+  两者不是同一类型
   typecast<T> 使用描述符指针，不依赖 TypeInfo 库
   描述符字段/布局由 typeinfo ABI 定义
   编译器/运行时/装载器必须生成并归一化
@@ -475,17 +478,25 @@ class C; / struct S; / type T; / enum E; 合法（不完整类型）
 class C : Base; / struct S : Base; 是完整空定义
 enum E : BaseEnum; 是完整复制定义
 
+不完整类型：
+  仅指针/引用等不要求布局/底层/成员/基类的位置可用
+  需要 layout/底层/成员/基类时必须完整
+
 不完整类型只能：
   指针/引用
   指针/引用函数声明
   typeof
   export
+  using 别名
+  模板中仅以指针/引用使用类型参数
 
 不完整类型不能：
   按值对象/字段/数组/基类
+  type Base / enum BaseEnum
   按值参数/返回值
   sizeof/alignof/countof
   new/delete/typecast
+  模板实例化需要布局/底层/成员/基类
 ```
 
 ```rc

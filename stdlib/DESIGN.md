@@ -245,6 +245,11 @@ typeinfo ABI 版本：1
 描述符字段、布局、偏移由 typeinfo 标准库定义
 编译器/运行时/装载器必须实现
 语言层只把它当作不透明 const (void*)
+
+描述符指针：
+  typeof / TypeInfo：const (void*)（只读 void 指针）
+  vtable[-1]：const void*（指向 const void 的指针）
+  两者不是同一类型，不互换
 ```
 
 ```text

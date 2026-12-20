@@ -345,10 +345,12 @@ enum Name(int) : BaseEnum {
 无 {}（带 : BaseEnum）= 复制基枚举成员，无新增
 enum Name; = 前向声明，不完整类型
 前向声明没有成员/值/底层布局
+前向 enum 的底层在完整定义时确定
+BaseEnum 必须完整
 完整定义必须补上
 没有 enum class / enum struct
 没有匿名 enum
-(整型) 可省略，默认 int
+完整定义中 (整型) 可省略，默认 int
 (整型) 只能是整型标量
 : BaseEnum 继承成员与底层
 ```
@@ -361,6 +363,8 @@ enum Name; = 前向声明，不完整类型
 整数 → 枚举必须显式
 位运算按整数转换，结果是整数
 派生枚举与基枚举的类型描述符不同
+BaseEnum 必须完整
+前向 enum 没有底层布局；底层在完整定义时确定
 sizeof(enum) = sizeof(底层)
 ```
 
@@ -423,6 +427,8 @@ Base 允许：
   定长数组（元素递归满足）
   已有 type
 
+Base 必须完整：前向 type 不能作为 Base
+
 Base 禁止：
   struct
   enum
@@ -466,6 +472,7 @@ type BadVoid void;          // void 不能作 Base
 ```text
 type 只能出现在类型/声明位置
 Base 规则递归检查
+Base 必须完整
 type 不产生成员/方法
 ```
 
@@ -567,6 +574,7 @@ struct/type 不得有成员运算符
 struct 不得有方法/构造/析构
 class/struct/type/enum 前向声明只能作为不完整类型使用
 不完整类型不能按值定义对象、字段、数组、基类
+class/struct 基类必须完整
 ```
 
 ## 2.9 `const`
@@ -826,12 +834,22 @@ typeinfo 标准库定义：
 ```text
 typecast<T>(p)：
   p 必须是完整的多态 class 指针
-  T 是 class 或 void
+  T 是完整 class 或 void
   返回 T*，失败返回 nullptr
   只做指针，不做值/引用
   使用 vtable 的类型描述符指针检查
   不依赖 TypeInfo 标准库类型
   空源返回 nullptr
+```
+
+```text
+描述符指针类型：
+  const (void*) = 只读 void 指针（const 指针）
+  const void*   = 指向 const void 的指针（指向内容只读）
+
+  typeof / TypeInfo 使用 const (void*)
+  vtable[-1] 使用 const void*
+  两者不是同一类型，不互换
 ```
 
 ```text
@@ -873,7 +891,7 @@ typeof<TypeInfo> 需要 TypeInfo 可见
 不提供 typeof<T> 的通用形式
 typeof(不完整类型) 返回 INCOMPLETE 描述符
 TypeInfo 对不完整类型布局查询必须报告不可用
-typecast 源必须指向完整的多态 class
+typecast 源必须是完整的多态 class；目标 class 必须完整；目标可为 void
 typecast 失败返回 nullptr
 typeid 不再是关键字或内建类型
 描述符在跨模块装载时必须归一化

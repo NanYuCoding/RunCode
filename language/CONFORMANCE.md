@@ -67,7 +67,10 @@ import / export import 是单行注册语句，不带 ;
 export 声明仍用 ;
 导出位置与前向声明
 class/struct/type/enum 前向声明与不完整类型限制
-前向声明只能指针/引用使用；按值/字段/数组/基类/sizeof/new/delete/typecast 拒绝
+仅指针/引用等可使用不完整类型；需要布局/底层/成员/基类时必须完整
+不完整类型拒绝按值/字段/数组/基类/sizeof/new/delete/typecast
+不完整类型拒绝 type Base、enum BaseEnum、布局型模板实例化
+前向 enum 无底层；BaseEnum 必须完整
 空定义不是前向声明
 默认参数与空位调用
 函数/方法转发
@@ -133,6 +136,7 @@ typeof(T) 返回 const (void*) 类型描述符指针
 typeof<TypeInfo>(T) = TypeInfo(typeof(T))
 TypeInfo 构造签名：TypeInfo(const (void*))
 vtable[-1] 存 const void* 描述符指针
+const (void*) 是只读指针；const void* 是指向 const void 的指针；两者不互换
 跨模块装载必须归一化类型描述符
 不完整类型 typeof 返回 INCOMPLETE 描述符
 TypeInfo 对不完整类型布局查询报告不可用
