@@ -29,12 +29,16 @@ class 方法/构造/析构/运算符：
 ```
 
 ```text
-结尾与位置规则：
+结尾、空体与位置规则：
   类型定义：
+    class/struct/enum 的定义必须有 {}
+      class C { ... } / struct S { ... } / enum E { ... }
+      class C : Base {} / struct S : Base {} / enum E : BaseEnum {}
+    空完整定义也必须写 {}
+      无 {} 的 class/struct/enum“完整定义”非法
+    type 是唯一无 {} 的类型定义特例
+      type T Base
     所有类型定义都不写 ;
-    type T Base / class C : Base / struct S : Base / enum E : BaseEnum
-    也在类型表达式/基类后结束，不写 ;
-    带 {} 的定义在 } 结束，不写 ;
 
   前向声明：
     class C; / struct S; / type T; / enum E;
@@ -51,9 +55,9 @@ class 方法/构造/析构/运算符：
   struct S;                  → 合法（前向声明，不完整类型）
   type T;                    → 合法（前向声明，不完整类型）
   enum E;                    → 合法（前向声明，不完整类型）
-  class C : Base             → 完整空派生定义，不是前向声明
-  struct S : Base            → 完整空派生定义，不是前向声明
-  enum E : BaseEnum          → 完整复制定义，不是前向声明
+  class C : Base {}          → 完整空派生定义，不是前向声明
+  struct S : Base {}         → 完整空派生定义，不是前向声明
+  enum E : BaseEnum {}       → 完整复制定义，不是前向声明
 ```
 
 ```text
@@ -142,11 +146,11 @@ sizeof(S);             // 非法：不完整类型无布局
 type T;
 type U T              // 非法：type 的 Base 必须完整
 enum E;
-enum F : E            // 非法：enum 的 BaseEnum 必须完整
+enum F : E {}         // 非法：enum 的 BaseEnum 必须完整
 
-class C : Base        // 完整空定义，不是前向声明
-struct S : Base       // 完整空定义，不是前向声明
-enum E : BaseEnum     // 完整复制定义，不是前向声明
+class C : Base {}     // 完整空定义，不是前向声明
+struct S : Base {}    // 完整空定义，不是前向声明
+enum E : BaseEnum {}  // 完整复制定义，不是前向声明
 ```
 
 **检查**
@@ -164,6 +168,7 @@ enum E : BaseEnum     // 完整复制定义，不是前向声明
 模板实例化需要布局/底层/成员/基类时实参必须完整
 类型定义与前向声明只允许顶层/namespace
 所有类型定义都不写 ;；前向声明必须写 ;
+class/struct/enum 完整定义必须有 {}；无 {} 的完整定义非法
 ```
 
 ## 3.2 变量与常量

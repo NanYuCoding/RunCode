@@ -74,6 +74,7 @@ class/struct/type/enum 前向声明与不完整类型限制
 不完整类型拒绝 type Base、enum BaseEnum、布局型模板实例化
 前向 enum 无底层；BaseEnum 必须完整
 空定义不是前向声明
+class/struct/enum 完整定义必须有 {}；无 {} 的完整定义非法
 带 {} 的类型定义以 } 结束，不写 ;
 所有类型定义都不写 ;；前向声明以 ; 结尾
 类型定义与前向声明只允许顶层/namespace

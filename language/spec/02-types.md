@@ -339,10 +339,10 @@ enum Name(int) : BaseEnum {
 ```text
 唯一形式：
   enum Name [(整型)] [: BaseEnum] { ... }
-  enum Name : BaseEnum
+  enum Name : BaseEnum {}
   enum Name;                    // 前向声明，不完整类型
 
-无 {}（带 : BaseEnum）= 复制基枚举成员，无新增
+空体（带 : BaseEnum）= 复制基枚举成员，无新增
 enum Name; = 前向声明，不完整类型
 前向声明没有成员/值/底层布局
 前向 enum 的底层在完整定义时确定
@@ -386,7 +386,7 @@ Color d = (Color)x;        // 显式转回
 
 ```rc
 enum class E { A }        // 不支持
-enum E : int*             // 基不是 enum
+enum E : int* {}          // 基不是 enum
 enum E(float) { A }       // 非整型底层
 ```
 
@@ -503,9 +503,9 @@ class C;                 // 前向声明，不完整类型
 struct S;                // 前向声明，不完整类型
 type T;                  // 前向声明，不完整类型
 enum E;                  // 前向声明，不完整类型
-class C : Base          // 完整空派生定义
-struct S : Base         // 完整空派生定义
-enum E : BaseEnum       // 完整复制定义
+class C : Base {}        // 完整空派生定义
+struct S : Base {}       // 完整空派生定义
+enum E : BaseEnum {}     // 完整复制定义
 ```
 
 ```text
