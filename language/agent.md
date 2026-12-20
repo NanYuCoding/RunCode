@@ -485,6 +485,12 @@ class C; / struct S; / type T; / enum E; 合法（不完整类型）
 class C : Base; / struct S : Base; 是完整空定义
 enum E : BaseEnum; 是完整复制定义
 
+结尾：
+  前向声明（无 {}）：以 ; 结尾
+  带 {} 的定义：在 } 结束，不写 ;
+  无 {} 的完整定义：class C : Base; / struct S : Base; / enum E : BaseEnum; 以 ; 结尾
+  type 定义（type T Base;）以 ; 结尾
+
 不完整类型：
   仅指针/引用等不要求布局/底层/成员/基类的位置可用
   需要 layout/底层/成员/基类时必须完整
@@ -514,7 +520,7 @@ class C {
     int x;             // 数据成员定义
     void g();          // 方法声明
     void h() { ... }   // 方法定义
-};
+}
 
 void C::g() { ... }    // 类外定义
 ```

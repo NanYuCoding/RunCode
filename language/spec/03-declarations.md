@@ -15,10 +15,10 @@ class C; / struct S; / type T; / enum E; → 前向声明，不完整类型
 ```
 
 ```text
-type T underlying;        → 定义
-struct S { ... };         → 定义
-class C { ... };          → 定义
-enum E { ... };           → 定义
+type T underlying;        → 定义（type 特例）
+struct S { ... }          → 定义
+class C { ... }           → 定义
+enum E { ... }            → 定义
 R f(Args...) { ... }      → 定义
 R f(Args...);             → 声明
 
@@ -26,6 +26,27 @@ class 数据成员             → 定义（布局）
 class 方法/构造/析构/运算符：
   有实现体                → 定义
   无实现体                → 声明
+```
+
+```text
+结尾规则：
+  前向声明（无 {}）：
+    class C; / struct S; / type T; / enum E;
+    以 ; 结尾
+
+  带 {} 的定义：
+    class C { ... } / struct S { ... } / enum E { ... }
+    在 } 结束，不写 ;
+
+  无 {} 的完整定义：
+    class C : Base;
+    struct S : Base;
+    enum E : BaseEnum;
+    type T Base;
+    以 ; 结尾
+
+  type 是特例：定义没有 {}，以 ; 结尾
+  前向 type 与完整 type 都使用 ;
 ```
 
 ```text
@@ -84,7 +105,7 @@ api.rc:
       Counter();
       void increment();
       int get();
-  };
+  }
 
 src.rc:
   import "api.rc"
