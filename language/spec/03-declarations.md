@@ -532,6 +532,7 @@ export import：
   不写 ;
   换行结束
   不允许 export import <name>
+  导入并重导出目标文件的 export 声明
 ```
 
 ```text
@@ -788,7 +789,7 @@ int f(int x) : g;     // 模板目标必须显式写 g<T>
 
 ## 3.11 导入
 
-**设计意图**：标准库/系统模块用 `<name>`，路径/源码包用 `"path"`。导入只导入 API，不导入实现源。
+**设计意图**：标准库/系统模块用 `<name>`，路径/源码包用 `"path"`。导入只导入 API，不导入实现源；`import` 只让目标的 export 声明可见，`export import` 导入并加入当前模块导出面。
 
 **规则 RC-DEC-11**
 
@@ -818,6 +819,20 @@ import <name> 导入公共 API
 公共 API 不 import 普通实现
 实现单向 import 公共 API
 模板/inline 定义在公共 API 中可见
+```
+
+```text
+导入语义：
+  import：
+    导入目标文件的 export 声明
+    未 export 的声明不可见
+    只导入，不重导出
+    目标声明在当前模块可见
+
+  export import：
+    导入目标文件的 export 声明
+    并把它们加入当前模块导出面
+    导入并重导出
 ```
 
 ```text

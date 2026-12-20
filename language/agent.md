@@ -308,7 +308,10 @@ import "x.rcl"
 
 路径/源码包：
   必须用 import "path"
-  export import "path" 是重导出
+  import 只导入目标文件的 export 声明
+  目标未 export 的声明不可见
+  只导入，不重导出
+  export import "path" 导入并重导出
   import / export import 写单行、不带 ;
   export 是声明修饰符，export 声明仍用 ;
 ```
@@ -325,11 +328,13 @@ embed 注册：
 
 ```text
 import <name>：
+  导入目标文件的 export 声明，未 export 不可见
   只导入，不重导出
   不允许 export import <name>
 
 export import：
   只用于路径/源码包
+  导入并重导出目标文件的 export 声明
 ```
 
 ```text
@@ -384,6 +389,7 @@ type 是语言关键字
   不受语言包控制
   只用于 #cmd 的调用约定宏位置
   ABI 语义由实现/工具链定义
+  RC 作者应避免把这些名称用作标识符
 ```
 
 ```text

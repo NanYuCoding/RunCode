@@ -1245,7 +1245,11 @@ export 不是预处理
   不受语言包控制
   不得被用户 #define 重定义
   只用于 #cmd 的调用约定宏位置
+  #cmd [RC名] <库来源> [调用约定宏] 返回类型 导出名(参数...);
   宏展开与 ABI 语义由实现/工具链定义
+
+RC 作者应避免把 DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
+用作标识符；这些名称保留给调用约定宏。
 ```
 
 ```text
@@ -1329,6 +1333,8 @@ export 不是预处理
 调用约定宏：
   编译器预定义：DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
   不是关键字，不受语言包控制
+  只在该位置识别
+  RC 作者应避免把这些名称用作标识符
   见 1.9 预定义宏
 
 RC名省略 = 导出名

@@ -58,12 +58,14 @@ null / nullptr 区分
 #cmd
 调用约定预定义宏：DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
 调用约定不是语言原生能力；不是关键字；不受语言包控制
+调用约定宏只在 #cmd 调用约定位置识别；RC 作者应避免把这些名称用作标识符
 embed
 embed "源" "目标" 注册：不带 ;、允许跨行、第二字符串结束
 embed 使用表达式仍按普通语法带 ;
 不支持 #include / #undef / #elif / defined / 函数宏
 import / export 是声明关键字
 import / export import 是单行注册语句，不带 ;
+import 导入目标文件 export 声明，未 export 不可见；export import 导入并重导出
 export 声明仍用 ;
 导出位置与前向声明
 class/struct/type/enum 前向声明与不完整类型限制
