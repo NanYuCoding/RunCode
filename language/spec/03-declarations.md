@@ -15,7 +15,7 @@ class C; / struct S; / type T; / enum E; → 前向声明，不完整类型
 ```
 
 ```text
-type T underlying;        → 定义（type 特例）
+type T underlying        → 定义（type 特例：无 {}）
 struct S { ... }          → 定义
 class C { ... }           → 定义
 enum E { ... }            → 定义
@@ -29,24 +29,20 @@ class 方法/构造/析构/运算符：
 ```
 
 ```text
-结尾规则：
-  前向声明（无 {}）：
+结尾与位置规则：
+  类型定义：
+    所有类型定义都不写 ;
+    type T Base / class C : Base / struct S : Base / enum E : BaseEnum
+    也在类型表达式/基类后结束，不写 ;
+    带 {} 的定义在 } 结束，不写 ;
+
+  前向声明：
     class C; / struct S; / type T; / enum E;
-    以 ; 结尾
+    必须写 ; 结束
 
-  带 {} 的定义：
-    class C { ... } / struct S { ... } / enum E { ... }
-    在 } 结束，不写 ;
-
-  无 {} 的完整定义：
-    class C : Base;
-    struct S : Base;
-    enum E : BaseEnum;
-    type T Base;
-    以 ; 结尾
-
-  type 是特例：定义没有 {}，以 ; 结尾
-  前向 type 与完整 type 都使用 ;
+  类型定义与前向声明：
+    只允许在顶层/namespace
+    不允许函数体/方法体/类型体/块内
 ```
 
 ```text
@@ -55,9 +51,9 @@ class 方法/构造/析构/运算符：
   struct S;                  → 合法（前向声明，不完整类型）
   type T;                    → 合法（前向声明，不完整类型）
   enum E;                    → 合法（前向声明，不完整类型）
-  class C : Base;            → 完整空派生定义，不是前向声明
-  struct S : Base;           → 完整空派生定义，不是前向声明
-  enum E : BaseEnum;         → 完整复制定义，不是前向声明
+  class C : Base             → 完整空派生定义，不是前向声明
+  struct S : Base            → 完整空派生定义，不是前向声明
+  enum E : BaseEnum          → 完整复制定义，不是前向声明
 ```
 
 ```text
@@ -124,7 +120,7 @@ enum E;
 // 后续完整定义
 class C { int x; }
 struct S { int x; }
-type T int;
+type T int
 enum E { A, B }
 
 // 只可先作不完整使用
@@ -144,13 +140,13 @@ S[3] arr;              // 非法：数组元素不能是不完整类型
 sizeof(S);             // 非法：不完整类型无布局
 
 type T;
-type U T;              // 非法：type 的 Base 必须完整
+type U T              // 非法：type 的 Base 必须完整
 enum E;
-enum F : E;            // 非法：enum 的 BaseEnum 必须完整
+enum F : E            // 非法：enum 的 BaseEnum 必须完整
 
-class C : Base;        // 完整空定义，不是前向声明
-struct S : Base;       // 完整空定义，不是前向声明
-enum E : BaseEnum;     // 完整复制定义，不是前向声明
+class C : Base        // 完整空定义，不是前向声明
+struct S : Base       // 完整空定义，不是前向声明
+enum E : BaseEnum     // 完整复制定义，不是前向声明
 ```
 
 **检查**
@@ -166,6 +162,8 @@ enum E : BaseEnum;     // 完整复制定义，不是前向声明
 不完整类型不能 sizeof/alignof/countof/new/delete/typecast
 不完整类型不能作为 type Base 或 enum BaseEnum
 模板实例化需要布局/底层/成员/基类时实参必须完整
+类型定义与前向声明只允许顶层/namespace
+所有类型定义都不写 ;；前向声明必须写 ;
 ```
 
 ## 3.2 变量与常量

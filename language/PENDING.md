@@ -16,8 +16,10 @@
   type/struct/enum 可前向声明，也可完整定义
   class 可前向声明，也可完整定义
   class C; / struct S; / type T; / enum E; 可作前向声明
-  class C : Base; / struct S : Base; 是空定义
-  enum E : BaseEnum; 是完整复制定义
+  class C : Base / struct S : Base 是空定义
+  enum E : BaseEnum 是完整复制定义
+  类型定义与前向声明只允许顶层/namespace
+  前向声明以 ; 结尾；所有类型定义不写 ;
 ```
 
 ```text

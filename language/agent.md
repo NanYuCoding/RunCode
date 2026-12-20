@@ -482,14 +482,18 @@ const 修饰其后的完整类型表达式
 
 ```text
 class C; / struct S; / type T; / enum E; 合法（不完整类型）
-class C : Base; / struct S : Base; 是完整空定义
-enum E : BaseEnum; 是完整复制定义
+class C : Base / struct S : Base 是完整空定义
+enum E : BaseEnum 是完整复制定义
 
 结尾：
   前向声明（无 {}）：以 ; 结尾
-  带 {} 的定义：在 } 结束，不写 ;
-  无 {} 的完整定义：class C : Base; / struct S : Base; / enum E : BaseEnum; 以 ; 结尾
-  type 定义（type T Base;）以 ; 结尾
+  所有类型定义：不写 ;
+  带 {} 的定义在 } 结束
+  type 定义（type T Base）无 {}，也不写 ;
+  无 {} 的完整定义同样不写 ;
+
+位置：
+  类型定义与前向声明只允许顶层/namespace
 
 不完整类型：
   仅指针/引用等不要求布局/底层/成员/基类的位置可用

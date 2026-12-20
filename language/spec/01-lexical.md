@@ -660,7 +660,7 @@ class Counter {
 
 ```rc
 //! @type UserID > 用户 ID
-type UserID int;
+type UserID int
 
 //! @struct Point > 点
 struct Point {

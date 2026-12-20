@@ -518,7 +518,7 @@ class Outer {
 
 ```rc
 class Outer {
-    struct Inner { };       // 不支持嵌套类型
+    struct Inner { }       // 不支持嵌套类型
 }
 ```
 

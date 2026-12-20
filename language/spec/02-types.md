@@ -339,7 +339,7 @@ enum Name(int) : BaseEnum {
 ```text
 唯一形式：
   enum Name [(整型)] [: BaseEnum] { ... }
-  enum Name : BaseEnum;
+  enum Name : BaseEnum
   enum Name;                    // 前向声明，不完整类型
 
 无 {}（带 : BaseEnum）= 复制基枚举成员，无新增
@@ -385,9 +385,9 @@ Color d = (Color)x;        // 显式转回
 **反例**
 
 ```rc
-enum class E { A };        // 不支持
-enum E : int*;             // 基不是 enum
-enum E(float) { A };       // 非整型底层
+enum class E { A }        // 不支持
+enum E : int*             // 基不是 enum
+enum E(float) { A }       // 非整型底层
 ```
 
 **检查**
@@ -405,17 +405,17 @@ enum E(float) { A };       // 非整型底层
 **规则 RC-TYP-06**
 
 ```rc
-type UserID int;
-type UserID2 UserID;
-type Handle void*;
-type Callback int(int)*;
-type Buffer char[16];
-type Matrix int[4][4];
+type UserID int
+type UserID2 UserID
+type Handle void*
+type Callback int(int)*
+type Buffer char[16]
+type Matrix int[4][4]
 ```
 
 ```text
 type Name;          // 前向声明，不完整类型
-type Name Base;     // 完整定义
+type Name Base     // 完整定义
 ```
 
 ```text
@@ -451,7 +451,7 @@ Name：
 **用法**
 
 ```rc
-type UserID int;
+type UserID int
 
 UserID id = (UserID)42;
 int n = (int)id;
@@ -460,11 +460,11 @@ int n = (int)id;
 **反例**
 
 ```rc
-type BadStruct Point;       // struct 不能作 Base
-type BadEnum E;             // enum 不能作 Base
-type BadClass C;            // class 不能作 Base
-type BadRef int&;           // 引用不能作 Base
-type BadVoid void;          // void 不能作 Base
+type BadStruct Point       // struct 不能作 Base
+type BadEnum E             // enum 不能作 Base
+type BadClass C            // class 不能作 Base
+type BadRef int&           // 引用不能作 Base
+type BadVoid void          // void 不能作 Base
 ```
 
 **检查**
@@ -503,9 +503,9 @@ class C;                 // 前向声明，不完整类型
 struct S;                // 前向声明，不完整类型
 type T;                  // 前向声明，不完整类型
 enum E;                  // 前向声明，不完整类型
-class C : Base;          // 完整空派生定义
-struct S : Base;         // 完整空派生定义
-enum E : BaseEnum;       // 完整复制定义
+class C : Base          // 完整空派生定义
+struct S : Base         // 完整空派生定义
+enum E : BaseEnum       // 完整复制定义
 ```
 
 ```text
