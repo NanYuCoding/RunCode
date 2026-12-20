@@ -18,7 +18,7 @@
   class C; / struct S; / type T; / enum E; 可作前向声明
   class C : Base {} / struct S : Base {} 是空定义
   enum E : BaseEnum {} 是完整复制定义
-  类型定义与前向声明只允许顶层/namespace
+  类型定义与前向声明允许顶层、namespace、顶层/namespace 模板组
   前向声明以 ; 结尾；所有类型定义不写 ;
   class/struct/enum 完整定义必须有 {}；无 {} 完整定义非法
 ```

@@ -45,8 +45,13 @@ class 方法/构造/析构/运算符：
     必须写 ; 结束
 
   类型定义与前向声明：
-    只允许在顶层/namespace
-    不允许函数体/方法体/类型体/块内
+    允许位置：
+      顶层
+      namespace
+      顶层/namespace 上的 template<...> { ... } 组
+    不允许：
+      函数体/方法体/类型体/块内
+      类内方法模板组内（仍禁止嵌套类型）
 ```
 
 ```text
@@ -127,6 +132,14 @@ struct S { int x; }
 type T int
 enum E { A, B }
 
+// 顶层/namespace 模板组内也允许类型定义
+template<T> {
+    class Box { T value; }
+    struct Pair { T first; }
+    type Ptr T*
+    enum Kind { A, B }
+}
+
 // 只可先作不完整使用
 C* pc;
 S* ps;
@@ -166,7 +179,8 @@ enum E : BaseEnum {}  // 完整复制定义，不是前向声明
 不完整类型不能 sizeof/alignof/countof/new/delete/typecast
 不完整类型不能作为 type Base 或 enum BaseEnum
 模板实例化需要布局/底层/成员/基类时实参必须完整
-类型定义与前向声明只允许顶层/namespace
+类型定义与前向声明允许顶层、namespace、顶层/namespace 模板组
+类内方法模板组内仍禁止嵌套类型定义
 所有类型定义都不写 ;；前向声明必须写 ;
 class/struct/enum 完整定义必须有 {}；无 {} 的完整定义非法
 ```
@@ -645,6 +659,8 @@ template<R, T> {
 模板组：
   只在顶层/namespace
   类内只允许方法模板组
+  顶层/namespace 模板组内允许类型定义与前向声明
+  类内方法模板组内仍禁止嵌套类型定义
   组内只允许声明
   组内可 export/using/alias
   组内禁止 import/全局变量
