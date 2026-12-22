@@ -109,6 +109,34 @@ auto bad = &C::m;             // 错误：重载集无法推断
 auto explicit_mp = static_cast<void (C::*)(int)>(&C::m);
 ```
 
+C++ 方法模板仍然通过成员指针取值：
+
+```cpp
+struct C {
+    template<class U>
+    U map(U x);
+};
+
+int (C::*mp)(int) = &C::map<int>;
+
+template<class T>
+struct Box {
+    template<class U>
+    U map(U x);
+};
+
+int (Box<int>::*bmp)(int) = &Box<int>::map<int>;
+```
+
+C++ 没有“方法值”对象；RC 的方法模板值直接写：
+
+```rc
+auto m = C::map<int>;
+auto mp = &C::map<int>;
+auto bm = Box<int>::map<double>;
+auto bmp = &Box<int>::map<double>;
+```
+
 C++ 通过目标函数指针或成员指针类型选择重载；`auto` 在重载集上不能推断。C++ 没有 `C::R(S)` 这种“方法值类型”，也没有把 `C*` 作为首参的内建方法指针调用形式。
 
 RC 的对应语法：

@@ -569,7 +569,7 @@ auto：
   无目标 auto：
     只有具体模板实例 Name<T...> 才可推断
     未特化 Name 不能作为值
-  方法模板不可取址
+  方法模板具体实例见 3.9.1
   #cmd 不能是模板
 ```
 
@@ -581,7 +581,7 @@ auto：
   调用：m(&obj, args...) / (*mp)(&obj, args...)
   首参是 this（C*）
   目标包含所属类 C 与方法签名
-  方法模板不可取址
+  方法模板具体实例见 3.9.1
 ```
 
 ```text
@@ -948,7 +948,7 @@ template<R, T> {
   目标函数类型（含返回类型）可参与类型参数推断
   未特化模板在无目标 auto 下不能作为值
   具体实例可写 Name<T...>
-  方法模板不可取址
+  方法模板具体实例见 3.9.1
   #cmd 不能是模板
 ```
 
@@ -1077,6 +1077,100 @@ Box b(1);                                  // CTAD 不支持
   模板外写 <...>
   模板内可省略 <...>
   详见 01 §1.3
+```
+
+### 3.9.1 模板值
+
+**设计意图**：函数模板、方法模板、模板类中的方法模板，在给出具体模板实参后都可作为函数值/方法值；类模板实参必须显式，方法模板实参可由目标类型推断，也可显式给出。
+
+**规则 RC-DEC-09.1**
+
+```text
+函数模板：
+  id<int>        函数值
+  &id<int>       函数指针
+  id             未特化，不能作为无目标 auto 值
+  auto f = id<int>
+  int(int) f = id;             // 目标类型推断模板实参
+
+方法模板：
+  C::map<int>    方法值
+  &C::map<int>   方法指针
+  C::map         未特化，无目标 auto 不能取
+  auto m = C::map<int>
+  C::int(int) m = C::map;      // 目标类型推断方法模板实参
+
+模板类的方法模板：
+  Box<int>::map<double>        方法值
+  &Box<int>::map<double>       方法指针
+  Box<int>::map                未特化，无目标 auto 不能取
+  auto bm = Box<int>::map<double>
+  Box<int>::double(double) bm = Box<int>::map;  // 目标推断方法模板实参
+```
+
+```text
+书写规则：
+  函数模板实例：Name<T...>
+  非模板类方法模板实例：C::Method<T...>
+  类模板方法模板实例：C<A...>::Method<U...>
+  模板实参顺序：类模板实参在前，方法模板实参在后
+  类模板实参必须显式
+  方法模板实参可显式，也可由目标函数类型推断
+  无目标 auto 必须显式模板实参
+  类模板实参不能从目标类型推断
+  不使用 C++ 的 template 消歧关键字
+  方法模板具体实例可取值/取址
+```
+
+```text
+类型写法：
+  函数值：int(int)
+  函数指针：int(int)*
+  方法值：C::int(int)
+  方法指针：C::int(int)*
+  类模板方法值：Box<int>::double(double)
+  类模板方法指针：Box<int>::double(double)*
+
+  C 为类模板时写具体实例 Box<int>，不写 Box<T>
+```
+
+```text
+取值与调用：
+  函数值 f = id<int>; f(...)
+  函数指针 fp = &id<int>; (*fp)(...)
+  方法值 m = C::map<int>; m(&obj, ...)
+  方法指针 mp = &C::map<int>; (*mp)(&obj, ...)
+  类模板方法值 bm = Box<int>::map<double>; bm(&box, ...)
+  类模板方法指针 bmp = &Box<int>::map<double>; (*bmp)(&box, ...)
+```
+
+```text
+显式 cast：
+  (int(int))id
+  (int(int)*)&id
+  (C::int(int))C::map
+  (C::int(int)*)&C::map
+  (Box<int>::double(double))Box<int>::map
+  (Box<int>::double(double)*)&Box<int>::map
+```
+
+```text
+函数模板/方法模板重载：
+  目标函数类型选择具体实例
+  显式模板实参优先
+  非模板优先于模板
+  不做函数模板/方法模板偏序
+  多个模板并列 → 歧义
+  无目标 auto 且未特化 → 错误
+```
+
+```text
+禁止：
+  Box::map<double>             // 类模板实参未给
+  C::map                       // 无目标 auto 时未特化
+  auto m = C::map;             // 未特化
+  auto mp = &C::map;           // 未特化
+  类模板实参从方法模板实参推断
 ```
 
 ## 3.10 函数/方法转发
