@@ -385,45 +385,7 @@ int add(int a, int b) {
 ```
 
 ```text
-重载函数取函数值/函数指针：
-  R(S) f = OverloadedFunction;
-  R(S)* fp = &OverloadedFunction;
-
-  目标函数类型 selects the overload
-  目标类型包含返回类型 R 和参数类型 S
-  无目标且多个重载 → 歧义错误
-
-  C::R(S) m = C::OverloadedMethod;
-  C::R(S)* mp = &C::OverloadedMethod;
-  目标方法类型 selects the overload
-
-  auto f = FunctionName;       只有一个候选时推断；多个 → 歧义
-  auto fp = &FunctionName;     只有一个候选时推断；多个 → 歧义
-  auto m = C::Method;          只有一个候选时推断；多个 → 歧义
-  auto mp = &C::Method;        只有一个候选时推断；多个 → 歧义
-
-  函数值/指针的调用按已选定的函数类型
-  调用时不再按名字重新解析重载
-```
-
-```text
-显式选择重载（函数类型 cast）：
-  R(S) f = (R(S))OverloadedFunction;
-  R(S)* fp = (R(S)*)&OverloadedFunction;
-  C::R(S) m = (C::R(S))C::OverloadedMethod;
-  C::R(S)* mp = (C::R(S)*)&C::OverloadedMethod;
-
-  auto 节省书写：
-    auto f = (R(S))OverloadedFunction;
-    auto fp = (R(S)*)&OverloadedFunction;
-    auto m = (C::R(S))C::OverloadedMethod;
-    auto mp = (C::R(S)*)&C::OverloadedMethod;
-
-  函数值 cast 不带 &
-  函数指针/方法指针取址必须带 &
-  cast 目标函数类型选择重载
-  不新增 f(int) 这种签名后缀语法
-  无目标且多候选 → 歧义
+重载函数取函数值/函数指针/方法值/方法指针的完整选择规则见 3.4.1。
 ```
 
 ```text
@@ -485,6 +447,204 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
 转换函数例外：
   R operator() const / R operator(S)
   目标 R 属于转换函数身份
+```
+
+### 3.4.1 重载选择
+
+**设计意图**：同一个重载集只选择一次；直接调用按实参选，取值/取址按目标函数类型选，显式 cast 提供目标，auto 在没有目标时只接受唯一候选。
+
+**规则 RC-DEC-04.1**
+
+```text
+术语：
+  重载集 = 同一可见名字下的候选函数/方法
+  目标类型 = 上下文要求的函数值/函数指针/方法值/方法指针类型
+  函数值 = R(S)
+  函数指针 = R(S)*
+  方法值 = C::R(S)
+  方法指针 = C::R(S)*
+```
+
+```text
+选择入口：
+  1 直接调用：name(args) / obj.method(args)
+  2 取值/取址：name、&name、C::method、&C::method
+  3 显式 cast：把函数名放入函数类型 cast
+```
+
+```text
+一、直接调用：
+  候选集 = 同名函数/方法/#cmd 导入函数
+  按实参选，不按返回类型选
+  参与：实参个数、默认参数、空位、转换、模板推断、显式模板实参
+  方法另含接收者类型
+  非模板优先于模板
+  每个实参不更差且至少一个更好
+  唯一最优 → 选中
+  并列最优 → 歧义
+  无可行 → 未解析
+  选中后才补齐默认参数/空位
+```
+
+```text
+已选定的函数值/函数指针/方法值/方法指针调用：
+  按已选函数类型调用
+  不再按名字做重载解析
+  函数值：f(args)
+  函数指针：(*fp)(args)
+  方法值：m(&obj, args)
+  方法指针：(*mp)(&obj, args)
+```
+
+```text
+二、取值/取址的目标来源优先级：
+  1 显式 cast 目标
+  2 上下文唯一目标
+  3 无目标
+
+  显式 cast：
+    (R(S))Name
+    (R(S)*)&Name
+    (C::R(S))C::Method
+    (C::R(S)*)&C::Method
+    cast 目标覆盖外层目标
+
+  上下文目标：
+    R(S) v = Name;
+    R(S)* v = &Name;
+    C::R(S) v = C::Method;
+    C::R(S)* v = &C::Method;
+    返回、赋值、实参、初始化器位置同理
+    目标必须唯一
+    实参位置只有形参类型唯一时才提供目标
+    候选给出多个目标类型 → 按无目标处理
+
+  无目标：
+    auto v = Name;
+    auto v = &Name;
+    auto v = C::Method;
+    auto v = &C::Method;
+    只有重载集恰有一个候选才推断
+    多个候选 → 歧义
+```
+
+```text
+目标匹配：
+  函数值：R(S)
+  函数指针：R(S)*
+  方法值：C::R(S)
+  方法指针：C::R(S)*
+  返回 R 和参数 S 都必须匹配
+  默认参数不改变函数类型
+  不做函数类型间隐式转换
+  不做函数值 ↔ 函数指针转换
+  不做方法值/指针 ↔ 函数值/指针反向转换
+  目标匹配 0 个 → 错误
+  目标匹配多个 → 非模板优先；仍并列 → 歧义
+```
+
+```text
+auto：
+  auto / auto* / auto& 本身不提供目标
+  auto 无目标：
+    只有单个候选时可推断
+    多个候选 → 歧义
+  auto + 显式 cast：
+    cast 提供目标；auto 只省略左侧类型
+  未特化函数模板不能由 auto 推断
+  具体模板实例可用 Name<T...>
+```
+
+```text
+函数模板：
+  直接调用：按 3.9 推断，返回类型不参与调用推断
+  取值/取址：
+    目标函数类型可参与类型参数推断
+    目标返回类型参与目标匹配/模板推断
+    显式模板实参优先
+    值参数/参数包不推断
+    模板实例化失败 → 候选不可行
+    非模板优先于模板
+    多个模板并列 → 歧义；不做函数模板偏序
+  无目标 auto：
+    只有具体模板实例 Name<T...> 才可推断
+    未特化 Name 不能作为值
+  方法模板不可取址
+  #cmd 不能是模板
+```
+
+```text
+方法：
+  普通方法调用：obj.method(args)，按接收者与实参选
+  方法值：C::R(S) m = C::Method;
+  方法指针：C::R(S)* mp = &C::Method;
+  调用：m(&obj, args...) / (*mp)(&obj, args...)
+  首参是 this（C*）
+  目标包含所属类 C 与方法签名
+  方法模板不可取址
+```
+
+```text
+默认参数：
+  直接调用可省略/空位
+  函数类型仍然包含全部形参
+  默认参数不进入函数类型/重载签名
+  R(int) 目标不会选择 R(int,int=0)
+  函数值/函数指针/方法值/方法指针调用必须提供完整参数
+```
+
+```text
+返回类型：
+  直接调用不能用返回类型选重载
+  取值/取址的目标类型包含返回类型
+  重载签名不包含返回类型
+  不能仅按返回类型重载
+```
+
+```text
+上下文目标不传播：
+  只由声明/赋值/返回/实参/初始化器/cast 的直接目标提供
+  不穿过条件表达式/算术表达式等
+  不唯一时按无目标处理
+```
+
+```text
+禁止：
+  f(int) 作为签名后缀
+  R(S)* fp = Overloaded;        // 缺 &
+  R(S) f = &Overloaded;         // 函数值不带 &
+  auto v = Overloaded;          // 多候选无目标
+  auto v = TemplateName;        // 未特化模板
+  auto v = C::Method;           // 多候选无目标
+```
+
+```text
+示例：
+  void f(int); void f(double);
+  int(int) fv = f;              // 目标选择 f(int)
+  int(int)* fp = &f;            // 目标选择 f(int)
+  auto bad = f;                 // 歧义
+  auto afv = (int(int))f;       // cast 选择 f(int)
+  auto afp = (int(int)*)&f;
+
+  C::int(int) m = C::OverloadedMethod;
+  C::int(int)* mp = &C::OverloadedMethod;
+  auto badm = C::OverloadedMethod;  // 多候选歧义
+
+  template<T> { T id(T x); }
+  int(int) tf = id;             // 目标推断 T = int
+  auto tbad = id;               // 未特化模板，无目标 → 错误
+  auto tok = id<int>;           // 具体实例
+  auto tfp = &id<int>;          // 具体实例指针
+
+  template<T> { T zero(); }
+  int() z = zero;               // 目标返回类型推断 T = int
+
+  int g(int, int = 0);
+  int(int, int) gv = g;         // 目标包含全部形参
+  int(int) gv2 = g;             // 不匹配：默认参数不缩短函数类型
+  gv(1);                        // 错误：函数值调用必须给全参数
+  g(1);                         // 直接调用可用默认参数
 ```
 
 ## 3.5 默认参数
@@ -780,6 +940,16 @@ template<R, T> {
 推断失败 → 该候选不可行
 非模板优先于模板
 并列最优 → 歧义
+```
+
+```text
+函数模板作为函数值/指针：
+  目标选择见 3.4.1
+  目标函数类型（含返回类型）可参与类型参数推断
+  未特化模板在无目标 auto 下不能作为值
+  具体实例可写 Name<T...>
+  方法模板不可取址
+  #cmd 不能是模板
 ```
 
 ```text
