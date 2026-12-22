@@ -99,8 +99,12 @@ exit
 类型后缀
 数组声明顺序
 函数/方法
-方法值调用：首参 this（C*）；方法指针必须 &C::m
-方法值/指针退化到 R(C*, Args...)*；退化后调用方式相同
+函数值：R(S) f = FunctionName；调用 f(S)
+函数指针：R(S)* fp = &FunctionName；调用 (*fp)(S)
+方法值：C::R(S) m = C::method；调用 m(&obj, S)
+方法指针：C::R(S)* mp = &C::method；调用 (*mp)(&obj, S)
+方法值/指针退化到函数值/指针；退化后类型信息丢失
+方法值调用首参 this（C*）
 struct/class
 enum
 namespace

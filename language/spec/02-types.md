@@ -231,6 +231,18 @@ const 不得隐式丢弃
 函数指针：
   R(Args...)*
 
+函数值/函数指针：
+  R(S) f = FunctionName;       // 函数值
+  f(S)                         // 函数值调用
+
+  R(S)* fp = &FunctionName;    // 函数指针
+  (*fp)(S)                     // 函数指针调用
+
+  函数名作为值 → 函数值
+  函数指针必须写 &
+  函数值不能隐式转成函数指针
+  函数指针不能直接 f(S) 调用
+
 方法值：
   C::R(Args...)
 方法指针：
@@ -241,12 +253,15 @@ const 不得隐式丢弃
 方法值/方法指针：
   C::m → 方法值
   &C::m → 方法指针
-  调用：mv(&obj, args...) / mp(&obj, args...)
+  调用：mv(&obj, args...) / (*mp)(&obj, args...)
   首参是 this（C*）
-  两者都可退化为 R(C*, Args...)*
+
+  退化：
+    C::R(S)   → R(C*, S)      // 方法值 → 函数值
+    C::R(S)*  → R(C*, S)*     // 方法指针 → 函数指针
   退化后丢失方法/owner 类型信息
-  退化前后调用方式相同：f(&obj, args...)
-  退化单向；函数指针不能转回方法值/方法指针
+  退化前后对应调用的写法相同
+  退化单向；函数值/函数指针不能转回方法值/方法指针
   不支持 C++ C::* 成员指针
   不支持 .* / ->*
 ```
@@ -303,7 +318,10 @@ int(int)* fp;               // 函数指针
 int add(int a, int b) { return a + b; }
 
 int(int) f = add;
-int(int)* fp = add;
+int(int)* fp = &add;
+
+f(1, 2);
+(*fp)(1, 2);
 
 using Pair (int, bool);
 Pair p = (1, true);

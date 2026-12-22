@@ -468,6 +468,12 @@ countof(pack...)：unsigned long[N]
   int(int)
 函数指针：
   int(int)*
+函数值/函数指针：
+  FunctionName → 函数值
+  &FunctionName → 函数指针
+  f(S) / (*fp)(S)
+  函数指针必须写 &
+  函数值不能隐式转成函数指针
 方法值：
   C::R(Args...)
 方法指针：
@@ -476,11 +482,12 @@ countof(pack...)：unsigned long[N]
 方法值/方法指针：
   C::method → 方法值
   &C::method → 方法指针
-  调用：mv(&obj, args...) / mp(&obj, args...)
+  调用：mv(&obj, args...) / (*mp)(&obj, args...)
   首参是 this（C*）
-  C::R(Args...) / C::R(Args...)* → R(C*, Args...)*
+  C::R(Args...) → R(C*, Args...)       方法值 → 函数值
+  C::R(Args...)* → R(C*, Args...)*     方法指针 → 函数指针
   退化后丢失方法/owner 类型信息
-  退化前后调用方式相同
+  退化前后对应调用写法相同
   反向禁止
   不支持 C::* / .* / ->*
 组类型：
@@ -632,22 +639,30 @@ void hello() {
 ```
 
 ```text
-函数名在值语境可退化为函数指针
-& 可省略
+函数名作为值 → 函数值
+函数指针必须写 &FunctionName
+& 不能省略
 ```
 
 ```text
+函数值调用：
+  f(S)
+函数指针调用：
+  (*fp)(S)
+
 方法值调用：
   mv(&obj, args...)
 方法指针调用：
-  mp(&obj, args...)
+  (*mp)(&obj, args...)
   方法指针必须写 &C::method
   方法值写 C::method
 
 方法值/方法指针退化为：
-  R(C*, Args...)*
-  调用方式相同：f(&obj, args...)
+  C::R(Args...)  → R(C*, Args...)
+  C::R(Args...)* → R(C*, Args...)*
+  退化前对应调用写法相同
   丢失方法/owner 类型信息
+  反向禁止
 ```
 
 ---
