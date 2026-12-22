@@ -46,6 +46,10 @@ tag 分类：调用目标 / 类型 / 成员与数据 / 命名空间 / 子 tag
 @function/@method 裸名 = 整个重载集；R name() = 零参重载
 tag 内裸名 = 当前 namespace/当前类型；::name = 顶层（不推荐）
 数字/字符/字符串字面量
+字符/字符串转义按 C++ 字符字面量规则
+浮点字面量按唯一目标类型；无目标 double；auto double
+import 仅在声明位置之后可见；不提升到模块顶部
+方法值/方法指针调用首参 this；退化后类型信息丢失
 null / nullptr 区分
 无数字后缀/无八进制
 非法字符
@@ -95,6 +99,8 @@ exit
 类型后缀
 数组声明顺序
 函数/方法
+方法值调用：首参 this（C*）；方法指针必须 &C::m
+方法值/指针退化到 R(C*, Args...)*；退化后调用方式相同
 struct/class
 enum
 namespace

@@ -960,18 +960,51 @@ method m() { ... }     // method 不是关键字
   十进制浮点
   指数形式
   无后缀
-  无目标默认 f64
+  无固有宽度
+  按编译期唯一目标类型确定
+    float → f32 检查/舍入
+    double → f64 检查/舍入
+  无目标 → double
+  auto → double
+  目标类型不是 float/double → 错误
+  溢出或非零下溢到 0 → 编译错误
+  目标推断只作用于字面量本身，不穿过算术表达式
+  重载候选没有唯一目标类型时按 double 处理
 
 字符：
   单字符字面量
-  char 只有 1 字节，只能容纳单字节 UTF-8 字符
+  char 只有 1 字节
+  直接字符必须是单字节 UTF-8
+  转义见下
   多字节字符不能初始化 char
 
 字符串：
   双引号字符串
   类型为 const char[N]
-  N = UTF-8 字节数 + 1（含 NUL）
+  N = 解码后字节数 + 1（含结尾 NUL）
+  嵌入 NUL 也计入字节数
   静态、只读、NUL 结尾
+
+转义（参考 C++ 字符字面量规则）：
+  简单转义：
+    \'  \"  \?  \\  \a  \b  \f  \n  \r  \t  \v
+  八进制转义：
+    \ooo，1-3 位八进制数字，一个字节
+    \0 是八进制转义
+  十六进制转义：
+    \x 后至少 1 位十六进制数字，一个字节
+    按 C++ 规则取最长十六进制序列
+  通用字符名：
+    \uXXXX，4 位十六进制
+    \UXXXXXXXX，8 位十六进制
+    必须是 Unicode 标量值
+    按 UTF-8 编码
+  未知转义 → 错误
+  数字转义值超过 0xFF → 错误
+  代理码点或超出 Unicode 范围 → 错误
+  字符字面量解码后必须恰好 1 字节
+  数字转义按 1 字节位模式；char 按有符号 1 字节解释
+  字符串字面量按字节拼接；通用字符名按 UTF-8 编码
 ```
 
 ```text
@@ -1010,8 +1043,19 @@ null 与 nullptr 不互换：
 ```rc
 int a = 42;
 int b = 0b1010;
+int dec = 0123;                    // 十进制，不是八进制
+int sep = 1_000;                   // 数字分隔符
 unsigned long c = 0xFFFF_0000;
-float f = 1.5;                     // 字面量无后缀；需要按目标类型检查
+
+float f = 1.5;                     // 目标类型 float
+double d = 1.5;                    // 目标类型 double
+auto x = 1.5;                      // 无目标类型 → double
+
+char quote = '\'';
+char newline = '\n';
+char byte = '\xFF';                // 0xFF 字节位模式
+const char[] s = "line\n\"quoted\"\\end";
+const char[] u = "\u4F60\U0001F600";
 ```
 
 ```rc
@@ -1024,12 +1068,22 @@ int* p = nullptr;
 **反例**
 
 ```rc
-int a = 1f;          // f 后缀非法
-int b = 0123;        // 十进制 123，不是八进制
-int c = 1_000;       // 合法：_ 在数字之间
+int a = 1f;          // 非法：数字后缀
 int d = 1__000;      // 非法：连续分隔符
+
 int* p = null;       // 非法：null 不是指针
 int x = nullptr;     // 非法：nullptr 不是标量
+
+float over = 1e100;  // 非法：目标 float 溢出
+float under = 1e-100; // 非法：非零下溢到 0
+int n = 1.5;         // 非法：目标不是 float/double
+
+char bad2 = '\q';    // 非法：未知转义
+char bad3 = '\x';    // 非法：hex 转义缺少数字
+char bad4 = '\400';  // 非法：八进制值超过 0xFF
+char bad5 = '\uD800';// 非法：代理码点
+char bad6 = '\u4F60';// 非法：UTF-8 为 3 字节，char 只能 1 字节
+const char[] bad7 = "\x41B"; // 非法：hex 取最长序列，值超过 0xFF
 ```
 
 **检查**
@@ -1037,8 +1091,15 @@ int x = nullptr;     // 非法：nullptr 不是标量
 ```text
 字面量必须先按语法分类，再按目标类型检查
 数字字面量不得接受任何后缀
+浮点字面量无目标类型时是 double
+浮点字面量只在唯一目标类型上下文反向推断
+浮点字面量目标溢出/非零下溢报错
 null 与 nullptr 的类型规则不得合并
 字符串字面量不可写
+转义序列必须完整合法
+数字转义值不得超过 0xFF
+字符字面量必须恰好 1 字节
+字符串长度按解码后字节数加 NUL 计算
 ```
 
 ## 1.7 运算符与标点

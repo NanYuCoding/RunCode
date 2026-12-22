@@ -312,6 +312,10 @@ import "x.rcl"
   目标未 export 的声明不可见
   只导入，不重导出
   export import "path" 导入并重导出
+  import / export import 在声明位置生效
+  导入符号只在 import 语句之后可见
+  前面的声明不能引用导入符号
+  不提升到模块顶部
   import / export import 写单行、不带 ;
   export 是声明修饰符，export 声明仍用 ;
 ```
@@ -468,6 +472,17 @@ countof(pack...)：unsigned long[N]
   C::R(Args...)
 方法指针：
   C::R(Args...)*
+
+方法值/方法指针：
+  C::method → 方法值
+  &C::method → 方法指针
+  调用：mv(&obj, args...) / mp(&obj, args...)
+  首参是 this（C*）
+  C::R(Args...) / C::R(Args...)* → R(C*, Args...)*
+  退化后丢失方法/owner 类型信息
+  退化前后调用方式相同
+  反向禁止
+  不支持 C::* / .* / ->*
 组类型：
   (int, bool)
 ```
@@ -622,8 +637,17 @@ void hello() {
 ```
 
 ```text
-方法指针必须写：
-  &C::method
+方法值调用：
+  mv(&obj, args...)
+方法指针调用：
+  mp(&obj, args...)
+  方法指针必须写 &C::method
+  方法值写 C::method
+
+方法值/方法指针退化为：
+  R(C*, Args...)*
+  调用方式相同：f(&obj, args...)
+  丢失方法/owner 类型信息
 ```
 
 ---
@@ -1105,6 +1129,10 @@ RC 的核心语言不内置 I/O/打印/线程
 [ ] 没有 /* */
 [ ] null 与 nullptr 不混用
 [ ] 数字字面量没有后缀
+[ ] 字符/字符串转义只使用 C++ 字符字面量转义
+[ ] 浮点字面量唯一目标类型化；无目标 → double
+[ ] import 只在声明位置之后可见，不提升到模块顶部
+[ ] 方法值/方法指针调用首参是 this；退化后丢失类型信息
 [ ] struct 没有方法/构造/析构/成员运算符
 [ ] 没有内建 print/I/O
 [ ] 没有把 Runner/Context/ABI/格式写进语言语义
