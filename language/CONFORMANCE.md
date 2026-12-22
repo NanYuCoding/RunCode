@@ -40,6 +40,8 @@
 注释
 结构化注释 tag：@operator / @constructor / @destructor
 类型 tag：@type / @struct / @class / @enum；成员 tag：@member；不存在 @object
+类型 tag 只挂定义；前向声明不挂 tag；模板特化按实参写 tag
+@method const 签名在参数表后写 const
 tag 分类：调用目标 / 类型 / 成员与数据 / 命名空间 / 子 tag
 预处理分类：宏定义 / 条件编译 / 原生绑定
 语言包不能引入新 tag 或新预处理命令
@@ -47,7 +49,9 @@ tag 分类：调用目标 / 类型 / 成员与数据 / 命名空间 / 子 tag
 tag 内裸名 = 当前 namespace/当前类型；::name = 顶层（不推荐）
 数字/字符/字符串字面量
 字符/字符串转义按 C++ 字符字面量规则
+整数常量按目标范围检查；无目标 int→long；范围内窄化合法
 浮点字面量按唯一目标类型；无目标 double；auto double
+语言包文件与选择：根 .rc 首行 --lang；.lang JSON；id/caseSensitive/widthInsensitive/words；default canonical
 import 仅在声明位置之后可见；不提升到模块顶部
 方法值/方法指针调用首参 this；退化后类型信息丢失
 null / nullptr 区分
@@ -59,6 +63,7 @@ null / nullptr 区分
 
 ```text
 #define / #if / #ifdef / #ifndef / #else / #else if / #endif
+宏作用域为当前源文件/TU；import 不导入宏；无 #undef/函数宏/字符串化/token 拼接
 #cmd
 调用约定预定义宏：DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
 调用约定不是语言原生能力；不是关键字；不受语言包控制
@@ -66,7 +71,10 @@ null / nullptr 区分
 embed
 embed "源" "目标" 注册：不带 ;、允许跨行、第二字符串结束
 embed 使用表达式仍按普通语法带 ;
+embed 编译期返回 const unsigned char[N]/T；运行期 vfile=const char*；输出参数/失败规则
+#cmd DEFAULT/CDECL 可取函数指针；非默认约定不可取值
 不支持 #include / #undef / #elif / defined / 函数宏
+名称可见：无隐式前向提升；成员函数体可见完整类；using/import 在声明位置生效
 import / export 是声明关键字
 import / export import 是单行注册语句，不带 ;
 import 导入目标文件 export 声明，未 export 不可见；export import 导入并重导出
@@ -103,6 +111,8 @@ exit
 函数指针：R(S)* fp = &FunctionName；调用 (*fp)(S)
 方法值：C::R(S) m = C::method；调用 m(&obj, S)
 方法指针：C::R(S)* mp = &C::method；调用 (*mp)(&obj, S)
+const 方法值：(const C)::R(S)；const 方法指针：(const C)::R(S)*
+虚方法可取值/取址并虚分派；纯虚可取值；继承方法可用派生 C::m；构造/析构/运算符/转换函数不可取；访问控制先过滤
 方法值/指针退化到函数值/指针；退化后类型信息丢失
 重载取函数值/指针：目标类型选择；auto 仅单候选；无目标多候选歧义
 显式 cast 选择：auto f = (R(S))FunctionName；auto fp = (R(S)*)&FunctionName
@@ -116,8 +126,11 @@ exit
 类模板实参必须显式；方法模板实参可显式或由目标推断
 模板函数/方法模板取址加 &；类模板参数不能由目标推断
 无目标 auto 不能推断未特化模板；Name<T...> 具体实例可用
+运行期参数包：T... args / (T1,T2)... args / args[i][j] / countof(args) / 组值调用
+lambda 无捕获转函数值；&lambda 转函数指针；捕获 lambda 不转
+alias 裸名整个重载集；带签名恰好一个；无匹配/多匹配错误；alias 不可重载
 函数值/指针调用按已选类型，不再按名字重载解析
-方法值调用首参 this（C*）
+方法值调用首参 this（C* / const C*）
 struct/class
 enum
 namespace
@@ -126,6 +139,8 @@ alias
 模板
 模板特化：主模板前向以 ; 结束；定义/偏特化/全特化不写 ;
 主模板/偏特化/显式全特化语法覆盖
+类模板偏序：双向推导/单向更特化/不可比歧义/组包平坦包不互比/长度不 tie-break
+函数模板不做偏序；多模板并列歧义
 lambda
 lambda 不携带调用约定
 控制流
@@ -136,6 +151,11 @@ lambda 不携带调用约定
 
 ```text
 标量
+整数提升与通常算术转换；有符号补码回绕；unsigned 模运算；除零/INT_MIN 错误
+浮点 IEEE（inf/NaN）；浮点→整数显式且 NaN/越界错误
+指针转换：T*→const T*、非 const T*→void*、nullptr→指针、数组退化隐式
+显式：void*→T*、去 const、不相关指针、class 基/派生、整数↔指针、函数↔void*
+指针/数组：T* 元素步长；p±n/p−q/a[i]/&array；void* 与函数指针不可算术
 指针/引用
 数组
 函数类型
@@ -194,6 +214,12 @@ new/delete
 异常
 exit 不跑析构
 虚函数/覆盖
+const 方法：this=const C*/const 对象调用限制/无 mutable/const 重载/const 方法值
+程序入口：每 .rc 为 TU；顶层只允许声明/定义；唯一 main→程序；无 main→库；无源码 script/module 标记
+main 签名只允许 int main() / int main((const char*) args...)；args[0]=程序名
+全局初始化：零初始化/模块顺序/import DAG/初始化环错误/析构逆序/初始化失败/exit 不跑析构
+new/delete：new T(args...)/new T[n]/无 placement/无 new T{}/分配失败运行期错误
+static：仅局部 static；无顶层 static/静态方法/静态数据成员
 捕获
 null / nullptr 的零值与空指针语义
 ```

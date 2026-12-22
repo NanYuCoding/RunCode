@@ -154,17 +154,20 @@ RC 的对应语法：
 
 方法值：
   C::R(S) m = C::Method;
-  m(&obj, args...);
+  (const C)::R(S) cm = C::Method;
 
 方法指针：
   C::R(S)* mp = &C::Method;
+  (const C)::R(S)* cmp = &C::Method;
   (*mp)(&obj, args...);
+  (*cmp)(&const_obj, args...);
 
 显式选择 + auto：
   auto f = (R(S))FunctionName;
   auto fp = (R(S)*)&FunctionName;
   auto m = (C::R(S))C::Method;
   auto mp = (C::R(S)*)&C::Method;
+  auto cm = ((const C)::R(S))C::Method;
 ```
 
 ```text
@@ -174,8 +177,12 @@ RC 的差异：
   C++ 函数指针可写 p(1) 或 (*p)(1)
   RC 函数指针只写 (*fp)(S)
 
-  C++ 成员指针：R (C::*mp)(S)，调用 (obj.*mp)(S)
-  RC 方法指针：C::R(S)*，首参 C*，调用 (*mp)(&obj, S)
+  C++ 成员指针：R (C::*mp)(S) / R (C::*mp)(S) const
+  RC 方法指针：C::R(S)* / (const C)::R(S)*，调用 (*mp)(&obj / &const_obj, S)
+
+  C++ 允许对虚方法取成员指针，调用时虚分派
+  RC 允许对虚方法取方法值/指针，调用时虚分派
+  RC 不允许对构造/析构/运算符/转换函数取方法值或方法指针
 
 C++ 与 RC 的共同点：
   目标函数类型用于选择重载
@@ -195,7 +202,57 @@ C++ 与 RC 的共同点：
   默认参数不进入函数类型：函数指针调用必须给全参数（C++/RC 相同）
 ```
 
-## 9.4 兼容性声明
+## 9.4 数值、入口、lambda 与其他差异
+
+```text
+数值：
+  RC 采用 C++ 的整数提升和通常算术转换
+  但不采用 C++ 的 signed overflow / divide by zero / invalid shift UB
+  RC 的 signed overflow 规定为补码回绕；除零和非法移位是错误
+  C++ 默认浮点字面量类型；RC 按目标类型化，无目标 double
+  C++ 整数常量类型由字面量/后缀决定；RC 无后缀并支持目标范围检查
+  C++ 条件允许标量真值；RC 只允许语境 bool
+  RC 参数求值左到右；C++ 实参求值顺序未指定
+
+指针：
+  C++ 和 RC 的 T* 都按元素步长算术
+  C++ 标准不支持 void* 算术；RC 也不支持，字节算术使用 unsigned char*
+  C++ public 继承的 D*→B* 可隐式；RC 的 class/struct 指针/引用转换必须显式
+  RC 仍支持 T*→const T*、非 const T*→void*、nullptr→指针、数组退化的隐式转换
+  RC 不支持 const void*（const void 非法）；const (void*) 是只读 void 指针
+  RC 不做隐式函数值/函数指针互换
+
+入口：
+  C++ 无源码级 script/module 种类；RC 也采用同一翻译单元/链接模型
+  C++ main 由标准定义；RC 使用 int main() / int main((const char*) args...)
+  C++ 顶层只允许声明/定义；RC 也不允许顶层可执行语句
+
+lambda：
+  C++ 无捕获 lambda 直接转函数指针
+  RC 无捕获 lambda 转函数值 R(S)；只有 &lambda 转函数指针 R(S)*
+  C++ 的 mutable/默认捕获 RC 不支持
+  RC 的闭包对象没有普通 Closure* 指针
+
+模板：
+  C++ 类模板和函数模板都有偏序
+  RC 只做类模板偏序；函数模板不做偏序
+
+new：
+  C++ new T(args...) 和 RC 相同
+  C++ 分配失败抛异常；RC 是运行期错误
+  C++ 有 placement new / delete[]；RC 不支持
+
+语言包 / embed / 运行期组包 / #cmd：
+  这些没有 C++ 对应物，使用 RC 自己的规则
+```
+
+```text
+static：
+  C++ 有顶层 static、static 成员函数和数据成员
+  RC v1 不提供这三者；用 namespace/自由函数/未 export 符号替代
+```
+
+## 9.5 兼容性声明
 
 ```text
 RC 不承诺 C++ 源码兼容

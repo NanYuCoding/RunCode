@@ -206,6 +206,19 @@ tag 名受语言包控制
   @class   class 定义
   @enum    enum 定义
 
+类型 tag 只挂完整定义：
+  class C; / struct S; / type T; / enum E; 是前向声明，不是文档目标
+  前向声明前不能挂类型 tag
+  模板主定义：@class Box<T>
+  偏特化定义：@class Box<T*>
+  显式全特化定义：@class Box<int>
+  特化 tag 的实参按该特化书写
+
+方法签名：
+  @method R C::m(S)
+  @method R C::m(S) const
+  const 方法 tag 在参数表后写 const
+
 @member 用于：
   struct 成员
   class 成员
@@ -956,6 +969,24 @@ method m() { ... }     // method 不是关键字
   无后缀
   负数由一元负号表达
 
+整数常量：
+  按任意精度解析
+  有唯一目标整型时：
+    按目标类型做范围检查
+    值在目标范围内 → 允许该常量转换（不算隐式窄化）
+    值越界 → 编译错误
+    目标 unsigned 时拒绝负值
+    目标 bool 不接受整数常量
+    目标 enum / type / 指针不接受整数常量
+  无目标时：
+    int 能表示 → int
+    否则 long 能表示 → long
+    否则 → 编译错误
+  直接写作 -字面量 且目标是整型时：
+    允许目标类型的最小值
+    -(字面量) 不享有该特殊规则
+  十六进制/二进制无目标时也不自动选 unsigned
+
 浮点：
   十进制浮点
   指数形式
@@ -1047,6 +1078,12 @@ int dec = 0123;                    // 十进制，不是八进制
 int sep = 1_000;                   // 数字分隔符
 unsigned long c = 0xFFFF_0000;
 
+short s = 1;                       // 常量在 short 范围内
+unsigned int u = 4;                // 常量在 unsigned int 范围内
+int minInt = -2147483648;          // 直接负号可取得 int 最小值
+auto ai = 1;                       // 无目标 → int
+auto al = 0xFFFFFFFF;              // 无目标：int 放不下 → long
+
 float f = 1.5;                     // 目标类型 float
 double d = 1.5;                    // 目标类型 double
 auto x = 1.5;                      // 无目标类型 → double
@@ -1074,6 +1111,9 @@ int d = 1__000;      // 非法：连续分隔符
 int* p = null;       // 非法：null 不是指针
 int x = nullptr;     // 非法：nullptr 不是标量
 
+char tooBig = 300;   // 非法：常量超出 char 范围
+unsigned int neg = -1; // 非法：unsigned 目标拒绝负值
+
 float over = 1e100;  // 非法：目标 float 溢出
 float under = 1e-100; // 非法：非零下溢到 0
 int n = 1.5;         // 非法：目标不是 float/double
@@ -1091,6 +1131,10 @@ const char[] bad7 = "\x41B"; // 非法：hex 取最长序列，值超过 0xFF
 ```text
 字面量必须先按语法分类，再按目标类型检查
 数字字面量不得接受任何后缀
+整数常量按目标类型做范围检查；无目标时 int→long
+整数常量范围内窄化合法；越界报错
+unsigned 目标拒绝负值
+直接负号可取得目标最小值
 浮点字面量无目标类型时是 double
 浮点字面量只在唯一目标类型上下文反向推断
 浮点字面量目标溢出/非零下溢报错
@@ -1183,10 +1227,11 @@ bool b = 1 && true;         // 编号 1：&& 不接受 int
 
 ```text
 语言包是词法层配置
-控制三类名字：
+控制：
   关键字
   结构化注释的 tag 名（@ 之后）
   预处理命令名（# 之后）
+  可选运算符全角/半角折叠
 
 只把本地名字映射为 canonical 名字
 不改变标识符
@@ -1204,6 +1249,7 @@ bool b = 1 && true;         // 编号 1：&& 不接受 int
   关键字：一个完整关键字
   tag：@ 后的完整 tag 名
   预处理命令：# 后的完整命令名
+  运算符：固定运算符表 token，只做宽度折叠
   #else if 等多词命令作为一个完整命令名匹配
 
 @/# 符号本身不映射
@@ -1218,6 +1264,60 @@ tag 的说明正文不映射
 未定义的预处理命令别名 → 预处理错误
 语言包不能引入新的关键字、tag 或预处理命令
 语言包不能改变关键字、tag、预处理命令的大小写/组合规则
+```
+
+```text
+语言包文件与选择：
+  文件扩展名 .lang
+  UTF-8 JSON
+  id 必须与文件名一致
+  语言包由根入口 .rc 第一行选择：
+    --lang <id>
+  --lang 是固定 ASCII 记号，不受语言包控制
+  BOM 先剥离，--lang 仍必须是第一行
+  --lang 之前不得有空行或注释
+  --lang 只允许出现在根入口 .rc
+  导入文件 / .rcl 内出现 --lang → 错误
+  无 --lang → 只接受 canonical 名字
+  CLI / Context 不覆盖 --lang
+  包缺失、JSON 非法、id 与文件名不符 → 编译错误
+```
+
+```json
+{
+  "id": "zh",
+  "caseSensitive": true,
+  "widthInsensitive": false,
+  "words": {
+    "if": ["如果"],
+    "@method": ["@方法"],
+    "#define": ["#定义"]
+  }
+}
+```
+
+```text
+words：
+  键 = canonical 关键字 / @tag / #命令
+  值 = 本地别名列表
+  键不能引入新的 canonical
+  不接受标识符、字符串、宏体、命令参数
+  别名必须非空
+  canonical 必须在对应表存在
+  同一 alias 不得映射到两个 canonical
+  caseSensitive=false 时别名按 ASCII 大小写归一化后判重
+  与 canonical 冲突的 alias → 错误
+  words 缺省合法
+
+caseSensitive：
+  canonical 永远精确 ASCII 小写
+  false 只让别名匹配忽略 ASCII 大小写
+  不做 Unicode 大小写折叠
+
+widthInsensitive：
+  默认 false
+  true 只对固定运算符表做全角/半角折叠
+  不影响关键字、标识符、字符串、注释、数字
 ```
 
 **用法**
@@ -1328,6 +1428,18 @@ RC 作者应避免把 DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
 ```
 
 ```text
+宏作用域：
+  在当前源文件/TU 中，定义之后按书写顺序生效
+  不进入包含/导入的其他文件
+  import / export 不传递宏
+  不支持 #undef
+  不支持函数宏、字符串化、token 拼接
+  宏只在普通源码文本中展开
+  不展开到字符串、注释、#cmd 库名/native 名
+  展开结果必须能被本规范解析
+```
+
+```text
 条件：
   #if 只支持编译期常量表达式
   #ifdef / #ifndef 只接一个标识符
@@ -1408,6 +1520,20 @@ RC名不同 = RC 别名
 #cmd 依赖 C ABI
 #cmd 目标不可为模板
 #cmd 只能出现在顶层/namespace
+```
+
+```text
+#cmd 函数值：
+  DEFAULT / CDECL 的 #cmd 函数可取函数指针：
+    R(S)* fp = &native_fn;
+    (*fp)(args...);
+  函数指针类型使用默认调用约定
+  STDCALL / FASTCALL / WIN64 / SYSV64 等非默认约定
+    暂不能通过 R(S)* 表示，也不能取函数值
+  需要非默认回调时，后续必须给函数指针类型增加约定；
+    在此之前只允许直接调用
+  #cmd 函数可用 RC 别名/重载名取值
+  #cmd 函数不能作为模板
 ```
 
 ```text
@@ -1515,6 +1641,53 @@ embed 路径是字面量
 编译期资源注册/读取/构造
 运行期读取/构造返回 bool
 路径不本地化
+```
+
+```text
+vfile：
+  运行期虚拟资源路径
+  类型 const char*
+
+编译期：
+  embed(vpath)              → const unsigned char[N]
+  embed<T>(vpath)           → T
+  vpath 必须已注册，否则编译错误
+  T 必须是 class，提供 T(const unsigned char*, long)
+  该构造必须可在编译期求值
+
+运行期：
+  embed(vfile, const unsigned char*& p, long& n) → bool
+  embed<T>(vfile, T& out)                        → bool
+  T 必须可移动赋值
+  失败：返回 false；p = nullptr、n = 0；out 不变
+  构造抛出的异常原样传播
+
+注册：
+  embed "vpath" "sourcepath"
+  vpath 以 / 结尾 → 目录注册
+  vpath 不以 / 结尾 → 文件注册
+  sourcepath 相对于声明它的源文件目录
+  sourcepath 必须与文件/目录类型一致
+  目录注册递归普通文件
+  目录注册的 virtual = vpath + 相对文件路径
+  只允许顶层
+  资源属于当前模块，默认不导出
+
+路径：
+  / 分隔，区分大小写
+  禁止绝对路径、.、..、反斜杠、通配符
+  不允许符号链接
+  空目录 → 错误
+
+冲突：
+  同一 vpath 只能注册一次
+  文件与目录不能重叠
+  两个目录不能产生同一 vpath
+
+运行期：
+  不提供目录视图/枚举
+  未注册 vfile → false
+  仅能读取已注册资源
 ```
 
 **用法**

@@ -205,6 +205,28 @@ template<> {
 Counter::Counter(int initial) : value(initial) { }
 void Counter::increment() { value = value + 1; }
 
+// const 方法值
+(const Counter)::int() get_const = Counter::get;
+(const Counter)::int()* get_const_ptr = &Counter::get;
+
+// 别名
+alias show print;
+alias show_int print(int);
+
+// lambda：无捕获转函数值；&lambda 转函数指针
+auto plain = []int(int x) { return x; };
+int(int) lambda_value = plain;
+int(int)* lambda_pointer = &plain;
+
+// new
+Counter* heapCounter = new Counter(1);
+int* heapArray = new int[3];
+
+// 程序入口
+int main((const char*) args...) {
+    return countof(args);
+}
+
 // enum
 enum Color {
     Red,

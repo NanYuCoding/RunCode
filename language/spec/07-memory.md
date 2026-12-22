@@ -127,18 +127,25 @@ int&& r = 1;             // T&& 变量禁止
 
 ```rc
 int* p = new int;
+Counter* c = new Counter(1);
 int* a = new int[3];
 delete p;
+delete c;
 delete a;
 ```
 
 ```text
-new T          → 分配并构造 T，返回 T*
-new T[n]       → 分配并构造 n 个，返回首元素 T*
-delete p       → 释放一个对象/数组
-delete nullptr → no-op
+new T            → 默认构造一个 T，返回 T*
+new T(args...)   → 按实参构造一个 T，返回 T*
+new T[n]         → 分配并默认构造 n 个，返回首元素 T*
+new T[n](...)    → 不支持数组构造实参
+delete p         → 释放一个对象/数组
+delete nullptr   → no-op
 没有 delete[]
+没有 placement new
+没有 new T{}
 void 不能 new
+分配失败 → 运行期错误，不返回 nullptr
 未登记/无效指针 delete → 运行期错误
 ```
 

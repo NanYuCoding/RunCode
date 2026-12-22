@@ -265,10 +265,25 @@ class C {
 ```text
 this：
   方法/构造/析构的隐式接收者
-  类型是当前 class 的指针
+  非 const 方法：this 是 C*
+  const 方法：this 是 const C*
   自由函数没有 this
   类内裸成员等价 this->成员
   this 不写进参数表
+  this 不可赋值、不可取址
+  const 方法的 this 不可写非 const 字段
+  没有 mutable
+```
+
+```text
+const 方法：
+  方法签名的一部分
+  const 方法可以被 const C* / C* 调用
+  const 对象只能调用 const 方法
+  非 const 方法不能通过 const 对象调用
+  可与非 const 方法构成重载
+  方法声明 const 写在参数表后
+  方法值/方法指针类型写 (const C)::R(S)
 ```
 
 ```text

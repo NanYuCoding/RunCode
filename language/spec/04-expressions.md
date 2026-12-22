@@ -160,8 +160,12 @@ obj->m                // obj 不是指针
 ```text
 方法调用：
   接收者按引用传递
-  this 是当前 class 的指针
+  非 const 方法：this 是 C*
+  const 方法：this 是 const C*
   普通方法体中的裸成员等价 this->成员
+  const 方法不能写非 const 字段
+  const 对象只能调用 const 方法
+  没有 mutable
 ```
 
 ```text
@@ -172,9 +176,13 @@ obj->m                // obj 不是指针
   函数指针不能直接写 fp(S)
 
 方法值/方法指针调用：
-  mv(&obj, args...)       方法值
-  (*mp)(&obj, args...)    方法指针
-  首参是 this（C*）
+  mv(&obj, args...)             非 const 方法值
+  (*mp)(&obj, args...)          非 const 方法指针
+  (const C)::R(S) m = C::m;     const 方法值
+  (const C)::R(S)* mp = &C::m;  const 方法指针
+  const 方法调用首参是 const C*
+  首参是 this（C* / const C*）
+  虚方法调用按对象动态分派
   退化后：
     方法值 → 函数值：f(&obj, args...)
     方法指针 → 函数指针：(*fp)(&obj, args...)
@@ -218,6 +226,13 @@ auto amv = (C::int(int))C::m;         // 显式 cast + auto
 auto amp = (C::int(int)*)&C::m;
 amv(&c, 5);
 (*amp)(&c, 5);
+
+(const C)::int(int) cmv = C::m;       // const 方法值
+(const C)::int(int)* cmp = &C::m;
+int(const C*, int) cmfv = cmv;
+cmv(&c, 5);
+(*cmp)(&c, 5);
+cmfv(&c, 5);
 ```
 
 **反例**
@@ -547,9 +562,34 @@ lambda 必写：
   不可拷贝 → 错误
 
 引用/this 捕获：
+  this 捕获保持接收者的 const 性
+  const 方法中的 [this] 捕获 const C*
   语言检查不保证逃逸安全
 
 重复捕获同一名字 → 错误
+```
+
+```text
+闭包：
+  lambda 产生唯一闭包类型，类型不可命名
+  operator() 为 const
+  按值捕获：闭包持有副本，随闭包复制/移动/析构
+  引用/this 捕获：仍引用同一对象
+  不提供指向闭包对象的普通指针
+
+无捕获 lambda：
+  可转函数值 R(S)
+  &lambda 可转函数指针 R(S)*
+  转换到函数指针必须写 &
+  不写 & 不能隐式转函数指针
+
+捕获 lambda：
+  只能作为闭包对象
+  不能转函数值
+  不能转函数指针
+  &lambda 也不能产生函数指针
+
+保存捕获闭包使用 Function 库
 ```
 
 ```text
@@ -565,6 +605,14 @@ int base = 1;
 auto add = [base]int(int x) {
     return base + x;
 };
+
+auto plain = []int(int x) {
+    return x;
+};
+int(int) fv = plain;       // 无捕获 → 函数值
+int(int)* fp = &plain;     // 无捕获 → 函数指针
+fv(1);
+(*fp)(1);
 ```
 
 **反例**
@@ -572,6 +620,10 @@ auto add = [base]int(int x) {
 ```rc
 auto f = [=]int(int x) { return x; };   // 默认捕获不支持
 auto g = []int(int x) mutable { return x; }; // mutable 不支持
+int(int)* p = []int(int x) { return x; }; // 错误：缺少 &
+int base = 1;
+auto cap = [base]int(int x) { return base + x; };
+int(int) h = cap;          // 错误：捕获 lambda 不可转函数值
 ```
 
 ## 4.8 包与折叠
@@ -624,6 +676,45 @@ void f(int... args) {
 }
 ```
 
+```text
+运行期参数包：
+  T... args                      平坦参数包
+  (T1, T2, ...)... args          组参数包
+  函数、方法、构造函数使用同一套语法
+  虚方法变参、方法值/方法指针的变参签名 → PENDING
+  析构函数无参数，不能带包
+  args[i]                        第 i 个元素/第 i 个组值
+  args[i][j]                     组内成员；j 必须编译期常量
+  countof(args)                  运行期数量
+  越界索引 → 运行期错误
+  组值实参写 (v1, v2)
+  组类型可嵌套；组包元素本身可以是组值
+  组内禁止再放运行期包
+  组包不自动平坦展开
+  空包/空变参合法
+  不做隐式转换
+  参数包只属于当前调用
+```
+
+**用法**
+
+```rc
+void flat(int... args) {
+    for (int i = 0; i < countof(args); i++) {
+        use(args[i]);
+    }
+}
+
+void grouped((int, bool)... args) {
+    for (int i = 0; i < countof(args); i++) {
+        int x = args[i][0];
+        bool b = args[i][1];
+    }
+}
+
+grouped((1, true), (2, false));
+```
+
 ## 4.9 求值顺序
 
 **规则 RC-EXP-09**
@@ -633,6 +724,7 @@ void f(int... args) {
 && / || 只接受 bool
 左侧决定结果时右侧完全不求值
 ?: 只求一个分支
+赋值/复合赋值：右侧先于左侧求值；左侧只求值一次
 ```
 
 ```text
@@ -652,7 +744,140 @@ bool ok = p != nullptr && p->value > 0;
 bool b = 1 && true;     // 逻辑运算前必须转 bool
 ```
 
-## 4.10 常见错误
+## 4.10 内建运算
+
+**设计意图**：内建运算必须有明确结果与错误；转换规则参考 C++，但不继承 C++ 的未定义行为。
+
+**规则 RC-EXP-10**
+
+```text
+数值类型：
+  bool 不参与算术
+  enum 先退化为底层整型
+  type 只能显式转换
+  float / double 遵循 IEEE 754 目标宽度
+  整数提升与通常算术转换见 02 §2.10
+  常量表达式使用同一规则
+```
+
+```text
+整数运算：
+  + - * 有符号补码回绕，无符号按 2^宽度取模
+  一元 - 同样回绕
+  /：向零截断
+  %：符号随被除数
+  /0、%0、INT_MIN/-1、INT_MIN%-1 → 运行期错误
+  常量表达式中的同类错误 → 编译错误
+  >>：有符号算术右移，无符号逻辑右移
+  <<：按目标宽度回绕
+  移位计数必须在 [0, 宽度-1]；否则错误
+  位运算 & | ^ ~ 按整数逐位
+```
+
+```text
+浮点：
+  float 运算按 f32，double 按 f64
+  float + double → double
+  溢出 → ±inf
+  无效操作/0/0 → NaN
+  非零/0 → ±inf
+  比较按 IEEE：NaN 与任何值 == / < / > 为 false，!= 为 true
+  浮点字面量编译期溢出/非零下溢仍为错误（01）
+  浮点 → 整数必须显式；NaN/越界 → 运行期错误；否则向零截断
+  整数 → 浮点舍入到目标格式
+```
+
+```text
+比较：
+  数值：先按通常算术转换，再比较
+  bool：只做 == / !=，不能与数值比较
+  enum：同枚举比较；与整数的比较必须显式转到整数
+  指针：
+    同类型、可隐式转换到公共对象指针类型、nullptr 可做 == / !=
+    < <= > >= 只在同一数组/对象内定义，否则 UB
+  函数指针/方法指针：只做 == / !=；不能做大小比较
+  class/struct：使用 operator== / operator<
+```
+
+```text
+指针与数组：
+  对象指针（T* / const T*）：
+    T* + n / n + T* / T* - n / T* - T*
+    按 sizeof(T) 步长
+    const T* 也可参与算术；不因此获得写权限
+    T* - T* 只对同一数组/对象，结果 long
+  p += n、p -= n、++p、--p
+  p[i] == *(p + i)
+  a[i] == *(a + i)
+  &lvalue → T*
+  &reference → 指向被引用对象的 T* / const T*
+  &array → T[N]*
+  &function / &method / &lambda 按取值规则
+  *T* → T lvalue
+  *函数指针 → 函数值
+  *方法指针 → 方法值
+  *void* → 错误
+  void* 不可算术
+  函数指针/方法指针不可算术
+  nullptr 不可解引用/算术
+  越界/跨对象指针运算 → UB
+  不为 i[a] 提供简写
+```
+
+```text
+赋值与条件：
+  赋值：右侧转换为左侧类型；左侧必须可修改 lvalue
+  复合赋值：a op= b 等价于 a = a op b，但 a 只求值一次
+  ++/--：前置/后置，按目标类型运算
+  ?:：条件语境 bool；只求一个分支；结果类型按 C++ 条件运算规则
+  条件不传播目标类型
+```
+
+```text
+逻辑：
+  && / || 只接受 bool
+  短路；右侧不求值
+  ! 只接受 bool
+  bool 与数值不隐式互转
+```
+
+```text
+对象/类：
+  用户定义运算符先走运算符重载
+  无重载时按内建规则
+  operator= 等必须成员
+  struct 无成员运算符
+  class 可有成员/非成员
+```
+
+```text
+错误：
+  运行期算术错误必须报告
+  常量表达式中的同类错误在编译期拒绝
+  除内存安全 UB 外，不引入新的未定义行为
+```
+
+**用法**
+
+```rc
+int a = 1 + 2 * 3;
+unsigned int u = 0xFFFF;
+int* p = &a;
+int* q = p + 1;
+long d = q - p;
+```
+
+**反例**
+
+```rc
+int x = 1 / 0;              // 常量除零
+int* p = nullptr;
+int y = *p;                // 空指针解引用
+void* v = p;
+v = v + 1;                 // void* 不可算术
+```
+
+## 4.11 常见错误
 
 ```text
 p.m / obj->m 混用

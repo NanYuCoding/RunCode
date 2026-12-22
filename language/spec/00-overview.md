@@ -38,6 +38,12 @@
   #include
   #elif
   数字字面量后缀
+  隐式前向提升
+  顶层 static
+  static 方法与 static 数据成员
+  源码级 script/module 种类
+  void* 算术
+  C++ 的算术未定义行为
 ```
 
 这些取舍是 v1 的规范决定，不是实现限制。

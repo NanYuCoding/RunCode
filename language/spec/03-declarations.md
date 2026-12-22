@@ -207,6 +207,25 @@ int g() {}
 int g();              // 非法：完整定义后不得再声明
 ```
 
+```text
+名称可见顺序：
+  不进行隐式前向提升
+  顶层/namespace：
+    函数、变量、类型使用前必须有声明
+    相互递归/先调用后定义必须写显式前向声明
+  class/struct：
+    成员名在整个类体内可见
+    成员函数体内可见完整类
+  局部：
+    变量/函数名先声明后使用
+  using / import：
+    在声明位置生效，不前向、不提升
+  类型/函数模板：
+    按组内与声明位置解析
+  类成员函数定义在类外：
+    类内声明先行
+```
+
 **检查**
 
 ```text
@@ -369,14 +388,19 @@ int add(int a, int b) {
   函数指针不能直接用 fp(S) 调用
 
 方法：
-  C::m → 方法值 C::R(S)
-  &C::m → 方法指针 C::R(S)*
+  C::m → 非 const 方法值 C::R(S)
+  &C::m → 非 const 方法指针 C::R(S)*
+  const 方法值：(const C)::R(S)
+  const 方法指针：(const C)::R(S)*
   调用：mv(&obj, args...) / (*mp)(&obj, args...)
-  首参是 this（C*）
+  非 const 方法首参是 this（C*）
+  const 方法首参是 const C*
 
 退化：
-  C::R(S) → R(C*, S)      方法值 → 函数值
-  C::R(S)* → R(C*, S)*     方法指针 → 函数指针
+  C::R(S)          → R(C*, S)
+  C::R(S)*         → R(C*, S)*
+  (const C)::R(S)  → R(const C*, S)
+  (const C)::R(S)* → R(const C*, S)*
   退化后丢失方法/owner 类型信息
   退化前后对应调用写法相同
   只能单向退化；函数值/函数指针不能转回方法值/方法指针
@@ -463,6 +487,8 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
   函数指针 = R(S)*
   方法值 = C::R(S)
   方法指针 = C::R(S)*
+  const 方法值 = (const C)::R(S)
+  const 方法指针 = (const C)::R(S)*
 ```
 
 ```text
@@ -470,6 +496,8 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
   1 直接调用：name(args) / obj.method(args)
   2 取值/取址：name、&name、C::method、&C::method
   3 显式 cast：把函数名放入函数类型 cast
+     #cmd 的 DEFAULT/CDECL 函数也可作为取值目标
+     非默认调用约定的 #cmd 暂不可取值
 ```
 
 ```text
@@ -507,6 +535,8 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
     (R(S)*)&Name
     (C::R(S))C::Method
     (C::R(S)*)&C::Method
+    ((const C)::R(S))C::Method
+    ((const C)::R(S)*)&C::Method
     cast 目标覆盖外层目标
 
   上下文目标：
@@ -514,6 +544,8 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
     R(S)* v = &Name;
     C::R(S) v = C::Method;
     C::R(S)* v = &C::Method;
+    (const C)::R(S) v = C::Method;
+    (const C)::R(S)* v = &C::Method;
     返回、赋值、实参、初始化器位置同理
     目标必须唯一
     实参位置只有形参类型唯一时才提供目标
@@ -534,6 +566,8 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
   函数指针：R(S)*
   方法值：C::R(S)
   方法指针：C::R(S)*
+  const 方法值：(const C)::R(S)
+  const 方法指针：(const C)::R(S)*
   返回 R 和参数 S 都必须匹配
   默认参数不改变函数类型
   不做函数类型间隐式转换
@@ -576,12 +610,47 @@ auto：
 ```text
 方法：
   普通方法调用：obj.method(args)，按接收者与实参选
-  方法值：C::R(S) m = C::Method;
-  方法指针：C::R(S)* mp = &C::Method;
+  非 const 方法值：C::R(S) m = C::Method;
+  非 const 方法指针：C::R(S)* mp = &C::Method;
+  const 方法值：(const C)::R(S) m = C::Method;
+  const 方法指针：(const C)::R(S)* mp = &C::Method;
   调用：m(&obj, args...) / (*mp)(&obj, args...)
-  首参是 this（C*）
+  非 const 方法首参是 this（C*）
+  const 方法首参是 const C*
   目标包含所属类 C 与方法签名
   方法模板具体实例见 3.9.1
+
+  允许：
+    public 方法
+    非构造/析构方法
+    非 static 方法
+    const 方法
+    virtual 方法
+    纯虚方法
+    方法模板的具体实例
+
+  禁止：
+    构造函数取方法值/指针
+    析构函数取方法值/指针
+    运算符/转换函数取方法值/指针
+    private/protected 方法从类外取方法值/指针
+
+  virtual 方法：
+    允许取方法值/方法指针
+    调用时按对象动态分派
+    不要求把 virtual 写进方法值类型
+    纯虚方法也可取值；调用必须落到实现该纯虚的派生对象
+
+  访问控制：
+    先过滤方法候选，再按目标类型选择
+    类外只能取可访问方法
+
+  继承：
+    基类可访问方法可用派生类 C::m 取名
+    目标 owner 类型写派生 C / (const C)
+    调用时按派生/实际对象动态分派虚方法
+
+  变参方法值/指针、虚方法变参 → PENDING
 ```
 
 ```text
@@ -816,6 +885,29 @@ alias：
   alias 不新增符号/id/ABI 导出
   不扩大/缩小目标可见性
 
+alias 重载选择：
+  裸名 alias 是透明重定向：
+    指向目标整个当前可见重载集
+    引用时按使用点的目标可见重载集解析
+    不冻结声明快照
+  带签名 alias：
+    alias A f(T);
+    alias A C::m(T) const;
+    只允许函数/方法重载集
+    签名只含参数类型 + 方法 const
+    不含返回类型
+    必须恰好 1 个匹配
+    0 个匹配 → 错误
+    多个匹配 → 错误
+
+  alias 名本身不可重载：
+    同一 alias 名只能声明一次
+    不能用多个 alias 声明拆分目标重载集
+
+  不可重载目标（变量/类型/常量/成员字段等）：
+    只允许裸名 alias
+    带签名 → 错误
+
 using：
   当前作用域的透明别名
   不产生新类型/符号
@@ -870,6 +962,8 @@ export 是声明修饰符，不是注册语句
 ```rc
 using MyInt int;
 alias show print;
+alias print_all print;            // 整个重载集
+alias print_int print(int);       // 恰好一个匹配
 export int api(int x);
 ```
 
@@ -878,6 +972,9 @@ export int api(int x);
 ```rc
 alias 整数 int;          // 类型表达式不能作 alias 目标
 using A = T;              // using 不写 =
+alias show print(int);
+alias show print(double); // 错误：alias 名不可重载/只能声明一次
+alias value x(int);       // 错误：非函数/方法目标不能带签名
 static export int x;      // static 与 export 互斥
 export static int y;      // 顺序错误
 ```
@@ -908,8 +1005,14 @@ template<R, T> {
   不写 class / typename
   类型 名字 = 值参数
   值参数必须编译期常量
-  参数包：T... / long... N
+  类型参数包：T...
+  值参数包：long... N
+  组值参数包：(T1, T2) P...
+  平坦值参数包：(T1, T2)... P
   参数不泄漏到组外
+  一个模板参数列表最多一个顶层包，必须最后
+  组包/平坦包是不同类别，不互换
+  空包合法
   不允许空位/尾逗号/重复参数名
   空参数列表只允许 template<>，用于显式全特化
 ```
@@ -1001,13 +1104,31 @@ template<> {
   特化定义的类名必须带 <...> 模式
   偏特化模式可含类型、具体类型、值参数、最后一个包
   template<> 空参数列表只用于显式全特化
+  空模板实参列表 X<> 合法
   偏特化/显式全特化是独立特化实体，不算主模板的重复声明
+```
+
+```text
+类模板偏序：
+  候选按模式匹配目标实参
+  双向可推导 → 两模式等价 → 歧义
+  只有一个方向可推导 → 更特化者胜
+  两个方向都不可 → 不可比较 → 歧义
+  组包与平坦包是不同类别，不互比
+  包长度不参与 tie-break
+  空包按零个或多个匹配，不设特殊优先级
+  偏序只看模式形状，不看实际长度
+  值参数模式只允许字面量/模板值参数/枚举常量
+  禁止算术、函数调用、依赖表达式
+  多个偏特化无法偏序 → 歧义
+  无 SFINAE/Concepts
 ```
 
 ```text
 模板特化：
   类模板支持主模板/偏特化/显式全特化
   函数模板不支持偏特化，改用重载
+  函数模板不做偏序
   偏特化模式可含类型、具体类型、值参数、最后一个包
   全特化优先于偏特化
   不可比较 → 歧义
@@ -1094,18 +1215,20 @@ Box b(1);                                  // CTAD 不支持
   int(int) f = id;             // 目标类型推断模板实参
 
 方法模板：
-  C::map<int>    方法值
+  C::map<int>    方法值（目标类型决定 const / 非 const）
   &C::map<int>   方法指针
   C::map         未特化，无目标 auto 不能取
   auto m = C::map<int>
-  C::int(int) m = C::map;      // 目标类型推断方法模板实参
+  C::int(int) m = C::map;             // 目标选择非 const 方法模板
+  (const C)::int(int) m = C::map;     // 目标选择 const 方法模板
 
 模板类的方法模板：
   Box<int>::map<double>        方法值
   &Box<int>::map<double>       方法指针
   Box<int>::map                未特化，无目标 auto 不能取
   auto bm = Box<int>::map<double>
-  Box<int>::double(double) bm = Box<int>::map;  // 目标推断方法模板实参
+  Box<int>::double(double) bm = Box<int>::map;         // 非 const 目标
+  (const Box<int>)::double(double) bm = Box<int>::map; // const 目标
 ```
 
 ```text
@@ -1128,8 +1251,12 @@ Box b(1);                                  // CTAD 不支持
   函数指针：int(int)*
   方法值：C::int(int)
   方法指针：C::int(int)*
+  const 方法值：(const C)::int(int)
+  const 方法指针：(const C)::int(int)*
   类模板方法值：Box<int>::double(double)
   类模板方法指针：Box<int>::double(double)*
+  const 类模板方法值：(const Box<int>)::double(double)
+  const 类模板方法指针：(const Box<int>)::double(double)*
 
   C 为类模板时写具体实例 Box<int>，不写 Box<T>
 ```

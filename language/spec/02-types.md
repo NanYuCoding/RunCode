@@ -180,6 +180,12 @@ nullptr：
   空指针
   只用于指针
 
+void*：
+  指向 void 的对象指针
+  不可解引用
+  不可参与指针算术
+  字节算术使用 unsigned char*
+
 null：
   普通零值
   不能用于指针
@@ -247,6 +253,10 @@ const 不得隐式丢弃
   C::R(Args...)
 方法指针：
   C::R(Args...)*
+const 方法值：
+  (const C)::R(Args...)
+const 方法指针：
+  (const C)::R(Args...)*
 
   方法值/指针的 C 可以是类模板具体实例，如 Box<int>
   模板类的方法模板写 Box<int>::R(S) / Box<int>::R(S)*
@@ -255,14 +265,23 @@ const 不得隐式丢弃
 
 ```text
 方法值/方法指针：
-  C::m → 方法值
-  &C::m → 方法指针
+  C::m → 非 const 方法值
+  &C::m → 非 const 方法指针
+  const 方法值：(const C)::R(S)
+  const 方法指针：(const C)::R(S)*
   调用：mv(&obj, args...) / (*mp)(&obj, args...)
   首参是 this（C*）
 
+  const 方法：
+    this 为 const C*
+    首参为 const C*
+    调用 m(&const_obj, args...)
+
   退化：
-    C::R(S)   → R(C*, S)      // 方法值 → 函数值
-    C::R(S)*  → R(C*, S)*     // 方法指针 → 函数指针
+    C::R(S)          → R(C*, S)
+    C::R(S)*         → R(C*, S)*
+    (const C)::R(S)  → R(const C*, S)
+    (const C)::R(S)* → R(const C*, S)*
   退化后丢失方法/owner 类型信息
   退化前后对应调用的写法相同
   退化单向；函数值/函数指针不能转回方法值/方法指针
@@ -306,14 +325,44 @@ int(int)* fp;               // 函数指针
 ```
 
 ```text
-变参：
+运行期参数包：
+  T... args                     平坦参数包
+  (T1, T2, ...)... args         组参数包
   ... 是唯一变参标记
-  T... args 是函数参数包
-  T... 是类型参数包
-  args... 是包展开
-  countof(args) 取数量，结果 unsigned long
   变参必须是最后一个参数
-  一个函数最多一组变参
+  一个函数最多一组运行期变参
+  函数、方法、构造函数使用同一套语法
+  虚方法变参、方法值/方法指针的变参签名 → PENDING
+  this 是隐式接收者，不写进源码参数表
+  析构函数无参数，不能带包
+  args[i]                      第 i 个元素
+  args[i] 是 T / 第 i 个组值
+  args[i][j]                   组值成员；j 必须编译期常量
+  countof(args)                元素数/组数；运行期值
+  组值调用实参写 (v1, v2)
+  组类型可嵌套；组包元素本身可以是组值
+  组内禁止再放运行期包
+  组值不自动平坦展开
+  空包/空变参合法
+  不做隐式转换
+
+编译期类型包：
+  T...                         类型参数包
+  T args...                    函数参数包
+  args...                      包展开
+  countof(args)                编译期数量
+```
+
+```text
+模板值参数包：
+  (T1, T2) P...                成组值参数包
+  (T1, T2)... P                平坦值参数包
+
+  组包：P[i] 是组值，countof(P) = 组数
+  平坦包：P[i] 是平坦成员，countof(P) = 平坦数
+  一个模板参数列表最多一个包，必须最后
+  组包/平坦包不互转
+  空包合法
 ```
 
 **用法**
@@ -697,6 +746,53 @@ const 字段不可写
 ```
 
 ```text
+隐式指针转换：
+  nullptr → 任意指针类型
+  T* → const T*
+  非 const T* → void*
+  T[N] → T*         数组退化
+  函数名 → 函数值，&函数名 → 函数指针
+  class 派生* → 基* 不做隐式转换（06 要求显式）
+
+显式指针转换：
+  void* → T*
+  const T* → T*
+  不相关对象指针
+  class 基/派生指针
+  整数 ↔ 对象指针
+  函数值/函数指针 → void*
+  void* → 函数指针
+  不隐式做函数值↔函数指针转换
+  不隐式做方法指针转换
+```
+
+```text
+整数提升：
+  char / short / unsigned char / unsigned short → int
+  int / unsigned int / long / unsigned long 保持
+  enum 先退化为底层整型，再提升
+  bool 不参与算术，不提升为 int
+  type 不参与隐式算术转换
+
+通常算术转换：
+  一侧 double → double
+  否则一侧 float → float
+  否则对整数做整数提升
+  同符号性：rank 高者胜
+  不同符号性：
+    unsigned rank ≥ signed rank → unsigned
+    signed rank 更高且能表示全部 unsigned 值 → signed
+    否则 → signed 的无符号对应类型
+  不允许 uint 与整数混合时静默按 signed 处理
+
+显式数值转换：
+  浮点 → 整数：向零截断；NaN/越界 → 运行期错误
+  整数 → 浮点：按目标 IEEE 舍入
+  窄化整数：按目标宽度截断后解释
+  溢出/误差规则见 04 §4.10
+```
+
+```text
 浮点字面量：
   无固有宽度
   唯一目标类型上下文按目标 float/double 检查/舍入
@@ -795,6 +891,10 @@ countof：
   标量/struct/class = 1
   只数当前层
   不展开包
+  编译期类型包：编译期值
+  运行期参数包：运行期值
+  组包：countof(P) = 组数
+  平坦包：countof(P) = 平坦成员数
 
 sizeof/alignof：
   标量按自然对齐

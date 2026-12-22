@@ -126,11 +126,15 @@ tag 名受语言包控制
 函数/方法：
   @function R [namespace::]name([param])
   @method R [namespace::][class/struct::]name([param])
+  @method R C::name(param) const
 
 模板：
   @function R name<T>([param])
   @class C<T>
   @method R name<T>([param])
+
+类型 tag 只挂定义，不挂前向声明
+模板主定义/偏特化/全特化按其实参写 @class
 
   模板外：必须写 <...>
   模板内：可省略 <...>
@@ -218,12 +222,21 @@ namespace math 内：
   关键字名
   @ 后的 tag 名
   # 后的预处理命令名
+  可选运算符全角/半角折叠
 不映射：
   @/# 符号
   说明正文
   宏名/宏体
   命令参数
   标识符/字符串
+
+语言包选择：
+  根入口 .rc 第一行 --lang <id>
+  .lang 是 UTF-8 JSON
+  id / caseSensitive / widthInsensitive / words
+  无 --lang → 只用 canonical
+  导入文件禁止 --lang
+  CLI 不覆盖
 ```
 
 ---
@@ -331,6 +344,18 @@ embed 注册：
 ```
 
 ```text
+embed：
+  vpath 以 / 结尾 = 目录；否则文件
+  sourcepath 相对源文件目录
+  embed(vpath) → const unsigned char[N]
+  embed<T>(vpath) → T；T(const unsigned char*, long)
+  vfile = const char*（运行期）
+  embed(vfile, p, n) / embed<T>(vfile, out) → bool
+  路径禁止绝对/./../反斜杠/通配符
+  不提供目录视图/枚举
+```
+
+```text
 import <name>：
   导入目标文件的 export 声明，未 export 不可见
   只导入，不重导出
@@ -376,6 +401,12 @@ type 是语言关键字
 命令名受语言包控制
 # 符号不映射
 命令参数不映射
+
+宏作用域：
+  当前源文件/TU，定义之后生效
+  import 不导入宏
+  不重复定义
+  不支持 #undef/函数宏/token 拼接/字符串化
 ```
 
 ```text
@@ -394,6 +425,13 @@ type 是语言关键字
   只用于 #cmd 的调用约定宏位置
   ABI 语义由实现/工具链定义
   RC 作者应避免把这些名称用作标识符
+```
+
+```text
+#cmd 函数值：
+  DEFAULT / CDECL 可取 R(S)*，调用 (*fp)(...)
+  非默认约定暂不可取值/回调
+  #cmd 不可作模板
 ```
 
 ```text
@@ -551,6 +589,13 @@ enum E : BaseEnum {} 是完整复制定义
   完整定义后不得再声明/前向声明
   模板特化是独立实体，不算主模板重复声明
 
+名称可见：
+  不进行隐式前向提升
+  顶层/namespace 先用后声明不合法
+  显式前向声明后可互相引用
+  类成员名在整个类体内可见，成员函数体可见完整类
+  using/import 在声明位置生效，不前向
+
 不完整类型：
   仅指针/引用等不要求布局/底层/成员/基类的位置可用
   需要 layout/底层/成员/基类时必须完整
@@ -598,6 +643,17 @@ class 数据成员 = 定义（布局，以 ; 结束）
 透明别名：
   using 别名 目标;
 type 是 nominal 类型定义，不是透明别名
+```
+
+```text
+alias：
+  alias A f;             整个重载集
+  alias A f(int);        恰好一个匹配
+  alias A C::m(int) const; const 方法
+  alias 名本身不可重载
+  无匹配 / 多匹配 → 错误
+  不可重载目标不能带签名
+  签名不含返回类型
 ```
 
 ---
@@ -667,6 +723,31 @@ void hello() {
 ```
 
 ```text
+程序入口：
+  每个 .rc 是模块/TU
+  无源码级 script/module 标记
+  唯一的 main 定义 → 程序
+  无 main → 库
+  main：
+    int main()
+    int main((const char*) args...)
+  args[0] = 程序名；args[1..] = 用户参数
+  顶层只允许声明/定义
+```
+
+```text
+全局初始化：
+  先零初始化
+  模块内按声明顺序动态初始化
+  依赖模块先于导入方
+  初始化环 → 编译错误
+  全部动态初始化完成后进入 main
+  全局析构逆序
+  初始化异常/错误 → 启动失败；已完成对象不保证析构
+  exit / 运行期错误不跑用户析构
+```
+
+```text
 函数值调用：
   f(S)
 函数指针调用：
@@ -679,9 +760,15 @@ void hello() {
   方法指针必须写 &C::method
   方法值写 C::method
 
-方法值/方法指针退化为：
-  C::R(Args...)  → R(C*, Args...)
-  C::R(Args...)* → R(C*, Args...)*
+const 方法：
+  this 是 const C*
+  (const C)::R(S) m = C::method
+  (const C)::R(S)* mp = &C::method
+  方法值/指针退化为：
+    C::R(Args...)          → R(C*, Args...)
+    C::R(Args...)*         → R(C*, Args...)*
+    (const C)::R(Args...)  → R(const C*, Args...)
+    (const C)::R(Args...)* → R(const C*, Args...)*
   退化前对应调用写法相同
   丢失方法/owner 类型信息
   反向禁止
@@ -794,6 +881,25 @@ class：
 class 值切片：
   class → class 允许
   class → struct 禁止
+```
+
+```text
+this：
+  非 const 方法：C*
+  const 方法：const C*
+  不可赋值/取址
+
+const 方法：
+  const 进入重载签名
+  const 对象只调用 const 方法
+  const 方法不能写非 const 字段
+  没有 mutable
+  方法值：(const C)::R(S)
+  方法指针：(const C)::R(S)*
+  虚方法可取值/取址，调用时虚分派
+  纯虚方法也可取值
+  构造/析构/运算符/转换函数不可取方法值/指针
+  继承方法可用派生 C::m 取名
 ```
 
 ---
@@ -933,6 +1039,32 @@ template<> {
 值参数/参数包不推断
 ```
 
+```text
+类模板偏序：
+  双向推导相等 → 歧义
+  单向更特化 → 选它
+  组包/平坦包不互比
+  包长度不 tie-break
+  函数模板不做偏序
+
+模板值：
+  id<int> / C::map<int> / Box<int>::map<double>
+  &id<int> / &C::map<int> / &Box<int>::map<double>
+  const 方法模板目标：(const C)::R(S)
+  类模板实参必须显式
+  方法模板实参可显式或目标推断
+```
+
+```text
+运行期参数包：
+  void f(int... args)
+  void g((int, bool)... args)
+  args[i] / args[i][j]
+  countof(args)
+  组值实参写 (v1, v2)
+  包必须最后
+```
+
 ---
 
 ## 11. 语句
@@ -1003,10 +1135,52 @@ r = 3;
 ```
 
 ```text
+指针运算：
+  T* + n / n + T* / T* - n：按 sizeof(T) 步长
+  T* - T*：同一数组/对象，结果为 long
+  p[i] = *(p + i)
+  a[i] = *(a + i)
+  &array → T[N]*
+  &function / &method / &lambda 按取值规则
+
+不允许：
+  void* 算术（字节操作用 unsigned char*）
+  函数指针/方法指针算术
+  nullptr 解引用/算术
+  跨对象指针比较/相减
+  简写 i[a]
+```
+
+```text
+隐式指针转换：
+  nullptr → 任意指针
+  T* → const T*
+  非 const T* → void*
+  数组 → 指针
+  函数名 → 函数值；&函数名 → 函数指针
+  class 基/派生指针转换不隐式
+
 显式转换才允许：
+  void* → T*
+  去 const
   不相关指针
   继承层次指针
   class/struct 之间
+  整数 ↔ 指针
+  函数 ↔ void*
+```
+
+```text
+new / delete：
+  new T
+  new T(args...)
+  new T[n]
+  delete p
+  delete nullptr
+  没有 delete[]
+  没有 placement new
+  没有 new T{}
+  分配失败 → 运行期错误
 ```
 
 ```text
@@ -1045,6 +1219,23 @@ auto f = [base]int(int x) {
   [=]
   [&]
   mutable
+```
+
+```text
+闭包：
+  唯一类型，不可命名
+  operator() 为 const
+  按值捕获随闭包复制/移动/析构
+  没有普通 Closure* 指针
+
+无捕获 lambda：
+  R(S) f = lambda;
+  R(S)* fp = &lambda;
+  不写 & 不能转函数指针
+
+捕获 lambda：
+  不能转函数值/函数指针
+  保存使用 Function 库
 ```
 
 ```text
@@ -1165,11 +1356,19 @@ RC 的核心语言不内置 I/O/打印/线程
 [ ] 分支都有 {}
 [ ] 没有 /* */
 [ ] null 与 nullptr 不混用
-[ ] 数字字面量没有后缀
+[ ] 数字字面量没有后缀；整数常量按目标范围检查；无目标 int→long
 [ ] 字符/字符串转义只使用 C++ 字符字面量转义
 [ ] 浮点字面量唯一目标类型化；无目标 → double
 [ ] import 只在声明位置之后可见，不提升到模块顶部
+[ ] 没有隐式前向提升；函数/变量先声明后使用
+[ ] main 只能是 int main() / int main((const char*) args...)
+[ ] 无源码级 script/module 标记；程序由唯一 main 决定
+[ ] const 方法 this 是 const C*；const 方法值类型是 (const C)::R(S)
 [ ] 方法值/方法指针调用首参是 this；退化后丢失类型信息
+[ ] lambda：无捕获转函数值，&lambda 转函数指针
+[ ] new T(args...) / new T[n]；没有 new T{} / placement / delete[]
+[ ] alias 裸名整个重载集；带签名恰好一个；alias 名不可重载
+[ ] void* 不可算术；字节算术用 unsigned char*
 [ ] struct 没有方法/构造/析构/成员运算符
 [ ] 没有内建 print/I/O
 [ ] 没有把 Runner/Context/ABI/格式写进语言语义
@@ -1199,7 +1398,11 @@ RC 的核心语言不内置 I/O/打印/线程
 ## 18. 待定
 
 ```text
-语言语法/语义：当前无未决项
+语言语法/语义待定：
+  1. embed<T> 编译期构造的常量求值模型
+  2. 变参方法值/方法指针、虚方法变参
+  3. #cmd 非默认调用约定的函数值/回调
+  4. 语言包 .lang 的部署/搜索路径（工具链）
 标准库：不属于语言原生规范 → stdlib/PENDING.md
 实现限制：不属于语言语义 → toolchain/PENDING.md
 ```
