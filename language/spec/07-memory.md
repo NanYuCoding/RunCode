@@ -80,8 +80,11 @@ move(x) 是标准库函数，不是关键字
   移动构造
   移动赋值
 
+= delete 是删除定义（deleted definition），不是普通声明
+以 ; 结束
 被选中 → 编译错误
 不生成符号
+= default 在 RC 不支持
 ```
 
 ```text

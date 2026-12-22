@@ -384,6 +384,8 @@ final：
 
 纯虚：
   virtual R f(...) = 0;
+  = 0 是纯虚声明，不是定义
+  以 ; 结束
 
 override final 顺序：override 在前，final 在后
 ```
@@ -405,7 +407,7 @@ final 方法不可覆盖
   派生必须覆盖全部纯虚
 
 纯虚析构：
-  virtual ~C() = 0;
+  virtual ~C() = 0;          // 纯虚声明，以 ; 结束
   编译器生成空定义
   派生析构正常链式调用
 

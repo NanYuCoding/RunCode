@@ -187,6 +187,20 @@ class Counter {
     }
 }
 
+// 模板特化
+template<T> {
+    class Box;
+}
+template<T> {
+    class Box { T value; }
+}
+template<T> {
+    class Box<T*> { T* value; }
+}
+template<> {
+    class Box<int> { int value; }
+}
+
 // 类外定义
 Counter::Counter(int initial) : value(initial) { }
 void Counter::increment() { value = value + 1; }
