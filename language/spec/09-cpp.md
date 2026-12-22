@@ -67,7 +67,86 @@ RC 没有：
   delete[]
 ```
 
-## 9.3 兼容性声明
+## 9.3 函数值、函数指针与重载
+
+C++ 中的普通函数名在值语境退化为函数指针；C++ 没有 RC 这种独立的内建函数值对象类型 `R(S)`。函数引用和 `std::function` 是不同的东西：
+
+```cpp
+void f(int);
+void f(double);
+
+void (*p)(int) = &f;          // 选择 f(int)
+void (*q)(double) = &f;       // 选择 f(double)
+auto bad = &f;                // 错误：重载集无法推断
+
+p(1);                         // C++ 允许
+(*p)(1);                      // C++ 也允许
+
+void (&ref)(int) = f;         // 函数引用，不是函数值对象
+ref(1);                       // 选择 f(int)
+
+// void(int) fv = f;          // C++ 非法：函数类型不能作为对象变量
+// std::function<void(int)> fn = f; // 库层函数对象，不是语言内建函数值
+```
+
+C++ 成员指针：
+
+```cpp
+struct C {
+    void m(int);
+    void m(double);
+};
+
+void (C::*mp)(int) = &C::m;   // 选择 C::m(int)
+C c;
+(c.*mp)(1);
+C* p = &c;
+(p->*mp)(1);
+
+auto bad = &C::m;             // 错误：重载集无法推断
+```
+
+C++ 通过目标函数指针或成员指针类型选择重载；`auto` 在重载集上不能推断。C++ 没有 `C::R(S)` 这种“方法值类型”，也没有把 `C*` 作为首参的内建方法指针调用形式。
+
+RC 的对应语法：
+
+```text
+函数值：
+  R(S) f = FunctionName;       // 目标类型选择重载
+  f(S);
+  auto f = FunctionName;       // 只有一个候选时推断
+
+函数指针：
+  R(S)* fp = &FunctionName;    // 目标类型选择重载
+  (*fp)(S);
+  auto fp = &FunctionName;     // 只有一个候选时推断
+
+方法值：
+  C::R(S) m = C::Method;
+  m(&obj, args...);
+
+方法指针：
+  C::R(S)* mp = &C::Method;
+  (*mp)(&obj, args...);
+```
+
+```text
+RC 的差异：
+  C++ 函数名 → 函数指针；& 可省略
+  RC 函数名 → 函数值；函数指针必须写 &
+  C++ 函数指针可写 p(1) 或 (*p)(1)
+  RC 函数指针只写 (*fp)(S)
+
+  C++ 成员指针：R (C::*mp)(S)，调用 (obj.*mp)(S)
+  RC 方法指针：C::R(S)*，首参 C*，调用 (*mp)(&obj, S)
+
+C++ 与 RC 的共同点：
+  目标函数类型用于选择重载
+  auto 在多个重载候选中不能推断
+  无目标且有多个重载 → 歧义
+```
+
+## 9.4 兼容性声明
 
 ```text
 RC 不承诺 C++ 源码兼容

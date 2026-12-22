@@ -385,6 +385,28 @@ int add(int a, int b) {
 ```
 
 ```text
+重载函数取函数值/函数指针：
+  R(S) f = OverloadedFunction;
+  R(S)* fp = &OverloadedFunction;
+
+  目标函数类型 selects the overload
+  目标类型包含返回类型 R 和参数类型 S
+  无目标且多个重载 → 歧义错误
+
+  C::R(S) m = C::OverloadedMethod;
+  C::R(S)* mp = &C::OverloadedMethod;
+  目标方法类型 selects the overload
+
+  auto f = FunctionName;       只有一个候选时推断；多个 → 歧义
+  auto fp = &FunctionName;     只有一个候选时推断；多个 → 歧义
+  auto m = C::Method;          只有一个候选时推断；多个 → 歧义
+  auto mp = &C::Method;        只有一个候选时推断；多个 → 歧义
+
+  函数值/指针的调用按已选定的函数类型
+  调用时不再按名字重新解析重载
+```
+
+```text
 函数声明：
   R f(Args...);
 
