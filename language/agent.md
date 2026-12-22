@@ -480,6 +480,12 @@ countof(pack...)：unsigned long[N]
   auto 无目标时只在单个候选可推断
   多个候选且无目标 → 歧义
   调用已选定的值/指针不再按名字重载解析
+  显式选择：
+    auto f = (R(S))FunctionName
+    auto fp = (R(S)*)&FunctionName
+    auto m = (C::R(S))C::Method
+    auto mp = (C::R(S)*)&C::Method
+  函数值 cast 不带 &；函数/方法指针取址必须带 &
 方法值：
   C::R(Args...)
 方法指针：

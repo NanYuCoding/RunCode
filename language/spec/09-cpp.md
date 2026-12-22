@@ -79,6 +79,8 @@ void (*p)(int) = &f;          // 选择 f(int)
 void (*q)(double) = &f;       // 选择 f(double)
 auto bad = &f;                // 错误：重载集无法推断
 
+auto explicit_q = static_cast<void(*)(int)>(&f);  // 显式目标类型
+
 p(1);                         // C++ 允许
 (*p)(1);                      // C++ 也允许
 
@@ -104,6 +106,7 @@ C* p = &c;
 (p->*mp)(1);
 
 auto bad = &C::m;             // 错误：重载集无法推断
+auto explicit_mp = static_cast<void (C::*)(int)>(&C::m);
 ```
 
 C++ 通过目标函数指针或成员指针类型选择重载；`auto` 在重载集上不能推断。C++ 没有 `C::R(S)` 这种“方法值类型”，也没有把 `C*` 作为首参的内建方法指针调用形式。
@@ -128,6 +131,12 @@ RC 的对应语法：
 方法指针：
   C::R(S)* mp = &C::Method;
   (*mp)(&obj, args...);
+
+显式选择 + auto：
+  auto f = (R(S))FunctionName;
+  auto fp = (R(S)*)&FunctionName;
+  auto m = (C::R(S))C::Method;
+  auto mp = (C::R(S)*)&C::Method;
 ```
 
 ```text
@@ -144,6 +153,11 @@ C++ 与 RC 的共同点：
   目标函数类型用于选择重载
   auto 在多个重载候选中不能推断
   无目标且有多个重载 → 歧义
+
+显式选择的差异：
+  C++ 用 static_cast 到函数指针/成员指针类型
+  RC 用 (R(S)) / (R(S)*) 函数类型 cast
+  RC 的 cast 可配合 auto 省略左侧类型
 ```
 
 ## 9.4 兼容性声明

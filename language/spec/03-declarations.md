@@ -407,6 +407,26 @@ int add(int a, int b) {
 ```
 
 ```text
+显式选择重载（函数类型 cast）：
+  R(S) f = (R(S))OverloadedFunction;
+  R(S)* fp = (R(S)*)&OverloadedFunction;
+  C::R(S) m = (C::R(S))C::OverloadedMethod;
+  C::R(S)* mp = (C::R(S)*)&C::OverloadedMethod;
+
+  auto 节省书写：
+    auto f = (R(S))OverloadedFunction;
+    auto fp = (R(S)*)&OverloadedFunction;
+    auto m = (C::R(S))C::OverloadedMethod;
+    auto mp = (C::R(S)*)&C::OverloadedMethod;
+
+  函数值 cast 不带 &
+  函数指针/方法指针取址必须带 &
+  cast 目标函数类型选择重载
+  不新增 f(int) 这种签名后缀语法
+  无目标且多候选 → 歧义
+```
+
+```text
 函数声明：
   R f(Args...);
 

@@ -105,6 +105,8 @@ exit
 方法指针：C::R(S)* mp = &C::method；调用 (*mp)(&obj, S)
 方法值/指针退化到函数值/指针；退化后类型信息丢失
 重载取函数值/指针：目标类型选择；auto 仅单候选；无目标多候选歧义
+显式 cast 选择：auto f = (R(S))FunctionName；auto fp = (R(S)*)&FunctionName
+方法显式 cast：auto m = (C::R(S))C::Method；auto mp = (C::R(S)*)&C::Method
 函数值/指针调用按已选类型，不再按名字重载解析
 方法值调用首参 this（C*）
 struct/class

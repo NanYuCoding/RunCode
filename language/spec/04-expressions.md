@@ -187,6 +187,12 @@ obj->m                // obj 不是指针
 函数值/函数指针/方法值/方法指针的重载：
   赋值给带目标类型的变量时，按目标函数类型选择重载
   auto 无目标：只有单个候选时推断；多个 → 歧义
+  cast 目标函数类型显式选择重载：
+    (R(S))OverloadedFunction
+    (R(S)*)&OverloadedFunction
+    (C::R(S))C::OverloadedMethod
+    (C::R(S)*)&C::OverloadedMethod
+  auto 可与显式 cast 组合，节省左侧类型书写
   调用已选定的函数值/指针时，不再按名字重载解析
 ```
 
@@ -202,6 +208,11 @@ int(int)* fp = &add;         // 函数指针
 fv(1, 2);
 (*fp)(1, 2);
 
+auto afv = (int(int))add;    // 显式 cast + auto
+auto afp = (int(int)*)&add;
+afv(1, 2);
+(*afp)(1, 2);
+
 C::int(int) mv = C::m;       // 方法值
 C::int(int)* mp = &C::m;     // 方法指针
 int(C*, int) mfv = mv;       // 方法值 → 函数值
@@ -210,6 +221,11 @@ mv(&c, 5);
 (*mp)(&c, 5);
 mfv(&c, 5);
 (*mfp)(&c, 5);
+
+auto amv = (C::int(int))C::m;         // 显式 cast + auto
+auto amp = (C::int(int)*)&C::m;
+amv(&c, 5);
+(*amp)(&c, 5);
 ```
 
 **反例**
