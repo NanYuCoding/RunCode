@@ -172,6 +172,8 @@ obj->m                // obj 不是指针
 函数值/函数指针调用：
   f(S)            函数值
   (*fp)(S)        函数指针
+  f(args...)      变参函数值
+  (*fp)(args...)  变参函数指针
   函数指针必须带 (*...)
   函数指针不能直接写 fp(S)
 
@@ -180,6 +182,12 @@ obj->m                // obj 不是指针
   (*mp)(&obj, args...)          非 const 方法指针
   (const C)::R(S) m = C::m;     const 方法值
   (const C)::R(S)* mp = &C::m;  const 方法指针
+  变参方法值：C::R(T... args)
+  变参方法指针：C::R(T... args)*
+  变参 const 方法值：(const C)::R(T... args)
+  变参 const 方法指针：(const C)::R(T... args)*
+  变参方法调用同样写 m(&obj, args...)
+  变参方法值/指针与函数值/指针同形，首参是 this
   const 方法调用首参是 const C*
   首参是 this（C* / const C*）
   虚方法调用按对象动态分派
@@ -681,7 +689,8 @@ void f(int... args) {
   T... args                      平坦参数包
   (T1, T2, ...)... args          组参数包
   函数、方法、构造函数使用同一套语法
-  虚方法变参、方法值/方法指针的变参签名 → PENDING
+  变参方法值/指针与函数值/指针同形，首参 this
+  虚方法直接变参 → PENDING
   析构函数无参数，不能带包
   args[i]                        第 i 个元素/第 i 个组值
   args[i][j]                     组内成员；j 必须编译期常量

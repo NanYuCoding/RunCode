@@ -348,7 +348,9 @@ embed：
   vpath 以 / 结尾 = 目录；否则文件
   sourcepath 相对源文件目录
   embed(vpath) → const unsigned char[N]
-  embed<T>(vpath) → T；T(const unsigned char*, long)
+  embed<T>(vpath) ≡ T(embed(vpath))
+  字节+长度来自资源；T 正常构造，运行期执行
+  T(const unsigned char*, long)；不是编译期构造 T
   vfile = const char*（运行期）
   embed(vfile, p, n) / embed<T>(vfile, out) → bool
   路径禁止绝对/./../反斜杠/通配符
@@ -752,11 +754,15 @@ void hello() {
   f(S)
 函数指针调用：
   (*fp)(S)
+变参函数值/指针：
+  R(T... args) / R(T... args)*
+  f(args...) / (*fp)(args...)
 
 方法值调用：
   mv(&obj, args...)
 方法指针调用：
   (*mp)(&obj, args...)
+  变参方法值/指针与函数值/指针同形，首参 this
   方法指针必须写 &C::method
   方法值写 C::method
 
@@ -1059,6 +1065,9 @@ template<> {
 运行期参数包：
   void f(int... args)
   void g((int, bool)... args)
+  函数、方法、构造函数同一套语法
+  变参方法值/指针与变参函数值/指针同形，首参 this
+  虚方法直接变参仍待定
   args[i] / args[i][j]
   countof(args)
   组值实参写 (v1, v2)
@@ -1399,10 +1408,9 @@ RC 的核心语言不内置 I/O/打印/线程
 
 ```text
 语言语法/语义待定：
-  1. embed<T> 编译期构造的常量求值模型
-  2. 变参方法值/方法指针、虚方法变参
-  3. #cmd 非默认调用约定的函数值/回调
-  4. 语言包 .lang 的部署/搜索路径（工具链）
+  1. 虚方法直接变参
+  2. #cmd 非默认调用约定的函数值/回调
+  3. 语言包 .lang 的部署/搜索路径（工具链）
 标准库：不属于语言原生规范 → stdlib/PENDING.md
 实现限制：不属于语言语义 → toolchain/PENDING.md
 ```

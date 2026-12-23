@@ -1606,7 +1606,7 @@ export int api(int x) : native_fn;
 embed "res/logo.png" "assets/logo.png"       // 注册文件
 embed "res/" "assets"                       // 注册目录
 const unsigned char[] data = embed("res/logo.png"); // 编译期字节
-Image img = embed<Image>("res/logo.png");           // 编译期构造
+Image img = embed<Image>("res/logo.png");           // 普通构造
 bool ok = embed(vfile, p, n);                       // 运行期字节
 bool ok2 = embed<Image>(vfile, img);                // 运行期构造
 ```
@@ -1638,7 +1638,7 @@ embed
 ```text
 embed 是关键字
 embed 路径是字面量
-编译期资源注册/读取/构造
+编译期资源注册/读取
 运行期读取/构造返回 bool
 路径不本地化
 ```
@@ -1648,16 +1648,24 @@ vfile：
   运行期虚拟资源路径
   类型 const char*
 
-编译期：
+编译期资源：
   embed(vpath)              → const unsigned char[N]
-  embed<T>(vpath)           → T
   vpath 必须已注册，否则编译错误
-  T 必须是 class，提供 T(const unsigned char*, long)
-  该构造必须可在编译期求值
+
+embed<T>：
+  embed<T>(vpath) 等价于 T(embed(vpath))
+  字节来自资源，长度 N 随字节一起提供
+  T 必须是 class
+  T 提供普通构造函数 T(const unsigned char*, long)
+  构造按正常运行期调用执行
+  不是编译期执行 T 的构造
+  T 构造可抛异常/有副作用
+  embed<T>(vpath) 不是编译期常量 T
 
 运行期：
   embed(vfile, const unsigned char*& p, long& n) → bool
   embed<T>(vfile, T& out)                        → bool
+  读字节后按同一构造方式构造 T，并移入 out
   T 必须可移动赋值
   失败：返回 false；p = nullptr、n = 0；out 不变
   构造抛出的异常原样传播
@@ -1708,6 +1716,8 @@ Image img = embed<Image>(p);   // 路径必须是字面量
 ```text
 embed 路径必须编译期确定
 资源不存在 → 编译错误
+embed<T> 按普通构造执行，不在编译期执行 T 构造
+embed<T> 不是编译期常量 T
 运行期读取失败 → 返回 false
 embed 注册语句写 ; → 错误
 embed 注册语句不能写括号或逗号
