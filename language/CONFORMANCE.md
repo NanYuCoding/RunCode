@@ -65,9 +65,9 @@ null / nullptr 区分
 #define / #if / #ifdef / #ifndef / #else / #else if / #endif
 宏作用域为当前源文件/TU；import 不导入宏；无 #undef/函数宏/字符串化/token 拼接
 #cmd
-调用约定预定义宏：DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
-调用约定不是语言原生能力；不是关键字；不受语言包控制
-调用约定宏只在 #cmd 调用约定位置识别；RC 作者应避免把这些名称用作标识符
+调用约定预定义 token：DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
+调用约定是函数类型的一部分；不是关键字；不受语言包控制
+调用约定用于函数类型前缀和 #cmd 位置；RC 作者应避免把这些名称用作标识符
 embed
 embed "源" "目标" 注册：不带 ;、允许跨行、第二字符串结束
 embed 使用表达式仍按普通语法带 ;
