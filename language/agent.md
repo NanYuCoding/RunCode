@@ -747,6 +747,7 @@ STDCALL (STDCALL int(int)*)(int)
   main：
     int main()
     int main((const char*) args...)
+  main 必须默认约定；不能写 STDCALL / export / static
   args[0] = 程序名；args[1..] = 用户参数
   顶层只允许声明/定义
 ```
@@ -1272,8 +1273,10 @@ auto f = [base]int(int x) {
 ```
 
 ```text
-lambda 不携带调用约定
-调用约定只由 #cmd 的预定义宏位置使用
+lambda 调用约定（编译器扩展）：
+  空捕获 lambda 可写 STDCALL []int(int){...}
+  带约定后可转同约定函数值/指针
+  捕获 lambda 不能带约定
 ```
 
 ---

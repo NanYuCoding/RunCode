@@ -152,7 +152,7 @@ alias
 类模板偏序：双向推导/单向更特化/不可比歧义/组包平坦包不互比/长度不 tie-break
 函数模板不做偏序；多模板并列歧义
 lambda
-lambda 不携带调用约定
+lambda 调用约定（编译器扩展）：空捕获可带 STDCALL；捕获不可带
 控制流
 初始化器
 ```
@@ -226,7 +226,7 @@ exit 不跑析构
 虚函数/覆盖
 const 方法：this=const C*/const 对象调用限制/无 mutable/const 重载/const 方法值
 程序入口：每 .rc 为 TU；顶层只允许声明/定义；唯一 main→程序；无 main→库；无源码 script/module 标记
-main 签名只允许 int main() / int main((const char*) args...)；args[0]=程序名
+main 签名只允许 int main() / int main((const char*) args...)；必须默认约定，不能 export/static；args[0]=程序名
 全局初始化：零初始化/模块顺序/import DAG/初始化环错误/析构逆序/初始化失败/exit 不跑析构
 new/delete：new T(args...)/new T[n]/无 placement/无 new T{}/分配失败运行期错误
 static：仅局部 static；无顶层 static/静态方法/静态数据成员

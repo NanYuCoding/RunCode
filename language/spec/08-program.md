@@ -29,6 +29,9 @@ main 签名：
   int main()
   int main((const char*) args...)
 
+main 必须使用默认调用约定
+不能写 STDCALL 等约定前缀
+不能 export / static
 args 是 const char* 参数包
 args[0] 是程序名/启动路径
 args[1..] 是用户参数
