@@ -367,18 +367,21 @@ int add(int a, int b) {
 返回类型显式
 参数类型显式
 函数类型：
-  R(Args...)
+  CONV R(Args...)
+  无前缀 = DEFAULT
 函数指针：
-  R(Args...)*
+  CONV R(Args...)*
 ```
 
 ```text
 函数值/函数指针：
-  FunctionName → 函数值 R(S)
-  &FunctionName → 函数指针 R(S)*
+  FunctionName → 函数值 CONV R(S)
+  &FunctionName → 函数指针 CONV R(S)*
 
-  R(S) f = FunctionName;
+  R(S) f = FunctionName;       // 默认约定
+  STDCALL R(S) f = FunctionName; // 非默认约定的 #cmd 函数
   R(S)* fp = &FunctionName;
+  STDCALL R(S)* fp = &FunctionName;
 
   f(S)            函数值调用
   (*fp)(S)        函数指针调用
@@ -386,6 +389,8 @@ int add(int a, int b) {
   函数指针必须写 &
   函数值不能隐式转成函数指针
   函数指针不能直接用 fp(S) 调用
+  函数值/指针的调用约定必须与声明一致
+  不同约定的函数值/指针不隐式互转
 
 方法：
   C::m → 非 const 方法值 C::R(S)
@@ -497,8 +502,8 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
   1 直接调用：name(args) / obj.method(args)
   2 取值/取址：name、&name、C::method、&C::method
   3 显式 cast：把函数名放入函数类型 cast
-     #cmd 的 DEFAULT/CDECL 函数也可作为取值目标
-     非默认调用约定的 #cmd 暂不可取值
+     #cmd 的任意约定函数都可作为取值目标
+     目标函数类型必须带相同约定
 ```
 
 ```text
@@ -534,6 +539,8 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
   显式 cast：
     (R(S))Name
     (R(S)*)&Name
+    (STDCALL R(S))Name
+    (STDCALL R(S)*)&Name
     (C::R(S))C::Method
     (C::R(S)*)&C::Method
     ((const C)::R(S))C::Method
@@ -543,6 +550,8 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
   上下文目标：
     R(S) v = Name;
     R(S)* v = &Name;
+    STDCALL R(S) v = Name;
+    STDCALL R(S)* v = &Name;
     C::R(S) v = C::Method;
     C::R(S)* v = &C::Method;
     (const C)::R(S) v = C::Method;
@@ -563,19 +572,21 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
 
 ```text
 目标匹配：
-  函数值：R(S)
-  函数指针：R(S)*
+  函数值：R(S) / CONV R(S)
+  函数指针：R(S)* / CONV R(S)*
   方法值：C::R(S)
   方法指针：C::R(S)*
   const 方法值：(const C)::R(S)
   const 方法指针：(const C)::R(S)*
-  变参函数值：R(T...)
-  变参函数指针：R(T...)*
+  变参函数值：R(T...) / CONV R(T...)
+  变参函数指针：R(T...)* / CONV R(T...)*
   变参方法值：C::R(T...)
   变参方法指针：C::R(T...)*
   变参 const 方法值：(const C)::R(T...)
   变参 const 方法指针：(const C)::R(T...)*
-  返回 R 和参数 S 都必须匹配
+  返回 R、参数 S、调用约定都必须匹配
+  无前缀 = DEFAULT
+  不同调用约定不隐式互转
   变参方法值/指针与函数值/指针同形，只在前补 this
   默认参数不改变函数类型
   不做函数类型间隐式转换
@@ -583,6 +594,19 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
   不做方法值/指针 ↔ 函数值/指针反向转换
   目标匹配 0 个 → 错误
   目标匹配多个 → 非模板优先；仍并列 → 歧义
+```
+
+```text
+#cmd 函数值：
+  #cmd 声明的调用约定决定函数值/指针类型
+  DEFAULT → R(S) / DEFAULT R(S)
+  CDECL → CDECL R(S)
+  STDCALL → STDCALL R(S)
+  FASTCALL → FASTCALL R(S)
+  WIN64 → WIN64 R(S)
+  SYSV64 → SYSV64 R(S)
+  所有约定均可作为函数值/指针
+  #cmd 函数指针类型必须带相同约定
 ```
 
 ```text

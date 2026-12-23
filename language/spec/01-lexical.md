@@ -1524,14 +1524,15 @@ RC名不同 = RC 别名
 
 ```text
 #cmd 函数值：
-  DEFAULT / CDECL 的 #cmd 函数可取函数指针：
-    R(S)* fp = &native_fn;
-    (*fp)(args...);
-  函数指针类型使用默认调用约定
-  STDCALL / FASTCALL / WIN64 / SYSV64 等非默认约定
-    暂不能通过 R(S)* 表示，也不能取函数值
-  需要非默认回调时，后续必须给函数指针类型增加约定；
-    在此之前只允许直接调用
+  #cmd 声明的约定决定函数值/指针类型
+  #cmd "lib" STDCALL int f(int);
+    f   → 函数值 STDCALL int(int)
+    &f  → 函数指针 STDCALL int(int)*
+  DEFAULT → 默认约定；CDECL/STDCALL/FASTCALL/WIN64/SYSV64
+    各自对应 CONV 前缀
+  所有约定都可作为函数值/指针
+  函数值/指针的约定必须与声明一致
+  不同约定不隐式互转
   #cmd 函数可用 RC 别名/重载名取值
   #cmd 函数不能作为模板
 ```

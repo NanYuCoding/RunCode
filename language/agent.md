@@ -431,8 +431,10 @@ type 是语言关键字
 
 ```text
 #cmd 函数值：
-  DEFAULT / CDECL 可取 R(S)*，调用 (*fp)(...)
-  非默认约定暂不可取值/回调
+  #cmd 声明约定决定类型
+  STDCALL R(S) f / STDCALL R(S)* fp
+  DEFAULT/CDECL/STDCALL/FASTCALL/WIN64/SYSV64 都可取值
+  函数值/指针约定必须与声明一致
   #cmd 不可作模板
 ```
 
@@ -716,6 +718,11 @@ void hello() {
 ```text
 返回类型必须写
 参数类型必须写
+函数类型：调用约定 返回值(参数列表)
+无前缀 = DEFAULT
+STDCALL int(int) / STDCALL int(int)*
+STDCALL (STDCALL int(int)*)(int)
+约定属于类型，不隐式互转
 ```
 
 ```text
@@ -1418,7 +1425,7 @@ RC 的核心语言不内置 I/O/打印/线程
 
 ```text
 语言语法/语义待定：
-  1. #cmd 非默认调用约定的函数值/回调
+  1. RC 自写非默认约定函数/导出（回调声明侧）
   2. 语言包 .lang 的部署/搜索路径（工具链）
 标准库：不属于语言原生规范 → stdlib/PENDING.md
 实现限制：不属于语言语义 → toolchain/PENDING.md

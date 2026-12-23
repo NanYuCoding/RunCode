@@ -232,6 +232,21 @@ const 不得隐式丢弃
 **规则 RC-TYP-04**
 
 ```text
+调用约定前缀：
+  CONV R(Args...)
+  CONV R(Args...)*
+  CONV R(T...)
+  CONV R(T...)*
+
+  CONV = DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
+  无前缀等价 DEFAULT
+  DEFAULT 可显式写出
+  约定属于函数类型身份
+  不同约定不隐式互转
+  只用于函数值/函数指针
+  方法值/指针没有 convention 前缀
+  lambda 只能转默认约定的函数值/指针
+
 函数值：
   R(Args...)
 函数指针：
@@ -305,6 +320,9 @@ const 方法指针：
 
 ```text
 (R)(Args...) 括号用于返回类型消歧
+调用约定前缀放在返回类型括号前：
+  CONV (R)(Args...)
+  STDCALL (STDCALL int(int)*)(int)
 (T) 单类型不是组
 (T1, T2) 2 个以上才是组类型
 ```
@@ -315,6 +333,11 @@ int(int)* fp;               // 函数指针
 (int(int)*)(int) g;         // 函数(int) -> int(int)*
 (int(int)*)(int)* gp;       // 指向 g 的指针
 (int[3]*)(int) h;           // 函数(int) -> int[3]*
+
+STDCALL int(int) sf;        // STDCALL 函数(int) -> int
+STDCALL int(int)* sfp;      // STDCALL 函数指针
+STDCALL (STDCALL int(int)*)(int) sfp2; // STDCALL 函数(int) -> STDCALL int(int)*
+STDCALL (STDCALL int(int)*)(int)* sfp3; // 指向 sfp2 的指针
 ```
 
 ```text

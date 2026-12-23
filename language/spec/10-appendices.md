@@ -162,6 +162,11 @@ int& r = a[0];
 int add(int a, int b);
 int add(int a, int b) { return a + b; }
 
+// 调用约定函数类型
+STDCALL int(int) sf;
+STDCALL int(int)* sfp;
+STDCALL (STDCALL int(int)*)(int) sfp2;
+
 // 默认参数
 int f(int a = 0, int b = 1);
 f(, 5);

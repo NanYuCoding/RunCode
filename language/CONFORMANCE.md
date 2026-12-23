@@ -73,7 +73,7 @@ embed "源" "目标" 注册：不带 ;、允许跨行、第二字符串结束
 embed 使用表达式仍按普通语法带 ;
 embed(vpath) 返回 const unsigned char[N]；embed<T>(vpath) ≡ T(embed(vpath))，T 构造运行期执行
 运行期 vfile=const char*；输出参数/失败规则
-#cmd DEFAULT/CDECL 可取函数指针；非默认约定不可取值
+#cmd 所有约定都可取函数指针；函数类型前缀 CONV 必须与声明一致
 不支持 #include / #undef / #elif / defined / 函数宏
 名称可见：无隐式前向提升；成员函数体可见完整类；using/import 在声明位置生效
 import / export 是声明关键字
@@ -110,6 +110,8 @@ exit
 函数/方法
 函数值：R(S) f = FunctionName；调用 f(S)
 函数指针：R(S)* fp = &FunctionName；调用 (*fp)(S)
+函数类型前缀：STDCALL R(S) / STDCALL R(S)*；约定属于类型，不隐式互转
+#cmd 函数值：约定取自 #cmd 声明；所有约定可取值
 变参函数值/指针：R(T...) / R(T...)*；按声明调用
 方法值：C::R(S) m = C::method；调用 m(&obj, S)
 方法指针：C::R(S)* mp = &C::method；调用 (*mp)(&obj, S)
