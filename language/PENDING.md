@@ -62,8 +62,9 @@
 ```
 
 ```text
-编译器扩展待定（不是语言核心）：
-  RC 自写非默认约定函数/导出（回调声明侧）
+编译器扩展（不是语言核心）：
+  STDCALL 函数声明/定义、export STDCALL、STDCALL []... 已定
+  工具链仍需实现 ABI/符号修饰/平台等细节
   语言包 .lang 部署/搜索路径
   见 toolchain/PENDING.md
 ```

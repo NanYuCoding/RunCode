@@ -191,6 +191,9 @@ RC 的差异：
     C++/MSVC 成员/函数指针：R (__stdcall *)(S)
     C++ 标准不定义 calling convention；MSVC 扩展
     编译器扩展可把约定纳入类型；RC 核心不定义其类型身份
+    编译器扩展回调声明：STDCALL int f(int) / export STDCALL
+    编译器扩展无捕获 lambda：STDCALL []int(int)
+    C++ 标准 lambda 不表达调用约定；MSVC 以函数声明/指针为主
 
 C++ 与 RC 的共同点：
   目标函数类型用于选择重载

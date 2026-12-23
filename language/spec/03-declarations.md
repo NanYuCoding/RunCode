@@ -425,6 +425,14 @@ int add(int a, int b) {
 函数声明：
   R f(Args...);
 
+调用约定（编译器扩展）：
+  STDCALL R f(Args...);
+  STDCALL R f(Args...) { ... }
+  无前缀 = DEFAULT
+  只用于自由函数；方法/构造/析构不加
+  约定进入函数类型/目标匹配
+  export 时写 export STDCALL R f(Args...)
+
 纯虚声明：
   virtual R f(...) = 0;
 
@@ -977,7 +985,8 @@ export：
   重复 export 不报错
   不能用于成员、局部、#cmd、模板组本身
   与 static 互斥
-  必须位于 const/static/类型/template 之前
+  必须位于 const/static/类型/template/调用约定之前
+  export STDCALL R f(...) 合法
 
 无 export：
   对外不可见

@@ -183,19 +183,18 @@ RC 语言核心不定义 calling convention / ABI
 
 ```text
 RC 自写非默认约定函数/导出（回调声明侧）：
-  要让 RC 函数被原生库当回调，函数定义/导出必须能带约定
-  当前语言核心不支持，编译器扩展也未定
-  需要定：
-    函数/导出声明前缀
-    与函数类型/目标匹配的关系
-    export 符号名与 stdcall @N 等修饰
+  已定扩展语法：
+    STDCALL int callback(int a) { ... }
+    STDCALL int callback(int a);
+    export STDCALL int callback(int a);
+    STDCALL []int(int a) { ... }   // 仅捕获列表 [] 空时
+  函数类型：STDCALL int(int) / STDCALL int(int)*
+  仍需工具链确认：
+    export 符号名与 x86 stdcall @N 等修饰
+    函数 ABI/codegen、栈清理、寄存器/返回约定
     x86/x64/ARM 支持范围
-    捕获闭包/方法 this/模板的支持边界
-
-  选项：
-    A 完整扩展：类型 + 函数/导出声明都支持
-    B 仅 #cmd 函数值：不能写 RC 自定义回调
-    C 仅 C 桥/trampoline：语言不加声明前缀
+    捕获闭包、方法 this、模板回调的边界
+    回调异常不得跨 C ABI
 ```
 
 ```text

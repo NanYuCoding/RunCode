@@ -113,6 +113,8 @@ exit
 核心函数类型：R(S) / R(S)*；调用 f(S) / (*fp)(S)
 编译器扩展推荐：STDCALL R(S) / STDCALL R(S)*；类型身份/兼容由编译器定义
 #cmd 函数值：编译器扩展；约定取自 #cmd 声明
+回调声明（编译器扩展）：STDCALL R f(Args...); STDCALL R f(Args...){...}; export STDCALL ...
+STDCALL []R(S){...} 只允许空捕获列表；带约定函数值/指针
 变参函数值/指针：R(T...) / R(T...)*；按声明调用
 方法值：C::R(S) m = C::method；调用 m(&obj, S)
 方法指针：C::R(S)* mp = &C::method；调用 (*mp)(&obj, S)

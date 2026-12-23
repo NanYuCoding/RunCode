@@ -726,6 +726,10 @@ void hello() {
 STDCALL int(int) / STDCALL int(int)*
 STDCALL (STDCALL int(int)*)(int)
 约定类型身份/兼容由编译器扩展定义
+回调声明（编译器扩展）：
+  STDCALL int callback(int a) { ... }
+  STDCALL []int(int a) { ... }   // 仅空捕获列表
+  export STDCALL int callback(int a);
 ```
 
 ```text
@@ -1429,7 +1433,8 @@ RC 的核心语言不内置 I/O/打印/线程
 ```text
 语言语法/语义待定：
   语言核心没有待定项。
-  调用约定扩展（含 RC 自写回调/导出）与 .lang 部署见 toolchain/PENDING.md。
+  调用约定扩展语法已定（STDCALL 函数/导出、STDCALL []...）；
+  工具链实现细节与 .lang 部署见 toolchain/PENDING.md。
 标准库：不属于语言原生规范 → stdlib/PENDING.md
 实现限制：不属于语言语义 → toolchain/PENDING.md
 ```
