@@ -57,6 +57,7 @@
   核心函数类型 R(S) / R(S)*
   调用约定不是语言核心；编译器扩展推荐位置见 01/02
   变参函数值/指针、变参方法值/指针（首参 this）
+  C 风格无类型变参 R(S, ...) / R(S, ...)*；stdarg 的 VaList/va_* 已定
   虚方法直接变参按普通调用 + 虚分派；override 同签名；纯虚/默认参数规则见 06
   main/global init/name order/language pack/static 取舍/@type 标签/宏作用域
 ```
@@ -65,6 +66,7 @@
 编译器扩展（不是语言核心）：
   STDCALL 函数声明/定义、export STDCALL、STDCALL []... 已定
   工具链仍需实现 ABI/符号修饰/平台等细节
+  stdarg 的 VaList/va_* 编译器 intrinsic 与各目标 ABI
   语言包 .lang 部署/搜索路径
   见 toolchain/PENDING.md
 ```

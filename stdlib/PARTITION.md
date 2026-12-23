@@ -24,6 +24,7 @@ stdlib/
   stdfloat.rc
   stdchar.rc
   stdptr.rc
+  stdarg.rc
   option.rc
   result.rc
   error.rc

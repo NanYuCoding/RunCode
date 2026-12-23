@@ -199,6 +199,17 @@ RC 自写非默认约定函数/导出（回调声明侧）：
 ```
 
 ```text
+stdarg 编译器/ABI 实现：
+  VaList 布局按目标 C va_list
+  va_start/va_arg/va_end/va_copy 为编译器 intrinsic
+  x86 Windows C 变参使用 cdecl
+  Win64 的 varargs 浮点寄存器复制规则
+  SysV x64 的 AL/寄存器保存区规则
+  裸 ... 至少一个固定参数；只用于自由函数
+  va_arg<T> 不提供运行时类型/数量检查
+```
+
+```text
 语言包 .lang 搜索与部署：
   JSON 语义已定
   需要定：目录、查找顺序、缺失/版本错误、安装位置

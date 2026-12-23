@@ -26,6 +26,9 @@ toolchain/    工具链
   语言原生能力
   系统原生库
 
+例外：
+  stdarg 的 VaList/va_* 使用编译器 ABI intrinsic
+
 标准库不得依赖：
   Runner 内部 API
   Context 对象
@@ -68,6 +71,7 @@ stdlib/
   stdfloat.rc
   stdchar.rc
   stdptr.rc
+  stdarg.rc
   option.rc
   result.rc
   error.rc

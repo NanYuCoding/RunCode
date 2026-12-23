@@ -235,6 +235,7 @@ const 不得隐式丢弃
 RC 核心函数类型：
   R(Args...)
   R(Args...)*
+  C 风格无类型变参：R(S, ...) / R(S, ...)*
 
 调用约定（编译器扩展，推荐写法）：
   CONV R(Args...)
@@ -392,6 +393,19 @@ STDCALL (STDCALL int(int)*)(int)* sfp3; // 指向 sfp2 的指针
   组值不自动平坦展开
   空包/空变参合法
   不做隐式转换
+
+C 风格无类型变参（stdarg）：
+  R(S, ...)
+  R(S, ...)*
+  S 是至少一个固定参数
+  ... 无名字、必须最后、最多一个
+  不支持 R(...) 这种没有固定参数的形式
+  没有 args / countof / 下标
+  只用于自由函数；方法/构造/析构不使用
+  与 T... / (T1,T2)... 互斥
+  C ABI；x86 Windows 使用 cdecl
+  x86 Windows 不能与 STDCALL/FASTCALL 组合
+  访问通过 stdarg：VaList / va_start / va_arg<T> / va_end / va_copy
 
 编译期类型包：
   T...                         类型参数包

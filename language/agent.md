@@ -721,6 +721,7 @@ void hello() {
 返回类型必须写
 参数类型必须写
 核心函数类型：返回值(参数列表)
+C 风格无类型变参：R(S, ...) / R(S, ...)*
 编译器扩展推荐：调用约定 返回值(参数列表)
 无前缀 = DEFAULT
 STDCALL int(int) / STDCALL int(int)*
@@ -747,7 +748,7 @@ STDCALL (STDCALL int(int)*)(int)
   main：
     int main()
     int main((const char*) args...)
-  main 必须默认约定；不能写 STDCALL / export / static
+  main 必须默认约定；不能写 STDCALL / export / static；不能用 C 风格无类型 ...
   args[0] = 程序名；args[1..] = 用户参数
   顶层只允许声明/定义
 ```
@@ -772,6 +773,22 @@ STDCALL (STDCALL int(int)*)(int)
 变参函数值/指针：
   R(T...) / R(T...)*
   f(args...) / (*fp)(args...)
+
+C 风格无类型变参（stdarg）：
+  R(S, ...) / R(S, ...)*
+  S 至少一个固定参数
+  ... 无名、最后、最多一个
+  没有 args/countof/下标
+  只用于自由函数；方法/构造/析构不用
+  C ABI；x86 Windows 为 cdecl
+  import stdarg;
+  VaList ap;
+  va_start(ap, last);
+  T v = va_arg<T>(ap);
+  va_end(ap);
+  va_copy(dst, src);
+  VaList 是 ABI 不透明类型；不能默认复制
+  va_arg 不检查实际类型/剩余数量
 
 方法值调用：
   mv(&obj, args...)

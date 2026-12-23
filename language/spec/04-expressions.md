@@ -182,6 +182,37 @@ obj->m                // obj 不是指针
   函数指针必须带 (*...)
   函数指针不能直接写 fp(S)
 
+C 风格无类型变参调用：
+  f(a, x, y)        固定参数 + 额外实参
+  (*fp)(a, x, y)    函数指针
+  额外实参数量任意；无 args/countof/下标
+  额外实参按 C default promotions 传递：
+    char/short/bool -> int（unsigned 规则按目标 C ABI）
+    float -> double
+    数组/函数 -> 指针
+  额外实参只允许 C ABI 可表示的标量/指针/函数指针/struct/enum
+  class/object/组类型/类型化包/引用 不能作为额外实参
+  ... 与 T... / (T1,T2)... 互斥
+  不产生动态包
+
+stdarg：
+  import stdarg;
+  VaList ap;
+  va_start(ap, last);        // last 必须是当前函数最后一个固定参数
+  T v = va_arg<T>(ap);       // T 必须是提升后的实际类型
+  // T 不能是有符号/无符号 char/short、bool、float；用 int/double 等提升后类型
+  va_end(ap);
+  va_copy(dst, src);         // 需要两次读取时
+
+  VaList 是 ABI 不透明类型；不能复制赋值；由 va_start/va_copy 初始化
+  va_start 只能在带裸 ... 的自由函数内调用
+  va_start/va_arg/va_end/va_copy 由编译器 intrinsic 降级
+  va_arg<T> 顺序读取，不检查实际类型/剩余数量
+  类型不符或读取过量属于 FFI 合同破坏
+  T 不允许 class/object/组/类型化包/引用；C ABI struct/enum 可用
+  没有运行时 count/tag；不是动态包
+```
+
 方法值/方法指针调用：
   mv(&obj, args...)             非 const 方法值
   (*mp)(&obj, args...)          非 const 方法指针

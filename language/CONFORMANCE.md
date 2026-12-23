@@ -116,6 +116,9 @@ exit
 回调声明（编译器扩展）：STDCALL R f(Args...); STDCALL R f(Args...){...}; export STDCALL ...
 STDCALL []R(S){...} 只允许空捕获列表；带约定函数值/指针
 变参函数值/指针：R(T...) / R(T...)*；按声明调用
+C 风格无类型变参：R(S, ...) / R(S, ...)*；S 至少一个固定参数；无 args/countof/下标；仅自由函数
+C 变参额外实参：default promotions（char/short/bool→int、float→double、数组/函数→指针）；class/object/group/pack/reference 禁止；struct/enum 可用
+stdarg：VaList / va_start(ap,last) / va_arg<T>(ap) / va_end / va_copy；va_arg 不检查实际类型/数量
 方法值：C::R(S) m = C::method；调用 m(&obj, S)
 方法指针：C::R(S)* mp = &C::method；调用 (*mp)(&obj, S)
 变参方法值/指针：C::R(T...) / C::R(T...)*；与函数同形，首参 this
@@ -226,7 +229,7 @@ exit 不跑析构
 虚函数/覆盖
 const 方法：this=const C*/const 对象调用限制/无 mutable/const 重载/const 方法值
 程序入口：每 .rc 为 TU；顶层只允许声明/定义；唯一 main→程序；无 main→库；无源码 script/module 标记
-main 签名只允许 int main() / int main((const char*) args...)；必须默认约定，不能 export/static；args[0]=程序名
+main 签名只允许 int main() / int main((const char*) args...)；必须默认约定，不能 export/static；不能用 C 风格无类型 ...；args[0]=程序名
 全局初始化：零初始化/模块顺序/import DAG/初始化环错误/析构逆序/初始化失败/exit 不跑析构
 new/delete：new T(args...)/new T[n]/无 placement/无 new T{}/分配失败运行期错误
 static：仅局部 static；无顶层 static/静态方法/静态数据成员

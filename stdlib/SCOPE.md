@@ -17,6 +17,9 @@ toolchain/   工具链
 标准库只依赖：
   language 原生能力
   系统原生库
+
+例外：
+  stdarg 的 VaList/va_* 使用编译器 ABI intrinsic
 ```
 
 ```text
@@ -31,8 +34,8 @@ toolchain/   工具链
 ## 2. 初版模块
 
 ```text
-54 个模块
-71 个类型
+55 个模块
+72 个类型
 ```
 
 | 模块 | 类型 | 初版内容 |
@@ -41,6 +44,7 @@ toolchain/   工具链
 | `stdfloat` | 标准浮点 | `F32` `F64` |
 | `stdchar` | 标准字符 | `C8` `C16` `C32` `C64` |
 | `stdptr` | 标准指针 | `P32` `P64` `TP32` `TP64` |
+| `stdarg` | 无类型变参 | `VaList` |
 | `option` | 可选 | `Option` |
 | `result` | 结果 | `Result` |
 | `error` | 错误 | `Error` |

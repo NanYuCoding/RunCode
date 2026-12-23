@@ -12,6 +12,7 @@
   stdfloat: F32 F64
   stdchar : C8 C16 C32 C64
   stdptr  : P32 P64 TP32 TP64
+  stdarg  : VaList
   option  : Option
   result  : Result
   error   : Error
@@ -58,6 +59,8 @@
 
 已定范围：
   标准指针、类型信息、初版模块清单见 stdlib/SCOPE.md
+  stdarg API/调用形态见 stdlib/DESIGN.md §4.4
+  stdarg 的 VaList/va_* 编译器 intrinsic 见 toolchain/PENDING.md
 
 未定：
   stdint API

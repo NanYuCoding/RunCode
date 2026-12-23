@@ -61,6 +61,14 @@
 ```
 
 ```text
+stdarg 例外：
+  va_start/va_arg/va_end/va_copy 与 VaList 表示是 ABI intrinsic
+  由编译器/ABI 提供降级
+  API、调用形态与使用约束仍由 stdlib/stdarg 定义
+  编译器不因此提供其他标准库语义
+```
+
+```text
 普通项目：
   API 文件提供声明
   src 实现文件由 Builder 源清单给出

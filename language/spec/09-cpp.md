@@ -248,6 +248,16 @@ lambda：
   C++ 类模板和函数模板都有偏序
   RC 只做类模板偏序；函数模板不做偏序
 
+C 风格无类型变参：
+  C++：int f(int a, ...); + va_list / va_start / va_arg(ap,T) / va_end
+  RC：int f(int a, ...); + stdarg 的 VaList / va_start / va_arg<T>(ap) / va_end
+  C++ 的 va_arg 是宏，RC 的 va_arg 是泛型调用语法
+  C++ 的隐式 this 也允许在成员函数里用 ...；RC 只允许自由函数
+  C++ 默认实参提升与 RC 相同：char/short/bool→int，float→double
+  x86 Windows 的 C++ 变参函数使用 cdecl；RC 裸 ... 使用同一 ABI
+  C++ 的 va_arg 错类型是 UB；RC 没有运行时检查，错类型/多读是 FFI 合同破坏
+  C++ 的 va_list 布局由目标 ABI 决定；RC 的 VaList 与之对齐
+
 虚方法变参：
   C++ 允许 virtual 函数带 C 风格 ...
   RC 的 T... 是类型化运行期包，不等同于 C 风格无类型 ...

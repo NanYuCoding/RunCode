@@ -1510,6 +1510,8 @@ RC 作者应避免把 DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
   编译器预定义：DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
   不是关键字，不受语言包控制
   只在该位置识别
+  C 风格无类型变参使用裸 ...：int api(int, ...);
+  x86 Windows 的 native C 变参函数必须使用 cdecl
   RC 作者应避免把这些名称用作标识符
   见 1.9 预定义宏
 

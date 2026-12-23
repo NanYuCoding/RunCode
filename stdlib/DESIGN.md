@@ -66,6 +66,14 @@ C++ 风格：
 ```
 
 ```text
+stdarg 例外：
+  stdarg 是 ABI intrinsic 标准库
+  VaList 表示与 va_* 降级由编译器/ABI 提供
+  API/调用形态/约束仍由 stdlib/stdarg 定义
+  编译器不实现其他标准库语义
+```
+
+```text
 调用形态是 API 层约定
 不是二进制 ABI 约定
 ABI 由工具链/平台决定
@@ -121,6 +129,7 @@ toolchain/ → language/ + stdlib/（作为库）
 标准浮点
 标准字符
 标准指针
+无类型变参
 可选/结果
 错误
 视图
@@ -333,6 +342,81 @@ TypeInfo 库必须保证：
 ```text
 TypeInfo 自己的描述符也由同一机制生成
 不要求先有 TypeInfo 实例才能生成它的描述符
+```
+
+## 4.4 无类型变参 stdarg
+
+```text
+API：
+  import stdarg;
+
+  type VaList;
+
+  template<T> {
+      void va_start(VaList& ap, T& last);
+      T va_arg(VaList& ap);
+  }
+
+  void va_end(VaList& ap);
+  void va_copy(VaList& dst, VaList& src);
+```
+
+```text
+VaList：
+  ABI 不透明类型
+  布局与目标 C ABI 的 va_list 等价
+  不能由用户构造/复制赋值；只能由 va_start 或 va_copy 初始化
+  只在当前函数调用期间有效；不能返回/存储到调用之后
+  可作为 C ABI 参数传给接受 va_list 的 C 函数（由工具链确认）
+```
+
+```text
+va_start：
+  只能在带裸 ... 的 RC 自由函数内调用
+  last 必须是该函数最后一个固定参数
+  函数必须有至少一个固定参数
+  由编译器 intrinsic 降级；标准库只定义 API/契约
+```
+
+```text
+va_arg<T>：
+  顺序读取下一个实参，返回 T
+  T 必须是实际实参经 default promotion 后的 C ABI 类型
+  T 不能是有符号/无符号 char/short、bool、float；用 int/double 等提升后类型
+  允许：标量、指针、函数指针、C ABI struct、enum
+  不允许：class/object、组类型、类型化包、引用
+  没有 count、tag、下标；不能检查实际类型或剩余数量
+  类型不符或读取过量属于 FFI 合同破坏；stdarg 不提供运行时校验
+```
+
+```text
+va_end / va_copy：
+  va_end 与 va_start 配对；可能为空操作
+  需要两次读取时先 va_copy；不能靠复制赋值
+```
+
+```text
+编译器/ABI intrinsic：
+  VaList 表示、va_start/va_arg/va_end/va_copy 的降级
+  由编译器/工具链提供
+  标准库仍负责 API、调用形态和约束
+  stdarg 没有普通 .rc 函数体；编译器必须实现这些 intrinsic
+```
+
+```text
+C ABI：
+  x86 Windows 的 C 风格无类型变参使用 cdecl
+  x64/ARM 按目标 C ABI
+  不支持把 bare ... 与 STDCALL/FASTCALL 组合
+  ... 不产生动态包；没有 args/countof/index
+```
+
+```text
+C++ 参考：
+  C++ 的 <cstdarg> 提供 va_list/va_start/va_arg/va_end/va_copy
+  RC 用 VaList/va_start/va_arg<T>/va_end/va_copy
+  RC 的 va_arg 用泛型写法 va_arg<T>(ap)
+  RC 的裸 ... 只用于自由函数；方法/构造/析构继续用类型化包
 ```
 
 ## 5. 内存设计

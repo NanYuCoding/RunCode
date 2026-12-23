@@ -175,6 +175,19 @@ STDCALL int callback(int a) { return a; }
 STDCALL []int(int a) { return a; }
 export STDCALL int callback2(int a);
 
+// C 风格无类型变参 + stdarg
+import stdarg;
+int sum(int n, ...) {
+    VaList ap;
+    va_start(ap, n);
+    int s = 0;
+    for (int i = 0; i < n; ++i) {
+        s += va_arg<int>(ap);
+    }
+    va_end(ap);
+    return s;
+}
+
 // 默认参数
 int f(int a = 0, int b = 1);
 f(, 5);

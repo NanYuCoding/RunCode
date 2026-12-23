@@ -2,7 +2,7 @@
 
 > 标准库版本：1。
 > 状态：分层建议，待确认；调用形态已定。
-> 当前规模：54 个模块、71 个类型。
+> 当前规模：55 个模块、72 个类型。
 > 约束：API 为 `stdlib/<name>.rc`，实现为 `stdlib/src/<name>.rc`；本文件只定义逻辑分层。
 
 ## 1. 方案
@@ -45,6 +45,7 @@ stdint
 stdfloat
 stdchar
 stdptr
+stdarg
 error
 memory
 typeinfo
@@ -327,6 +328,14 @@ F3
   标准库有实际 .rc 实现
   不是编译器内置实现
   编译器可提供语言 intrinsic，但不提供标准库语义
+```
+
+```text
+stdarg 例外：
+  stdarg 是 ABI intrinsic 标准库
+  VaList 表示与 va_* 降级由编译器/ABI 提供
+  API/调用形态/约束仍由 stdlib/stdarg 定义
+  编译器不实现其他标准库语义
 ```
 
 ## 5. 文件布局
