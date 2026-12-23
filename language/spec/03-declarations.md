@@ -569,12 +569,12 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
   方法指针：C::R(S)*
   const 方法值：(const C)::R(S)
   const 方法指针：(const C)::R(S)*
-  变参函数值：R(T... args)
-  变参函数指针：R(T... args)*
-  变参方法值：C::R(T... args)
-  变参方法指针：C::R(T... args)*
-  变参 const 方法值：(const C)::R(T... args)
-  变参 const 方法指针：(const C)::R(T... args)*
+  变参函数值：R(T...)
+  变参函数指针：R(T...)*
+  变参方法值：C::R(T...)
+  变参方法指针：C::R(T...)*
+  变参 const 方法值：(const C)::R(T...)
+  变参 const 方法指针：(const C)::R(T...)*
   返回 R 和参数 S 都必须匹配
   变参方法值/指针与函数值/指针同形，只在前补 this
   默认参数不改变函数类型

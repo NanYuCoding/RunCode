@@ -755,7 +755,7 @@ void hello() {
 函数指针调用：
   (*fp)(S)
 变参函数值/指针：
-  R(T... args) / R(T... args)*
+  R(T...) / R(T...)*
   f(args...) / (*fp)(args...)
 
 方法值调用：

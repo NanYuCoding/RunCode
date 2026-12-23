@@ -110,10 +110,10 @@ exit
 函数/方法
 函数值：R(S) f = FunctionName；调用 f(S)
 函数指针：R(S)* fp = &FunctionName；调用 (*fp)(S)
-变参函数值/指针：R(T... args) / R(T... args)*；按声明调用
+变参函数值/指针：R(T...) / R(T...)*；按声明调用
 方法值：C::R(S) m = C::method；调用 m(&obj, S)
 方法指针：C::R(S)* mp = &C::method；调用 (*mp)(&obj, S)
-变参方法值/指针：C::R(T... args) / C::R(T... args)*；与函数同形，首参 this
+变参方法值/指针：C::R(T...) / C::R(T...)*；与函数同形，首参 this
 const 方法值：(const C)::R(S)；const 方法指针：(const C)::R(S)*
 虚方法可取值/取址并虚分派；纯虚可取值；继承方法可用派生 C::m；构造/析构/运算符/转换函数不可取；访问控制先过滤
 方法值/指针退化到函数值/指针；退化后类型信息丢失

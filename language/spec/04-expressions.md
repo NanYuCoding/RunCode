@@ -182,10 +182,10 @@ obj->m                // obj 不是指针
   (*mp)(&obj, args...)          非 const 方法指针
   (const C)::R(S) m = C::m;     const 方法值
   (const C)::R(S)* mp = &C::m;  const 方法指针
-  变参方法值：C::R(T... args)
-  变参方法指针：C::R(T... args)*
-  变参 const 方法值：(const C)::R(T... args)
-  变参 const 方法指针：(const C)::R(T... args)*
+  变参方法值：C::R(T...)
+  变参方法指针：C::R(T...)*
+  变参 const 方法值：(const C)::R(T...)
+  变参 const 方法指针：(const C)::R(T...)*
   变参方法调用同样写 m(&obj, args...)
   变参方法值/指针与函数值/指针同形，首参是 this
   const 方法调用首参是 const C*
