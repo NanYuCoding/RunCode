@@ -232,7 +232,11 @@ const 不得隐式丢弃
 **规则 RC-TYP-04**
 
 ```text
-调用约定前缀：
+RC 核心函数类型：
+  R(Args...)
+  R(Args...)*
+
+调用约定（编译器扩展，推荐写法）：
   CONV R(Args...)
   CONV R(Args...)*
   CONV R(T...)
@@ -241,8 +245,9 @@ const 不得隐式丢弃
   CONV = DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
   无前缀等价 DEFAULT
   DEFAULT 可显式写出
-  约定属于函数类型身份
-  不同约定不隐式互转
+  不是 RC 核心类型
+  编译器扩展可定义约定类型身份/兼容性
+  不同约定不互转（推荐）
   只用于函数值/函数指针
   方法值/指针没有 convention 前缀
   lambda 只能转默认约定的函数值/指针

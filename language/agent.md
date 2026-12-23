@@ -420,22 +420,23 @@ type 是语言关键字
   WIN64
   SYSV64
 
-调用约定
+调用约定（编译器扩展）
+  RC 核心不定义 calling convention
   由预定义 token 提供
-  不是关键字
-  不受语言包控制
-  可用于函数类型前缀
+  不是关键字，不受语言包控制
+  推荐用于函数类型前缀
   也用于 #cmd 调用约定位置
-  ABI 语义由实现/工具链定义
+  ABI 语义和类型兼容由实际编译器/工具链定义
   RC 作者应避免把这些名称用作标识符
 ```
 
 ```text
-#cmd 函数值：
+#cmd 函数值（编译器扩展）：
   #cmd 声明约定决定类型
   STDCALL R(S) f / STDCALL R(S)* fp
   DEFAULT/CDECL/STDCALL/FASTCALL/WIN64/SYSV64 都可取值
   函数值/指针约定必须与声明一致
+  是否支持由编译器扩展/目标 ABI 决定
   #cmd 不可作模板
 ```
 
@@ -719,11 +720,12 @@ void hello() {
 ```text
 返回类型必须写
 参数类型必须写
-函数类型：调用约定 返回值(参数列表)
+核心函数类型：返回值(参数列表)
+编译器扩展推荐：调用约定 返回值(参数列表)
 无前缀 = DEFAULT
 STDCALL int(int) / STDCALL int(int)*
 STDCALL (STDCALL int(int)*)(int)
-约定属于类型，不隐式互转
+约定类型身份/兼容由编译器扩展定义
 ```
 
 ```text
@@ -1426,8 +1428,8 @@ RC 的核心语言不内置 I/O/打印/线程
 
 ```text
 语言语法/语义待定：
-  1. RC 自写非默认约定函数/导出（回调声明侧）
-  2. 语言包 .lang 的部署/搜索路径（工具链）
+  语言核心没有待定项。
+  调用约定扩展（含 RC 自写回调/导出）与 .lang 部署见 toolchain/PENDING.md。
 标准库：不属于语言原生规范 → stdlib/PENDING.md
 实现限制：不属于语言语义 → toolchain/PENDING.md
 ```

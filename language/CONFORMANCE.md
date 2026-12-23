@@ -65,9 +65,9 @@ null / nullptr 区分
 #define / #if / #ifdef / #ifndef / #else / #else if / #endif
 宏作用域为当前源文件/TU；import 不导入宏；无 #undef/函数宏/字符串化/token 拼接
 #cmd
-调用约定预定义 token：DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
-调用约定是函数类型的一部分；不是关键字；不受语言包控制
-调用约定用于函数类型前缀和 #cmd 位置；RC 作者应避免把这些名称用作标识符
+调用约定预定义 token：DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64（编译器扩展）
+RC 核心不定义 calling convention；不是关键字；不受语言包控制
+调用约定推荐用于函数类型前缀和 #cmd 位置；RC 作者应避免把这些名称用作标识符
 embed
 embed "源" "目标" 注册：不带 ;、允许跨行、第二字符串结束
 embed 使用表达式仍按普通语法带 ;
@@ -110,8 +110,9 @@ exit
 函数/方法
 函数值：R(S) f = FunctionName；调用 f(S)
 函数指针：R(S)* fp = &FunctionName；调用 (*fp)(S)
-函数类型前缀：STDCALL R(S) / STDCALL R(S)*；约定属于类型，不隐式互转
-#cmd 函数值：约定取自 #cmd 声明；所有约定可取值
+核心函数类型：R(S) / R(S)*；调用 f(S) / (*fp)(S)
+编译器扩展推荐：STDCALL R(S) / STDCALL R(S)*；类型身份/兼容由编译器定义
+#cmd 函数值：编译器扩展；约定取自 #cmd 声明
 变参函数值/指针：R(T...) / R(T...)*；按声明调用
 方法值：C::R(S) m = C::method；调用 m(&obj, S)
 方法指针：C::R(S)* mp = &C::method；调用 (*mp)(&obj, S)

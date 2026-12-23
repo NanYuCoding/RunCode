@@ -367,19 +367,22 @@ int add(int a, int b) {
 返回类型显式
 参数类型显式
 函数类型：
-  CONV R(Args...)
-  无前缀 = DEFAULT
+  R(Args...)
 函数指针：
+  R(Args...)*
+编译器扩展推荐：
+  CONV R(Args...)
   CONV R(Args...)*
+  无前缀 = DEFAULT
 ```
 
 ```text
 函数值/函数指针：
-  FunctionName → 函数值 CONV R(S)
-  &FunctionName → 函数指针 CONV R(S)*
+  FunctionName → 函数值 R(S)（核心）；编译器扩展可写 CONV R(S)
+  &FunctionName → 函数指针 R(S)*；编译器扩展可写 CONV R(S)*
 
-  R(S) f = FunctionName;       // 默认约定
-  STDCALL R(S) f = FunctionName; // 非默认约定的 #cmd 函数
+  R(S) f = FunctionName;       // 核心默认约定
+  STDCALL R(S) f = FunctionName; // 编译器扩展示例
   R(S)* fp = &FunctionName;
   STDCALL R(S)* fp = &FunctionName;
 
@@ -572,21 +575,22 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
 
 ```text
 目标匹配：
-  函数值：R(S) / CONV R(S)
-  函数指针：R(S)* / CONV R(S)*
+  核心函数值：R(S) / 变参 R(T...)
+  核心函数指针：R(S)* / 变参 R(T...)*
+  编译器扩展：CONV R(S) / CONV R(S)* / CONV R(T...) / CONV R(T...)*
   方法值：C::R(S)
   方法指针：C::R(S)*
   const 方法值：(const C)::R(S)
   const 方法指针：(const C)::R(S)*
-  变参函数值：R(T...) / CONV R(T...)
-  变参函数指针：R(T...)* / CONV R(T...)*
   变参方法值：C::R(T...)
   变参方法指针：C::R(T...)*
   变参 const 方法值：(const C)::R(T...)
   变参 const 方法指针：(const C)::R(T...)*
-  返回 R、参数 S、调用约定都必须匹配
+  返回 R、参数 S 都必须匹配
+  核心语言不定义调用约定
+  编译器扩展可把 CONV 纳入类型身份/匹配
   无前缀 = DEFAULT
-  不同调用约定不隐式互转
+  不同调用约定不隐式互转（扩展推荐）
   变参方法值/指针与函数值/指针同形，只在前补 this
   默认参数不改变函数类型
   不做函数类型间隐式转换
@@ -597,7 +601,7 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
 ```
 
 ```text
-#cmd 函数值：
+#cmd 函数值（编译器扩展）：
   #cmd 声明的调用约定决定函数值/指针类型
   DEFAULT → R(S) / DEFAULT R(S)
   CDECL → CDECL R(S)
@@ -607,6 +611,7 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
   SYSV64 → SYSV64 R(S)
   所有约定均可作为函数值/指针
   #cmd 函数指针类型必须带相同约定
+  是否支持由编译器扩展/目标 ABI 决定
 ```
 
 ```text

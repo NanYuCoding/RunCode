@@ -185,11 +185,12 @@ RC 的差异：
   RC 不允许对构造/析构/运算符/转换函数取方法值或方法指针
 
   调用约定：
-    RC 函数类型前缀：STDCALL R(S) / STDCALL R(S)*
+    RC 核心语言不定义 calling convention
+    编译器扩展推荐位置：STDCALL R(S) / STDCALL R(S)*
     RC 返回函数指针需括号：STDCALL (STDCALL int(int)*)(int)
     C++/MSVC 成员/函数指针：R (__stdcall *)(S)
     C++ 标准不定义 calling convention；MSVC 扩展
-    RC 的 CONV 是类型的一部分；不同约定不隐式互转
+    编译器扩展可把约定纳入类型；RC 核心不定义其类型身份
 
 C++ 与 RC 的共同点：
   目标函数类型用于选择重载
