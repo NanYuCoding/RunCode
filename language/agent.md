@@ -787,8 +787,21 @@ C 风格无类型变参（stdarg）：
   T v = va_arg<T>(ap);
   va_end(ap);
   va_copy(dst, src);
-  VaList 是 ABI 不透明类型；不能默认复制
+  VaList 是 ABI 不透明类型；不能复制赋值；由 va_start/va_copy 初始化
   va_arg 不检查实际类型/剩余数量
+  C ABI 标量用 CInt/CLong/CLongLong/CDouble 等 C 别名
+  函数模板可以带 ...；所有实例化同一 C varargs ABI
+  函数模板的调用约定固定在定义，不能按实例化改变
+  alias/重载不能用调用约定区分；alias 继承目标约定
+  f(int) 与 f(int, ...) 可并存；... 候选优先度最低
+  默认参数只在固定参数上
+  alias 签名可带尾部 ...；alias 继承目标 C ABI
+  #cmd 变参函数值和函数指针为 R(S, ...) / R(S, ...)*
+  #cmd 可声明接受 VaList 的 C v* 函数
+  方法/构造/析构不用裸 ...；不提供 C varargs lambda
+  上下文回调：native 接收 (R(S, void*)* entry, void* context)
+  捕获 lambda/方法 this 需用户写 thunk + context；不自动转裸函数指针
+  native 导出名必须由工具链显式配置；export 不改写 native 符号名
 
 方法值调用：
   mv(&obj, args...)

@@ -35,14 +35,14 @@ toolchain/   工具链
 
 ```text
 55 个模块
-72 个类型
+86 个类型
 ```
 
 | 模块 | 类型 | 初版内容 |
 |---|---|---|
-| `stdint` | 标准整型 | `I8` `I16` `I32` `I64` `U8` `U16` `U32` `U64` |
-| `stdfloat` | 标准浮点 | `F32` `F64` |
-| `stdchar` | 标准字符 | `C8` `C16` `C32` `C64` |
+| `stdint` | 标准整型 | `I8` `I16` `I32` `I64` `U8` `U16` `U32` `U64` `CShort` `CUShort` `CInt` `CUInt` `CLong` `CULong` `CLongLong` `CULongLong` `CBool` |
+| `stdfloat` | 标准浮点 | `F32` `F64` `CFloat` `CDouble` |
+| `stdchar` | 标准字符 | `C8` `C16` `C32` `C64` `CChar` `CSChar` `CUChar` |
 | `stdptr` | 标准指针 | `P32` `P64` `TP32` `TP64` |
 | `stdarg` | 无类型变参 | `VaList` |
 | `option` | 可选 | `Option` |

@@ -197,6 +197,57 @@ I/O
 标准整型不改变语言原生标量语义
 ```
 
+## 4.1.1 C ABI 标量别名
+
+```text
+stdint：
+  CShort CUShort CInt CUInt CLong CULong CLongLong CULongLong CBool
+
+stdchar：
+  CChar CSChar CUChar
+
+stdfloat：
+  CFloat CDouble
+```
+
+```text
+这些别名对应目标 C ABI 的标量类型：
+  CChar 是 C char（signedness 由目标决定）
+  CSChar/CUChar 是 C signed/unsigned char
+  CShort/CUShort 是 C short/unsigned short
+  CInt/CUInt 是 C int/unsigned int
+  CLong/CULong 是 C long/unsigned long（平台宽度不同）
+  CLongLong/CULongLong 是 C long long/unsigned long long
+  CBool 是 C _Bool
+  CFloat/CDouble 是 C float/double
+  不提供 C long double
+```
+
+```text
+#cmd 和 stdarg 的 C 原型必须使用 C ABI 别名：
+  CInt printf(const CChar*, ...)
+  CInt va_arg<CInt>(VaList&)
+```
+
+```text
+不要把 RC 的 8 字节 long 直接当作 C long：
+  RC long 固定 8 字节
+  C long 在 Windows 为 4 字节，在 Linux 为 8 字节
+  需要 C int 用 CInt；需要 C long 用 CLong；需要 C long long 用 CLongLong
+```
+
+```text
+默认提升按 C ABI 别名进行：
+  CChar/CSChar/CUChar/CShort/CUShort/CBool → CInt 或 CUInt
+  CFloat → CDouble
+  数组/函数 → 指针
+```
+
+```text
+C ABI 别名属于 stdint/stdchar/stdfloat；
+stdarg 使用这些别名构造 va_arg<T>，不另造一套 C 类型。
+```
+
 ## 4.2 标准指针
 
 ```text
@@ -382,8 +433,9 @@ va_start：
 va_arg<T>：
   顺序读取下一个实参，返回 T
   T 必须是实际实参经 default promotion 后的 C ABI 类型
-  T 不能是有符号/无符号 char/short、bool、float；用 int/double 等提升后类型
-  允许：标量、指针、函数指针、C ABI struct、enum
+  T 不能是 CChar/CSChar/CUChar/CShort/CUShort/CBool/CFloat；用 CInt/CDouble 等提升后类型
+  C ABI 标量使用 CInt/CLong/CLongLong/CDouble 等别名
+  允许：C ABI 标量、指针、函数指针、C ABI struct、enum
   不允许：class/object、组类型、类型化包、引用
   没有 count、tag、下标；不能检查实际类型或剩余数量
   类型不符或读取过量属于 FFI 合同破坏；stdarg 不提供运行时校验

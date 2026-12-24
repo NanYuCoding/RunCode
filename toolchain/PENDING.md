@@ -189,13 +189,20 @@ RC 自写非默认约定函数/导出（回调声明侧）：
     export STDCALL int callback(int a);
     STDCALL []int(int a) { ... }   // 仅捕获列表 [] 空时
   函数类型：STDCALL int(int) / STDCALL int(int)*
+  已定：
+    调用约定固定在函数/模板定义；不能按实例化改变
+    不能只按调用约定区分重载
+    alias 签名不含约定；alias 继承目标约定
+    C 风格变参回调只能是 cdecl；STDCALL 变参不成立
+    上下文回调采用 (entry, void* context) 手工 thunk
+    不自动生成捕获闭包/方法 this 的编译器 thunk
+    回调异常不得跨 C ABI
   仍需工具链确认：
-    export 符号名与 x86 stdcall @N 等修饰
+    native 导出符号名与 x86 stdcall @N 等修饰
     函数 ABI/codegen、栈清理、寄存器/返回约定
     x86/x64/ARM 支持范围
-    捕获闭包、方法 this、模板回调、变参回调的边界
-    调用约定参与 alias / 重载 / 函数模板的规则
-    回调异常不得跨 C ABI
+    平台 token 扩展：THISCALL / VECTORCALL / AAPCS 系列
+    回调 ABI 的跨模块/跨语言一致性
 ```
 
 ```text

@@ -1512,6 +1512,8 @@ RC 作者应避免把 DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
   只在该位置识别
   C 风格无类型变参使用裸 ...：int api(int, ...);
   x86 Windows 的 native C 变参函数必须使用 cdecl
+  C 原型使用 stdint/stdchar/stdfloat 的 C ABI 别名（CInt/CLong/CLongLong/CDouble…）
+  RC 的 8 字节 long 不能直接当 C long
   RC 作者应避免把这些名称用作标识符
   见 1.9 预定义宏
 

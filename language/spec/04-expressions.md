@@ -187,10 +187,11 @@ C 风格无类型变参调用：
   (*fp)(a, x, y)    函数指针
   额外实参数量任意；无 args/countof/下标
   额外实参按 C default promotions 传递：
-    char/short/bool -> int（unsigned 规则按目标 C ABI）
-    float -> double
+    CChar/CSChar/CUChar/CShort/CUShort/CBool -> CInt 或 CUInt
+    CFloat -> CDouble
     数组/函数 -> 指针
   额外实参只允许 C ABI 可表示的标量/指针/函数指针/struct/enum
+  C ABI 标量使用 stdint/stdchar/stdfloat 的 C 别名（CInt/CLong/CLongLong/CDouble…）
   class/object/组类型/类型化包/引用 不能作为额外实参
   ... 与 T... / (T1,T2)... 互斥
   不产生动态包
@@ -199,8 +200,9 @@ stdarg：
   import stdarg;
   VaList ap;
   va_start(ap, last);        // last 必须是当前函数最后一个固定参数
-  T v = va_arg<T>(ap);       // T 必须是提升后的实际类型
-  // T 不能是有符号/无符号 char/short、bool、float；用 int/double 等提升后类型
+  T v = va_arg<T>(ap);       // T 必须是提升后的 C ABI 类型
+  // T 不能是 CChar/CSChar/CUChar/CShort/CUShort/CBool/CFloat；用 CInt/CDouble 等提升后类型
+  C ABI 标量使用 CInt/CLong/CLongLong/CUInt/… 别名，不使用 RC 的 long 冒充 C long
   va_end(ap);
   va_copy(dst, src);         // 需要两次读取时
 
@@ -637,6 +639,11 @@ lambda 必写：
   不能转函数指针
   &lambda 也不能产生函数指针
   不能带调用约定前缀
+
+C 风格无类型变参 lambda：
+  不提供 C 风格裸 ... 的 lambda
+  C varargs 回调写成具名自由函数
+  捕获 lambda/方法回调使用 context + 手写 thunk，不自动转裸函数指针
 
 保存捕获闭包使用 Function 库
 ```

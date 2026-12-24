@@ -117,8 +117,14 @@ exit
 STDCALL []R(S){...} 只允许空捕获列表；带约定函数值/指针
 变参函数值/指针：R(T...) / R(T...)*；按声明调用
 C 风格无类型变参：R(S, ...) / R(S, ...)*；S 至少一个固定参数；无 args/countof/下标；仅自由函数
-C 变参额外实参：default promotions（char/short/bool→int、float→double、数组/函数→指针）；class/object/group/pack/reference 禁止；struct/enum 可用
+C 变参额外实参：CChar/CSChar/CUChar/CShort/CUShort/CBool→CInt/CUInt、CFloat→CDouble、数组/函数→指针；class/object/group/pack/reference 禁止；struct/enum 可用
+C ABI 标量别名：CInt/CLong/CLongLong/CDouble 等；不把 RC 的 long 当 C long
 stdarg：VaList / va_start(ap,last) / va_arg<T>(ap) / va_end / va_copy；va_arg 不检查实际类型/数量
+C varargs + 模板/重载/默认参数/alias：#cmd 函数值/指针 R(S,...)*；VaList 可传 C v* 函数
+函数模板约定：约定固定在定义，实例化不能改
+alias/重载约定：不按约定区分；alias 继承目标约定；同参数不同约定=重定义
+上下文回调：native 接收 (entry, void* context)；捕获 lambda/方法需手写 thunk + context；不自动转裸指针
+native 导出名：必须由工具链显式配置；export 不改写 native 符号名
 方法值：C::R(S) m = C::method；调用 m(&obj, S)
 方法指针：C::R(S)* mp = &C::method；调用 (*mp)(&obj, S)
 变参方法值/指针：C::R(T...) / C::R(T...)*；与函数同形，首参 this

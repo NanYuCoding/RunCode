@@ -124,6 +124,10 @@ ABI 语义由实现/工具链定义
 
 调用约定宏（编译器预定义，非关键字，不受语言包控制）：
   DEFAULT / CDECL / STDCALL / FASTCALL / WIN64 / SYSV64
+
+C ABI 变参示例：
+  #cmd "libc" CInt printf(const CChar*, ...);
+  #cmd "libc" CInt vprintf(const CChar*, VaList);
 ```
 
 # 附录 C. 优先级速查

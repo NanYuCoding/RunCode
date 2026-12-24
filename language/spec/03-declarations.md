@@ -538,6 +538,12 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
   按实参选，不按返回类型选
   参与：实参个数、默认参数、空位、转换、模板推断、显式模板实参
   方法另含接收者类型
+  C 风格无类型 ... 候选：
+    固定参数匹配后，剩余实参进入 ... 尾
+    固定参数都不匹配 → ... 候选不可行
+    ... 候选比同名的固定参数候选差；仅当没有更优固定候选时选中
+    f(int) 与 f(int, ...) 可并存；f(1) 优先 f(int)，f(1,2) 用 f(int, ...)
+    ... 候选之间比较固定参数；固定参数并列 → 歧义
   非模板优先于模板
   每个实参不更差且至少一个更好
   唯一最优 → 选中
@@ -636,6 +642,30 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
   所有约定均可作为函数值/指针
   #cmd 函数指针类型必须带相同约定
   是否支持由编译器扩展/目标 ABI 决定
+
+#cmd C 风格变参：
+  #cmd "libc" CInt printf(const CChar*, ...);
+  printf → CInt(const CChar*, ...)
+  &printf → CInt(const CChar*, ...)*
+  C 变参函数值和指针按 C ABI 匹配；x86 Windows 为 cdecl
+  #cmd 的 C 原型使用 C ABI 别名（CInt/CLong/CLongLong/CDouble…）
+  不把 RC 的 8 字节 long 直接当 C long
+
+#cmd VaList：
+  #cmd "libc" CInt vprintf(const CChar*, VaList);
+  VaList 按目标 C ABI 作为 C va_list 参数传递
+  用于 vprintf/vsnprintf 等接受 va_list 的 C 函数
+
+上下文回调（C ABI 模式）：
+  Native API 必须接收一对参数：
+    entry: R(S, void*)*
+    context: void*
+  RC 侧写一个自由函数 thunk，最后一个参数是 void* context
+  context 携带对象/捕获状态；native 调用时原样回传
+  捕获 lambda 或方法 this 必须由用户打包为 context + thunk
+  RC 不自动把捕获 lambda/方法转换成裸函数指针
+  不提供 compiler-generated closure thunk
+  C++ 参考同样是 void* + static thunk；不是自动闭包转换
 ```
 
 ```text
@@ -806,6 +836,8 @@ f(, 5);
 运行期 argc 完整
 默认值必须编译期常量
 默认值不进入函数签名/导出名
+C 风格无类型 ... 函数的默认参数只能出现在固定参数上
+... 尾部没有默认值
 ```
 
 ```text
@@ -962,17 +994,25 @@ alias 重载选择：
     不冻结声明快照
   带签名 alias：
     alias A f(T);
+    alias A f(S, ...);
     alias A C::m(T) const;
     只允许函数/方法重载集
-    签名只含参数类型 + 方法 const
-    不含返回类型
+    签名只含参数类型 + 方法 const + 尾部 C 风格 ...
+    不含返回类型、调用约定
     必须恰好 1 个匹配
     0 个匹配 → 错误
     多个匹配 → 错误
+    目标 C 变参函数可带 ... 签名匹配；alias 继承目标 C ABI/stdarg 契约
 
   alias 名本身不可重载：
     同一 alias 名只能声明一次
     不能用多个 alias 声明拆分目标重载集
+
+  调用约定：
+    不进 alias 签名
+    alias 继承命中目标的调用约定
+    不能只按调用约定区分重载
+    同一参数/const 但不同约定 → 重定义错误
 
   不可重载目标（变量/类型/常量/成员字段等）：
     只允许裸名 alias
@@ -1003,6 +1043,13 @@ export：
   与 static 互斥
   必须位于 const/static/类型/template/调用约定之前
   export STDCALL R f(...) 合法
+
+native 导出名：
+  export 只控制 RC 模块导出面
+  export 不改写 native 符号名
+  Native 符号名必须由工具链显式配置
+  x86 stdcall @N 等修饰归工具链
+  不承诺源码名或未修饰名
 
 无 export：
   对外不可见
@@ -1104,6 +1151,13 @@ template<R, T> {
   T*
   const T*
 
+C 风格无类型 ... 与调用约定：
+  函数模板可以使用裸 ...
+  ... 属于模板函数签名，所有实例化共享同一 C varargs ABI
+  调用约定固定在模板定义上；所有实例化同约定
+  不提供实例化级调用约定
+  不能按实例化改变 ... 形状/固定参数/C ABI
+
 只推断类型参数
 推断阶段不做隐式转换
 同一 T 多处出现必须一致
@@ -1124,6 +1178,7 @@ template<R, T> {
   具体实例可写 Name<T...>
   方法模板具体实例见 3.9.1
   #cmd 不能是模板
+  C 风格变参函数模板的实例类型为 R(S, ...) / R(S, ...)*
 ```
 
 ```text
