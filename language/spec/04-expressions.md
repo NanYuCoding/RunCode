@@ -191,7 +191,7 @@ C 风格无类型变参调用：
     CFloat -> CDouble
     数组/函数 -> 指针
   额外实参只允许 C ABI 可表示的标量/指针/函数指针/struct/enum
-  C ABI 标量使用 stdint/stdchar/stdfloat 的 C 别名（CInt/CLong/CLongLong/CDouble…）
+  C ABI 标量使用 ctype 的 C 别名（CInt/CLong/CLongLong/CDouble…）
   class/object/组类型/类型化包/引用 不能作为额外实参
   ... 与 T... / (T1,T2)... 互斥
   不产生动态包

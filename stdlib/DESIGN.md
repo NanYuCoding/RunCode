@@ -129,6 +129,7 @@ toolchain/ → language/ + stdlib/（作为库）
 标准浮点
 标准字符
 标准指针
+C ABI 标量
 无类型变参
 可选/结果
 错误
@@ -197,16 +198,12 @@ I/O
 标准整型不改变语言原生标量语义
 ```
 
-## 4.1.1 C ABI 标量别名
+## 4.1.1 ctype C ABI 标量
 
 ```text
-stdint：
-  CShort CUShort CInt CUInt CLong CULong CLongLong CULongLong CBool
-
-stdchar：
-  CChar CSChar CUChar
-
-stdfloat：
+ctype：
+  CChar CSChar CUChar CShort CUShort CInt CUInt
+  CLong CULong CLongLong CULongLong CBool
   CFloat CDouble
 ```
 
@@ -244,7 +241,7 @@ stdfloat：
 ```
 
 ```text
-C ABI 别名属于 stdint/stdchar/stdfloat；
+C ABI 别名属于 ctype；
 stdarg 使用这些别名构造 va_arg<T>，不另造一套 C 类型。
 ```
 

@@ -71,6 +71,7 @@ stdlib/
   stdfloat.rc
   stdchar.rc
   stdptr.rc
+  ctype.rc
   stdarg.rc
   option.rc
   result.rc

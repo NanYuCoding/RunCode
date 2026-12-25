@@ -648,7 +648,7 @@ int f(int) { ... }       // 与上面的 f() 是不同签名
   printf → CInt(const CChar*, ...)
   &printf → CInt(const CChar*, ...)*
   C 变参函数值和指针按 C ABI 匹配；x86 Windows 为 cdecl
-  #cmd 的 C 原型使用 C ABI 别名（CInt/CLong/CLongLong/CDouble…）
+  #cmd 的 C 原型使用 ctype 的 C ABI 别名（CInt/CLong/CLongLong/CDouble…）
   不把 RC 的 8 字节 long 直接当 C long
 
 #cmd VaList：

@@ -8,9 +8,10 @@
 
 ```text
 已定名称：
-  stdint  : I8 I16 I32 I64 U8 U16 U32 U64 CShort CUShort CInt CUInt CLong CULong CLongLong CULongLong CBool
-  stdfloat: F32 F64 CFloat CDouble
-  stdchar : C8 C16 C32 C64 CChar CSChar CUChar
+  stdint  : I8 I16 I32 I64 U8 U16 U32 U64
+  stdfloat: F32 F64
+  stdchar : C8 C16 C32 C64
+  ctype   : CChar CSChar CUChar CShort CUShort CInt CUInt CLong CULong CLongLong CULongLong CBool CFloat CDouble
   stdptr  : P32 P64 TP32 TP64
   stdarg  : VaList
   option  : Option

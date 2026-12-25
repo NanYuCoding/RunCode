@@ -34,16 +34,17 @@ toolchain/   工具链
 ## 2. 初版模块
 
 ```text
-55 个模块
+56 个模块
 86 个类型
 ```
 
 | 模块 | 类型 | 初版内容 |
 |---|---|---|
-| `stdint` | 标准整型 | `I8` `I16` `I32` `I64` `U8` `U16` `U32` `U64` `CShort` `CUShort` `CInt` `CUInt` `CLong` `CULong` `CLongLong` `CULongLong` `CBool` |
-| `stdfloat` | 标准浮点 | `F32` `F64` `CFloat` `CDouble` |
-| `stdchar` | 标准字符 | `C8` `C16` `C32` `C64` `CChar` `CSChar` `CUChar` |
+| `stdint` | 标准整型 | `I8` `I16` `I32` `I64` `U8` `U16` `U32` `U64` |
+| `stdfloat` | 标准浮点 | `F32` `F64` |
+| `stdchar` | 标准字符 | `C8` `C16` `C32` `C64` |
 | `stdptr` | 标准指针 | `P32` `P64` `TP32` `TP64` |
+| `ctype` | C ABI 标量 | `CChar` `CSChar` `CUChar` `CShort` `CUShort` `CInt` `CUInt` `CLong` `CULong` `CLongLong` `CULongLong` `CBool` `CFloat` `CDouble` |
 | `stdarg` | 无类型变参 | `VaList` |
 | `option` | 可选 | `Option` |
 | `result` | 结果 | `Result` |

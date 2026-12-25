@@ -24,6 +24,7 @@ stdlib/
   stdfloat.rc
   stdchar.rc
   stdptr.rc
+  ctype.rc
   stdarg.rc
   option.rc
   result.rc
@@ -229,7 +230,7 @@ platform 可以依赖 core/ext 与系统原生库
 
 ## 6. 不建议拆的原因
 
-### stdint / stdfloat / stdchar / stdptr
+### stdint / stdfloat / stdchar / stdptr / ctype
 
 ```text
 是同一类基础类型族
