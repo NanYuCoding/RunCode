@@ -1,0 +1,9 @@
+void inc(int& v) {
+    v = v + 1;
+}
+
+int main() {
+    int x = 4;
+    inc(x);
+    return x;
+}

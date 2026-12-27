@@ -88,7 +88,11 @@ private:
     bool is_struct(TypePtr type) const;
     bool is_enum(TypePtr type) const;
     bool is_void(TypePtr type) const;
+    bool is_reference(TypePtr type) const;
+    bool is_rvalue_reference(TypePtr type) const;
+    TypePtr strip_reference(TypePtr type) const;
     bool is_nominal(TypePtr type) const;
+    bool can_bind_reference(const ExprPtr& expr, TypePtr target);
     bool contains_auto(TypePtr type) const;
     bool infer_auto(TypePtr declared, ExprPtr initializer, TypePtr& inferred,
                      const SourceLocation& location);

@@ -1,0 +1,6 @@
+int main() {
+    int[3] a = {1, 2, 3};
+    int[3]& r = a;
+    r[1] = 7;
+    return a[1];
+}

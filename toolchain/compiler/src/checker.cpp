@@ -141,6 +141,10 @@ void Checker::check_struct(StructDeclPtr decl) {
         }
         TypePtr resolved = resolve_type(field.type, true);
         field.type = resolved;
+        if (resolved->kind == TypeKind::Reference) {
+            error("E_SEMA_REFERENCE_FIELD", field.location,
+                  "reference fields are not supported in M0");
+        }
         if (field.type->kind == TypeKind::Void) {
             error("E_SEMA_FIELD_VOID", field.location,
                   "a field cannot have type void");
@@ -209,6 +213,11 @@ void Checker::check_function(FunctionDeclPtr decl) {
     if (!return_type) {
         return;
     }
+    if (is_reference(return_type)) {
+        error("E_SEMA_REFERENCE_RETURN", decl->location,
+              "reference return types are not supported in M0");
+        return;
+    }
     decl->return_type = return_type;
 
     std::vector<TypePtr> param_types;
@@ -223,6 +232,10 @@ void Checker::check_function(FunctionDeclPtr decl) {
         if (resolved->kind == TypeKind::Void) {
             error("E_SEMA_PARAM_VOID", param.location,
                   "a parameter cannot have type void");
+        }
+        if (is_rvalue_reference(resolved)) {
+            error("E_SEMA_REFERENCE_RVALUE", param.location,
+                  "rvalue reference parameters are not supported in M0");
         }
         if (resolved->kind == TypeKind::Array) {
             error("E_SEMA_PARAM_ARRAY", param.location,
@@ -294,6 +307,12 @@ void Checker::check_function(FunctionDeclPtr decl) {
 void Checker::check_global_variable(VariableDeclPtr variable) {
     if (!variable) return;
 
+    if (contains_auto(variable->type)) {
+        error("E_SEMA_AUTO_SCOPE", variable->location,
+              "auto is only allowed in local variable declarations");
+        return;
+    }
+
     TypePtr type = resolve_type(variable->type, false);
     if (type->kind == TypeKind::Void) {
         error("E_SEMA_VARIABLE_VOID", variable->location,
@@ -314,6 +333,17 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
     type = resolve_type(type, true);
     variable->type = type;
     variable->is_const = type->is_const;
+
+    if (is_reference(type)) {
+        if (is_rvalue_reference(type)) {
+            error("E_SEMA_REFERENCE_RVALUE", variable->location,
+                  "rvalue reference variables are not supported in M0");
+        } else {
+            error("E_SEMA_REFERENCE_SCOPE", variable->location,
+                  "global reference variables are not supported in M0");
+        }
+        return;
+    }
 
     if (functions_.count(variable->name) || globals_.count(variable->name) ||
         enum_constants_.count(variable->name)) {
@@ -376,6 +406,7 @@ bool Checker::valid_type_base(TypePtr type) const {
     case TypeKind::Enum:
     case TypeKind::Null:
     case TypeKind::Auto:
+    case TypeKind::Reference:
         return false;
     case TypeKind::Array:
         return type->array_size >= 0 && valid_array_element(type->element);
@@ -404,6 +435,7 @@ bool Checker::valid_array_element(TypePtr type) const {
     case TypeKind::Null:
     case TypeKind::Named:
     case TypeKind::Auto:
+    case TypeKind::Reference:
         return false;
     case TypeKind::Array:
         return type->array_size >= 0 && valid_array_element(type->element);
@@ -457,12 +489,31 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
     if (!type) return makeScalar(TypeKind::Int);
 
     if (type->kind == TypeKind::Pointer) {
+        if (type->element && type->element->kind == TypeKind::Reference) {
+            error("E_SEMA_REFERENCE_COMPOSITE", SourceLocation{},
+                  "a pointer to a reference is not allowed");
+        }
         TypePtr element = resolve_type(type->element, false);
         TypePtr result = makePointer(element);
         result->is_const = type->is_const;
         return result;
     }
+    if (type->kind == TypeKind::Reference) {
+        TypePtr target = resolve_type(type->element, true);
+        if (target && target->kind == TypeKind::Void) {
+            error("E_SEMA_REFERENCE_TO_VOID", SourceLocation{},
+                  "a reference cannot refer to void");
+            return makeScalar(TypeKind::Int);
+        }
+        TypePtr result = makeReference(target, type->is_rvalue);
+        result->is_const = type->is_const;
+        return result;
+    }
     if (type->kind == TypeKind::Array) {
+        if (type->element && type->element->kind == TypeKind::Reference) {
+            error("E_SEMA_REFERENCE_COMPOSITE", SourceLocation{},
+                  "an array of references is not allowed");
+        }
         if (require_complete && type->array_size < 0) {
             error("E_SEMA_INCOMPLETE_ARRAY", SourceLocation{},
                   "array element count is unknown");
@@ -561,6 +612,7 @@ int64_t Checker::size_of(TypePtr type) {
     case TypeKind::Double: return 8;
     case TypeKind::Enum: return 4;
     case TypeKind::Pointer: return 8;
+    case TypeKind::Reference: return 8;
     case TypeKind::Array:
         if (type->array_size < 0) {
             error("E_SEMA_INCOMPLETE_ARRAY", SourceLocation{},
@@ -603,7 +655,8 @@ int64_t Checker::align_of(TypePtr type) {
     case TypeKind::Enum: return 4;
     case TypeKind::Long:
     case TypeKind::Double:
-    case TypeKind::Pointer: return 8;
+    case TypeKind::Pointer:
+    case TypeKind::Reference: return 8;
     case TypeKind::Array: return align_of(type->element);
     case TypeKind::Struct: {
         auto it = structs_.find(type->name);
@@ -625,7 +678,9 @@ void Checker::check_function_body(FunctionDeclPtr decl) {
     scopes_.clear();
     push_scope();
     for (const Param& param : decl->params) {
-        declare_local(param.name, param.type, param.type->is_const, param.location);
+        TypePtr target = strip_reference(param.type);
+        declare_local(param.name, param.type, target ? target->is_const : false,
+                      param.location);
     }
     current_return_type_ = decl->return_type;
     loop_depth_ = 0;
@@ -819,8 +874,37 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
 
     type = resolve_type(type, true);
     decl->type = type;
-    decl->is_const = type->is_const;
 
+    if (type->kind == TypeKind::Reference) {
+        if (is_rvalue_reference(type)) {
+            error("E_SEMA_REFERENCE_RVALUE", decl->location,
+                  "rvalue reference variables are not supported in M0");
+            return;
+        }
+        if (global) {
+            error("E_SEMA_REFERENCE_SCOPE", decl->location,
+                  "global reference variables are not supported in M0");
+            return;
+        }
+        if (!decl->init) {
+            error("E_SEMA_REFERENCE_INIT", decl->location,
+                  "a reference variable must be initialized");
+            return;
+        }
+        if (decl->init->kind == ExprKind::InitList) {
+            error("E_SEMA_REFERENCE_INIT", decl->location,
+                  "a reference cannot be initialized by an initializer list");
+            return;
+        }
+        TypePtr target = type->element;
+        check_expr(decl->init);
+        if (!can_bind_reference(decl->init, target)) return;
+        decl->is_const = target && target->is_const;
+        declare_local(decl->name, type, decl->is_const, decl->location);
+        return;
+    }
+
+    decl->is_const = type->is_const;
     if (decl->init) {
         check_initializer(type, decl->init);
     }
@@ -834,6 +918,11 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
 
 void Checker::check_initializer(TypePtr type, ExprPtr init) {
     if (!init) return;
+    if (type && type->kind == TypeKind::Reference) {
+        error("E_SEMA_REFERENCE_INIT", init->location,
+              "a reference cannot be initialized by value");
+        return;
+    }
 
     if (init->kind == ExprKind::InitList) {
         if (type->kind == TypeKind::Array) {
@@ -933,12 +1022,12 @@ TypePtr Checker::check_expr(const ExprPtr& expr) {
     case ExprKind::Name: {
         LocalInfo local;
         if (lookup_local(expr->name, local)) {
-            expr->type = local.type;
+            expr->type = strip_reference(local.type);
             return expr->type;
         }
         auto global = globals_.find(expr->name);
         if (global != globals_.end()) {
-            expr->type = global->second->type;
+            expr->type = strip_reference(global->second->type);
             return expr->type;
         }
         int64_t value = 0;
@@ -1038,11 +1127,21 @@ TypePtr Checker::check_call(const ExprPtr& expr) {
 
     const std::size_t count = std::min(expr->args.size(), function->param_types.size());
     for (std::size_t i = 0; i < count; ++i) {
+        TypePtr parameter_type = function->param_types[i];
         TypePtr argument_type = check_expr(expr->args[i]);
-        if (!can_implicit(expr->args[i], function->param_types[i])) {
+        if (is_reference(parameter_type)) {
+            if (is_rvalue_reference(parameter_type)) {
+                error("E_SEMA_REFERENCE_RVALUE", expr->args[i]->location,
+                      "rvalue reference parameters are not supported in M0");
+            } else {
+                can_bind_reference(expr->args[i], parameter_type->element);
+            }
+            continue;
+        }
+        if (!can_implicit(expr->args[i], parameter_type)) {
             error("E_SEMA_ARGUMENT_TYPE", expr->args[i]->location,
                   "argument " + std::to_string(i + 1) + " of '" + name +
-                      "' expects " + type_name(function->param_types[i]) +
+                      "' expects " + type_name(parameter_type) +
                       ", got " + type_name(argument_type));
         }
     }
@@ -1259,6 +1358,11 @@ TypePtr Checker::check_cast(const ExprPtr& expr) {
     }
     TypePtr to = resolve_type(expr->target_type, true);
     expr->target_type = to;
+    if (is_reference(to)) {
+        error("E_SEMA_REFERENCE_TYPE", expr->location,
+              "casts to reference types are not allowed");
+        return from;
+    }
     if (!can_explicit_cast(from, to)) {
         error("E_SEMA_CAST", expr->location,
               "cannot cast " + type_name(from) + " to " + type_name(to));
@@ -1442,6 +1546,21 @@ bool Checker::is_pointer(TypePtr type) const {
     return type && type->kind == TypeKind::Pointer;
 }
 
+bool Checker::is_reference(TypePtr type) const {
+    return type && type->kind == TypeKind::Reference;
+}
+
+bool Checker::is_rvalue_reference(TypePtr type) const {
+    return is_reference(type) && type->is_rvalue;
+}
+
+TypePtr Checker::strip_reference(TypePtr type) const {
+    while (type && type->kind == TypeKind::Reference) {
+        type = type->element;
+    }
+    return type;
+}
+
 bool Checker::is_struct(TypePtr type) const {
     return type && type->kind == TypeKind::Struct;
 }
@@ -1466,6 +1585,39 @@ bool Checker::infer_auto(TypePtr declared, ExprPtr initializer, TypePtr& inferre
     if (!initializer) {
         error("E_SEMA_AUTO_INIT", location, "auto requires an initializer");
         return false;
+    }
+
+    if (declared->kind == TypeKind::Reference) {
+        if (declared->is_rvalue) {
+            error("E_SEMA_REFERENCE_RVALUE", location,
+                  "auto&& is not supported in M0");
+            return false;
+        }
+        if (!declared->element || declared->element->kind != TypeKind::Auto) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "only auto& may deduce a reference");
+            return false;
+        }
+        if (initializer->kind == ExprKind::InitList) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto& cannot be deduced from an initializer list");
+            return false;
+        }
+        TypePtr type = check_expr(initializer);
+        if (!type || type->kind == TypeKind::Null || type->kind == TypeKind::Void) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto& requires an lvalue initializer");
+            return false;
+        }
+        if (!is_lvalue(initializer)) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto& requires an lvalue initializer");
+            return false;
+        }
+        TypePtr target = std::make_shared<Type>(*type);
+        if (declared->element->is_const) target->is_const = true;
+        inferred = makeReference(target, false);
+        return true;
     }
 
     if (declared->kind == TypeKind::Auto) {
@@ -1563,6 +1715,31 @@ bool Checker::infer_auto(TypePtr declared, ExprPtr initializer, TypePtr& inferre
     return false;
 }
 
+bool Checker::can_bind_reference(const ExprPtr& expr, TypePtr target) {
+    if (!expr || !expr->type || !target) return false;
+    if (is_reference(target) || is_rvalue_reference(target)) {
+        error("E_SEMA_REFERENCE_TYPE", expr->location,
+              "reference target cannot itself be a reference");
+        return false;
+    }
+    if (!is_lvalue(expr)) {
+        error("E_SEMA_REFERENCE_BIND", expr->location,
+              "a reference must bind to an lvalue; temporaries are not supported in M0");
+        return false;
+    }
+    if (!same_type(strip_reference(expr->type), target)) {
+        error("E_SEMA_REFERENCE_BIND", expr->location,
+              "reference target type does not match");
+        return false;
+    }
+    if (!target->is_const && is_const_lvalue(expr)) {
+        error("E_SEMA_REFERENCE_CONST", expr->location,
+              "a non-const reference cannot bind to a const object");
+        return false;
+    }
+    return true;
+}
+
 bool Checker::is_nominal(TypePtr type) const {
     return type && type->kind == TypeKind::Nominal;
 }
@@ -1573,6 +1750,8 @@ bool Checker::same_type(const TypePtr& a, const TypePtr& b) const {
     switch (a->kind) {
     case TypeKind::Pointer:
         return same_type(a->element, b->element);
+    case TypeKind::Reference:
+        return a->is_rvalue == b->is_rvalue && same_type(a->element, b->element);
     case TypeKind::Array:
         return a->array_size == b->array_size && same_type(a->element, b->element);
     case TypeKind::Struct:
@@ -1878,6 +2057,8 @@ std::string Checker::type_name(TypePtr type) const {
     case TypeKind::Float: return "float";
     case TypeKind::Double: return "double";
     case TypeKind::Pointer: return type_name(type->element) + "*";
+    case TypeKind::Reference:
+        return type_name(type->element) + (type->is_rvalue ? "&&" : "&");
     case TypeKind::Array: {
         std::string size = type->array_size < 0 ? "" : std::to_string(type->array_size);
         return type_name(type->element) + "[" + size + "]";
@@ -1886,6 +2067,7 @@ std::string Checker::type_name(TypePtr type) const {
     case TypeKind::Enum: return "enum " + type->name;
     case TypeKind::Named: return type->name;
     case TypeKind::Nominal: return type->name;
+    case TypeKind::Auto: return "auto";
     case TypeKind::Null: return "nullptr";
     }
     return "<unknown>";

@@ -3,9 +3,14 @@
 
   This grammar is intentionally narrower than the full RC core:
   it describes exactly the M0 parser surface implemented by the M0 compiler.
-  Unsupported core features (class, template, lambda, reference,
-  new/delete, exception, namespace, import/export, C FFI, etc.) are not
+  Unsupported core features (class, template, lambda, new/delete,
+  exception, namespace, import/export, C FFI, etc.) are not
   productions in this grammar.
+
+  Reference suffixes & and && are parsed, including reference folding.
+  M0 accepts lvalue references in local variables, parameters, and auto&.
+  Rvalue references, reference returns, reference fields, and global
+  reference variables are rejected semantically.
 
   auto is parsed here only for local variable declarations. It is not valid
   in function signatures, fields, type declarations, globals, casts, or
@@ -62,7 +67,8 @@ initializer =
     ;
 
 (* M0 permits at most one array dimension, but pointers may surround it. *)
-type = [ "const" ] base_type { "*" } [ array_suffix { "*" } ] ;
+type = [ "const" ] base_type { "*" | "&" | "&&" }
+       [ array_suffix { "*" | "&" | "&&" } ] ;
 array_suffix = "[" [ INTEGER ] "]" ;
 
 base_type =

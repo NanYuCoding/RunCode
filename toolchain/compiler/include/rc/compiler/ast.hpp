@@ -19,6 +19,7 @@ enum class TypeKind {
     Float,
     Double,
     Pointer,
+    Reference,
     Array,
     Struct,
     Enum,
@@ -33,6 +34,7 @@ struct Type {
     bool is_unsigned = false;
     bool is_const = false;
     bool is_complete = false;
+    bool is_rvalue = false;
     int64_t array_size = -1;
     std::shared_ptr<Type> element;
     std::string name;
@@ -53,6 +55,23 @@ inline TypePtr makePointer(TypePtr element) {
     type->kind = TypeKind::Pointer;
     type->element = std::move(element);
     type->is_complete = true;
+    return type;
+}
+
+inline TypePtr makeReference(TypePtr element, bool is_rvalue) {
+    if (element && element->kind == TypeKind::Reference) {
+        auto type = std::make_shared<Type>();
+        type->kind = TypeKind::Reference;
+        type->element = element->element;
+        type->is_rvalue = element->is_rvalue && is_rvalue;
+        type->is_complete = element->element && element->element->is_complete;
+        return type;
+    }
+    auto type = std::make_shared<Type>();
+    type->kind = TypeKind::Reference;
+    type->element = std::move(element);
+    type->is_rvalue = is_rvalue;
+    type->is_complete = type->element && type->element->is_complete;
     return type;
 }
 

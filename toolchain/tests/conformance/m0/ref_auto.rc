@@ -1,0 +1,6 @@
+int main() {
+    int x = 3;
+    auto& r = x;
+    r = 8;
+    return x;
+}

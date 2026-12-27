@@ -1,0 +1,8 @@
+// Expected: E_SEMA_REFERENCE_FIELD.
+struct S {
+    int& r;
+}
+
+int main() {
+    return 0;
+}

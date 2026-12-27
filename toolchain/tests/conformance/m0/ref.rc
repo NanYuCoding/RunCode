@@ -1,0 +1,6 @@
+int main() {
+    int x = 1;
+    int& r = x;
+    r = 2;
+    return x;
+}

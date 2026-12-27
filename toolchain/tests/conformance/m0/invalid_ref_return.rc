@@ -1,0 +1,9 @@
+// Expected: E_SEMA_REFERENCE_RETURN.
+int& f() {
+    int x = 1;
+    return x;
+}
+
+int main() {
+    return 0;
+}

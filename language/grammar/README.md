@@ -8,7 +8,7 @@ grammar.
 M0 grammar:
   token surface and parser structure implemented by toolchain/compiler
   canonical keywords only
-  no class / template / lambda / reference / new / delete / exceptions
+  no class / template / lambda / new / delete / exceptions
   no namespace / import / export / #module / #define
   no C FFI / calling conventions / C varargs / stdarg
 ```

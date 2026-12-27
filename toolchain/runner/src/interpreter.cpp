@@ -122,6 +122,8 @@ bool same_type(TypePtr a, TypePtr b) {
     switch (a->kind) {
     case TypeKind::Pointer:
         return same_type(a->element, b->element);
+    case TypeKind::Reference:
+        return a->is_rvalue == b->is_rvalue && same_type(a->element, b->element);
     case TypeKind::Array:
         return a->array_size == b->array_size && same_type(a->element, b->element);
     case TypeKind::Struct:
@@ -212,6 +214,8 @@ std::string type_name(TypePtr type) {
     case TypeKind::Float: return "float";
     case TypeKind::Double: return "double";
     case TypeKind::Pointer: return type_name(type->element) + "*";
+    case TypeKind::Reference:
+        return type_name(type->element) + (type->is_rvalue ? "&&" : "&");
     case TypeKind::Array: {
         std::string count = type->array_size < 0 ? "" : std::to_string(type->array_size);
         return type_name(type->element) + "[" + count + "]";
@@ -220,6 +224,7 @@ std::string type_name(TypePtr type) {
     case TypeKind::Enum: return "enum " + type->name;
     case TypeKind::Named: return type->name;
     case TypeKind::Nominal: return type->name;
+    case TypeKind::Auto: return "auto";
     case TypeKind::Null: return "nullptr";
     }
     return "<unknown>";
@@ -279,6 +284,7 @@ struct Interpreter::Impl {
             auto it = structs_.find(type->name);
             return it == structs_.end() ? 0 : it->second->size;
         }
+        case TypeKind::Reference: return 8;
         case TypeKind::Named:
             return 0;
         case TypeKind::Nominal:
@@ -355,7 +361,8 @@ struct Interpreter::Impl {
     std::shared_ptr<Cell> local_cell(const std::string& name) const;
 
     Value call_function(const std::string& name, const std::vector<Value>& args);
-    Value call_user_function(const FunctionDeclPtr& decl, const std::vector<Value>& args);
+    Value call_user_function(const FunctionDeclPtr& decl, const std::vector<Value>& args,
+                             const std::vector<std::shared_ptr<Cell>>& arg_cells);
     bool is_host_function(const std::string& name) const;
     void setup();
     void initialize_globals();
@@ -1153,18 +1160,12 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
     }
     const std::string& name = expr->lhs->name;
 
-    std::vector<Value> args;
-    args.reserve(expr->args.size());
-    for (const ExprPtr& arg : expr->args) {
-        args.push_back(eval(arg));
-    }
-
     if (name == "print") {
         if (!is_host_function("print")) {
             fail("E_RUNTIME_HOST_UNBOUND", "print is not bound");
         }
-        if (args.size() != 1) fail("E_RUNTIME_ARGUMENTS", "print expects one argument");
-        Value value = convert(args[0], makeScalar(TypeKind::Int));
+        if (expr->args.size() != 1) fail("E_RUNTIME_ARGUMENTS", "print expects one argument");
+        Value value = convert(eval(expr->args[0]), makeScalar(TypeKind::Int));
         if (print_) print_(value.integer);
         return make_int(makeScalar(TypeKind::Int), 0);
     }
@@ -1179,24 +1180,43 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
     }
 
     const FunctionDeclPtr& decl = it->second.decl;
-    if (args.size() != decl->params.size()) {
+    if (expr->args.size() != decl->params.size()) {
         fail("E_RUNTIME_ARGUMENTS", "wrong number of arguments for '" + name + "'");
     }
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        args[i] = convert(args[i], decl->params[i].type);
+
+    std::vector<Value> args(decl->params.size());
+    std::vector<std::shared_ptr<Cell>> arg_cells(decl->params.size());
+    for (std::size_t i = 0; i < decl->params.size(); ++i) {
+        const TypePtr& param_type = decl->params[i].type;
+        if (param_type && param_type->kind == TypeKind::Reference) {
+            arg_cells[i] = eval_lvalue(expr->args[i]).cell;
+        } else {
+            args[i] = convert(eval(expr->args[i]), param_type);
+        }
     }
-    return call_user_function(decl, args);
+    return call_user_function(decl, args, arg_cells);
 }
 
-Value Interpreter::Impl::call_user_function(const FunctionDeclPtr& decl,
-                                            const std::vector<Value>& args) {
+Value Interpreter::Impl::call_user_function(
+    const FunctionDeclPtr& decl, const std::vector<Value>& args,
+    const std::vector<std::shared_ptr<Cell>>& arg_cells) {
     if (call_depth_ >= kMaxCallDepth) {
         fail("E_RUNTIME_RECURSION", "call depth limit exceeded");
     }
     ++call_depth_;
     push_scope();
     for (std::size_t i = 0; i < decl->params.size(); ++i) {
-        declare_local(decl->params[i].name, make_cell(clone(args[i])));
+        const TypePtr& param_type = decl->params[i].type;
+        if (param_type && param_type->kind == TypeKind::Reference) {
+            if (i >= arg_cells.size() || !arg_cells[i]) {
+                pop_scope();
+                --call_depth_;
+                fail("E_RUNTIME_REFERENCE", "missing reference argument");
+            }
+            declare_local(decl->params[i].name, arg_cells[i]);
+        } else {
+            declare_local(decl->params[i].name, make_cell(clone(args[i])));
+        }
     }
 
     Value return_value;
@@ -1239,6 +1259,14 @@ void Interpreter::Impl::eval_statement(const StmtPtr& stmt) {
         eval_block(stmt);
         break;
     case StmtKind::VarDecl: {
+        if (stmt->var->type && stmt->var->type->kind == TypeKind::Reference) {
+            if (!stmt->var->init) {
+                fail("E_RUNTIME_REFERENCE", "reference variable has no initializer");
+            }
+            LValue target = eval_lvalue(stmt->var->init);
+            declare_local(stmt->var->name, target.cell);
+            break;
+        }
         Value value = init_value(stmt->var->type, stmt->var->init);
         if (!stmt->var->init) value = default_value(stmt->var->type);
         declare_local(stmt->var->name, make_cell(std::move(value)));
@@ -1437,7 +1465,8 @@ int Interpreter::Impl::run() {
     }
 
     std::vector<Value> arguments;
-    Value result = call_user_function(main_it->second.decl, arguments);
+    std::vector<std::shared_ptr<Cell>> argument_cells;
+    Value result = call_user_function(main_it->second.decl, arguments, argument_cells);
     if (is_integer(result.type)) {
         Value integer = convert(result, makeScalar(TypeKind::Int));
         return static_cast<int>(integer.integer & 0xFF);

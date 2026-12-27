@@ -752,6 +752,14 @@ TypePtr Parser::parse_type_suffix(TypePtr base) {
             base = makePointer(std::move(base));
             continue;
         }
+        if (match(TokenKind::AndAnd)) {
+            base = makeReference(std::move(base), true);
+            continue;
+        }
+        if (match(TokenKind::Amp)) {
+            base = makeReference(std::move(base), false);
+            continue;
+        }
         if (match(TokenKind::LBracket)) {
             if (base->kind == TypeKind::Array) {
                 fail(current().location, "E_PARSE_MULTIDIM_ARRAY",

@@ -1,0 +1,8 @@
+int read(const int& v) {
+    return v;
+}
+
+int main() {
+    int x = 6;
+    return read(x);
+}

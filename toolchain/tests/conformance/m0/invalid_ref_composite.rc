@@ -1,0 +1,5 @@
+// Expected: E_SEMA_REFERENCE_COMPOSITE.
+int main() {
+    int&* p;
+    return 0;
+}

@@ -1,0 +1,7 @@
+// Expected: E_SEMA_ASSIGN_CONST.
+int main() {
+    int x = 1;
+    const int& r = x;
+    r = 2;
+    return 0;
+}

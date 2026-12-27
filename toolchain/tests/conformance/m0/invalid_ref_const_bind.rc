@@ -1,0 +1,6 @@
+// Expected: E_SEMA_REFERENCE_CONST.
+int main() {
+    const int x = 1;
+    int& r = x;
+    return 0;
+}

@@ -1,0 +1,7 @@
+int main() {
+    int x = 1;
+    int& & r = x;
+    int& && r2 = x;
+    r2 = 9;
+    return r;
+}
