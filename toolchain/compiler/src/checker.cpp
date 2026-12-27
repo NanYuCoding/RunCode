@@ -213,9 +213,9 @@ void Checker::check_function(FunctionDeclPtr decl) {
     if (!return_type) {
         return;
     }
-    if (is_reference(return_type)) {
-        error("E_SEMA_REFERENCE_RETURN", decl->location,
-              "reference return types are not supported in M0");
+    if (is_rvalue_reference(return_type)) {
+        error("E_SEMA_REFERENCE_RVALUE", decl->location,
+              "rvalue reference return types are not supported in M0");
         return;
     }
     decl->return_type = return_type;
@@ -804,6 +804,27 @@ void Checker::check_stmt(const StmtPtr& stmt) {
                 error("E_SEMA_RETURN_VALUE_IN_VOID", stmt->location,
                       "void function cannot return a value");
             }
+        } else if (is_reference(current_return_type_)) {
+            if (!stmt->expr) {
+                error("E_SEMA_RETURN_VALUE_MISSING", stmt->location,
+                      "non-void function must return a value");
+            } else {
+                TypePtr target = current_return_type_->element;
+                TypePtr actual = check_expr(stmt->expr);
+                if (!is_lvalue(stmt->expr)) {
+                    error("E_SEMA_RETURN_REFERENCE_LVALUE", stmt->location,
+                          "a reference return must bind to an lvalue");
+                }
+                if (!same_type(strip_reference(actual), target)) {
+                    error("E_SEMA_RETURN_TYPE", stmt->location,
+                          "return type mismatch: expected " + type_name(target) +
+                              ", got " + type_name(actual));
+                }
+                if (target && !target->is_const && is_const_lvalue(stmt->expr)) {
+                    error("E_SEMA_RETURN_REFERENCE_CONST", stmt->location,
+                          "a non-const reference return cannot bind to a const object");
+                }
+            }
         } else {
             if (!stmt->expr) {
                 error("E_SEMA_RETURN_VALUE_MISSING", stmt->location,
@@ -1149,7 +1170,8 @@ TypePtr Checker::check_call(const ExprPtr& expr) {
         check_expr(expr->args[i]);
     }
 
-    return function->return_type ? function->return_type : makeScalar(TypeKind::Int);
+    return strip_reference(function->return_type ? function->return_type
+                                                 : makeScalar(TypeKind::Int));
 }
 
 TypePtr Checker::check_member(const ExprPtr& expr) {
@@ -1425,6 +1447,12 @@ bool Checker::is_lvalue(const ExprPtr& expr) const {
         return true;
     case ExprKind::Member:
         return expr->arrow || is_lvalue(expr->lhs);
+    case ExprKind::Call: {
+        if (!expr->lhs || expr->lhs->kind != ExprKind::Name) return false;
+        auto it = functions_.find(expr->lhs->name);
+        return it != functions_.end() && it->second.return_type &&
+               it->second.return_type->kind == TypeKind::Reference;
+    }
     case ExprKind::Unary:
         return expr->op == "*";
     default:
@@ -1434,6 +1462,14 @@ bool Checker::is_lvalue(const ExprPtr& expr) const {
 
 bool Checker::is_const_lvalue(const ExprPtr& expr) const {
     if (!expr) return false;
+    if (expr->kind == ExprKind::Call) {
+        if (!expr->lhs || expr->lhs->kind != ExprKind::Name) return false;
+        auto it = functions_.find(expr->lhs->name);
+        return it != functions_.end() && it->second.return_type &&
+               it->second.return_type->kind == TypeKind::Reference &&
+               it->second.return_type->element &&
+               it->second.return_type->element->is_const;
+    }
     if (expr->kind == ExprKind::Name) {
         LocalInfo local;
         if (lookup_local(expr->name, local)) return local.is_const;

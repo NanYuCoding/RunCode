@@ -1,0 +1,9 @@
+// Expected: E_SEMA_RETURN_REFERENCE_CONST.
+int& f() {
+    const int x = 1;
+    return x;
+}
+
+int main() {
+    return 0;
+}

@@ -1,0 +1,13 @@
+struct S {
+    int x;
+}
+
+int& get(S& s) {
+    return s.x;
+}
+
+int main() {
+    S s = {1};
+    get(s) = 7;
+    return s.x;
+}

@@ -8,8 +8,8 @@
   productions in this grammar.
 
   Reference suffixes & and && are parsed, including reference folding.
-  M0 accepts lvalue references in local variables, parameters, and auto&.
-  Rvalue references, reference returns, reference fields, and global
+  M0 accepts lvalue references in local variables, parameters, reference
+  returns, and auto&. Rvalue references, reference fields, and global
   reference variables are rejected semantically.
 
   auto is parsed here only for local variable declarations. It is not valid

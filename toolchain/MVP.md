@@ -42,7 +42,7 @@ libRunCodeDebugger.a  占位静态库
   type Name Base 的 nominal 类型；与 Base 只能显式转换
   type 的 Base 仅允许完整标量、指针、定长数组或已有 type
   C 风格指针：T*
-  左值引用 T& / const T&；引用折叠；局部引用与引用参数
+  左值引用 T& / const T&；引用折叠；局部引用、引用参数、引用返回
   引用只能绑定左值；不能重新绑定；不能绑定临时值
   定长一维数组：T[N]；未知长度可由初始化列表推断
   全局和局部 const（变量只读）
@@ -85,7 +85,7 @@ class / object / 方法 / 构造析构 / 继承 / virtual
 template / lambda / 闭包
 异常 try/catch/throw
 namespace / import / export / #module / #include / #define
-static / reference returns / rvalue references T&&
+static / rvalue references T&&
 重载、默认参数、函数值/函数指针
 多维数组、数组退化到指针、数组传参
 new / delete
@@ -118,8 +118,8 @@ ctest --test-dir toolchain/build --output-on-failure
   声明、名称解析、类型检查
   AST 解释执行
   宿主 print(int)
-  81 个 M0 回归测试
-  61 个 M0 conformance 条目（rule → fixture 映射）
+  94 个 M0 回归测试
+  68 个 M0 conformance 条目（rule → fixture 映射）
 
 M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 尚未完成；M0 EBNF 不冒充完整语言语法。
@@ -141,12 +141,13 @@ M0 只验证 M0 子集一致性，不宣称完整语言版本 1 一致性。
 M0 是标准核心的语言子集，不是完整语言版本 1：
   局部变量无初始化器时按零值创建（M0 选择；完整规范需再确认）
   指针使用 shared_ptr 保持生命周期，不检测返回后的悬空指针
+  引用返回目标也由 Cell 生命周期保持，不检测悬空引用
   指针只支持解引用、成员访问和下标；不支持指针加减运算
   结构体类型使用裸名（Pair）；enum 成员使用 Color::Red 形式
   非 void 函数执行到末尾且未 return 时报运行期错误（main 例外）
   数组不支持退化、传参和多维
-  引用支持局部引用、引用参数、const 引用、auto& 与引用折叠；
-  不支持引用返回、T&&、引用字段、全局引用变量
+  引用支持局部引用、引用参数、const 引用、引用返回、auto& 与引用折叠；
+  不支持 T&&、引用字段、全局引用变量
   class / template / lambda / exception 未实现
   没有 ABI、模块、RCIF1、RCS1、JIT、AOT
   print(int) 是宿主符号，不是标准库
