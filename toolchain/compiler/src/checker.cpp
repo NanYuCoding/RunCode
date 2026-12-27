@@ -134,6 +134,11 @@ void Checker::check_struct(StructDeclPtr decl) {
 
     std::unordered_set<std::string> field_names;
     for (Field& field : decl->fields) {
+        if (contains_auto(field.type)) {
+            error("E_SEMA_AUTO_SCOPE", field.location,
+                  "auto is not allowed in field types");
+            return;
+        }
         TypePtr resolved = resolve_type(field.type, true);
         field.type = resolved;
         if (field.type->kind == TypeKind::Void) {
@@ -195,6 +200,11 @@ void Checker::check_enum(EnumDeclPtr decl) {
 void Checker::check_function(FunctionDeclPtr decl) {
     if (!decl) return;
 
+    if (contains_auto(decl->return_type)) {
+        error("E_SEMA_AUTO_SCOPE", decl->location,
+              "auto is not allowed in function return types");
+        return;
+    }
     TypePtr return_type = resolve_type(decl->return_type, true);
     if (!return_type) {
         return;
@@ -204,6 +214,10 @@ void Checker::check_function(FunctionDeclPtr decl) {
     std::vector<TypePtr> param_types;
     std::unordered_set<std::string> param_names;
     for (Param& param : decl->params) {
+        if (contains_auto(param.type)) {
+            error("E_SEMA_AUTO_SCOPE", param.location,
+                  "auto is not allowed in parameter types");
+        }
         TypePtr resolved = resolve_type(param.type, true);
         param.type = resolved;
         if (resolved->kind == TypeKind::Void) {
@@ -344,7 +358,7 @@ void Checker::check_type_decl(TypeDeclPtr decl) {
     }
 
     TypePtr base = resolve_type(decl->underlying, true);
-    if (!valid_type_base(base)) {
+    if (contains_auto(base) || !valid_type_base(base)) {
         error("E_SEMA_TYPE_BASE", decl->location,
               "type base must be a complete scalar, pointer, fixed array, or existing type");
         return;
@@ -361,6 +375,7 @@ bool Checker::valid_type_base(TypePtr type) const {
     case TypeKind::Struct:
     case TypeKind::Enum:
     case TypeKind::Null:
+    case TypeKind::Auto:
         return false;
     case TypeKind::Array:
         return type->array_size >= 0 && valid_array_element(type->element);
@@ -388,6 +403,7 @@ bool Checker::valid_array_element(TypePtr type) const {
     case TypeKind::Void:
     case TypeKind::Null:
     case TypeKind::Named:
+    case TypeKind::Auto:
         return false;
     case TypeKind::Array:
         return type->array_size >= 0 && valid_array_element(type->element);
@@ -490,6 +506,10 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
             error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
                   "type '" + type->name + "' is incomplete");
         }
+        return type;
+    }
+
+    if (type->kind == TypeKind::Auto) {
         return type;
     }
 
@@ -768,6 +788,17 @@ void Checker::check_block(const StmtPtr& stmt) {
 
 void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
     if (!decl) return;
+
+    if (contains_auto(decl->type)) {
+        if (global) {
+            error("E_SEMA_AUTO_SCOPE", decl->location,
+                  "auto is only allowed in local variable declarations");
+            return;
+        }
+        TypePtr inferred;
+        if (!infer_auto(decl->type, decl->init, inferred, decl->location)) return;
+        decl->type = inferred;
+    }
 
     TypePtr type = resolve_type(decl->type, false);
     if (type->kind == TypeKind::Void) {
@@ -1221,6 +1252,11 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
 
 TypePtr Checker::check_cast(const ExprPtr& expr) {
     TypePtr from = check_expr(expr->lhs);
+    if (contains_auto(expr->target_type)) {
+        error("E_SEMA_AUTO_SCOPE", expr->location,
+              "auto is not allowed in a cast target");
+        return from;
+    }
     TypePtr to = resolve_type(expr->target_type, true);
     expr->target_type = to;
     if (!can_explicit_cast(from, to)) {
@@ -1232,6 +1268,11 @@ TypePtr Checker::check_cast(const ExprPtr& expr) {
 
 TypePtr Checker::check_sizeof(const ExprPtr& expr) {
     if (expr->target_type) {
+        if (contains_auto(expr->target_type)) {
+            error("E_SEMA_AUTO_SCOPE", expr->location,
+                  "auto is not allowed in sizeof");
+            return makeScalar(TypeKind::Long, true);
+        }
         TypePtr type = resolve_type(expr->target_type, true);
         expr->target_type = type;
         if (type->kind == TypeKind::Void) {
@@ -1409,8 +1450,117 @@ bool Checker::is_enum(TypePtr type) const {
     return type && type->kind == TypeKind::Enum;
 }
 
+bool Checker::contains_auto(TypePtr type) const {
+    if (!type) return false;
+    if (type->kind == TypeKind::Auto) return true;
+    return type->element && contains_auto(type->element);
+}
+
 bool Checker::is_void(TypePtr type) const {
     return type && type->kind == TypeKind::Void;
+}
+
+bool Checker::infer_auto(TypePtr declared, ExprPtr initializer, TypePtr& inferred,
+                         const SourceLocation& location) {
+    if (!declared) return false;
+    if (!initializer) {
+        error("E_SEMA_AUTO_INIT", location, "auto requires an initializer");
+        return false;
+    }
+
+    if (declared->kind == TypeKind::Auto) {
+        if (initializer->kind == ExprKind::InitList) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto cannot be deduced from an initializer list");
+            return false;
+        }
+        TypePtr type = check_expr(initializer);
+        if (!type || type->kind == TypeKind::Null) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto cannot be deduced from nullptr");
+            return false;
+        }
+        if (type->kind == TypeKind::Void) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto cannot be deduced from void");
+            return false;
+        }
+        if (type->kind == TypeKind::Array) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto cannot deduce an array; use auto[]");
+            return false;
+        }
+        TypePtr result = std::make_shared<Type>(*type);
+        result->is_const = declared->is_const;
+        inferred = result;
+        return true;
+    }
+
+    if (declared->kind == TypeKind::Pointer && declared->element &&
+        declared->element->kind == TypeKind::Auto) {
+        if (initializer->kind == ExprKind::InitList) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto* cannot be deduced from an initializer list");
+            return false;
+        }
+        TypePtr type = check_expr(initializer);
+        if (!type || type->kind == TypeKind::Null) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto* requires a pointer initializer");
+            return false;
+        }
+        if (type->kind != TypeKind::Pointer) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto* requires a pointer initializer");
+            return false;
+        }
+        TypePtr result = std::make_shared<Type>(*type);
+        result->is_const = declared->is_const;
+        if (declared->element->is_const && result->element) {
+            result->element = std::make_shared<Type>(*result->element);
+            result->element->is_const = true;
+        }
+        inferred = result;
+        return true;
+    }
+
+    if (declared->kind == TypeKind::Array && declared->element &&
+        declared->element->kind == TypeKind::Auto) {
+        if (initializer->kind != ExprKind::InitList || initializer->args.empty()) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto[] requires a non-empty initializer list");
+            return false;
+        }
+        const ExprPtr& first = initializer->args.front();
+        if (first->kind == ExprKind::InitList) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto[] cannot infer an element type from a nested initializer list");
+            return false;
+        }
+        TypePtr element = check_expr(first);
+        if (!element || element->kind == TypeKind::Null) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto[] cannot infer an element type from nullptr");
+            return false;
+        }
+        if (element->kind == TypeKind::Void) {
+            error("E_SEMA_AUTO_DEDUCTION", location,
+                  "auto[] cannot infer an element type from void");
+            return false;
+        }
+        TypePtr result = makeArray(element, static_cast<int64_t>(initializer->args.size()));
+        result->is_const = declared->is_const;
+        if (declared->element->is_const) {
+            result->element = std::make_shared<Type>(*result->element);
+            result->element->is_const = true;
+        }
+        inferred = result;
+        return true;
+    }
+
+    error("E_SEMA_AUTO_DEDUCTION", location,
+          "auto may only be used as auto, auto*, or auto[] in a local variable");
+    return false;
 }
 
 bool Checker::is_nominal(TypePtr type) const {

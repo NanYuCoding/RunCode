@@ -1,0 +1,8 @@
+// Expected: E_SEMA_AUTO_SCOPE.
+int f(auto x) {
+    return 0;
+}
+
+int main() {
+    return 0;
+}

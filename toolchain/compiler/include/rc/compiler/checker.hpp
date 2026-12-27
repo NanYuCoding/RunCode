@@ -89,6 +89,9 @@ private:
     bool is_enum(TypePtr type) const;
     bool is_void(TypePtr type) const;
     bool is_nominal(TypePtr type) const;
+    bool contains_auto(TypePtr type) const;
+    bool infer_auto(TypePtr declared, ExprPtr initializer, TypePtr& inferred,
+                     const SourceLocation& location);
     bool valid_type_base(TypePtr type) const;
     bool valid_array_element(TypePtr type) const;
     bool same_type(const TypePtr& a, const TypePtr& b) const;

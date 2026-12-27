@@ -1,0 +1,6 @@
+// Expected: E_PARSE_AUTO_SCOPE.
+auto g = 1;
+
+int main() {
+    return 0;
+}

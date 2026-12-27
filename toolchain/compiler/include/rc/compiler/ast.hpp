@@ -25,6 +25,7 @@ enum class TypeKind {
     Null,
     Named,
     Nominal,
+    Auto,
 };
 
 struct Type {
@@ -101,6 +102,13 @@ inline TypePtr makeNominalType(const std::string& name, TypePtr underlying, bool
     type->name = name;
     type->element = std::move(underlying);
     type->is_complete = complete;
+    return type;
+}
+
+inline TypePtr makeAutoType() {
+    auto type = std::make_shared<Type>();
+    type->kind = TypeKind::Auto;
+    type->is_complete = false;
     return type;
 }
 

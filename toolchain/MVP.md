@@ -47,6 +47,7 @@ libRunCodeDebugger.a  占位静态库
 
 声明：
   全局/局部变量、常量
+  auto / auto* / auto[] 局部类型推断（auto& 需要引用，暂不支持）
   函数声明与定义、前向声明、递归
   指针参数；struct 按值传入/返回
 
@@ -82,7 +83,7 @@ class / object / 方法 / 构造析构 / 继承 / virtual
 template / lambda / 闭包
 异常 try/catch/throw
 namespace / import / export / #module / #include / #define
-auto / static / reference T&
+static / reference T&
 重载、默认参数、函数值/函数指针
 多维数组、数组退化到指针、数组传参
 new / delete
@@ -115,8 +116,8 @@ ctest --test-dir toolchain/build --output-on-failure
   声明、名称解析、类型检查
   AST 解释执行
   宿主 print(int)
-  45 个 M0 回归测试
-  36 个 M0 conformance 条目（rule → fixture 映射）
+  61 个 M0 回归测试
+  44 个 M0 conformance 条目（rule → fixture 映射）
 
 M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 尚未完成；M0 EBNF 不冒充完整语言语法。

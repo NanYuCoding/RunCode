@@ -21,6 +21,14 @@ RC-TYP-09	invalid_narrowing.rc	compile-error	E_SEMA_INITIALIZER_TYPE
 RC-TYP-10	expressions.rc	run	14
 RC-DEC-01	declarations.rc	run	6
 RC-DEC-02	declarations.rc	run	6
+RC-DEC-03	auto.rc	run	42
+RC-DEC-03	auto_pointer.rc	run	7
+RC-DEC-03	auto_array.rc	run	5
+RC-DEC-03	invalid_auto_global.rc	compile-error	E_PARSE_AUTO_SCOPE
+RC-DEC-03	invalid_auto_no_init.rc	compile-error	E_SEMA_AUTO_INIT
+RC-DEC-03	invalid_auto_pointer.rc	compile-error	E_SEMA_AUTO_DEDUCTION
+RC-DEC-03	invalid_auto_array.rc	compile-error	E_SEMA_AUTO_DEDUCTION
+RC-DEC-03	invalid_auto_parameter.rc	compile-error	E_SEMA_AUTO_SCOPE
 RC-DEC-04	functions.rc	run	0
 RC-EXP-01	expressions.rc	run	14
 RC-EXP-02	expressions.rc	run	14

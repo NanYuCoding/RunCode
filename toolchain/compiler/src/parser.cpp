@@ -112,6 +112,7 @@ bool Parser::is_type_start(TokenKind kind) const {
     case TokenKind::KwLong:
     case TokenKind::KwFloat:
     case TokenKind::KwDouble:
+    case TokenKind::KwAuto:
         return true;
     default:
         return false;
@@ -157,8 +158,8 @@ void Parser::parse_top_level() {
         fail(current().location, "E_PARSE_UNSUPPORTED_NAMESPACE",
              "namespaces are not supported in M0");
     case TokenKind::KwAuto:
-        fail(current().location, "E_PARSE_UNSUPPORTED_AUTO",
-             "auto is not supported in M0");
+        fail(current().location, "E_PARSE_AUTO_SCOPE",
+             "auto is only allowed in local variable declarations");
     case TokenKind::KwStatic:
         fail(current().location, "E_PARSE_UNSUPPORTED_STATIC",
              "static is not supported in M0");
@@ -734,6 +735,7 @@ TypePtr Parser::parse_base_type() {
     if (match(TokenKind::KwLong)) return makeScalar(TypeKind::Long);
     if (match(TokenKind::KwFloat)) return makeScalar(TypeKind::Float);
     if (match(TokenKind::KwDouble)) return makeScalar(TypeKind::Double);
+    if (match(TokenKind::KwAuto)) return makeAutoType();
     if (check(TokenKind::Identifier)) {
         const Token& name = current();
         if (type_names_.find(name.text) != type_names_.end()) {

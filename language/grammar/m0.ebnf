@@ -7,6 +7,10 @@
   new/delete, exception, namespace, import/export, C FFI, etc.) are not
   productions in this grammar.
 
+  auto is parsed here only for local variable declarations. It is not valid
+  in function signatures, fields, type declarations, globals, casts, or
+  sizeof.
+
   Lexical rules not expressible in EBNF:
     - comments: // and //! to end of line
     - identifiers: ASCII [A-Za-z_][A-Za-z0-9_]*
@@ -70,6 +74,7 @@ base_type =
     | "long"
     | "float"
     | "double"
+    | "auto"
     | ( "unsigned" | "signed" )
       [ "char" | "short" | "int" | "long" ]
     | IDENT
