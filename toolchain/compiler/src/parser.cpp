@@ -1,0 +1,1135 @@
+#include "rc/compiler/parser.hpp"
+
+#include <utility>
+
+namespace rc {
+
+namespace {
+
+bool is_assignment_operator(TokenKind kind) {
+    switch (kind) {
+    case TokenKind::Assign:
+    case TokenKind::PlusAssign:
+    case TokenKind::MinusAssign:
+    case TokenKind::StarAssign:
+    case TokenKind::SlashAssign:
+    case TokenKind::PercentAssign:
+    case TokenKind::AmpAssign:
+    case TokenKind::PipeAssign:
+    case TokenKind::CaretAssign:
+    case TokenKind::ShlAssign:
+    case TokenKind::ShrAssign:
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::string token_operator_text(TokenKind kind) {
+    switch (kind) {
+    case TokenKind::Assign: return "=";
+    case TokenKind::PlusAssign: return "+=";
+    case TokenKind::MinusAssign: return "-=";
+    case TokenKind::StarAssign: return "*=";
+    case TokenKind::SlashAssign: return "/=";
+    case TokenKind::PercentAssign: return "%=";
+    case TokenKind::AmpAssign: return "&=";
+    case TokenKind::PipeAssign: return "|=";
+    case TokenKind::CaretAssign: return "^=";
+    case TokenKind::ShlAssign: return "<<=";
+    case TokenKind::ShrAssign: return ">>=";
+    default: return "";
+    }
+}
+
+} // namespace
+
+Parser::Parser(std::vector<Token> tokens, Diagnostics& diagnostics, Program& program)
+    : tokens_(std::move(tokens)), diagnostics_(diagnostics), program_(program) {}
+
+const Token& Parser::current() const {
+    return tokens_[index_];
+}
+
+const Token& Parser::peek(std::size_t offset) const {
+    const std::size_t at = index_ + offset;
+    if (at >= tokens_.size()) return tokens_.back();
+    return tokens_[at];
+}
+
+bool Parser::check(TokenKind kind) const {
+    return current().kind == kind;
+}
+
+bool Parser::match(TokenKind kind) {
+    if (!check(kind)) return false;
+    ++index_;
+    return true;
+}
+
+const Token& Parser::consume() {
+    if (check(TokenKind::End)) {
+        fail(current().location, "E_PARSE_UNEXPECTED_END", "unexpected end of file");
+    }
+    return tokens_[index_++];
+}
+
+const Token& Parser::expect(TokenKind kind, const std::string& message) {
+    if (!check(kind)) {
+        fail(current().location, "E_PARSE_EXPECTED_TOKEN",
+             message + "; got " + token_name(current().kind));
+    }
+    return tokens_[index_++];
+}
+
+[[noreturn]] void Parser::fail(const SourceLocation& location, const std::string& code,
+                               const std::string& message) {
+    diagnostics_.error(code, location, message);
+    throw Abort{};
+}
+
+bool Parser::parse() {
+    try {
+        while (!check(TokenKind::End)) {
+            parse_top_level();
+        }
+        return !diagnostics_.has_errors();
+    } catch (const Abort&) {
+        return false;
+    }
+}
+
+bool Parser::is_type_start(TokenKind kind) const {
+    switch (kind) {
+    case TokenKind::KwConst:
+    case TokenKind::KwUnsigned:
+    case TokenKind::KwSigned:
+    case TokenKind::KwVoid:
+    case TokenKind::KwBool:
+    case TokenKind::KwChar:
+    case TokenKind::KwShort:
+    case TokenKind::KwInt:
+    case TokenKind::KwLong:
+    case TokenKind::KwFloat:
+    case TokenKind::KwDouble:
+    case TokenKind::KwStruct:
+    case TokenKind::KwEnum:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool Parser::is_type_token(const Token& token) const {
+    if (is_type_start(token.kind)) return true;
+    return token.kind == TokenKind::Identifier &&
+           type_names_.find(token.text) != type_names_.end();
+}
+
+bool Parser::is_current_type_start() const {
+    if (!is_type_token(current())) return false;
+    if (current().kind == TokenKind::Identifier && peek(1).kind == TokenKind::Scope) {
+        return false;
+    }
+    return true;
+}
+
+void Parser::parse_top_level() {
+    if (check(TokenKind::KwStruct)) {
+        parse_struct();
+        return;
+    }
+    if (check(TokenKind::KwEnum)) {
+        parse_enum();
+        return;
+    }
+
+    switch (current().kind) {
+    case TokenKind::KwClass:
+        fail(current().location, "E_PARSE_UNSUPPORTED_CLASS",
+             "class declarations are not supported in M0");
+    case TokenKind::KwTemplate:
+        fail(current().location, "E_PARSE_UNSUPPORTED_TEMPLATE",
+             "templates are not supported in M0");
+    case TokenKind::KwNamespace:
+        fail(current().location, "E_PARSE_UNSUPPORTED_NAMESPACE",
+             "namespaces are not supported in M0");
+    case TokenKind::KwType:
+        fail(current().location, "E_PARSE_UNSUPPORTED_TYPE_ALIAS",
+             "type declarations are not supported in M0");
+    case TokenKind::KwAuto:
+        fail(current().location, "E_PARSE_UNSUPPORTED_AUTO",
+             "auto is not supported in M0");
+    case TokenKind::KwStatic:
+        fail(current().location, "E_PARSE_UNSUPPORTED_STATIC",
+             "static is not supported in M0");
+    case TokenKind::KwImport:
+    case TokenKind::KwExport:
+    case TokenKind::KwEmbed:
+        fail(current().location, "E_PARSE_UNSUPPORTED_MODULE",
+             "module/import directives are not supported in M0");
+    case TokenKind::KwUsing:
+    case TokenKind::KwAlias:
+        fail(current().location, "E_PARSE_UNSUPPORTED_ALIAS",
+             "alias/using is not supported in M0");
+    default:
+        break;
+    }
+
+    if (!is_current_type_start()) {
+        fail(current().location, "E_PARSE_EXPECTED_DECLARATION",
+             "expected a top-level declaration");
+    }
+
+    const SourceLocation location = current().location;
+    TypePtr type = parse_type();
+    const Token& name = expect(TokenKind::Identifier, "expected declaration name");
+    if (check(TokenKind::LParen)) {
+        FunctionDeclPtr function = parse_function(std::move(type), name.text, location);
+        TopDecl top;
+        top.kind = TopKind::Function;
+        top.location = location;
+        top.function = std::move(function);
+        program_.declarations.push_back(std::move(top));
+        return;
+    }
+
+    VariableDeclPtr variable = parse_variable(std::move(type), name.text, location, true);
+    TopDecl top;
+    top.kind = TopKind::Variable;
+    top.location = location;
+    top.variable = std::move(variable);
+    program_.declarations.push_back(std::move(top));
+}
+
+void Parser::parse_struct() {
+    expect(TokenKind::KwStruct, "expected 'struct'");
+    const Token& name = expect(TokenKind::Identifier, "expected struct name");
+    type_names_.insert(name.text);
+    auto decl = std::make_shared<StructDecl>();
+    decl->name = name.text;
+    decl->location = name.location;
+
+    if (match(TokenKind::Semicolon)) {
+        TopDecl top;
+        top.kind = TopKind::Struct;
+        top.location = decl->location;
+        top.struct_decl = decl;
+        program_.declarations.push_back(std::move(top));
+        return;
+    }
+
+    decl->complete = true;
+    expect(TokenKind::LBrace, "expected '{' after struct name");
+    while (!check(TokenKind::RBrace)) {
+        Field field;
+        field.location = current().location;
+        field.type = parse_type();
+        const Token& field_name = expect(TokenKind::Identifier, "expected field name");
+        field.name = field_name.text;
+        field.is_const = field.type->is_const;
+        expect(TokenKind::Semicolon, "expected ';' after field");
+        decl->fields.push_back(std::move(field));
+    }
+    expect(TokenKind::RBrace, "expected '}' after struct body");
+
+    if (check(TokenKind::Semicolon)) {
+        fail(current().location, "E_PARSE_STRUCT_SEMICOLON",
+             "struct definitions do not take a trailing semicolon");
+    }
+
+    TopDecl top;
+    top.kind = TopKind::Struct;
+    top.location = decl->location;
+    top.struct_decl = std::move(decl);
+    program_.declarations.push_back(std::move(top));
+}
+
+void Parser::parse_enum() {
+    expect(TokenKind::KwEnum, "expected 'enum'");
+    const Token& name = expect(TokenKind::Identifier, "expected enum name");
+    type_names_.insert(name.text);
+    auto decl = std::make_shared<EnumDecl>();
+    decl->name = name.text;
+    decl->location = name.location;
+
+    if (match(TokenKind::Semicolon)) {
+        TopDecl top;
+        top.kind = TopKind::Enum;
+        top.location = decl->location;
+        top.enum_decl = decl;
+        program_.declarations.push_back(std::move(top));
+        return;
+    }
+
+    decl->complete = true;
+    expect(TokenKind::LBrace, "expected '{' after enum name");
+    int64_t next_value = 0;
+    bool first = true;
+    while (!check(TokenKind::RBrace)) {
+        if (!first) {
+            expect(TokenKind::Comma, "expected ',' between enum members");
+            if (check(TokenKind::RBrace)) break;
+        }
+        first = false;
+
+        const Token& member_name = expect(TokenKind::Identifier, "expected enum member name");
+        EnumMember member;
+        member.name = member_name.text;
+        member.location = member_name.location;
+        if (match(TokenKind::Assign)) {
+            bool negative = false;
+            if (match(TokenKind::Minus)) negative = true;
+            const Token& value = expect(TokenKind::IntLiteral, "expected integer enum value");
+            member.value = negative ? -value.int_value : value.int_value;
+        } else {
+            member.value = next_value;
+        }
+        next_value = member.value + 1;
+        decl->members.push_back(std::move(member));
+    }
+    expect(TokenKind::RBrace, "expected '}' after enum body");
+
+    if (check(TokenKind::Semicolon)) {
+        fail(current().location, "E_PARSE_ENUM_SEMICOLON",
+             "enum definitions do not take a trailing semicolon");
+    }
+
+    TopDecl top;
+    top.kind = TopKind::Enum;
+    top.location = decl->location;
+    top.enum_decl = std::move(decl);
+    program_.declarations.push_back(std::move(top));
+}
+
+FunctionDeclPtr Parser::parse_function(TypePtr return_type, const std::string& name,
+                                       const SourceLocation& location) {
+    auto function = std::make_shared<FunctionDecl>();
+    function->return_type = std::move(return_type);
+    function->name = name;
+    function->location = location;
+
+    expect(TokenKind::LParen, "expected '(' after function name");
+    if (!check(TokenKind::RParen)) {
+        while (true) {
+            Param param;
+            param.location = current().location;
+            param.type = parse_type();
+            if (param.type->kind == TypeKind::Void) {
+                fail(param.location, "E_PARSE_VOID_PARAMETER",
+                     "a parameter cannot have type void");
+            }
+            const Token& param_name = expect(TokenKind::Identifier, "expected parameter name");
+            param.name = param_name.text;
+            function->params.push_back(std::move(param));
+            if (!match(TokenKind::Comma)) break;
+        }
+    }
+    expect(TokenKind::RParen, "expected ')' after parameter list");
+
+    if (match(TokenKind::Semicolon)) {
+        function->has_body = false;
+        return function;
+    }
+
+    if (check(TokenKind::LBrace)) {
+        StmtPtr block = parse_block();
+        function->has_body = true;
+        function->body = std::move(block->statements);
+        return function;
+    }
+
+    fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+         "expected ';' or function body");
+}
+
+VariableDeclPtr Parser::parse_variable(TypePtr type, const std::string& name,
+                                       const SourceLocation& location, bool expect_semicolon) {
+    auto variable = std::make_shared<VariableDecl>();
+    variable->type = std::move(type);
+    variable->name = name;
+    variable->location = location;
+    variable->is_const = variable->type->is_const;
+
+    if (match(TokenKind::Assign)) {
+        variable->init = parse_initializer();
+    }
+
+    if (expect_semicolon) {
+        expect(TokenKind::Semicolon, "expected ';' after variable declaration");
+    }
+    return variable;
+}
+
+ExprPtr Parser::parse_initializer() {
+    const SourceLocation location = current().location;
+    if (match(TokenKind::LBrace)) {
+        auto list = std::make_shared<Expr>();
+        list->kind = ExprKind::InitList;
+        list->location = location;
+        if (!check(TokenKind::RBrace)) {
+            while (true) {
+                list->args.push_back(parse_initializer());
+                if (!match(TokenKind::Comma)) break;
+                if (check(TokenKind::RBrace)) break;
+            }
+        }
+        expect(TokenKind::RBrace, "expected '}' after initializer list");
+        return list;
+    }
+    return parse_expression();
+}
+
+StmtPtr Parser::parse_statement() {
+    if (check(TokenKind::LBrace)) return parse_block();
+    if (check(TokenKind::KwIf)) return parse_if();
+    if (check(TokenKind::KwWhile)) return parse_while();
+    if (check(TokenKind::KwDo)) return parse_do_while();
+    if (check(TokenKind::KwFor)) return parse_for();
+    if (check(TokenKind::KwSwitch)) return parse_switch();
+    if (check(TokenKind::KwBreak)) {
+        const SourceLocation location = current().location;
+        expect(TokenKind::KwBreak, "expected 'break'");
+        expect(TokenKind::Semicolon, "expected ';' after break");
+        auto stmt = std::make_shared<Stmt>();
+        stmt->kind = StmtKind::Break;
+        stmt->location = location;
+        return stmt;
+    }
+    if (check(TokenKind::KwContinue)) {
+        const SourceLocation location = current().location;
+        expect(TokenKind::KwContinue, "expected 'continue'");
+        expect(TokenKind::Semicolon, "expected ';' after continue");
+        auto stmt = std::make_shared<Stmt>();
+        stmt->kind = StmtKind::Continue;
+        stmt->location = location;
+        return stmt;
+    }
+    if (check(TokenKind::KwReturn)) return parse_return();
+    if (check(TokenKind::KwExit)) return parse_exit();
+    if (check(TokenKind::KwTry) || check(TokenKind::KwThrow) ||
+        check(TokenKind::KwCatch) || check(TokenKind::KwFinally)) {
+        fail(current().location, "E_PARSE_UNSUPPORTED_EXCEPTION",
+             "exceptions are not supported in M0");
+    }
+    if (check(TokenKind::KwClass) || check(TokenKind::KwTemplate) ||
+        check(TokenKind::KwNamespace) || check(TokenKind::KwType) ||
+        check(TokenKind::KwStruct) || check(TokenKind::KwEnum)) {
+        fail(current().location, "E_PARSE_UNSUPPORTED_LOCAL_TYPE",
+             "local type declarations are not supported in M0");
+    }
+
+    if (is_current_type_start()) {
+        return parse_variable_statement();
+    }
+
+    if (match(TokenKind::Semicolon)) {
+        auto stmt = std::make_shared<Stmt>();
+        stmt->kind = StmtKind::Empty;
+        stmt->location = current().location;
+        return stmt;
+    }
+
+    const SourceLocation location = current().location;
+    auto stmt = std::make_shared<Stmt>();
+    stmt->kind = StmtKind::Expr;
+    stmt->location = location;
+    stmt->expr = parse_expression();
+    expect(TokenKind::Semicolon, "expected ';' after expression");
+    return stmt;
+}
+
+StmtPtr Parser::parse_block() {
+    const SourceLocation location = current().location;
+    expect(TokenKind::LBrace, "expected '{'");
+    auto block = std::make_shared<Stmt>();
+    block->kind = StmtKind::Block;
+    block->location = location;
+    while (!check(TokenKind::RBrace)) {
+        if (check(TokenKind::End)) {
+            fail(current().location, "E_PARSE_UNTERMINATED_BLOCK",
+                 "expected '}' before end of file");
+        }
+        block->statements.push_back(parse_statement());
+    }
+    expect(TokenKind::RBrace, "expected '}'");
+    return block;
+}
+
+StmtPtr Parser::parse_if() {
+    const SourceLocation location = current().location;
+    expect(TokenKind::KwIf, "expected 'if'");
+    expect(TokenKind::LParen, "expected '(' after if");
+    auto cond = parse_expression();
+    expect(TokenKind::RParen, "expected ')' after if condition");
+    if (!check(TokenKind::LBrace)) {
+        fail(current().location, "E_PARSE_IF_BRACES",
+             "if branch must use a braced block");
+    }
+    StmtPtr then_branch = parse_block();
+    StmtPtr else_branch;
+    if (match(TokenKind::KwElse)) {
+        if (!check(TokenKind::LBrace)) {
+            fail(current().location, "E_PARSE_ELSE_BRACES",
+                 "else branch must use a braced block");
+        }
+        else_branch = parse_block();
+    }
+
+    auto stmt = std::make_shared<Stmt>();
+    stmt->kind = StmtKind::If;
+    stmt->location = location;
+    stmt->cond = std::move(cond);
+    stmt->then_branch = std::move(then_branch);
+    stmt->else_branch = std::move(else_branch);
+    return stmt;
+}
+
+StmtPtr Parser::parse_while() {
+    const SourceLocation location = current().location;
+    expect(TokenKind::KwWhile, "expected 'while'");
+    expect(TokenKind::LParen, "expected '(' after while");
+    auto cond = parse_expression();
+    expect(TokenKind::RParen, "expected ')' after while condition");
+    if (!check(TokenKind::LBrace)) {
+        fail(current().location, "E_PARSE_WHILE_BRACES",
+             "while body must use a braced block");
+    }
+    auto stmt = std::make_shared<Stmt>();
+    stmt->kind = StmtKind::While;
+    stmt->location = location;
+    stmt->cond = std::move(cond);
+    stmt->body = parse_block();
+    return stmt;
+}
+
+StmtPtr Parser::parse_do_while() {
+    const SourceLocation location = current().location;
+    expect(TokenKind::KwDo, "expected 'do'");
+    if (!check(TokenKind::LBrace)) {
+        fail(current().location, "E_PARSE_DO_BRACES",
+             "do body must use a braced block");
+    }
+    StmtPtr body = parse_block();
+    expect(TokenKind::KwWhile, "expected 'while' after do body");
+    expect(TokenKind::LParen, "expected '(' after while");
+    auto cond = parse_expression();
+    expect(TokenKind::RParen, "expected ')' after do-while condition");
+    expect(TokenKind::Semicolon, "expected ';' after do-while");
+
+    auto stmt = std::make_shared<Stmt>();
+    stmt->kind = StmtKind::DoWhile;
+    stmt->location = location;
+    stmt->body = std::move(body);
+    stmt->cond = std::move(cond);
+    return stmt;
+}
+
+StmtPtr Parser::parse_for() {
+    const SourceLocation location = current().location;
+    expect(TokenKind::KwFor, "expected 'for'");
+    expect(TokenKind::LParen, "expected '(' after for");
+
+    StmtPtr init;
+    if (!match(TokenKind::Semicolon)) {
+        if (is_current_type_start()) {
+            init = parse_variable_statement();
+        } else {
+            auto init_stmt = std::make_shared<Stmt>();
+            init_stmt->kind = StmtKind::Expr;
+            init_stmt->location = current().location;
+            init_stmt->expr = parse_expression();
+            expect(TokenKind::Semicolon, "expected ';' after for initializer");
+            init = std::move(init_stmt);
+        }
+    }
+
+    ExprPtr cond;
+    if (!match(TokenKind::Semicolon)) {
+        cond = parse_expression();
+        expect(TokenKind::Semicolon, "expected ';' after for condition");
+    }
+
+    ExprPtr step;
+    if (!check(TokenKind::RParen)) {
+        step = parse_expression();
+    }
+    expect(TokenKind::RParen, "expected ')' after for clauses");
+    if (!check(TokenKind::LBrace)) {
+        fail(current().location, "E_PARSE_FOR_BRACES",
+             "for body must use a braced block");
+    }
+    StmtPtr body = parse_block();
+
+    auto stmt = std::make_shared<Stmt>();
+    stmt->kind = StmtKind::For;
+    stmt->location = location;
+    stmt->init = std::move(init);
+    stmt->cond = std::move(cond);
+    stmt->step = std::move(step);
+    stmt->body = std::move(body);
+    return stmt;
+}
+
+StmtPtr Parser::parse_switch() {
+    const SourceLocation location = current().location;
+    expect(TokenKind::KwSwitch, "expected 'switch'");
+    expect(TokenKind::LParen, "expected '(' after switch");
+    auto cond = parse_expression();
+    expect(TokenKind::RParen, "expected ')' after switch condition");
+    expect(TokenKind::LBrace, "expected '{' after switch");
+
+    auto stmt = std::make_shared<Stmt>();
+    stmt->kind = StmtKind::Switch;
+    stmt->location = location;
+    stmt->cond = std::move(cond);
+
+    while (!check(TokenKind::RBrace)) {
+        SwitchCase entry;
+        entry.location = current().location;
+        if (match(TokenKind::KwCase)) {
+            entry.label = parse_expression();
+            expect(TokenKind::Colon, "expected ':' after case label");
+        } else if (match(TokenKind::KwDefault)) {
+            entry.is_default = true;
+            expect(TokenKind::Colon, "expected ':' after default");
+        } else {
+            fail(current().location, "E_PARSE_SWITCH_LABEL",
+                 "expected case or default label in switch");
+        }
+
+        while (!check(TokenKind::KwCase) && !check(TokenKind::KwDefault) &&
+               !check(TokenKind::RBrace)) {
+            entry.statements.push_back(parse_statement());
+        }
+        stmt->cases.push_back(std::move(entry));
+    }
+    expect(TokenKind::RBrace, "expected '}' after switch");
+    return stmt;
+}
+
+StmtPtr Parser::parse_variable_statement() {
+    const SourceLocation location = current().location;
+    TypePtr type = parse_type();
+    const Token& name = expect(TokenKind::Identifier, "expected variable name");
+    VariableDeclPtr variable = parse_variable(std::move(type), name.text, location, true);
+    auto stmt = std::make_shared<Stmt>();
+    stmt->kind = StmtKind::VarDecl;
+    stmt->location = location;
+    stmt->var = std::move(variable);
+    return stmt;
+}
+
+StmtPtr Parser::parse_return() {
+    const SourceLocation location = current().location;
+    expect(TokenKind::KwReturn, "expected 'return'");
+    auto stmt = std::make_shared<Stmt>();
+    stmt->kind = StmtKind::Return;
+    stmt->location = location;
+    if (!match(TokenKind::Semicolon)) {
+        stmt->expr = parse_expression();
+        expect(TokenKind::Semicolon, "expected ';' after return value");
+    }
+    return stmt;
+}
+
+StmtPtr Parser::parse_exit() {
+    const SourceLocation location = current().location;
+    expect(TokenKind::KwExit, "expected 'exit'");
+    expect(TokenKind::LParen, "expected '(' after exit");
+    auto stmt = std::make_shared<Stmt>();
+    stmt->kind = StmtKind::Exit;
+    stmt->location = location;
+    stmt->expr = parse_expression();
+    expect(TokenKind::RParen, "expected ')' after exit code");
+    expect(TokenKind::Semicolon, "expected ';' after exit");
+    return stmt;
+}
+
+TypePtr Parser::parse_type() {
+    bool is_const = match(TokenKind::KwConst);
+    bool is_unsigned = false;
+    bool qualified = false;
+
+    if (match(TokenKind::KwUnsigned)) {
+        is_unsigned = true;
+        qualified = true;
+    } else if (match(TokenKind::KwSigned)) {
+        is_unsigned = false;
+        qualified = true;
+    }
+
+    TypePtr base;
+    if (qualified) {
+        if (match(TokenKind::KwChar)) {
+            base = makeScalar(TypeKind::Char, is_unsigned);
+        } else if (match(TokenKind::KwShort)) {
+            base = makeScalar(TypeKind::Short, is_unsigned);
+        } else if (match(TokenKind::KwInt)) {
+            base = makeScalar(TypeKind::Int, is_unsigned);
+        } else if (match(TokenKind::KwLong)) {
+            base = makeScalar(TypeKind::Long, is_unsigned);
+        } else if (check(TokenKind::KwFloat) || check(TokenKind::KwDouble) ||
+                   check(TokenKind::KwVoid) || check(TokenKind::KwBool) ||
+                   check(TokenKind::KwStruct) || check(TokenKind::KwEnum)) {
+            fail(current().location, "E_PARSE_BAD_QUALIFIED_TYPE",
+                 "signed/unsigned can only qualify integer types");
+        } else {
+            base = makeScalar(TypeKind::Int, is_unsigned);
+        }
+    } else {
+        base = parse_base_type();
+    }
+
+    if ((base->kind == TypeKind::Short || base->kind == TypeKind::Long) &&
+        (check(TokenKind::KwInt) || check(TokenKind::KwLong))) {
+        fail(current().location, "E_PARSE_BAD_INTEGER_TYPE",
+             "short int / long int / long long are not valid RC type spellings");
+    }
+
+    base->is_const = is_const;
+    return parse_type_suffix(std::move(base));
+}
+
+TypePtr Parser::parse_base_type() {
+    // This helper exists only for the simple scalar path; parse_type() handles qualifiers.
+    // Kept as a separate function to make the grammar explicit.
+    if (match(TokenKind::KwVoid)) return makeScalar(TypeKind::Void);
+    if (match(TokenKind::KwBool)) return makeScalar(TypeKind::Bool);
+    if (match(TokenKind::KwChar)) return makeScalar(TypeKind::Char);
+    if (match(TokenKind::KwShort)) return makeScalar(TypeKind::Short);
+    if (match(TokenKind::KwInt)) return makeScalar(TypeKind::Int);
+    if (match(TokenKind::KwLong)) return makeScalar(TypeKind::Long);
+    if (match(TokenKind::KwFloat)) return makeScalar(TypeKind::Float);
+    if (match(TokenKind::KwDouble)) return makeScalar(TypeKind::Double);
+    if (match(TokenKind::KwStruct)) {
+        const Token& name = expect(TokenKind::Identifier, "expected struct name");
+        type_names_.insert(name.text);
+        return makeStructType(name.text);
+    }
+    if (match(TokenKind::KwEnum)) {
+        const Token& name = expect(TokenKind::Identifier, "expected enum name");
+        type_names_.insert(name.text);
+        return makeEnumType(name.text);
+    }
+    if (check(TokenKind::Identifier)) {
+        const Token& name = current();
+        if (type_names_.find(name.text) != type_names_.end()) {
+            ++index_;
+            return makeNamedType(name.text);
+        }
+    }
+    fail(current().location, "E_PARSE_EXPECTED_TYPE", "expected a type");
+}
+
+TypePtr Parser::parse_type_suffix(TypePtr base) {
+    while (true) {
+        if (match(TokenKind::Star)) {
+            base = makePointer(std::move(base));
+            continue;
+        }
+        if (match(TokenKind::LBracket)) {
+            if (base->kind == TypeKind::Array) {
+                fail(current().location, "E_PARSE_MULTIDIM_ARRAY",
+                     "multi-dimensional arrays are not supported in M0");
+            }
+            int64_t size = -1;
+            if (!match(TokenKind::RBracket)) {
+                const Token& length = expect(TokenKind::IntLiteral,
+                                             "expected integer array length");
+                size = length.int_value;
+                expect(TokenKind::RBracket, "expected ']' after array length");
+            }
+            base = makeArray(std::move(base), size);
+            continue;
+        }
+        break;
+    }
+    return base;
+}
+
+ExprPtr Parser::make_binary(const std::string& op, ExprPtr left, ExprPtr right,
+                            const SourceLocation& location) {
+    auto expr = std::make_shared<Expr>();
+    expr->kind = ExprKind::Binary;
+    expr->location = location;
+    expr->op = op;
+    expr->lhs = std::move(left);
+    expr->rhs = std::move(right);
+    return expr;
+}
+
+ExprPtr Parser::parse_expression() {
+    return parse_assignment();
+}
+
+ExprPtr Parser::parse_assignment() {
+    ExprPtr left = parse_ternary();
+    if (is_assignment_operator(current().kind)) {
+        const Token& op = consume();
+        ExprPtr right = parse_assignment();
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::Assign;
+        expr->location = op.location;
+        expr->op = token_operator_text(op.kind);
+        expr->lhs = std::move(left);
+        expr->rhs = std::move(right);
+        return expr;
+    }
+    return left;
+}
+
+ExprPtr Parser::parse_ternary() {
+    ExprPtr cond = parse_logical_or();
+    if (match(TokenKind::Question)) {
+        const SourceLocation location = current().location;
+        ExprPtr yes = parse_assignment();
+        expect(TokenKind::Colon, "expected ':' in ternary expression");
+        ExprPtr no = parse_assignment();
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::Ternary;
+        expr->location = location;
+        expr->lhs = std::move(cond);
+        expr->rhs = std::move(yes);
+        expr->third = std::move(no);
+        return expr;
+    }
+    return cond;
+}
+
+ExprPtr Parser::parse_logical_or() {
+    ExprPtr left = parse_logical_and();
+    while (match(TokenKind::OrOr)) {
+        const SourceLocation location = current().location;
+        ExprPtr right = parse_logical_and();
+        left = make_binary("||", std::move(left), std::move(right), location);
+    }
+    return left;
+}
+
+ExprPtr Parser::parse_logical_and() {
+    ExprPtr left = parse_bitwise_or();
+    while (match(TokenKind::AndAnd)) {
+        const SourceLocation location = current().location;
+        ExprPtr right = parse_bitwise_or();
+        left = make_binary("&&", std::move(left), std::move(right), location);
+    }
+    return left;
+}
+
+ExprPtr Parser::parse_bitwise_or() {
+    ExprPtr left = parse_bitwise_xor();
+    while (match(TokenKind::Pipe)) {
+        const SourceLocation location = current().location;
+        ExprPtr right = parse_bitwise_xor();
+        left = make_binary("|", std::move(left), std::move(right), location);
+    }
+    return left;
+}
+
+ExprPtr Parser::parse_bitwise_xor() {
+    ExprPtr left = parse_bitwise_and();
+    while (match(TokenKind::Caret)) {
+        const SourceLocation location = current().location;
+        ExprPtr right = parse_bitwise_and();
+        left = make_binary("^", std::move(left), std::move(right), location);
+    }
+    return left;
+}
+
+ExprPtr Parser::parse_bitwise_and() {
+    ExprPtr left = parse_equality();
+    while (match(TokenKind::Amp)) {
+        const SourceLocation location = current().location;
+        ExprPtr right = parse_equality();
+        left = make_binary("&", std::move(left), std::move(right), location);
+    }
+    return left;
+}
+
+ExprPtr Parser::parse_equality() {
+    ExprPtr left = parse_relational();
+    while (match(TokenKind::Eq) || match(TokenKind::Ne)) {
+        const TokenKind op = tokens_[index_ - 1].kind;
+        const SourceLocation location = current().location;
+        ExprPtr right = parse_relational();
+        left = make_binary(op == TokenKind::Eq ? "==" : "!=", std::move(left), std::move(right),
+                           location);
+    }
+    return left;
+}
+
+ExprPtr Parser::parse_relational() {
+    ExprPtr left = parse_shift();
+    while (match(TokenKind::Lt) || match(TokenKind::Le) ||
+           match(TokenKind::Gt) || match(TokenKind::Ge)) {
+        const TokenKind op = tokens_[index_ - 1].kind;
+        const SourceLocation location = current().location;
+        ExprPtr right = parse_shift();
+        std::string text;
+        switch (op) {
+        case TokenKind::Lt: text = "<"; break;
+        case TokenKind::Le: text = "<="; break;
+        case TokenKind::Gt: text = ">"; break;
+        case TokenKind::Ge: text = ">="; break;
+        default: break;
+        }
+        left = make_binary(text, std::move(left), std::move(right), location);
+    }
+    return left;
+}
+
+ExprPtr Parser::parse_shift() {
+    ExprPtr left = parse_additive();
+    while (match(TokenKind::Shl) || match(TokenKind::Shr)) {
+        const TokenKind op = tokens_[index_ - 1].kind;
+        const SourceLocation location = current().location;
+        ExprPtr right = parse_additive();
+        left = make_binary(op == TokenKind::Shl ? "<<" : ">>", std::move(left), std::move(right),
+                           location);
+    }
+    return left;
+}
+
+ExprPtr Parser::parse_additive() {
+    ExprPtr left = parse_multiplicative();
+    while (match(TokenKind::Plus) || match(TokenKind::Minus)) {
+        const TokenKind op = tokens_[index_ - 1].kind;
+        const SourceLocation location = current().location;
+        ExprPtr right = parse_multiplicative();
+        left = make_binary(op == TokenKind::Plus ? "+" : "-", std::move(left), std::move(right),
+                           location);
+    }
+    return left;
+}
+
+ExprPtr Parser::parse_multiplicative() {
+    ExprPtr left = parse_unary();
+    while (match(TokenKind::Star) || match(TokenKind::Slash) || match(TokenKind::Percent)) {
+        const TokenKind op = tokens_[index_ - 1].kind;
+        const SourceLocation location = current().location;
+        ExprPtr right = parse_unary();
+        std::string text;
+        switch (op) {
+        case TokenKind::Star: text = "*"; break;
+        case TokenKind::Slash: text = "/"; break;
+        case TokenKind::Percent: text = "%"; break;
+        default: break;
+        }
+        left = make_binary(text, std::move(left), std::move(right), location);
+    }
+    return left;
+}
+
+ExprPtr Parser::parse_unary() {
+    if (match(TokenKind::PlusPlus) || match(TokenKind::MinusMinus)) {
+        const TokenKind op = tokens_[index_ - 1].kind;
+        const SourceLocation location = tokens_[index_ - 1].location;
+        ExprPtr operand = parse_unary();
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::IncDec;
+        expr->location = location;
+        expr->op = op == TokenKind::PlusPlus ? "++" : "--";
+        expr->prefix = true;
+        expr->lhs = std::move(operand);
+        return expr;
+    }
+
+    if (match(TokenKind::Plus) || match(TokenKind::Minus) || match(TokenKind::Bang) ||
+        match(TokenKind::Tilde) || match(TokenKind::Amp) || match(TokenKind::Star)) {
+        const TokenKind op = tokens_[index_ - 1].kind;
+        const SourceLocation location = tokens_[index_ - 1].location;
+        ExprPtr operand = parse_unary();
+        std::string text;
+        switch (op) {
+        case TokenKind::Plus: text = "+"; break;
+        case TokenKind::Minus: text = "-"; break;
+        case TokenKind::Bang: text = "!"; break;
+        case TokenKind::Tilde: text = "~"; break;
+        case TokenKind::Amp: text = "&"; break;
+        case TokenKind::Star: text = "*"; break;
+        default: break;
+        }
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::Unary;
+        expr->location = location;
+        expr->op = std::move(text);
+        expr->lhs = std::move(operand);
+        return expr;
+    }
+
+    if (match(TokenKind::KwSizeof)) {
+        const SourceLocation location = tokens_[index_ - 1].location;
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::Sizeof;
+        expr->location = location;
+        if (match(TokenKind::LParen)) {
+            if (is_current_type_start()) {
+                expr->target_type = parse_type();
+            } else {
+                expr->lhs = parse_expression();
+            }
+            expect(TokenKind::RParen, "expected ')' after sizeof operand");
+        } else {
+            expr->lhs = parse_unary();
+        }
+        return expr;
+    }
+
+    if (check(TokenKind::LParen) && is_type_token(peek(1)) &&
+        !(peek(1).kind == TokenKind::Identifier && peek(2).kind == TokenKind::Scope)) {
+        const SourceLocation location = current().location;
+        expect(TokenKind::LParen, "expected '('");
+        TypePtr target = parse_type();
+        expect(TokenKind::RParen, "expected ')' after cast type");
+        ExprPtr operand = parse_unary();
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::Cast;
+        expr->location = location;
+        expr->target_type = std::move(target);
+        expr->lhs = std::move(operand);
+        return expr;
+    }
+
+    if (check(TokenKind::KwNew) || check(TokenKind::KwDelete) ||
+        check(TokenKind::KwCountof) || check(TokenKind::KwTypeof) ||
+        check(TokenKind::KwTypecast) || check(TokenKind::KwAlignof)) {
+        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             "new/delete/typeof/typecast/alignof/countof are not supported in M0");
+    }
+
+    return parse_postfix();
+}
+
+ExprPtr Parser::parse_postfix() {
+    ExprPtr expr = parse_primary();
+    while (true) {
+        if (match(TokenKind::LParen)) {
+            auto call = std::make_shared<Expr>();
+            call->kind = ExprKind::Call;
+            call->location = expr->location;
+            call->lhs = expr;
+            if (!check(TokenKind::RParen)) {
+                while (true) {
+                    call->args.push_back(parse_expression());
+                    if (!match(TokenKind::Comma)) break;
+                }
+            }
+            expect(TokenKind::RParen, "expected ')' after call arguments");
+            expr = std::move(call);
+            continue;
+        }
+        if (match(TokenKind::LBracket)) {
+            const SourceLocation location = current().location;
+            ExprPtr index = parse_expression();
+            expect(TokenKind::RBracket, "expected ']' after array index");
+            auto item = std::make_shared<Expr>();
+            item->kind = ExprKind::Index;
+            item->location = location;
+            item->lhs = expr;
+            item->rhs = std::move(index);
+            expr = std::move(item);
+            continue;
+        }
+        if (match(TokenKind::Dot) || match(TokenKind::Arrow)) {
+            const bool arrow = tokens_[index_ - 1].kind == TokenKind::Arrow;
+            const SourceLocation location = current().location;
+            const Token& name = expect(TokenKind::Identifier, "expected member name");
+            auto member = std::make_shared<Expr>();
+            member->kind = ExprKind::Member;
+            member->location = location;
+            member->lhs = expr;
+            member->name = name.text;
+            member->arrow = arrow;
+            expr = std::move(member);
+            continue;
+        }
+        if (match(TokenKind::PlusPlus) || match(TokenKind::MinusMinus)) {
+            const TokenKind op = tokens_[index_ - 1].kind;
+            const SourceLocation location = tokens_[index_ - 1].location;
+            auto inc = std::make_shared<Expr>();
+            inc->kind = ExprKind::IncDec;
+            inc->location = location;
+            inc->op = op == TokenKind::PlusPlus ? "++" : "--";
+            inc->prefix = false;
+            inc->lhs = expr;
+            expr = std::move(inc);
+            continue;
+        }
+        break;
+    }
+    return expr;
+}
+
+ExprPtr Parser::parse_primary() {
+    if (check(TokenKind::IntLiteral)) {
+        const Token& token = consume();
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::IntLiteral;
+        expr->location = token.location;
+        expr->int_value = token.int_value;
+        expr->is_unsigned_literal = token.is_unsigned_literal;
+        return expr;
+    }
+    if (check(TokenKind::FloatLiteral)) {
+        const Token& token = consume();
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::FloatLiteral;
+        expr->location = token.location;
+        expr->float_value = token.float_value;
+        expr->is_float_literal = token.is_float_literal;
+        return expr;
+    }
+    if (check(TokenKind::CharLiteral)) {
+        const Token& token = consume();
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::CharLiteral;
+        expr->location = token.location;
+        expr->int_value = token.int_value;
+        return expr;
+    }
+    if (match(TokenKind::KwTrue) || match(TokenKind::KwFalse)) {
+        const bool value = tokens_[index_ - 1].kind == TokenKind::KwTrue;
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::BoolLiteral;
+        expr->location = tokens_[index_ - 1].location;
+        expr->bool_value = value;
+        return expr;
+    }
+    if (match(TokenKind::KwNull) || match(TokenKind::KwNullptr)) {
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::NullLiteral;
+        expr->location = tokens_[index_ - 1].location;
+        return expr;
+    }
+    if (check(TokenKind::Identifier)) {
+        const Token& token = consume();
+        std::string name = token.text;
+        if (match(TokenKind::Scope)) {
+            const Token& member = expect(TokenKind::Identifier, "expected name after '::'");
+            name += "::";
+            name += member.text;
+        }
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::Name;
+        expr->location = token.location;
+        expr->name = std::move(name);
+        return expr;
+    }
+    if (match(TokenKind::LParen)) {
+        ExprPtr inner = parse_expression();
+        expect(TokenKind::RParen, "expected ')' after expression");
+        return inner;
+    }
+    if (check(TokenKind::StringLiteral)) {
+        fail(current().location, "E_PARSE_UNSUPPORTED_STRING",
+             "string literals are not supported in M0");
+    }
+    if (check(TokenKind::KwThis)) {
+        fail(current().location, "E_PARSE_UNSUPPORTED_THIS",
+             "this is not supported in M0");
+    }
+    fail(current().location, "E_PARSE_EXPECTED_EXPRESSION", "expected an expression");
+}
+
+} // namespace rc

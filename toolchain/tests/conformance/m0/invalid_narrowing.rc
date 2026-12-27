@@ -1,0 +1,6 @@
+// Expected: compile error E_SEMA_INITIALIZER_TYPE.
+int main() {
+    int x = 200;
+    char c = x;
+    return 0;
+}

@@ -1,0 +1,20 @@
+struct Pair {
+    int a;
+    int b;
+}
+
+enum Color {
+    Red,
+    Green,
+    Blue
+}
+
+int main() {
+    Pair p = {3, 4};
+    p.a = p.a + p.b;
+    Color c = Color::Green;
+    if (c == Color::Green) {
+        print(p.a);
+    }
+    return 0;
+}

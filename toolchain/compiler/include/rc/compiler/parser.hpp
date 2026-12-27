@@ -1,0 +1,87 @@
+#pragma once
+
+#include "rc/common/diagnostic.hpp"
+#include "rc/compiler/ast.hpp"
+#include "rc/compiler/lexer.hpp"
+
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+namespace rc {
+
+class Parser {
+public:
+    Parser(std::vector<Token> tokens, Diagnostics& diagnostics, Program& program);
+
+    bool parse();
+
+private:
+    struct Abort {};
+
+    const Token& current() const;
+    const Token& peek(std::size_t offset) const;
+    bool check(TokenKind kind) const;
+    bool match(TokenKind kind);
+    const Token& consume();
+    const Token& expect(TokenKind kind, const std::string& message);
+    [[noreturn]] void fail(const SourceLocation& location, const std::string& code,
+                           const std::string& message);
+
+    bool is_type_start(TokenKind kind) const;
+    bool is_type_token(const Token& token) const;
+    bool is_current_type_start() const;
+
+    void parse_top_level();
+    void parse_struct();
+    void parse_enum();
+    void parse_function_or_variable();
+    FunctionDeclPtr parse_function(TypePtr return_type, const std::string& name,
+                                   const SourceLocation& location);
+    VariableDeclPtr parse_variable(TypePtr type, const std::string& name,
+                                   const SourceLocation& location, bool expect_semicolon);
+    ExprPtr parse_initializer();
+
+    StmtPtr parse_statement();
+    StmtPtr parse_block();
+    StmtPtr parse_if();
+    StmtPtr parse_while();
+    StmtPtr parse_do_while();
+    StmtPtr parse_for();
+    StmtPtr parse_switch();
+    StmtPtr parse_variable_statement();
+    StmtPtr parse_return();
+    StmtPtr parse_exit();
+
+    TypePtr parse_type();
+    TypePtr parse_base_type();
+    TypePtr parse_type_suffix(TypePtr base);
+
+    ExprPtr parse_expression();
+    ExprPtr parse_assignment();
+    ExprPtr parse_ternary();
+    ExprPtr parse_logical_or();
+    ExprPtr parse_logical_and();
+    ExprPtr parse_bitwise_or();
+    ExprPtr parse_bitwise_xor();
+    ExprPtr parse_bitwise_and();
+    ExprPtr parse_equality();
+    ExprPtr parse_relational();
+    ExprPtr parse_shift();
+    ExprPtr parse_additive();
+    ExprPtr parse_multiplicative();
+    ExprPtr parse_unary();
+    ExprPtr parse_postfix();
+    ExprPtr parse_primary();
+
+    ExprPtr make_binary(const std::string& op, ExprPtr left, ExprPtr right,
+                        const SourceLocation& location);
+
+    std::vector<Token> tokens_;
+    Diagnostics& diagnostics_;
+    Program& program_;
+    std::size_t index_ = 0;
+    std::unordered_set<std::string> type_names_;
+};
+
+} // namespace rc

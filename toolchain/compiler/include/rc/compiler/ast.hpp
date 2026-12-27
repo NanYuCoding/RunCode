@@ -1,0 +1,284 @@
+#pragma once
+
+#include "rc/common/diagnostic.hpp"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace rc {
+
+enum class TypeKind {
+    Void,
+    Bool,
+    Char,
+    Short,
+    Int,
+    Long,
+    Float,
+    Double,
+    Pointer,
+    Array,
+    Struct,
+    Enum,
+    Null,
+    Named,
+};
+
+struct Type {
+    TypeKind kind = TypeKind::Void;
+    bool is_unsigned = false;
+    bool is_const = false;
+    bool is_complete = false;
+    int64_t array_size = -1;
+    std::shared_ptr<Type> element;
+    std::string name;
+};
+
+using TypePtr = std::shared_ptr<Type>;
+
+inline TypePtr makeScalar(TypeKind kind, bool is_unsigned = false) {
+    auto type = std::make_shared<Type>();
+    type->kind = kind;
+    type->is_unsigned = is_unsigned;
+    type->is_complete = kind != TypeKind::Void;
+    return type;
+}
+
+inline TypePtr makePointer(TypePtr element) {
+    auto type = std::make_shared<Type>();
+    type->kind = TypeKind::Pointer;
+    type->element = std::move(element);
+    type->is_complete = true;
+    return type;
+}
+
+inline TypePtr makeArray(TypePtr element, int64_t size) {
+    auto type = std::make_shared<Type>();
+    type->kind = TypeKind::Array;
+    type->element = std::move(element);
+    type->array_size = size;
+    type->is_complete = size >= 0;
+    return type;
+}
+
+inline TypePtr makeStructType(const std::string& name) {
+    auto type = std::make_shared<Type>();
+    type->kind = TypeKind::Struct;
+    type->name = name;
+    type->is_complete = false;
+    return type;
+}
+
+inline TypePtr makeEnumType(const std::string& name) {
+    auto type = std::make_shared<Type>();
+    type->kind = TypeKind::Enum;
+    type->name = name;
+    type->is_complete = true;
+    return type;
+}
+
+inline TypePtr makeNullType() {
+    auto type = std::make_shared<Type>();
+    type->kind = TypeKind::Null;
+    type->is_complete = false;
+    return type;
+}
+
+inline TypePtr makeNamedType(const std::string& name) {
+    auto type = std::make_shared<Type>();
+    type->kind = TypeKind::Named;
+    type->name = name;
+    type->is_complete = false;
+    return type;
+}
+
+struct HostFunction {
+    std::string name;
+    TypePtr return_type;
+    std::vector<TypePtr> param_types;
+};
+
+using HostTable = std::vector<HostFunction>;
+
+inline HostTable defaultHostTable() {
+    HostTable table;
+    table.push_back(HostFunction{
+        "print",
+        makeScalar(TypeKind::Int),
+        {makeScalar(TypeKind::Int)},
+    });
+    return table;
+}
+
+enum class ExprKind {
+    IntLiteral,
+    FloatLiteral,
+    BoolLiteral,
+    CharLiteral,
+    NullLiteral,
+    Name,
+    Unary,
+    Binary,
+    Assign,
+    Ternary,
+    Call,
+    Index,
+    Member,
+    Cast,
+    Sizeof,
+    IncDec,
+    InitList,
+};
+
+struct Expr {
+    ExprKind kind = ExprKind::IntLiteral;
+    SourceLocation location;
+    TypePtr type;
+
+    int64_t int_value = 0;
+    double float_value = 0.0;
+    bool bool_value = false;
+    bool is_unsigned_literal = false;
+    bool is_float_literal = false;
+
+    std::string name;
+    std::string op;
+    bool arrow = false;
+    bool prefix = false;
+
+    std::shared_ptr<Expr> lhs;
+    std::shared_ptr<Expr> rhs;
+    std::shared_ptr<Expr> third;
+    std::vector<std::shared_ptr<Expr>> args;
+    TypePtr target_type;
+};
+
+using ExprPtr = std::shared_ptr<Expr>;
+
+struct VariableDecl {
+    TypePtr type;
+    std::string name;
+    ExprPtr init;
+    bool is_const = false;
+    SourceLocation location;
+};
+
+using VariableDeclPtr = std::shared_ptr<VariableDecl>;
+
+enum class StmtKind {
+    Block,
+    VarDecl,
+    Expr,
+    If,
+    While,
+    DoWhile,
+    For,
+    Switch,
+    Break,
+    Continue,
+    Return,
+    Exit,
+    Empty,
+};
+
+struct SwitchCase {
+    SourceLocation location;
+    bool is_default = false;
+    int64_t constant_value = 0;
+    ExprPtr label;
+    std::vector<std::shared_ptr<struct Stmt>> statements;
+};
+
+struct Stmt {
+    StmtKind kind = StmtKind::Empty;
+    SourceLocation location;
+
+    std::vector<std::shared_ptr<Stmt>> statements;
+    VariableDeclPtr var;
+    ExprPtr expr;
+    ExprPtr cond;
+    ExprPtr step;
+    std::shared_ptr<Stmt> init;
+    std::shared_ptr<Stmt> then_branch;
+    std::shared_ptr<Stmt> else_branch;
+    std::shared_ptr<Stmt> body;
+    std::vector<SwitchCase> cases;
+};
+
+using StmtPtr = std::shared_ptr<Stmt>;
+
+struct Param {
+    TypePtr type;
+    std::string name;
+    SourceLocation location;
+};
+
+struct FunctionDecl {
+    TypePtr return_type;
+    std::string name;
+    std::vector<Param> params;
+    std::vector<StmtPtr> body;
+    bool has_body = false;
+    bool is_host = false;
+    SourceLocation location;
+};
+
+using FunctionDeclPtr = std::shared_ptr<FunctionDecl>;
+
+struct Field {
+    TypePtr type;
+    std::string name;
+    int64_t offset = 0;
+    bool is_const = false;
+    SourceLocation location;
+};
+
+struct StructDecl {
+    std::string name;
+    std::vector<Field> fields;
+    bool complete = false;
+    int64_t size = 0;
+    int64_t align = 1;
+    SourceLocation location;
+};
+
+using StructDeclPtr = std::shared_ptr<StructDecl>;
+
+struct EnumMember {
+    std::string name;
+    int64_t value = 0;
+    SourceLocation location;
+};
+
+struct EnumDecl {
+    std::string name;
+    std::vector<EnumMember> members;
+    bool complete = false;
+    SourceLocation location;
+};
+
+using EnumDeclPtr = std::shared_ptr<EnumDecl>;
+
+enum class TopKind {
+    Struct,
+    Enum,
+    Function,
+    Variable,
+};
+
+struct TopDecl {
+    TopKind kind = TopKind::Variable;
+    SourceLocation location;
+    StructDeclPtr struct_decl;
+    EnumDeclPtr enum_decl;
+    FunctionDeclPtr function;
+    VariableDeclPtr variable;
+};
+
+struct Program {
+    std::vector<TopDecl> declarations;
+};
+
+} // namespace rc

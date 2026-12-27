@@ -1,0 +1,170 @@
+#pragma once
+
+#include "rc/common/diagnostic.hpp"
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace rc {
+
+enum class TokenKind {
+    End,
+    Identifier,
+    IntLiteral,
+    FloatLiteral,
+    CharLiteral,
+    StringLiteral,
+
+    KwTrue,
+    KwFalse,
+    KwNull,
+    KwNullptr,
+    KwIf,
+    KwElse,
+    KwWhile,
+    KwDo,
+    KwFor,
+    KwSwitch,
+    KwCase,
+    KwDefault,
+    KwBreak,
+    KwContinue,
+    KwReturn,
+    KwExit,
+    KwTry,
+    KwCatch,
+    KwFinally,
+    KwThrow,
+    KwVoid,
+    KwBool,
+    KwChar,
+    KwShort,
+    KwInt,
+    KwLong,
+    KwFloat,
+    KwDouble,
+    KwSigned,
+    KwUnsigned,
+    KwAuto,
+    KwClass,
+    KwStruct,
+    KwEnum,
+    KwType,
+    KwConst,
+    KwStatic,
+    KwExplicit,
+    KwNamespace,
+    KwUsing,
+    KwAlias,
+    KwTemplate,
+    KwImport,
+    KwExport,
+    KwEmbed,
+    KwPublic,
+    KwPrivate,
+    KwProtected,
+    KwThis,
+    KwNew,
+    KwDelete,
+    KwOperator,
+    KwSizeof,
+    KwCountof,
+    KwTypeof,
+    KwTypecast,
+    KwAlignof,
+
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Semicolon,
+    Comma,
+    Dot,
+    Arrow,
+    Question,
+    Colon,
+    Scope,
+    Hash,
+
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Amp,
+    Pipe,
+    Caret,
+    Tilde,
+    Bang,
+    Assign,
+
+    PlusPlus,
+    MinusMinus,
+    PlusAssign,
+    MinusAssign,
+    StarAssign,
+    SlashAssign,
+    PercentAssign,
+    AmpAssign,
+    PipeAssign,
+    CaretAssign,
+    ShlAssign,
+    ShrAssign,
+
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Shl,
+    Shr,
+    AndAnd,
+    OrOr,
+
+    Unknown,
+};
+
+struct Token {
+    TokenKind kind = TokenKind::Unknown;
+    std::string text;
+    int64_t int_value = 0;
+    double float_value = 0.0;
+    bool is_unsigned_literal = false;
+    bool is_float_literal = false;
+    SourceLocation location;
+};
+
+class Lexer {
+public:
+    Lexer(std::string_view source, Diagnostics& diagnostics);
+
+    std::vector<Token> tokenize();
+
+private:
+    bool at_end() const;
+    char peek(std::size_t offset = 0) const;
+    char advance();
+    void skip_whitespace_and_comments();
+
+    Token scan_identifier();
+    Token scan_number();
+    Token scan_char();
+    Token scan_string();
+
+    void error(const std::string& code, const SourceLocation& location, const std::string& message);
+
+    std::string_view source_;
+    Diagnostics& diagnostics_;
+    std::size_t index_ = 0;
+    int line_ = 1;
+    int column_ = 1;
+};
+
+const char* token_name(TokenKind kind);
+
+} // namespace rc

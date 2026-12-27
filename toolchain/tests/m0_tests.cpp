@@ -1,0 +1,159 @@
+#include "rc/compiler/compiler.hpp"
+#include "rc/runner/interpreter.hpp"
+
+#include <cstdint>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct TestCase {
+    const char* name;
+    const char* source;
+    bool compile_ok;
+    int expected_exit = 0;
+    const char* expected_compile_code = nullptr;
+    const char* expected_runtime_code = nullptr;
+    bool require_main = true;
+};
+
+int failures = 0;
+int passed = 0;
+
+bool contains(const std::string& text, const char* needle) {
+    return needle == nullptr || text.find(needle) != std::string::npos;
+}
+
+void run_case(const TestCase& test) {
+    rc::Program program;
+    rc::Diagnostics diagnostics;
+    rc::Compiler compiler;
+    const bool compiled = compiler.compile(test.source, program, diagnostics, test.require_main);
+    if (compiled != test.compile_ok) {
+        ++failures;
+        std::cerr << "[FAIL] " << test.name << ": compile expected "
+                  << (test.compile_ok ? "ok" : "error") << ", got "
+                  << (compiled ? "ok" : "error") << '\n';
+        if (diagnostics.has_errors()) std::cerr << diagnostics.format("<test>");
+        return;
+    }
+
+    if (!test.compile_ok) {
+        const std::string formatted = diagnostics.format("<test>");
+        if (!contains(formatted, test.expected_compile_code)) {
+            ++failures;
+            std::cerr << "[FAIL] " << test.name << ": expected diagnostic "
+                      << test.expected_compile_code << "\n" << formatted;
+            return;
+        }
+        ++passed;
+        return;
+    }
+
+    std::vector<int64_t> printed;
+    rc::Interpreter interpreter(
+        program, compiler.hosts(),
+        [&](int64_t value) { printed.push_back(value); });
+    const rc::ExecutionResult result = interpreter.run();
+    if (!result.ok) {
+        if (!contains(test.expected_runtime_code, result.error_code.c_str())) {
+            ++failures;
+            std::cerr << "[FAIL] " << test.name << ": runtime error "
+                      << result.error_code << ": " << result.error_message << '\n';
+            return;
+        }
+        ++passed;
+        return;
+    }
+
+    if (result.exit_code != test.expected_exit) {
+        ++failures;
+        std::cerr << "[FAIL] " << test.name << ": exit expected " << test.expected_exit
+                  << ", got " << result.exit_code << '\n';
+        return;
+    }
+    ++passed;
+}
+
+} // namespace
+
+int main() {
+    const TestCase cases[] = {
+        {"return_42", "int main() { return 42; }", true, 42},
+        {"return_implicit_zero", "int main() { }", true, 0},
+        {"arithmetic", "int main() { return 1 + 2 * 3; }", true, 7},
+        {"function_call", "int add(int a, int b) { return a + b; } "
+                          "int main() { return add(2, 3); }", true, 5},
+        {"recursion", "int fact(int n) { if (n <= 1) { return 1; } "
+                      "return n * fact(n - 1); } "
+                      "int main() { return fact(5); }", true, 120},
+        {"globals", "int g = 7; int main() { g = g + 1; return g; }", true, 8},
+        {"while_loop", "int main() { int i = 0; int s = 0; "
+                       "while (i < 5) { s = s + i; i++; } return s; }", true, 10},
+        {"for_loop", "int main() { int s = 0; "
+                     "for (int i = 0; i < 5; i++) { s = s + i; } return s; }", true, 10},
+        {"do_while", "int main() { int i = 0; int s = 0; "
+                     "do { s++; i++; } while (i < 3); return s; }", true, 3},
+        {"if_else", "int main() { int x = 3; "
+                    "if (x > 2) { return 1; } else { return 2; } }", true, 1},
+        {"switch", "int main() { int x = 2; "
+                   "switch (x) { case 1: return 10; case 2: return 20; default: return 30; } }",
+         true, 20},
+        {"break_continue", "int main() { int s = 0; "
+                           "for (int i = 0; i < 6; i++) { "
+                           "if (i == 2) { continue; } if (i == 5) { break; } s = s + i; } "
+                           "return s; }", true, 8},
+        {"array", "int main() { int[3] a = {1, 2, 3}; a[1] = 5; return a[1]; }", true, 5},
+        {"pointer", "int main() { int x = 5; int* p = &x; *p = 7; return x; }", true, 7},
+        {"array_pointer", "int main() { int[3] a = {4, 5, 6}; int* p = &a[1]; "
+                          "p[1] = 9; return a[2]; }", true, 9},
+        {"struct", "struct Pair { int a; int b; } "
+                   "int main() { Pair p = {3, 4}; p.a = p.a + p.b; return p.a; }",
+         true, 7},
+        {"enum", "enum Color { Red, Green, Blue } "
+                 "int main() { Color c = Color::Green; if (c == Color::Green) { return 7; } return 0; }",
+         true, 7},
+        {"sizeof", "int main() { return (int)(sizeof(int) + sizeof(char)); }", true, 5},
+        {"print", "int main() { print(123); return 0; }", true, 0},
+        {"forward_decl", "int later(int x); int main() { return later(9); } "
+                         "int later(int x) { return x + 1; }", true, 10},
+        {"no_main", "int helper() { return 1; }", false, 0, "E_SEMA_NO_MAIN"},
+        {"type_error", "int main() { int x = true; return 0; }", false, 0,
+         "E_SEMA_INITIALIZER_TYPE"},
+        {"narrowing", "int main() { int x = 200; char c = x; return 0; }", false, 0,
+         "E_SEMA_INITIALIZER_TYPE"},
+        {"undeclared", "int main() { return x; }", false, 0, "E_SEMA_UNDECLARED_NAME"},
+        {"return_missing", "int main() { return; }", false, 0,
+         "E_SEMA_RETURN_VALUE_MISSING"},
+        {"class_unsupported", "class C { int x; } int main() { return 0; }", false, 0,
+         "E_PARSE_UNSUPPORTED_CLASS"},
+        {"block_comment", "/* nope */ int main() { return 0; }", false, 0,
+         "E_LEX_BLOCK_COMMENT"},
+        {"array_assign", "int main() { int[2] a = {1, 2}; int[2] b = {3, 4}; a = b; return 0; }",
+         false, 0, "E_SEMA_ASSIGN_ARRAY"},
+        {"null_pointer", "int main() { int* p = nullptr; if (p == nullptr) { return 1; } return 0; }",
+         true, 1},
+        {"division_zero", "int main() { int x = 0; return 1 / x; }", true, 0, nullptr,
+         "E_RUNTIME_DIV_ZERO"},
+        {"struct_value", "struct Pair { int a; int b; } "
+                         "Pair make_pair(int x) { Pair p = {x, x + 1}; return p; } "
+                         "int sum_pair(Pair p) { return p.a + p.b; } "
+                         "int main() { Pair p = make_pair(3); return sum_pair(p); }",
+         true, 7},
+        {"void_function", "int g = 0; void set() { g = 5; } "
+                          "int main() { set(); return g; }", true, 5},
+        {"float_value", "int main() { float f = 1.5f; return (int)(f * 2.0f); }", true, 3},
+        {"unsigned_value", "int main() { unsigned int u = 4; return (int)(u + 1); }", true, 5},
+        {"exit_statement", "int main() { exit(3); return 0; }", true, 3},
+        {"const_assign", "int main() { const int x = 1; x = 2; return 0; }", false, 0,
+         "E_SEMA_ASSIGN_CONST"},
+    };
+
+    for (const TestCase& test : cases) {
+        run_case(test);
+    }
+
+    std::cout << "M0 tests: " << passed << " passed, " << failures << " failed\n";
+    return failures == 0 ? 0 : 1;
+}

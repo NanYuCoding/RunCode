@@ -1,0 +1,124 @@
+#pragma once
+
+#include "rc/common/diagnostic.hpp"
+#include "rc/compiler/ast.hpp"
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace rc {
+
+class Checker {
+public:
+    Checker(Program& program, Diagnostics& diagnostics, HostTable hosts);
+
+    bool check(bool require_main);
+
+private:
+    struct LocalInfo {
+        TypePtr type;
+        bool is_const = false;
+    };
+
+    struct FunctionInfo {
+        FunctionDeclPtr decl;
+        bool defined = false;
+        bool host = false;
+        TypePtr return_type;
+        std::vector<TypePtr> param_types;
+    };
+
+    struct EnumInfo {
+        EnumDeclPtr decl;
+        bool complete = false;
+    };
+
+    void check_top(const TopDecl& top);
+    void check_struct(StructDeclPtr decl);
+    void check_enum(EnumDeclPtr decl);
+    void check_function(FunctionDeclPtr decl);
+    void check_global_variable(VariableDeclPtr variable);
+
+    TypePtr resolve_type(TypePtr type, bool require_complete);
+    TypePtr resolve_struct(const StructDeclPtr& decl, bool complete);
+    TypePtr resolve_enum(const EnumDeclPtr& decl, bool complete);
+    void compute_struct_layout(StructDeclPtr decl);
+    int64_t size_of(TypePtr type);
+    int64_t align_of(TypePtr type);
+    int64_t align_to(int64_t value, int64_t alignment) const;
+
+    void check_function_body(FunctionDeclPtr decl);
+    void check_stmt(const StmtPtr& stmt);
+    void check_block(const StmtPtr& stmt);
+    void check_initializer(TypePtr type, ExprPtr init);
+    void check_variable_declaration(VariableDeclPtr decl, bool global);
+
+    TypePtr check_expr(const ExprPtr& expr);
+    TypePtr check_call(const ExprPtr& expr);
+    TypePtr check_member(const ExprPtr& expr);
+    TypePtr check_index(const ExprPtr& expr);
+    TypePtr check_unary(const ExprPtr& expr);
+    TypePtr check_binary(const ExprPtr& expr);
+    TypePtr check_assignment(const ExprPtr& expr);
+    TypePtr check_cast(const ExprPtr& expr);
+    TypePtr check_sizeof(const ExprPtr& expr);
+    TypePtr check_incdec(const ExprPtr& expr);
+
+    bool is_lvalue(const ExprPtr& expr) const;
+    bool is_const_lvalue(const ExprPtr& expr) const;
+    bool lookup_local(const std::string& name, LocalInfo& out) const;
+    LocalInfo* lookup_local_mutable(const std::string& name);
+    bool declare_local(const std::string& name, TypePtr type, bool is_const,
+                       const SourceLocation& location);
+    void push_scope();
+    void pop_scope();
+    FunctionInfo* find_function(const std::string& name);
+
+    TypePtr type_of_named(const std::string& name, const SourceLocation& location);
+    TypePtr enum_constant_type(const std::string& name, int64_t* value);
+    bool is_integer(TypePtr type) const;
+    bool is_integer_or_bool(TypePtr type) const;
+    bool is_numeric(TypePtr type) const;
+    bool is_bool(TypePtr type) const;
+    bool is_pointer(TypePtr type) const;
+    bool is_struct(TypePtr type) const;
+    bool is_enum(TypePtr type) const;
+    bool is_void(TypePtr type) const;
+    bool same_type(const TypePtr& a, const TypePtr& b) const;
+    bool is_integer_literal(const ExprPtr& expr) const;
+    bool fits_integer(int64_t value, TypePtr type) const;
+    TypePtr promote(TypePtr type) const;
+    TypePtr common_type(TypePtr a, TypePtr b) const;
+    int integer_rank(TypePtr type) const;
+    bool can_implicit(const ExprPtr& expr, TypePtr to) const;
+    bool can_explicit_cast(TypePtr from, TypePtr to) const;
+    bool require_bool(const ExprPtr& expr, const std::string& context);
+    bool require_integer(const ExprPtr& expr, const std::string& context);
+    bool check_return_value(TypePtr expected, TypePtr actual, bool has_value,
+                            const SourceLocation& location);
+    bool const_int_value(const ExprPtr& expr, int64_t& value);
+    std::string type_name(TypePtr type) const;
+    void error(const std::string& code, const SourceLocation& location,
+               const std::string& message);
+
+    Program& program_;
+    Diagnostics& diagnostics_;
+    HostTable hosts_;
+    bool require_main_ = false;
+
+    std::unordered_map<std::string, StructDeclPtr> structs_;
+    std::unordered_map<std::string, EnumInfo> enums_;
+    std::unordered_map<std::string, std::pair<EnumDeclPtr, int64_t>> enum_constants_;
+    std::unordered_map<std::string, FunctionInfo> functions_;
+    std::unordered_map<std::string, VariableDeclPtr> globals_;
+    std::vector<std::unordered_map<std::string, LocalInfo>> scopes_;
+
+    TypePtr current_return_type_;
+    int loop_depth_ = 0;
+    int switch_depth_ = 0;
+};
+
+} // namespace rc

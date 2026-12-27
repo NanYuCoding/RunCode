@@ -1,0 +1,1432 @@
+#include "rc/runner/interpreter.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace rc {
+
+namespace {
+
+enum class ValueKind {
+    Void,
+    Bool,
+    Int,
+    Float,
+    Pointer,
+    Array,
+    Struct,
+    Null,
+};
+
+struct Cell;
+struct ArrayStorage;
+
+struct Value {
+    TypePtr type;
+    ValueKind kind = ValueKind::Void;
+    int64_t integer = 0;
+    double floating = 0.0;
+    std::shared_ptr<Cell> cell;
+    std::shared_ptr<ArrayStorage> array;
+    int64_t index = 0;
+    std::vector<std::shared_ptr<Cell>> fields;
+};
+
+struct Cell {
+    Value value;
+};
+
+struct ArrayStorage {
+    std::vector<std::shared_ptr<Cell>> elements;
+};
+
+struct LValue {
+    std::shared_ptr<Cell> cell;
+    std::shared_ptr<ArrayStorage> array;
+    int64_t index = 0;
+};
+
+struct RuntimeFailure {
+    std::string code;
+    std::string message;
+};
+
+struct ReturnSignal {
+    Value value;
+};
+
+struct BreakSignal {};
+struct ContinueSignal {};
+
+struct ExitSignal {
+    int code = 0;
+};
+
+struct FunctionInfo {
+    FunctionDeclPtr decl;
+    bool has_body = false;
+};
+
+int64_t integer_bits(TypePtr type) {
+    if (!type) return 0;
+    switch (type->kind) {
+    case TypeKind::Bool: return 1;
+    case TypeKind::Char: return 8;
+    case TypeKind::Short: return 16;
+    case TypeKind::Int: return 32;
+    case TypeKind::Long: return 64;
+    case TypeKind::Enum: return 32;
+    default: return 0;
+    }
+}
+
+bool is_floating(TypePtr type) {
+    return type && (type->kind == TypeKind::Float || type->kind == TypeKind::Double);
+}
+
+bool is_integer(TypePtr type) {
+    return type && (type->kind == TypeKind::Char || type->kind == TypeKind::Short ||
+                    type->kind == TypeKind::Int || type->kind == TypeKind::Long ||
+                    type->kind == TypeKind::Enum);
+}
+
+bool is_numeric(TypePtr type) {
+    return is_integer(type) || is_floating(type);
+}
+
+bool is_bool(TypePtr type) {
+    return type && type->kind == TypeKind::Bool;
+}
+
+bool is_pointer(TypePtr type) {
+    return type && type->kind == TypeKind::Pointer;
+}
+
+bool is_struct(TypePtr type) {
+    return type && type->kind == TypeKind::Struct;
+}
+
+bool is_array(TypePtr type) {
+    return type && type->kind == TypeKind::Array;
+}
+
+bool same_type(TypePtr a, TypePtr b) {
+    if (!a || !b) return false;
+    if (a->kind != b->kind) return false;
+    switch (a->kind) {
+    case TypeKind::Pointer:
+        return same_type(a->element, b->element);
+    case TypeKind::Array:
+        return a->array_size == b->array_size && same_type(a->element, b->element);
+    case TypeKind::Struct:
+    case TypeKind::Enum:
+    case TypeKind::Named:
+        return a->name == b->name;
+    case TypeKind::Bool:
+    case TypeKind::Void:
+    case TypeKind::Null:
+        return true;
+    case TypeKind::Char:
+    case TypeKind::Short:
+    case TypeKind::Int:
+    case TypeKind::Long:
+    case TypeKind::Float:
+    case TypeKind::Double:
+        return a->is_unsigned == b->is_unsigned;
+    }
+    return false;
+}
+
+int64_t truncate_integer(int64_t value, TypePtr type) {
+    if (!type) return value;
+    const int64_t bits = integer_bits(type);
+    if (bits <= 0) return value;
+    if (bits >= 64) return value;
+    const uint64_t mask = (uint64_t{1} << bits) - 1;
+    const uint64_t masked = static_cast<uint64_t>(value) & mask;
+    if (type->is_unsigned || bits == 64) {
+        return static_cast<int64_t>(masked);
+    }
+    const uint64_t sign = uint64_t{1} << (bits - 1);
+    if (masked & sign) {
+        return static_cast<int64_t>(masked | ~mask);
+    }
+    return static_cast<int64_t>(masked);
+}
+
+uint64_t as_unsigned_bits(int64_t value) {
+    return static_cast<uint64_t>(value);
+}
+
+int64_t promote_value(int64_t value, TypePtr type) {
+    return truncate_integer(value, type);
+}
+
+TypePtr promote_type(TypePtr type) {
+    if (!type) return type;
+    if (type->kind == TypeKind::Char || type->kind == TypeKind::Short ||
+        type->kind == TypeKind::Enum) {
+        return makeScalar(TypeKind::Int);
+    }
+    return type;
+}
+
+TypePtr common_type(TypePtr a, TypePtr b) {
+    if (!is_numeric(a) || !is_numeric(b)) return nullptr;
+    if (a->kind == TypeKind::Double || b->kind == TypeKind::Double) {
+        return makeScalar(TypeKind::Double);
+    }
+    if (a->kind == TypeKind::Float || b->kind == TypeKind::Float) {
+        return makeScalar(TypeKind::Float);
+    }
+    a = promote_type(a);
+    b = promote_type(b);
+    if (!a || !b) return nullptr;
+    if (a->is_unsigned == b->is_unsigned) {
+        return integer_bits(a) >= integer_bits(b) ? a : b;
+    }
+    TypePtr unsigned_type = a->is_unsigned ? a : b;
+    TypePtr signed_type = a->is_unsigned ? b : a;
+    if (integer_bits(unsigned_type) >= integer_bits(signed_type)) {
+        return unsigned_type;
+    }
+    return signed_type;
+}
+
+std::string type_name(TypePtr type) {
+    if (!type) return "<unknown>";
+    switch (type->kind) {
+    case TypeKind::Void: return "void";
+    case TypeKind::Bool: return "bool";
+    case TypeKind::Char: return type->is_unsigned ? "unsigned char" : "char";
+    case TypeKind::Short: return type->is_unsigned ? "unsigned short" : "short";
+    case TypeKind::Int: return type->is_unsigned ? "unsigned int" : "int";
+    case TypeKind::Long: return type->is_unsigned ? "unsigned long" : "long";
+    case TypeKind::Float: return "float";
+    case TypeKind::Double: return "double";
+    case TypeKind::Pointer: return type_name(type->element) + "*";
+    case TypeKind::Array: {
+        std::string count = type->array_size < 0 ? "" : std::to_string(type->array_size);
+        return type_name(type->element) + "[" + count + "]";
+    }
+    case TypeKind::Struct: return "struct " + type->name;
+    case TypeKind::Enum: return "enum " + type->name;
+    case TypeKind::Named: return type->name;
+    case TypeKind::Null: return "nullptr";
+    }
+    return "<unknown>";
+}
+
+} // namespace
+
+struct Interpreter::Impl {
+    explicit Impl(const Program& program, HostTable hosts, PrintCallback print)
+        : program_(program), hosts_(std::move(hosts)), print_(std::move(print)) {}
+
+    const Program& program_;
+    HostTable hosts_;
+    PrintCallback print_;
+
+    std::unordered_map<std::string, StructDeclPtr> structs_;
+    std::unordered_map<std::string, EnumDeclPtr> enums_;
+    std::unordered_map<std::string, std::pair<EnumDeclPtr, int64_t>> enum_constants_;
+    std::unordered_map<std::string, FunctionInfo> functions_;
+    std::vector<VariableDeclPtr> globals_order_;
+    std::unordered_map<std::string, std::shared_ptr<Cell>> globals_;
+    std::vector<std::unordered_map<std::string, std::shared_ptr<Cell>>> scopes_;
+
+    int call_depth_ = 0;
+    std::size_t steps_ = 0;
+
+    static constexpr int kMaxCallDepth = 1024;
+    static constexpr std::size_t kMaxSteps = 10000000;
+
+    [[noreturn]] void fail(const std::string& code, const std::string& message) const {
+        throw RuntimeFailure{code, message};
+    }
+
+    void step() {
+        if (++steps_ > kMaxSteps) {
+            fail("E_RUNTIME_STEP_LIMIT", "execution step limit exceeded");
+        }
+    }
+
+    int64_t size_of(TypePtr type) const {
+        if (!type) return 1;
+        switch (type->kind) {
+        case TypeKind::Void: return 0;
+        case TypeKind::Bool:
+        case TypeKind::Char: return 1;
+        case TypeKind::Short: return 2;
+        case TypeKind::Int:
+        case TypeKind::Float:
+        case TypeKind::Enum: return 4;
+        case TypeKind::Long:
+        case TypeKind::Double:
+        case TypeKind::Pointer: return 8;
+        case TypeKind::Array:
+            if (type->array_size < 0) return 0;
+            return type->array_size * size_of(type->element);
+        case TypeKind::Struct: {
+            auto it = structs_.find(type->name);
+            return it == structs_.end() ? 0 : it->second->size;
+        }
+        case TypeKind::Named:
+            return 0;
+        case TypeKind::Null: return 0;
+        }
+        return 0;
+    }
+
+    Value default_value(TypePtr type);
+    Value clone(const Value& value);
+    Value make_int(TypePtr type, int64_t value) const;
+    Value make_bool(bool value) const;
+    Value make_float(TypePtr type, double value) const;
+    Value make_pointer_to(TypePtr type, std::shared_ptr<Cell> cell) const;
+    Value make_pointer_to_element(TypePtr type, std::shared_ptr<ArrayStorage> array, int64_t index) const;
+    Value make_null(TypePtr type) const;
+
+    std::shared_ptr<Cell> make_cell(Value value) const {
+        auto cell = std::make_shared<Cell>();
+        cell->value = std::move(value);
+        return cell;
+    }
+
+    Value read_cell(const std::shared_ptr<Cell>& cell) const {
+        if (!cell) fail("E_RUNTIME_NULL", "attempt to read a null cell");
+        return cell->value;
+    }
+
+    void write_cell(const std::shared_ptr<Cell>& cell, Value value) const {
+        if (!cell) fail("E_RUNTIME_NULL", "attempt to write a null cell");
+        cell->value = std::move(value);
+    }
+
+    std::shared_ptr<Cell> dereference(const Value& pointer) const {
+        if (pointer.kind != ValueKind::Pointer || pointer.type == nullptr) {
+            fail("E_RUNTIME_DEREF", "dereference of a non-pointer value");
+        }
+        if (pointer.array) {
+            if (pointer.index < 0 ||
+                static_cast<std::size_t>(pointer.index) >= pointer.array->elements.size()) {
+                fail("E_RUNTIME_BOUNDS", "pointer dereference out of bounds");
+            }
+            return pointer.array->elements[static_cast<std::size_t>(pointer.index)];
+        }
+        if (pointer.cell) return pointer.cell;
+        fail("E_RUNTIME_NULL", "null pointer dereference");
+    }
+
+    Value convert(Value value, TypePtr to);
+    Value init_value(TypePtr type, const ExprPtr& init);
+    Value eval(const ExprPtr& expr);
+    LValue eval_lvalue(const ExprPtr& expr);
+    bool is_lvalue_expr(const ExprPtr& expr) const;
+    Value eval_call(const ExprPtr& expr);
+    Value eval_binary(const ExprPtr& expr);
+    Value eval_unary(const ExprPtr& expr);
+    Value eval_assign(const ExprPtr& expr);
+    Value eval_index(const ExprPtr& expr);
+    Value eval_member(const ExprPtr& expr);
+    Value eval_sizeof(const ExprPtr& expr);
+    Value eval_incdec(const ExprPtr& expr);
+
+    void eval_statement(const StmtPtr& stmt);
+    void eval_block(const StmtPtr& stmt);
+    void eval_switch(const StmtPtr& stmt);
+    void eval_for(const StmtPtr& stmt);
+
+    std::shared_ptr<Cell> lookup_variable(const std::string& name) const;
+    void declare_local(const std::string& name, std::shared_ptr<Cell> cell);
+    void push_scope();
+    void pop_scope();
+    std::shared_ptr<Cell> global_cell(const std::string& name) const;
+    std::shared_ptr<Cell> local_cell(const std::string& name) const;
+
+    Value call_function(const std::string& name, const std::vector<Value>& args);
+    Value call_user_function(const FunctionDeclPtr& decl, const std::vector<Value>& args);
+    bool is_host_function(const std::string& name) const;
+    void setup();
+    void initialize_globals();
+    int run();
+};
+
+Value Interpreter::Impl::make_int(TypePtr type, int64_t value) const {
+    Value result;
+    result.type = type;
+    result.kind = ValueKind::Int;
+    result.integer = truncate_integer(value, type);
+    return result;
+}
+
+Value Interpreter::Impl::make_bool(bool value) const {
+    Value result;
+    result.type = makeScalar(TypeKind::Bool);
+    result.kind = ValueKind::Bool;
+    result.integer = value ? 1 : 0;
+    return result;
+}
+
+Value Interpreter::Impl::make_float(TypePtr type, double value) const {
+    Value result;
+    result.type = type;
+    result.kind = ValueKind::Float;
+    if (type->kind == TypeKind::Float) {
+        result.floating = static_cast<double>(static_cast<float>(value));
+    } else {
+        result.floating = value;
+    }
+    return result;
+}
+
+Value Interpreter::Impl::make_pointer_to(TypePtr type, std::shared_ptr<Cell> cell) const {
+    Value result;
+    result.type = type;
+    result.kind = ValueKind::Pointer;
+    result.cell = std::move(cell);
+    return result;
+}
+
+Value Interpreter::Impl::make_pointer_to_element(TypePtr type, std::shared_ptr<ArrayStorage> array,
+                                                 int64_t index) const {
+    Value result;
+    result.type = type;
+    result.kind = ValueKind::Pointer;
+    result.array = std::move(array);
+    result.index = index;
+    return result;
+}
+
+Value Interpreter::Impl::make_null(TypePtr type) const {
+    Value result;
+    result.type = type;
+    result.kind = (type && type->kind == TypeKind::Pointer) ? ValueKind::Pointer
+                                                           : ValueKind::Null;
+    return result;
+}
+
+Value Interpreter::Impl::default_value(TypePtr type) {
+    if (!type) {
+        Value value;
+        value.kind = ValueKind::Void;
+        return value;
+    }
+    switch (type->kind) {
+    case TypeKind::Void: {
+        Value value;
+        value.type = type;
+        value.kind = ValueKind::Void;
+        return value;
+    }
+    case TypeKind::Bool:
+        return make_bool(false);
+    case TypeKind::Char:
+    case TypeKind::Short:
+    case TypeKind::Int:
+    case TypeKind::Long:
+    case TypeKind::Enum:
+        return make_int(type, 0);
+    case TypeKind::Float:
+    case TypeKind::Double:
+        return make_float(type, 0.0);
+    case TypeKind::Pointer:
+        return make_null(type);
+    case TypeKind::Array: {
+        Value value;
+        value.type = type;
+        value.kind = ValueKind::Array;
+        value.array = std::make_shared<ArrayStorage>();
+        if (type->array_size >= 0) {
+            value.array->elements.reserve(static_cast<std::size_t>(type->array_size));
+            for (int64_t i = 0; i < type->array_size; ++i) {
+                value.array->elements.push_back(make_cell(default_value(type->element)));
+            }
+        }
+        return value;
+    }
+    case TypeKind::Struct: {
+        Value value;
+        value.type = type;
+        value.kind = ValueKind::Struct;
+        auto it = structs_.find(type->name);
+        if (it != structs_.end()) {
+            for (const Field& field : it->second->fields) {
+                value.fields.push_back(make_cell(default_value(field.type)));
+            }
+        }
+        return value;
+    }
+    case TypeKind::Null:
+        return make_null(type);
+    }
+    Value value;
+    value.type = type;
+    value.kind = ValueKind::Void;
+    return value;
+}
+
+Value Interpreter::Impl::clone(const Value& value) {
+    Value result = value;
+    if (value.kind == ValueKind::Array && value.array) {
+        result.array = std::make_shared<ArrayStorage>();
+        result.array->elements.reserve(value.array->elements.size());
+        for (const std::shared_ptr<Cell>& element : value.array->elements) {
+            result.array->elements.push_back(make_cell(clone(element->value)));
+        }
+    } else if (value.kind == ValueKind::Struct) {
+        result.fields.clear();
+        result.fields.reserve(value.fields.size());
+        for (const std::shared_ptr<Cell>& field : value.fields) {
+            result.fields.push_back(make_cell(clone(field->value)));
+        }
+    }
+    return result;
+}
+
+Value Interpreter::Impl::convert(Value value, TypePtr to) {
+    if (!to) return value;
+
+    if (same_type(value.type, to) && value.kind != ValueKind::Array &&
+        value.kind != ValueKind::Struct) {
+        value.type = to;
+        return value;
+    }
+
+    if (to->kind == TypeKind::Bool) {
+        if (value.kind == ValueKind::Bool) return value;
+        if (value.kind == ValueKind::Int) return make_bool(value.integer != 0);
+        if (value.kind == ValueKind::Float) return make_bool(value.floating != 0.0);
+        fail("E_RUNTIME_CONVERT", "cannot convert " + type_name(value.type) + " to bool");
+    }
+
+    if (is_integer(to)) {
+        if (value.kind == ValueKind::Bool) return make_int(to, value.integer != 0 ? 1 : 0);
+        if (value.kind == ValueKind::Int) return make_int(to, value.integer);
+        if (value.kind == ValueKind::Float) {
+            if (!std::isfinite(value.floating) ||
+                value.floating < static_cast<double>(std::numeric_limits<int64_t>::min()) ||
+                value.floating >= 9223372036854775808.0) {
+                fail("E_RUNTIME_FLOAT_TO_INT", "float-to-integer conversion is out of range");
+            }
+            return make_int(to, static_cast<int64_t>(value.floating));
+        }
+        fail("E_RUNTIME_CONVERT", "cannot convert " + type_name(value.type) + " to " + type_name(to));
+    }
+
+    if (is_floating(to)) {
+        if (value.kind == ValueKind::Int) return make_float(to, static_cast<double>(value.integer));
+        if (value.kind == ValueKind::Float) return make_float(to, value.floating);
+        if (value.kind == ValueKind::Bool) return make_float(to, value.integer != 0 ? 1.0 : 0.0);
+        fail("E_RUNTIME_CONVERT", "cannot convert " + type_name(value.type) + " to " + type_name(to));
+    }
+
+    if (to->kind == TypeKind::Pointer) {
+        if (value.kind == ValueKind::Null) {
+            Value result = value;
+            result.type = to;
+            result.kind = ValueKind::Pointer;
+            return result;
+        }
+        if (value.kind == ValueKind::Int && value.integer == 0) {
+            return make_null(to);
+        }
+        if (value.kind == ValueKind::Pointer) {
+            value.type = to;
+            return value;
+        }
+        fail("E_RUNTIME_CONVERT", "cannot convert " + type_name(value.type) + " to pointer");
+    }
+
+    if (to->kind == TypeKind::Struct) {
+        if (!same_type(value.type, to)) {
+            fail("E_RUNTIME_CONVERT", "cannot convert between different struct types");
+        }
+        return clone(value);
+    }
+
+    if (to->kind == TypeKind::Void) {
+        Value result;
+        result.type = to;
+        result.kind = ValueKind::Void;
+        return result;
+    }
+
+    return value;
+}
+
+Value Interpreter::Impl::init_value(TypePtr type, const ExprPtr& init) {
+    if (!init) return default_value(type);
+
+    if (init->kind == ExprKind::InitList) {
+        Value value = default_value(type);
+        if (type->kind == TypeKind::Array) {
+            for (std::size_t i = 0; i < init->args.size() && i < value.array->elements.size(); ++i) {
+                value.array->elements[i] = make_cell(init_value(type->element, init->args[i]));
+            }
+            return value;
+        }
+        if (type->kind == TypeKind::Struct) {
+            for (std::size_t i = 0; i < init->args.size() && i < value.fields.size(); ++i) {
+                auto it = structs_.find(type->name);
+                if (it == structs_.end()) break;
+                value.fields[i] = make_cell(init_value(it->second->fields[i].type, init->args[i]));
+            }
+            return value;
+        }
+        fail("E_RUNTIME_INIT", "initializer list used for a scalar");
+    }
+
+    if (type->kind == TypeKind::Struct) {
+        return convert(eval(init), type);
+    }
+    return convert(eval(init), type);
+}
+
+void Interpreter::Impl::push_scope() {
+    scopes_.emplace_back();
+}
+
+void Interpreter::Impl::pop_scope() {
+    if (!scopes_.empty()) scopes_.pop_back();
+}
+
+void Interpreter::Impl::declare_local(const std::string& name, std::shared_ptr<Cell> cell) {
+    if (scopes_.empty()) fail("E_RUNTIME_SCOPE", "no active local scope");
+    scopes_.back()[name] = std::move(cell);
+}
+
+std::shared_ptr<Cell> Interpreter::Impl::local_cell(const std::string& name) const {
+    for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+        auto found = it->find(name);
+        if (found != it->end()) return found->second;
+    }
+    return nullptr;
+}
+
+std::shared_ptr<Cell> Interpreter::Impl::global_cell(const std::string& name) const {
+    auto it = globals_.find(name);
+    return it == globals_.end() ? nullptr : it->second;
+}
+
+std::shared_ptr<Cell> Interpreter::Impl::lookup_variable(const std::string& name) const {
+    if (auto cell = local_cell(name)) return cell;
+    return global_cell(name);
+}
+
+bool Interpreter::Impl::is_lvalue_expr(const ExprPtr& expr) const {
+    if (!expr) return false;
+    switch (expr->kind) {
+    case ExprKind::Name:
+        return true;
+    case ExprKind::Index:
+    case ExprKind::Member:
+        return true;
+    case ExprKind::Unary:
+        return expr->op == "*";
+    default:
+        return false;
+    }
+}
+
+LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
+    if (!expr) fail("E_RUNTIME_LVALUE", "missing lvalue expression");
+
+    if (expr->kind == ExprKind::Name) {
+        auto cell = lookup_variable(expr->name);
+        if (!cell) fail("E_RUNTIME_UNDECLARED", "undeclared variable '" + expr->name + "'");
+        LValue result;
+        result.cell = cell;
+        return result;
+    }
+
+    if (expr->kind == ExprKind::Unary && expr->op == "*") {
+        Value pointer = eval(expr->lhs);
+        std::shared_ptr<Cell> cell = dereference(pointer);
+        LValue result;
+        result.cell = cell;
+        if (pointer.array) {
+            result.array = pointer.array;
+            result.index = pointer.index;
+        }
+        return result;
+    }
+
+    if (expr->kind == ExprKind::Index) {
+        Value base;
+        if (is_lvalue_expr(expr->lhs)) {
+            LValue base_lvalue = eval_lvalue(expr->lhs);
+            base = base_lvalue.cell->value;
+        } else {
+            base = eval(expr->lhs);
+        }
+        int64_t index = 0;
+        Value index_value = eval(expr->rhs);
+        if (!is_integer(index_value.type)) {
+            fail("E_RUNTIME_INDEX", "array index is not an integer");
+        }
+        index = index_value.integer;
+
+        if (base.kind == ValueKind::Array) {
+            if (index < 0 || static_cast<std::size_t>(index) >= base.array->elements.size()) {
+                fail("E_RUNTIME_BOUNDS", "array index out of bounds");
+            }
+            LValue result;
+            result.cell = base.array->elements[static_cast<std::size_t>(index)];
+            result.array = base.array;
+            result.index = index;
+            return result;
+        }
+        if (base.kind == ValueKind::Pointer) {
+            int64_t absolute = base.index + index;
+            if (base.array) {
+                if (absolute < 0 ||
+                    static_cast<std::size_t>(absolute) >= base.array->elements.size()) {
+                    fail("E_RUNTIME_BOUNDS", "pointer index out of bounds");
+                }
+                LValue result;
+                result.cell = base.array->elements[static_cast<std::size_t>(absolute)];
+                result.array = base.array;
+                result.index = absolute;
+                return result;
+            }
+            if (index == 0 && base.cell) {
+                LValue result;
+                result.cell = base.cell;
+                return result;
+            }
+            fail("E_RUNTIME_BOUNDS", "pointer indexing out of bounds");
+        }
+        fail("E_RUNTIME_INDEX", "indexing requires an array or pointer");
+    }
+
+    if (expr->kind == ExprKind::Member) {
+        std::shared_ptr<Cell> struct_cell;
+        if (expr->arrow) {
+            Value pointer = eval(expr->lhs);
+            struct_cell = dereference(pointer);
+        } else {
+            struct_cell = eval_lvalue(expr->lhs).cell;
+        }
+        Value struct_value = struct_cell->value;
+        if (struct_value.kind != ValueKind::Struct) {
+            fail("E_RUNTIME_MEMBER", "member access requires a struct");
+        }
+        auto it = structs_.find(struct_value.type->name);
+        if (it == structs_.end()) fail("E_RUNTIME_MEMBER", "unknown struct type");
+        for (std::size_t i = 0; i < it->second->fields.size(); ++i) {
+            if (it->second->fields[i].name == expr->name) {
+                LValue result;
+                result.cell = struct_value.fields[i];
+                return result;
+            }
+        }
+        fail("E_RUNTIME_MEMBER", "unknown member '" + expr->name + "'");
+    }
+
+    fail("E_RUNTIME_LVALUE", "expression is not assignable");
+}
+
+Value Interpreter::Impl::eval(const ExprPtr& expr) {
+    if (!expr) fail("E_RUNTIME_EXPR", "missing expression");
+    step();
+
+    switch (expr->kind) {
+    case ExprKind::IntLiteral:
+        return make_int(expr->type ? expr->type : makeScalar(TypeKind::Int), expr->int_value);
+    case ExprKind::FloatLiteral:
+        return make_float(expr->type ? expr->type : makeScalar(TypeKind::Double),
+                          expr->float_value);
+    case ExprKind::BoolLiteral:
+        return make_bool(expr->bool_value);
+    case ExprKind::CharLiteral:
+        return make_int(expr->type ? expr->type : makeScalar(TypeKind::Char), expr->int_value);
+    case ExprKind::NullLiteral:
+        return make_null(expr->type ? expr->type : makeNullType());
+    case ExprKind::Name: {
+        if (auto cell = lookup_variable(expr->name)) return read_cell(cell);
+        auto enum_it = enum_constants_.find(expr->name);
+        if (enum_it != enum_constants_.end()) {
+            return make_int(expr->type ? expr->type : makeEnumType(enum_it->second.first->name),
+                            enum_it->second.second);
+        }
+        fail("E_RUNTIME_UNDECLARED", "undeclared name '" + expr->name + "'");
+    }
+    case ExprKind::Unary:
+        return eval_unary(expr);
+    case ExprKind::Binary:
+        return eval_binary(expr);
+    case ExprKind::Assign:
+        return eval_assign(expr);
+    case ExprKind::Ternary: {
+        Value condition = eval(expr->lhs);
+        if (!is_bool(condition.type)) fail("E_RUNTIME_CONDITION", "ternary condition is not bool");
+        return eval(condition.integer != 0 ? expr->rhs : expr->third);
+    }
+    case ExprKind::Call:
+        return eval_call(expr);
+    case ExprKind::Index:
+        return read_cell(eval_lvalue(expr).cell);
+    case ExprKind::Member:
+        return read_cell(eval_lvalue(expr).cell);
+    case ExprKind::Cast: {
+        Value value = eval(expr->lhs);
+        return convert(value, expr->target_type);
+    }
+    case ExprKind::Sizeof:
+        return eval_sizeof(expr);
+    case ExprKind::IncDec:
+        return eval_incdec(expr);
+    case ExprKind::InitList:
+        fail("E_RUNTIME_INIT", "initializer list is not an expression");
+    }
+    fail("E_RUNTIME_EXPR", "unsupported expression");
+}
+
+Value Interpreter::Impl::eval_unary(const ExprPtr& expr) {
+    if (expr->op == "&") {
+        LValue lvalue = eval_lvalue(expr->lhs);
+        if (lvalue.array) {
+            return make_pointer_to_element(expr->type, lvalue.array, lvalue.index);
+        }
+        return make_pointer_to(expr->type, lvalue.cell);
+    }
+    if (expr->op == "*") {
+        Value pointer = eval(expr->lhs);
+        return read_cell(dereference(pointer));
+    }
+
+    Value operand = eval(expr->lhs);
+    if (expr->op == "!") {
+        if (!is_bool(operand.type)) fail("E_RUNTIME_TYPE", "logical not requires bool");
+        return make_bool(operand.integer == 0);
+    }
+
+    TypePtr type = expr->type ? expr->type : promote_type(operand.type);
+    if (is_floating(type)) {
+        double value = operand.floating;
+        if (expr->op == "-") value = -value;
+        return make_float(type, value);
+    }
+    int64_t value = truncate_integer(operand.integer, type);
+    if (expr->op == "-") value = truncate_integer(static_cast<int64_t>(-as_unsigned_bits(value)), type);
+    if (expr->op == "~") value = truncate_integer(~value, type);
+    return make_int(type, value);
+}
+
+Value Interpreter::Impl::eval_binary(const ExprPtr& expr) {
+    if (expr->op == "&&" || expr->op == "||") {
+        Value left = eval(expr->lhs);
+        if (!is_bool(left.type)) fail("E_RUNTIME_TYPE", "logical operator requires bool");
+        if (expr->op == "&&") {
+            if (left.integer == 0) return make_bool(false);
+            Value right = eval(expr->rhs);
+            if (!is_bool(right.type)) fail("E_RUNTIME_TYPE", "logical operator requires bool");
+            return make_bool(right.integer != 0);
+        }
+        if (left.integer != 0) return make_bool(true);
+        Value right = eval(expr->rhs);
+        if (!is_bool(right.type)) fail("E_RUNTIME_TYPE", "logical operator requires bool");
+        return make_bool(right.integer != 0);
+    }
+
+    Value left = eval(expr->lhs);
+    Value right = eval(expr->rhs);
+
+    if (expr->op == "==" || expr->op == "!=") {
+        if (is_numeric(left.type) && is_numeric(right.type)) {
+            TypePtr common = common_type(left.type, right.type);
+            left = convert(left, common);
+            right = convert(right, common);
+            bool equal = is_floating(common) ? left.floating == right.floating
+                                             : as_unsigned_bits(left.integer) ==
+                                                   as_unsigned_bits(right.integer);
+            if (expr->op == "!=") equal = !equal;
+            return make_bool(equal);
+        }
+        if (is_bool(left.type) && is_bool(right.type)) {
+            bool equal = left.integer == right.integer;
+            if (expr->op == "!=") equal = !equal;
+            return make_bool(equal);
+        }
+        if ((left.kind == ValueKind::Null && right.kind == ValueKind::Pointer) ||
+            (right.kind == ValueKind::Null && left.kind == ValueKind::Pointer)) {
+            const Value& pointer = left.kind == ValueKind::Pointer ? left : right;
+            bool equal = !pointer.cell && !pointer.array;
+            if (expr->op == "!=") equal = !equal;
+            return make_bool(equal);
+        }
+        if (left.kind == ValueKind::Null && right.kind == ValueKind::Null) {
+            return make_bool(expr->op == "==");
+        }
+        if (left.kind == ValueKind::Pointer && right.kind == ValueKind::Pointer) {
+            bool equal = false;
+            if (left.array && right.array) {
+                equal = left.array == right.array && left.index == right.index;
+            } else if (!left.array && !right.array) {
+                equal = left.cell == right.cell;
+            }
+            if (expr->op == "!=") equal = !equal;
+            return make_bool(equal);
+        }
+        fail("E_RUNTIME_COMPARE", "operands are not comparable");
+    }
+
+    if (expr->op == "<" || expr->op == "<=" || expr->op == ">" || expr->op == ">=") {
+        if (!is_numeric(left.type) || !is_numeric(right.type)) {
+            fail("E_RUNTIME_COMPARE", "relational operands must be numeric");
+        }
+        TypePtr common = common_type(left.type, right.type);
+        left = convert(left, common);
+        right = convert(right, common);
+        bool result = false;
+        if (is_floating(common)) {
+            if (expr->op == "<") result = left.floating < right.floating;
+            else if (expr->op == "<=") result = left.floating <= right.floating;
+            else if (expr->op == ">") result = left.floating > right.floating;
+            else result = left.floating >= right.floating;
+        } else if (common->is_unsigned) {
+            const uint64_t a = as_unsigned_bits(left.integer);
+            const uint64_t b = as_unsigned_bits(right.integer);
+            if (expr->op == "<") result = a < b;
+            else if (expr->op == "<=") result = a <= b;
+            else if (expr->op == ">") result = a > b;
+            else result = a >= b;
+        } else {
+            const int64_t a = left.integer;
+            const int64_t b = right.integer;
+            if (expr->op == "<") result = a < b;
+            else if (expr->op == "<=") result = a <= b;
+            else if (expr->op == ">") result = a > b;
+            else result = a >= b;
+        }
+        return make_bool(result);
+    }
+
+    TypePtr common = common_type(left.type, right.type);
+    if (!common) fail("E_RUNTIME_TYPE", "arithmetic operator requires numeric operands");
+    left = convert(left, common);
+    right = convert(right, common);
+
+    if (is_floating(common)) {
+        double a = left.floating;
+        double b = right.floating;
+        double result = 0.0;
+        if (expr->op == "+") result = a + b;
+        else if (expr->op == "-") result = a - b;
+        else if (expr->op == "*") result = a * b;
+        else if (expr->op == "/") result = a / b;
+        else fail("E_RUNTIME_TYPE", "unsupported floating operator");
+        return make_float(common, result);
+    }
+
+    if (expr->op == "/" || expr->op == "%") {
+        if (right.integer == 0) fail("E_RUNTIME_DIV_ZERO", "division by zero");
+    }
+
+    if (expr->op == "/" || expr->op == "%") {
+        if (common->is_unsigned) {
+            const uint64_t a = as_unsigned_bits(left.integer);
+            const uint64_t b = as_unsigned_bits(right.integer);
+            const uint64_t result = expr->op == "/" ? a / b : a % b;
+            return make_int(common, static_cast<int64_t>(result));
+        }
+        const int64_t a = left.integer;
+        const int64_t b = right.integer;
+        if (b == 0) fail("E_RUNTIME_DIV_ZERO", "division by zero");
+        if (a == std::numeric_limits<int64_t>::min() && b == -1) {
+            fail("E_RUNTIME_OVERFLOW", "integer division overflow");
+        }
+        const int64_t result = expr->op == "/" ? a / b : a % b;
+        return make_int(common, result);
+    }
+
+    if (expr->op == "&" || expr->op == "|" || expr->op == "^") {
+        const uint64_t a = as_unsigned_bits(left.integer);
+        const uint64_t b = as_unsigned_bits(right.integer);
+        uint64_t result = 0;
+        if (expr->op == "&") result = a & b;
+        else if (expr->op == "|") result = a | b;
+        else result = a ^ b;
+        return make_int(common, static_cast<int64_t>(result));
+    }
+
+    if (expr->op == "<<" || expr->op == ">>") {
+        const int64_t bits = integer_bits(common);
+        if (right.integer < 0 || (bits > 0 && right.integer >= bits)) {
+            fail("E_RUNTIME_SHIFT", "shift count out of range");
+        }
+        if (expr->op == "<<") {
+            return make_int(common, static_cast<int64_t>(as_unsigned_bits(left.integer)
+                                                         << right.integer));
+        }
+        if (common->is_unsigned) {
+            return make_int(common, static_cast<int64_t>(as_unsigned_bits(left.integer)
+                                                         >> right.integer));
+        }
+        return make_int(common, left.integer >> right.integer);
+    }
+
+    if (expr->op == "+") return make_int(common, static_cast<int64_t>(as_unsigned_bits(left.integer) +
+                                                                       as_unsigned_bits(right.integer)));
+    if (expr->op == "-") return make_int(common, static_cast<int64_t>(as_unsigned_bits(left.integer) -
+                                                                       as_unsigned_bits(right.integer)));
+    if (expr->op == "*") return make_int(common, static_cast<int64_t>(as_unsigned_bits(left.integer) *
+                                                                       as_unsigned_bits(right.integer)));
+
+    fail("E_RUNTIME_TYPE", "unsupported binary operator");
+}
+
+Value Interpreter::Impl::eval_assign(const ExprPtr& expr) {
+    Value source = eval(expr->rhs);
+    LValue target = eval_lvalue(expr->lhs);
+
+    TypePtr target_type = target.cell->value.type;
+    if (expr->op == "=") {
+        write_cell(target.cell, convert(source, target_type));
+        return read_cell(target.cell);
+    }
+
+    Value old = read_cell(target.cell);
+    std::string op = expr->op.substr(0, expr->op.size() - 1);
+    Value synthetic_left = old;
+    Value synthetic_right = source;
+    TypePtr common = common_type(synthetic_left.type, synthetic_right.type);
+    if (!common) fail("E_RUNTIME_TYPE", "compound assignment requires numeric operands");
+    synthetic_left = convert(synthetic_left, common);
+    synthetic_right = convert(synthetic_right, common);
+
+    Value result;
+    if (is_floating(common)) {
+        double a = synthetic_left.floating;
+        double b = synthetic_right.floating;
+        if (op == "+") result = make_float(common, a + b);
+        else if (op == "-") result = make_float(common, a - b);
+        else if (op == "*") result = make_float(common, a * b);
+        else if (op == "/") result = make_float(common, a / b);
+        else fail("E_RUNTIME_TYPE", "unsupported compound operator");
+    } else if (op == "/" || op == "%") {
+        if (synthetic_right.integer == 0) fail("E_RUNTIME_DIV_ZERO", "division by zero");
+        if (common->is_unsigned) {
+            uint64_t a = as_unsigned_bits(synthetic_left.integer);
+            uint64_t b = as_unsigned_bits(synthetic_right.integer);
+            result = make_int(common, static_cast<int64_t>(op == "/" ? a / b : a % b));
+        } else {
+            if (synthetic_left.integer == std::numeric_limits<int64_t>::min() &&
+                synthetic_right.integer == -1) {
+                fail("E_RUNTIME_OVERFLOW", "integer division overflow");
+            }
+            result = make_int(common, op == "/" ? synthetic_left.integer / synthetic_right.integer
+                                                : synthetic_left.integer % synthetic_right.integer);
+        }
+    } else if (op == "&" || op == "|" || op == "^") {
+        uint64_t a = as_unsigned_bits(synthetic_left.integer);
+        uint64_t b = as_unsigned_bits(synthetic_right.integer);
+        uint64_t value = op == "&" ? a & b : (op == "|" ? a | b : a ^ b);
+        result = make_int(common, static_cast<int64_t>(value));
+    } else if (op == "<<" || op == ">>") {
+        int64_t bits = integer_bits(common);
+        if (synthetic_right.integer < 0 ||
+            (bits > 0 && synthetic_right.integer >= bits)) {
+            fail("E_RUNTIME_SHIFT", "shift count out of range");
+        }
+        if (op == "<<") {
+            result = make_int(common, static_cast<int64_t>(as_unsigned_bits(synthetic_left.integer)
+                                                           << synthetic_right.integer));
+        } else if (common->is_unsigned) {
+            result = make_int(common, static_cast<int64_t>(as_unsigned_bits(synthetic_left.integer)
+                                                           >> synthetic_right.integer));
+        } else {
+            result = make_int(common, synthetic_left.integer >> synthetic_right.integer);
+        }
+    } else if (op == "+") {
+        result = make_int(common, static_cast<int64_t>(as_unsigned_bits(synthetic_left.integer) +
+                                                       as_unsigned_bits(synthetic_right.integer)));
+    } else if (op == "-") {
+        result = make_int(common, static_cast<int64_t>(as_unsigned_bits(synthetic_left.integer) -
+                                                       as_unsigned_bits(synthetic_right.integer)));
+    } else if (op == "*") {
+        result = make_int(common, static_cast<int64_t>(as_unsigned_bits(synthetic_left.integer) *
+                                                       as_unsigned_bits(synthetic_right.integer)));
+    } else {
+        fail("E_RUNTIME_TYPE", "unsupported compound operator");
+    }
+
+    write_cell(target.cell, convert(result, target_type));
+    return read_cell(target.cell);
+}
+
+Value Interpreter::Impl::eval_incdec(const ExprPtr& expr) {
+    LValue lvalue = eval_lvalue(expr->lhs);
+    Value old = read_cell(lvalue.cell);
+    TypePtr type = old.type;
+    if (!is_numeric(type)) fail("E_RUNTIME_TYPE", "increment/decrement requires numeric operand");
+    Value one = is_floating(type) ? make_float(type, 1.0) : make_int(type, 1);
+    TypePtr common = common_type(type, one.type);
+    Value updated;
+    if (expr->op == "++") {
+        if (is_floating(common)) updated = make_float(common, old.floating + one.floating);
+        else updated = make_int(common, static_cast<int64_t>(as_unsigned_bits(old.integer) +
+                                                              as_unsigned_bits(one.integer)));
+    } else {
+        if (is_floating(common)) updated = make_float(common, old.floating - one.floating);
+        else updated = make_int(common, static_cast<int64_t>(as_unsigned_bits(old.integer) -
+                                                              as_unsigned_bits(one.integer)));
+    }
+    write_cell(lvalue.cell, convert(updated, type));
+    return expr->prefix ? read_cell(lvalue.cell) : old;
+}
+
+Value Interpreter::Impl::eval_sizeof(const ExprPtr& expr) {
+    if (expr->target_type) {
+        return make_int(makeScalar(TypeKind::Long), size_of(expr->target_type));
+    }
+    if (!expr->lhs || !expr->lhs->type) {
+        fail("E_RUNTIME_SIZEOF", "sizeof expression has no type");
+    }
+    return make_int(makeScalar(TypeKind::Long), size_of(expr->lhs->type));
+}
+
+Value Interpreter::Impl::eval_index(const ExprPtr& expr) {
+    return read_cell(eval_lvalue(expr).cell);
+}
+
+Value Interpreter::Impl::eval_member(const ExprPtr& expr) {
+    return read_cell(eval_lvalue(expr).cell);
+}
+
+bool Interpreter::Impl::is_host_function(const std::string& name) const {
+    for (const HostFunction& host : hosts_) {
+        if (host.name == name) return true;
+    }
+    return false;
+}
+
+Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
+    if (!expr->lhs || expr->lhs->kind != ExprKind::Name) {
+        fail("E_RUNTIME_CALL", "only direct function calls are supported in M0");
+    }
+    const std::string& name = expr->lhs->name;
+
+    std::vector<Value> args;
+    args.reserve(expr->args.size());
+    for (const ExprPtr& arg : expr->args) {
+        args.push_back(eval(arg));
+    }
+
+    if (name == "print") {
+        if (!is_host_function("print")) {
+            fail("E_RUNTIME_HOST_UNBOUND", "print is not bound");
+        }
+        if (args.size() != 1) fail("E_RUNTIME_ARGUMENTS", "print expects one argument");
+        Value value = convert(args[0], makeScalar(TypeKind::Int));
+        if (print_) print_(value.integer);
+        return make_int(makeScalar(TypeKind::Int), 0);
+    }
+
+    if (is_host_function(name)) {
+        fail("E_RUNTIME_HOST_UNBOUND", "host function '" + name + "' is not bound");
+    }
+
+    auto it = functions_.find(name);
+    if (it == functions_.end() || !it->second.decl || !it->second.has_body) {
+        fail("E_RUNTIME_UNDEFINED_FUNCTION", "undefined function '" + name + "'");
+    }
+
+    const FunctionDeclPtr& decl = it->second.decl;
+    if (args.size() != decl->params.size()) {
+        fail("E_RUNTIME_ARGUMENTS", "wrong number of arguments for '" + name + "'");
+    }
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        args[i] = convert(args[i], decl->params[i].type);
+    }
+    return call_user_function(decl, args);
+}
+
+Value Interpreter::Impl::call_user_function(const FunctionDeclPtr& decl,
+                                            const std::vector<Value>& args) {
+    if (call_depth_ >= kMaxCallDepth) {
+        fail("E_RUNTIME_RECURSION", "call depth limit exceeded");
+    }
+    ++call_depth_;
+    push_scope();
+    for (std::size_t i = 0; i < decl->params.size(); ++i) {
+        declare_local(decl->params[i].name, make_cell(clone(args[i])));
+    }
+
+    Value return_value;
+    bool returned = false;
+    try {
+        for (const StmtPtr& stmt : decl->body) {
+            eval_statement(stmt);
+        }
+    } catch (const ReturnSignal& signal) {
+        return_value = signal.value;
+        returned = true;
+    } catch (...) {
+        pop_scope();
+        --call_depth_;
+        throw;
+    }
+
+    pop_scope();
+    --call_depth_;
+
+    if (!returned) {
+        if (decl->return_type && decl->return_type->kind == TypeKind::Void) {
+            Value value;
+            value.type = decl->return_type;
+            value.kind = ValueKind::Void;
+            return value;
+        }
+        if (decl->name == "main") {
+            return make_int(makeScalar(TypeKind::Int), 0);
+        }
+        fail("E_RUNTIME_NO_RETURN", "function '" + decl->name + "' ended without returning a value");
+    }
+    return convert(return_value, decl->return_type);
+}
+
+void Interpreter::Impl::eval_statement(const StmtPtr& stmt) {
+    if (!stmt) return;
+    switch (stmt->kind) {
+    case StmtKind::Block:
+        eval_block(stmt);
+        break;
+    case StmtKind::VarDecl: {
+        Value value = init_value(stmt->var->type, stmt->var->init);
+        if (!stmt->var->init) value = default_value(stmt->var->type);
+        declare_local(stmt->var->name, make_cell(std::move(value)));
+        break;
+    }
+    case StmtKind::Expr:
+        eval(stmt->expr);
+        break;
+    case StmtKind::If: {
+        Value condition = eval(stmt->cond);
+        if (!is_bool(condition.type)) fail("E_RUNTIME_CONDITION", "if condition is not bool");
+        if (condition.integer != 0) eval_statement(stmt->then_branch);
+        else if (stmt->else_branch) eval_statement(stmt->else_branch);
+        break;
+    }
+    case StmtKind::While: {
+        while (true) {
+            Value condition = eval(stmt->cond);
+            if (!is_bool(condition.type)) fail("E_RUNTIME_CONDITION", "while condition is not bool");
+            if (condition.integer == 0) break;
+            try {
+                eval_statement(stmt->body);
+            } catch (const ContinueSignal&) {
+                continue;
+            } catch (const BreakSignal&) {
+                break;
+            }
+        }
+        break;
+    }
+    case StmtKind::DoWhile: {
+        while (true) {
+            try {
+                eval_statement(stmt->body);
+            } catch (const ContinueSignal&) {
+                // fall through to condition
+            } catch (const BreakSignal&) {
+                break;
+            }
+            Value condition = eval(stmt->cond);
+            if (!is_bool(condition.type)) fail("E_RUNTIME_CONDITION", "do-while condition is not bool");
+            if (condition.integer == 0) break;
+        }
+        break;
+    }
+    case StmtKind::For:
+        eval_for(stmt);
+        break;
+    case StmtKind::Switch:
+        eval_switch(stmt);
+        break;
+    case StmtKind::Break:
+        throw BreakSignal{};
+    case StmtKind::Continue:
+        throw ContinueSignal{};
+    case StmtKind::Return: {
+        Value value;
+        if (stmt->expr) value = eval(stmt->expr);
+        throw ReturnSignal{value};
+    }
+    case StmtKind::Exit: {
+        Value value = eval(stmt->expr);
+        if (!is_integer(value.type)) fail("E_RUNTIME_TYPE", "exit code is not an integer");
+        throw ExitSignal{static_cast<int>(value.integer & 0xFF)};
+    }
+    case StmtKind::Empty:
+        break;
+    }
+}
+
+void Interpreter::Impl::eval_block(const StmtPtr& stmt) {
+    push_scope();
+    try {
+        for (const StmtPtr& child : stmt->statements) {
+            eval_statement(child);
+        }
+    } catch (...) {
+        pop_scope();
+        throw;
+    }
+    pop_scope();
+}
+
+void Interpreter::Impl::eval_for(const StmtPtr& stmt) {
+    push_scope();
+    try {
+        if (stmt->init) eval_statement(stmt->init);
+        while (true) {
+            if (stmt->cond) {
+                Value condition = eval(stmt->cond);
+                if (!is_bool(condition.type)) fail("E_RUNTIME_CONDITION", "for condition is not bool");
+                if (condition.integer == 0) break;
+            }
+            try {
+                eval_statement(stmt->body);
+            } catch (const ContinueSignal&) {
+                // execute the step below
+            } catch (const BreakSignal&) {
+                break;
+            }
+            if (stmt->step) eval(stmt->step);
+        }
+    } catch (...) {
+        pop_scope();
+        throw;
+    }
+    pop_scope();
+}
+
+void Interpreter::Impl::eval_switch(const StmtPtr& stmt) {
+    Value condition = eval(stmt->cond);
+    if (!is_integer(condition.type)) fail("E_RUNTIME_TYPE", "switch condition is not an integer");
+
+    int match = -1;
+    int default_index = -1;
+    for (std::size_t i = 0; i < stmt->cases.size(); ++i) {
+        const SwitchCase& entry = stmt->cases[i];
+        if (entry.is_default) {
+            default_index = static_cast<int>(i);
+        } else if (entry.constant_value == condition.integer) {
+            match = static_cast<int>(i);
+            break;
+        }
+    }
+    if (match < 0) match = default_index;
+
+    push_scope();
+    try {
+        if (match >= 0) {
+            for (std::size_t i = static_cast<std::size_t>(match); i < stmt->cases.size(); ++i) {
+                for (const StmtPtr& body : stmt->cases[i].statements) {
+                    eval_statement(body);
+                }
+            }
+        }
+    } catch (const BreakSignal&) {
+        // break exits the switch
+    } catch (...) {
+        pop_scope();
+        throw;
+    }
+    pop_scope();
+}
+
+void Interpreter::Impl::setup() {
+    for (const TopDecl& top : program_.declarations) {
+        switch (top.kind) {
+        case TopKind::Struct:
+            if (top.struct_decl && top.struct_decl->complete) {
+                structs_[top.struct_decl->name] = top.struct_decl;
+            }
+            break;
+        case TopKind::Enum:
+            if (top.enum_decl) {
+                if (top.enum_decl->complete) enums_[top.enum_decl->name] = top.enum_decl;
+                for (const EnumMember& member : top.enum_decl->members) {
+                    enum_constants_[top.enum_decl->name + "::" + member.name] = {
+                        top.enum_decl, member.value};
+                }
+            }
+            break;
+        case TopKind::Function:
+            if (top.function && top.function->has_body) {
+                functions_[top.function->name] = FunctionInfo{top.function, true};
+            }
+            break;
+        case TopKind::Variable:
+            if (top.variable) globals_order_.push_back(top.variable);
+            break;
+        }
+    }
+}
+
+void Interpreter::Impl::initialize_globals() {
+    for (const VariableDeclPtr& variable : globals_order_) {
+        Value value = default_value(variable->type);
+        globals_[variable->name] = make_cell(std::move(value));
+    }
+    for (const VariableDeclPtr& variable : globals_order_) {
+        if (variable->init) {
+            Value value = init_value(variable->type, variable->init);
+            write_cell(globals_[variable->name], convert(value, variable->type));
+        }
+    }
+}
+
+int Interpreter::Impl::run() {
+    setup();
+    initialize_globals();
+
+    auto main_it = functions_.find("main");
+    if (main_it == functions_.end() || !main_it->second.decl) {
+        fail("E_RUNTIME_NO_MAIN", "no main function");
+    }
+
+    std::vector<Value> arguments;
+    Value result = call_user_function(main_it->second.decl, arguments);
+    if (is_integer(result.type)) {
+        Value integer = convert(result, makeScalar(TypeKind::Int));
+        return static_cast<int>(integer.integer & 0xFF);
+    }
+    fail("E_RUNTIME_MAIN_RETURN", "main did not return an integer");
+}
+
+Interpreter::Interpreter(const Program& program, HostTable hosts, PrintCallback print)
+    : impl_(std::make_unique<Impl>(program, std::move(hosts), std::move(print))) {}
+
+Interpreter::~Interpreter() = default;
+
+ExecutionResult Interpreter::run() {
+    ExecutionResult result;
+    try {
+        result.exit_code = impl_->run();
+        result.ok = true;
+    } catch (const RuntimeFailure& failure) {
+        result.ok = false;
+        result.error_code = failure.code;
+        result.error_message = failure.message;
+    } catch (const ExitSignal& exit) {
+        result.ok = true;
+        result.exit_code = exit.code;
+    } catch (const std::exception& exception) {
+        result.ok = false;
+        result.error_code = "E_RUNTIME_INTERNAL";
+        result.error_message = exception.what();
+    }
+    return result;
+}
+
+} // namespace rc

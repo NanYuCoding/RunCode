@@ -1,0 +1,6 @@
+int main() {
+    int[3] a = {4, 5, 6};
+    int* p = &a[1];
+    p[1] = 9;
+    return a[2];
+}

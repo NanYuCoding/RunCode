@@ -27,7 +27,7 @@ RunCodeCLI
 没有 Core 聚合可执行体
 没有 Helper
 没有 Desktop/Reader/Installer
-没有公共 .lib
+没有公共 .lib（M0 的 Runner/Debugger 静态库仅内部链接，不是发布 ABI）
 ```
 
 ## 标准库
@@ -44,6 +44,39 @@ RunCodeCLI
 Runner/Context 不定义标准库内存
 ```
 
+## 工具链实现目录（M0）
+
+```text
+toolchain/
+  CMakeLists.txt
+  common/       诊断模型
+  compiler/     词法/语法/类型检查 + RunCodeCompiler
+  runner/       M0 AST 解释器（RunCodeRunner 库）
+  builder/      RunCodeBuilder 占位
+  debugger/     RunCodeDebugger 占位库
+  cli/          RunCodeCLI check/run
+  tests/        M0 回归与一致性用例
+```
+
+```text
+M0 范围、命令和限制见 MVP.md
+```
+
+```text
+当前已实现：
+  RunCodeCompiler check
+  RunCodeCLI check / run
+  M0 类型检查与 AST 解释执行
+  M0 测试
+```
+
+```text
+尚未实现：
+  RCIF1 / RCS1 / JIT / AOT
+  Builder / Debugger 的实际功能
+  C ABI / #cmd / 标准库
+```
+
 ## 文档
 
 | 文件 | 内容 |
@@ -52,6 +85,7 @@ Runner/Context 不定义标准库内存
 | `FORMATS.md` | RCIF1、RCS1、RCL、AOT 产物、缓存 |
 | `COMPILER.md` | 编译管线、前端、后端、AOT |
 | `RUNNER.md` | Supervisor/Worker、链接、JIT、缓存 |
+| `MVP.md` | M0 实现范围、命令、界限 |
 | `PENDING.md` | 工具链未定项 |
 
 ## 依赖

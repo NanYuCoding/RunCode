@@ -1,0 +1,47 @@
+cmake_minimum_required(VERSION 3.16)
+
+project(RunCodeToolchain VERSION 0.1 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+include(CTest)
+
+add_library(rc_compiler STATIC
+    compiler/src/lexer.cpp
+    compiler/src/parser.cpp
+    compiler/src/checker.cpp
+    compiler/src/compiler.cpp
+)
+target_include_directories(rc_compiler PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/compiler/include
+)
+
+add_library(RunCodeRunner STATIC
+    runner/src/interpreter.cpp
+)
+target_include_directories(RunCodeRunner PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/runner/include
+)
+target_link_libraries(RunCodeRunner PUBLIC rc_compiler)
+
+add_library(RunCodeDebugger STATIC
+    debugger/src/debugger.cpp
+)
+target_include_directories(RunCodeDebugger PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/debugger/include
+)
+
+add_executable(RunCodeCompiler compiler/src/main.cpp)
+target_link_libraries(RunCodeCompiler PRIVATE rc_compiler)
+
+add_executable(RunCodeCLI cli/src/main.cpp)
+target_link_libraries(RunCodeCLI PRIVATE rc_compiler RunCodeRunner)
+
+add_executable(RunCodeBuilder builder/src/main.cpp)
+
+if (BUILD_TESTING)
+    add_subdirectory(tests)
+endif()

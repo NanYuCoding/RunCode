@@ -1,0 +1,5 @@
+// M0 smoke: prints 42 and exits with code 7.
+int main() {
+    print(42);
+    return 7;
+}

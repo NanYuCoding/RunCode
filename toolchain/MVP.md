@@ -1,0 +1,147 @@
+# RunCode Compiler MVP (M0)
+
+> 状态：M0 前端与语义验证已实现；执行使用 AST 解释器，暂未实现 RCIF1 / RCS1 / JIT / AOT。
+> 本文件定义 M0 实现范围；不修改 `language/` 标准，也不定义 FFI/ABI。
+
+## 1. 工具链结构
+
+```text
+toolchain/
+  CMakeLists.txt
+  common/        诊断模型
+  compiler/      词法、语法、M0 类型检查、RunCodeCompiler
+  runner/        M0 AST 解释器，构建为 RunCodeRunner 库
+  builder/       RunCodeBuilder 占位
+  debugger/      RunCodeDebugger 占位库
+  cli/           RunCodeCLI：check / run
+  tests/         M0 回归与一致性用例
+```
+
+M0 产物：
+
+```text
+RunCodeCompiler.exe   check <file.rc>
+RunCodeCLI.exe        check <file.rc> | run <file.rc>
+RunCodeBuilder.exe    占位，未实现
+libRunCodeRunner.a    解释器静态库
+libRunCodeDebugger.a  占位静态库
+```
+
+## 2. M0 已实现的语言子集
+
+```text
+源码：
+  单文件；canonical 标识符；// 与 //! 注释
+
+标量：
+  bool / char / short / int / long / float / double
+  signed / unsigned 变体
+
+类型：
+  struct / enum；enum 成员使用 Enum::Member
+  C 风格指针：T*
+  定长一维数组：T[N]；未知长度可由初始化列表推断
+  全局和局部 const（变量只读）
+
+声明：
+  全局/局部变量、常量
+  函数声明与定义、前向声明、递归
+  指针参数；struct 按值传入/返回
+
+表达式：
+  算术、比较、逻辑、位运算、位移
+  赋值、复合赋值、++/--
+  函数调用、下标、成员访问、指针解引用、取址
+  显式 cast
+  sizeof(type) / sizeof(expr)
+  三元表达式
+  bool 条件（不把整数隐式当 bool）
+
+语句：
+  块、if/else（必须带 {}）、while、do/while、for
+  switch/case/default（fallthrough）
+  break/continue/return/exit
+
+程序：
+  main（int main()；执行到末尾等价 return 0）
+  exit(n)
+  宿主函数 print(int)（由 CLI 绑定，不是语言内建）
+```
+
+```text
+print 是宿主符号，不是标准库或语言关键字。
+M0 不实现标准库、模块导入、类型包、类/模板/lambda/异常。
+```
+
+## 3. M0 明确不支持
+
+```text
+class / object / 方法 / 构造析构 / 继承 / virtual
+template / lambda / 闭包
+异常 try/catch/throw
+namespace / import / export / #module / #include / #define
+type / auto / static / reference T&
+重载、默认参数、函数值/函数指针
+多维数组、数组退化到指针、数组传参
+new / delete
+C ABI / #cmd / 调用约定 / C varargs / stdarg / VaList
+ctype / 任何标准库 API
+语言包关键字别名（M0 只识别 canonical）
+```
+
+未支持项必须由 parser/checker 明确报错，不能静默降级。
+
+## 4. 构建与验证
+
+```bash
+export PATH=/c/Users/NanYu/AppData/Local/tools/w64devkit/bin:$PATH
+cmake -S toolchain -B toolchain/build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+cmake --build toolchain/build
+ctest --test-dir toolchain/build --output-on-failure
+```
+
+```bash
+./toolchain/build/RunCodeCLI.exe run toolchain/tests/conformance/m0/basic.rc
+./toolchain/build/RunCodeCompiler.exe check toolchain/tests/conformance/m0/basic.rc
+```
+
+## 5. 当前实现边界
+
+```text
+已实现：
+  词法/语法解析
+  声明、名称解析、类型检查
+  AST 解释执行
+  宿主 print(int)
+  36 个 M0 回归测试
+
+尚未实现：
+  RCIF1 指令/类型中间表示
+  RCS1 模块格式
+  JIT/AOT 后端
+  Runner 的模块装载与链接
+  Builder、Debugger 的真实功能
+  C ABI 扩展和标准库
+```
+
+M0 只验证 M0 子集一致性，不宣称完整语言版本 1 一致性。
+
+## 6. M0 已知简化
+
+```text
+M0 是标准核心的语言子集，不是完整语言版本 1：
+  局部变量无初始化器时按零值创建（M0 选择；完整规范需再确认）
+  指针使用 shared_ptr 保持生命周期，不检测返回后的悬空指针
+  指针只支持解引用、成员访问和下标；不支持指针加减运算
+  结构体类型使用裸名（Pair）；enum 成员使用 Color::Red 形式
+  非 void 函数执行到末尾且未 return 时报运行期错误（main 例外）
+  数组不支持退化、传参和多维
+  type / reference / class / template / lambda / exception 未实现
+  没有 ABI、模块、RCIF1、RCS1、JIT、AOT
+  print(int) 是宿主符号，不是标准库
+```
+
+```text
+这些简化不得被后续实现当作语言规范定义；
+补齐时以 language/ 规范和一致性测试为准。
+```
