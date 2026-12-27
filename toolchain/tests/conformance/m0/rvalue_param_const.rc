@@ -1,0 +1,7 @@
+int take(const int&& x) {
+    return x;
+}
+
+int main() {
+    return take(1);
+}

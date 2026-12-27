@@ -1,0 +1,11 @@
+int&& value() {
+    return 42;
+}
+
+int take(int&& x) {
+    return x;
+}
+
+int main() {
+    return take(value());
+}

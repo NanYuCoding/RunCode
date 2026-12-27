@@ -220,8 +220,8 @@ int main() {
          false, 0, "E_SEMA_ASSIGN_CONST"},
         {"ref_rvalue", "int main() { int&& r = 1; return 0; }", false, 0,
          "E_SEMA_REFERENCE_RVALUE"},
-        {"ref_param_rvalue", "int f(int&& x) { return 0; } int main() { return 0; }", false,
-         0, "E_SEMA_REFERENCE_RVALUE"},
+        {"ref_param_rvalue", "int f(int&& x) { return 0; } int main() { return 0; }", true,
+         0},
         {"ref_return", "int& f() { int x = 1; return x; } int main() { return 0; }", true,
          0},
         {"ref_field", "struct S { int& r; } int main() { return 0; }", false, 0,
@@ -258,6 +258,39 @@ int main() {
          false, 0, "E_SEMA_REFERENCE_RVALUE"},
         {"ref_return_type", "int& f() { int* p = nullptr; return p; } int main() { return 0; }",
          false, 0, "E_SEMA_RETURN_TYPE"},
+        {"rvalue_param", "int take(int&& x) { x = x + 1; return x; } int main() { return take(4); }",
+         true, 5},
+        {"rvalue_param_lvalue", "int take(int&& x) { return x; } int main() { int y = 1; return take(y); }",
+         false, 0, "E_SEMA_REFERENCE_RVALUE"},
+        {"rvalue_param_const", "int take(const int&& x) { return x; } int main() { return take(1); }",
+         true, 1},
+        {"rvalue_param_const_drop", "int take(int&& x) { return x; } "
+                                    "int main() { return take((const int)1); }", false, 0,
+         "E_SEMA_REFERENCE_CONST"},
+        {"rvalue_return", "int&& value() { return 42; } int main() { int n = value(); return n; }",
+         true, 42},
+        {"rvalue_return_param", "int&& value() { return 42; } int take(int&& x) { return x; } "
+                                "int main() { return take(value()); }", true, 42},
+        {"rvalue_return_lvalue", "int&& value() { int x = 1; return x; } int main() { return 0; }",
+         false, 0, "E_SEMA_REFERENCE_RVALUE"},
+        {"rvalue_call_lvalue", "int&& value() { return 42; } int main() { value() = 1; return 0; }",
+         false, 0, "E_SEMA_ASSIGN_LVALUE"},
+        {"rvalue_call_address", "int&& value() { return 42; } int main() { int* p = &value(); return 0; }",
+         false, 0, "E_SEMA_ADDRESS_OF_RVALUE"},
+        {"rvalue_return_type", "int&& value() { int* p = nullptr; return p; } int main() { return 0; }",
+         false, 0, "E_SEMA_RETURN_TYPE"},
+        {"auto_rvalue", "int main() { auto&& x = 1; return 0; }", false, 0,
+         "E_SEMA_REFERENCE_RVALUE"},
+        {"rvalue_return_const", "const int&& value() { return 1; } int main() { return value(); }",
+         true, 1},
+        {"rvalue_return_const_drop", "int&& value() { return (const int)1; } int main() { return 0; }",
+         false, 0, "E_SEMA_REFERENCE_CONST"},
+        {"rvalue_param_named", "int f(int&& x) { int& r = x; r = 9; return x; } "
+                               "int main() { return f(1); }", true, 9},
+        {"rvalue_return_from_lvalue_ref", "int& lref(int& x) { return x; } "
+                                          "int&& value(int& x) { return lref(x); } "
+                                          "int main() { int x = 1; return 0; }", false, 0,
+         "E_SEMA_REFERENCE_RVALUE"},
     };
 
     for (const TestCase& test : cases) {

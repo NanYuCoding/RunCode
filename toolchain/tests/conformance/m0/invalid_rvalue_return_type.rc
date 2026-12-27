@@ -1,0 +1,9 @@
+// Expected: E_SEMA_RETURN_TYPE.
+int&& value() {
+    int* p = nullptr;
+    return p;
+}
+
+int main() {
+    return 0;
+}

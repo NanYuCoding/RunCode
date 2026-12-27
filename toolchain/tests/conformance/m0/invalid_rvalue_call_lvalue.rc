@@ -1,0 +1,9 @@
+// Expected: E_SEMA_ASSIGN_LVALUE.
+int&& value() {
+    return 42;
+}
+
+int main() {
+    value() = 1;
+    return 0;
+}

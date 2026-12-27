@@ -19,7 +19,15 @@ RC-TYP-03	invalid_ref_bind.rc	compile-error	E_SEMA_REFERENCE_BIND
 RC-TYP-03	invalid_ref_const_bind.rc	compile-error	E_SEMA_REFERENCE_CONST
 RC-TYP-03	invalid_ref_const_assign.rc	compile-error	E_SEMA_ASSIGN_CONST
 RC-TYP-03	invalid_ref_rvalue.rc	compile-error	E_SEMA_REFERENCE_RVALUE
-RC-TYP-03	invalid_ref_param_rvalue.rc	compile-error	E_SEMA_REFERENCE_RVALUE
+RC-TYP-03	rvalue_param.rc	run	5
+RC-TYP-03	rvalue_return.rc	run	42
+RC-TYP-03	rvalue_return_param.rc	run	42
+RC-TYP-03	rvalue_param_const.rc	run	1
+RC-TYP-03	invalid_rvalue_param_lvalue.rc	compile-error	E_SEMA_REFERENCE_RVALUE
+RC-TYP-03	invalid_rvalue_return_lvalue.rc	compile-error	E_SEMA_REFERENCE_RVALUE
+RC-TYP-03	invalid_rvalue_call_lvalue.rc	compile-error	E_SEMA_ASSIGN_LVALUE
+RC-TYP-03	invalid_rvalue_return_type.rc	compile-error	E_SEMA_RETURN_TYPE
+RC-TYP-03	invalid_rvalue_const_drop.rc	compile-error	E_SEMA_REFERENCE_CONST
 RC-TYP-03	invalid_ref_field.rc	compile-error	E_SEMA_REFERENCE_FIELD
 RC-TYP-03	invalid_ref_global.rc	compile-error	E_SEMA_REFERENCE_SCOPE
 RC-TYP-03	invalid_ref_composite.rc	compile-error	E_SEMA_REFERENCE_COMPOSITE
@@ -53,6 +61,7 @@ RC-DEC-03	invalid_auto_array.rc	compile-error	E_SEMA_AUTO_DEDUCTION
 RC-DEC-03	invalid_auto_parameter.rc	compile-error	E_SEMA_AUTO_SCOPE
 RC-DEC-03	ref_auto.rc	run	8
 RC-DEC-03	invalid_auto_ref.rc	compile-error	E_SEMA_AUTO_DEDUCTION
+RC-DEC-03	invalid_auto_rvalue.rc	compile-error	E_SEMA_REFERENCE_RVALUE
 RC-DEC-04	functions.rc	run	0
 RC-EXP-01	expressions.rc	run	14
 RC-EXP-02	expressions.rc	run	14

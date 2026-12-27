@@ -43,7 +43,8 @@ libRunCodeDebugger.a  占位静态库
   type 的 Base 仅允许完整标量、指针、定长数组或已有 type
   C 风格指针：T*
   左值引用 T& / const T&；引用折叠；局部引用、引用参数、引用返回
-  引用只能绑定左值；不能重新绑定；不能绑定临时值
+  右值引用 T&& 参数/返回；只绑定右值；不能声明 T&& 变量/字段/全局
+  左值引用只能绑定左值；不能重新绑定；不能绑定临时值
   定长一维数组：T[N]；未知长度可由初始化列表推断
   全局和局部 const（变量只读）
 
@@ -85,7 +86,7 @@ class / object / 方法 / 构造析构 / 继承 / virtual
 template / lambda / 闭包
 异常 try/catch/throw
 namespace / import / export / #module / #include / #define
-static / rvalue references T&&
+static / rvalue reference variables, fields, and globals
 重载、默认参数、函数值/函数指针
 多维数组、数组退化到指针、数组传参
 new / delete
@@ -118,8 +119,8 @@ ctest --test-dir toolchain/build --output-on-failure
   声明、名称解析、类型检查
   AST 解释执行
   宿主 print(int)
-  94 个 M0 回归测试
-  68 个 M0 conformance 条目（rule → fixture 映射）
+  109 个 M0 回归测试
+  77 个 M0 conformance 条目（rule → fixture 映射）
 
 M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 尚未完成；M0 EBNF 不冒充完整语言语法。
@@ -147,7 +148,8 @@ M0 是标准核心的语言子集，不是完整语言版本 1：
   非 void 函数执行到末尾且未 return 时报运行期错误（main 例外）
   数组不支持退化、传参和多维
   引用支持局部引用、引用参数、const 引用、引用返回、auto& 与引用折叠；
-  不支持 T&&、引用字段、全局引用变量
+  支持 T&& 参数/返回，但 T&& 变量、引用字段、全局引用变量仍拒绝；
+  const T& 仍只绑定左值，不绑定临时值
   class / template / lambda / exception 未实现
   没有 ABI、模块、RCIF1、RCS1、JIT、AOT
   print(int) 是宿主符号，不是标准库

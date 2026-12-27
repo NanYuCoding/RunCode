@@ -1,0 +1,9 @@
+// Expected: E_SEMA_REFERENCE_RVALUE.
+int take(int&& x) {
+    return x;
+}
+
+int main() {
+    int y = 1;
+    return take(y);
+}

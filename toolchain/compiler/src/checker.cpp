@@ -213,11 +213,6 @@ void Checker::check_function(FunctionDeclPtr decl) {
     if (!return_type) {
         return;
     }
-    if (is_rvalue_reference(return_type)) {
-        error("E_SEMA_REFERENCE_RVALUE", decl->location,
-              "rvalue reference return types are not supported in M0");
-        return;
-    }
     decl->return_type = return_type;
 
     std::vector<TypePtr> param_types;
@@ -232,10 +227,6 @@ void Checker::check_function(FunctionDeclPtr decl) {
         if (resolved->kind == TypeKind::Void) {
             error("E_SEMA_PARAM_VOID", param.location,
                   "a parameter cannot have type void");
-        }
-        if (is_rvalue_reference(resolved)) {
-            error("E_SEMA_REFERENCE_RVALUE", param.location,
-                  "rvalue reference parameters are not supported in M0");
         }
         if (resolved->kind == TypeKind::Array) {
             error("E_SEMA_PARAM_ARRAY", param.location,
@@ -811,18 +802,34 @@ void Checker::check_stmt(const StmtPtr& stmt) {
             } else {
                 TypePtr target = current_return_type_->element;
                 TypePtr actual = check_expr(stmt->expr);
-                if (!is_lvalue(stmt->expr)) {
-                    error("E_SEMA_RETURN_REFERENCE_LVALUE", stmt->location,
-                          "a reference return must bind to an lvalue");
-                }
-                if (!same_type(strip_reference(actual), target)) {
-                    error("E_SEMA_RETURN_TYPE", stmt->location,
-                          "return type mismatch: expected " + type_name(target) +
-                              ", got " + type_name(actual));
-                }
-                if (target && !target->is_const && is_const_lvalue(stmt->expr)) {
-                    error("E_SEMA_RETURN_REFERENCE_CONST", stmt->location,
-                          "a non-const reference return cannot bind to a const object");
+                if (is_rvalue_reference(current_return_type_)) {
+                    if (is_lvalue(stmt->expr)) {
+                        error("E_SEMA_REFERENCE_RVALUE", stmt->location,
+                              "an rvalue reference return must bind to an rvalue");
+                    }
+                    if (!same_type(strip_reference(actual), target)) {
+                        error("E_SEMA_RETURN_TYPE", stmt->location,
+                              "return type mismatch: expected " + type_name(target) +
+                                  ", got " + type_name(actual));
+                    }
+                    if (target && !target->is_const && actual && actual->is_const) {
+                        error("E_SEMA_REFERENCE_CONST", stmt->location,
+                              "a non-const rvalue reference cannot bind to a const object");
+                    }
+                } else {
+                    if (!is_lvalue(stmt->expr)) {
+                        error("E_SEMA_RETURN_REFERENCE_LVALUE", stmt->location,
+                              "a reference return must bind to an lvalue");
+                    }
+                    if (!same_type(strip_reference(actual), target)) {
+                        error("E_SEMA_RETURN_TYPE", stmt->location,
+                              "return type mismatch: expected " + type_name(target) +
+                                  ", got " + type_name(actual));
+                    }
+                    if (target && !target->is_const && is_const_lvalue(stmt->expr)) {
+                        error("E_SEMA_RETURN_REFERENCE_CONST", stmt->location,
+                              "a non-const reference return cannot bind to a const object");
+                    }
                 }
             }
         } else {
@@ -1152,8 +1159,21 @@ TypePtr Checker::check_call(const ExprPtr& expr) {
         TypePtr argument_type = check_expr(expr->args[i]);
         if (is_reference(parameter_type)) {
             if (is_rvalue_reference(parameter_type)) {
-                error("E_SEMA_REFERENCE_RVALUE", expr->args[i]->location,
-                      "rvalue reference parameters are not supported in M0");
+                if (is_lvalue(expr->args[i])) {
+                    error("E_SEMA_REFERENCE_RVALUE", expr->args[i]->location,
+                          "an rvalue reference parameter requires an rvalue argument");
+                }
+                if (!same_type(strip_reference(argument_type), parameter_type->element)) {
+                    error("E_SEMA_ARGUMENT_TYPE", expr->args[i]->location,
+                          "argument " + std::to_string(i + 1) + " of '" + name +
+                              "' expects " + type_name(parameter_type) +
+                              ", got " + type_name(argument_type));
+                }
+                if (parameter_type->element && !parameter_type->element->is_const &&
+                    argument_type && argument_type->is_const) {
+                    error("E_SEMA_REFERENCE_CONST", expr->args[i]->location,
+                          "a non-const rvalue reference cannot bind to a const object");
+                }
             } else {
                 can_bind_reference(expr->args[i], parameter_type->element);
             }
@@ -1451,7 +1471,8 @@ bool Checker::is_lvalue(const ExprPtr& expr) const {
         if (!expr->lhs || expr->lhs->kind != ExprKind::Name) return false;
         auto it = functions_.find(expr->lhs->name);
         return it != functions_.end() && it->second.return_type &&
-               it->second.return_type->kind == TypeKind::Reference;
+               it->second.return_type->kind == TypeKind::Reference &&
+               !it->second.return_type->is_rvalue;
     }
     case ExprKind::Unary:
         return expr->op == "*";
@@ -1467,6 +1488,7 @@ bool Checker::is_const_lvalue(const ExprPtr& expr) const {
         auto it = functions_.find(expr->lhs->name);
         return it != functions_.end() && it->second.return_type &&
                it->second.return_type->kind == TypeKind::Reference &&
+               !it->second.return_type->is_rvalue &&
                it->second.return_type->element &&
                it->second.return_type->element->is_const;
     }

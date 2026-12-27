@@ -681,7 +681,8 @@ bool Interpreter::Impl::is_lvalue_expr(const ExprPtr& expr) const {
         auto it = functions_.find(expr->lhs->name);
         return it != functions_.end() && it->second.decl &&
                it->second.decl->return_type &&
-               it->second.decl->return_type->kind == TypeKind::Reference;
+               it->second.decl->return_type->kind == TypeKind::Reference &&
+               !it->second.decl->return_type->is_rvalue;
     }
     case ExprKind::Unary:
         return expr->op == "*";
@@ -700,8 +701,9 @@ LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
         auto it = functions_.find(expr->lhs->name);
         if (it == functions_.end() || !it->second.decl ||
             !it->second.decl->return_type ||
-            it->second.decl->return_type->kind != TypeKind::Reference) {
-            fail("E_RUNTIME_LVALUE", "function call is not a reference result");
+            it->second.decl->return_type->kind != TypeKind::Reference ||
+            it->second.decl->return_type->is_rvalue) {
+            fail("E_RUNTIME_LVALUE", "function call is not an lvalue reference result");
         }
         Value value = eval_call(expr);
         if (value.kind != ValueKind::Reference || !value.cell) {
@@ -1219,7 +1221,12 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
     for (std::size_t i = 0; i < decl->params.size(); ++i) {
         const TypePtr& param_type = decl->params[i].type;
         if (param_type && param_type->kind == TypeKind::Reference) {
-            arg_cells[i] = eval_lvalue(expr->args[i]).cell;
+            if (param_type->is_rvalue) {
+                args[i] = convert(eval(expr->args[i]), param_type->element);
+                arg_cells[i] = make_cell(clone(args[i]));
+            } else {
+                arg_cells[i] = eval_lvalue(expr->args[i]).cell;
+            }
         } else {
             args[i] = convert(eval(expr->args[i]), param_type);
         }
@@ -1285,6 +1292,9 @@ Value Interpreter::Impl::call_user_function(
         fail("E_RUNTIME_NO_RETURN", "function '" + decl->name + "' ended without returning a value");
     }
     if (decl->return_type && decl->return_type->kind == TypeKind::Reference) {
+        if (decl->return_type->is_rvalue) {
+            return convert(return_value, decl->return_type->element);
+        }
         if (return_value.kind != ValueKind::Reference || !return_value.cell) {
             fail("E_RUNTIME_REFERENCE", "reference-returning function did not produce a target");
         }
@@ -1366,6 +1376,10 @@ void Interpreter::Impl::eval_statement(const StmtPtr& stmt) {
     case StmtKind::Return: {
         if (current_return_type_ && current_return_type_->kind == TypeKind::Reference) {
             if (!stmt->expr) fail("E_RUNTIME_REFERENCE", "reference return has no expression");
+            if (current_return_type_->is_rvalue) {
+                Value value = eval(stmt->expr);
+                throw ReturnSignal{value};
+            }
             LValue target = eval_lvalue(stmt->expr);
             Value value;
             value.type = current_return_type_->element;
