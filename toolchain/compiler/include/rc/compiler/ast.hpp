@@ -24,6 +24,7 @@ enum class TypeKind {
     Enum,
     Null,
     Named,
+    Nominal,
 };
 
 struct Type {
@@ -91,6 +92,15 @@ inline TypePtr makeNamedType(const std::string& name) {
     type->kind = TypeKind::Named;
     type->name = name;
     type->is_complete = false;
+    return type;
+}
+
+inline TypePtr makeNominalType(const std::string& name, TypePtr underlying, bool complete) {
+    auto type = std::make_shared<Type>();
+    type->kind = TypeKind::Nominal;
+    type->name = name;
+    type->element = std::move(underlying);
+    type->is_complete = complete;
     return type;
 }
 
@@ -261,9 +271,19 @@ struct EnumDecl {
 
 using EnumDeclPtr = std::shared_ptr<EnumDecl>;
 
+struct TypeDecl {
+    std::string name;
+    TypePtr underlying;
+    bool complete = false;
+    SourceLocation location;
+};
+
+using TypeDeclPtr = std::shared_ptr<TypeDecl>;
+
 enum class TopKind {
     Struct,
     Enum,
+    Type,
     Function,
     Variable,
 };
@@ -273,6 +293,7 @@ struct TopDecl {
     SourceLocation location;
     StructDeclPtr struct_decl;
     EnumDeclPtr enum_decl;
+    TypeDeclPtr type_decl;
     FunctionDeclPtr function;
     VariableDeclPtr variable;
 };

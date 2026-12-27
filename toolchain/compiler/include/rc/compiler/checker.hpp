@@ -39,6 +39,7 @@ private:
     void check_top(const TopDecl& top);
     void check_struct(StructDeclPtr decl);
     void check_enum(EnumDeclPtr decl);
+    void check_type_decl(TypeDeclPtr decl);
     void check_function(FunctionDeclPtr decl);
     void check_global_variable(VariableDeclPtr variable);
 
@@ -87,6 +88,9 @@ private:
     bool is_struct(TypePtr type) const;
     bool is_enum(TypePtr type) const;
     bool is_void(TypePtr type) const;
+    bool is_nominal(TypePtr type) const;
+    bool valid_type_base(TypePtr type) const;
+    bool valid_array_element(TypePtr type) const;
     bool same_type(const TypePtr& a, const TypePtr& b) const;
     bool is_integer_literal(const ExprPtr& expr) const;
     bool fits_integer(int64_t value, TypePtr type) const;
@@ -111,6 +115,7 @@ private:
 
     std::unordered_map<std::string, StructDeclPtr> structs_;
     std::unordered_map<std::string, EnumInfo> enums_;
+    std::unordered_map<std::string, TypeDeclPtr> type_decls_;
     std::unordered_map<std::string, std::pair<EnumDeclPtr, int64_t>> enum_constants_;
     std::unordered_map<std::string, FunctionInfo> functions_;
     std::unordered_map<std::string, VariableDeclPtr> globals_;

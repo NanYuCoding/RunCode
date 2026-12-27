@@ -39,6 +39,8 @@ libRunCodeDebugger.a  占位静态库
 
 类型：
   struct / enum；enum 成员使用 Enum::Member
+  type Name Base 的 nominal 类型；与 Base 只能显式转换
+  type 的 Base 仅允许完整标量、指针、定长数组或已有 type
   C 风格指针：T*
   定长一维数组：T[N]；未知长度可由初始化列表推断
   全局和局部 const（变量只读）
@@ -53,7 +55,7 @@ libRunCodeDebugger.a  占位静态库
   赋值、复合赋值、++/--
   函数调用、下标、成员访问、指针解引用、取址
   显式 cast
-  sizeof(type) / sizeof(expr)
+  sizeof(type) / sizeof(expr)（结果类型 unsigned long）
   三元表达式
   bool 条件（不把整数隐式当 bool）
 
@@ -80,7 +82,7 @@ class / object / 方法 / 构造析构 / 继承 / virtual
 template / lambda / 闭包
 异常 try/catch/throw
 namespace / import / export / #module / #include / #define
-type / auto / static / reference T&
+auto / static / reference T&
 重载、默认参数、函数值/函数指针
 多维数组、数组退化到指针、数组传参
 new / delete
@@ -113,8 +115,8 @@ ctest --test-dir toolchain/build --output-on-failure
   声明、名称解析、类型检查
   AST 解释执行
   宿主 print(int)
-  36 个 M0 回归测试
-  31 个 M0 conformance 条目（rule → fixture 映射）
+  45 个 M0 回归测试
+  36 个 M0 conformance 条目（rule → fixture 映射）
 
 M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 尚未完成；M0 EBNF 不冒充完整语言语法。

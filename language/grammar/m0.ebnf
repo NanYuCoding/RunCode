@@ -3,7 +3,7 @@
 
   This grammar is intentionally narrower than the full RC core:
   it describes exactly the M0 parser surface implemented by the M0 compiler.
-  Unsupported core features (class, template, lambda, type, reference,
+  Unsupported core features (class, template, lambda, reference,
   new/delete, exception, namespace, import/export, C FFI, etc.) are not
   productions in this grammar.
 
@@ -19,8 +19,13 @@ translation_unit = { top_level_declaration } ;
 top_level_declaration =
       struct_declaration
     | enum_declaration
+    | type_declaration
     | function_declaration
     | variable_declaration
+    ;
+
+type_declaration =
+    "type" IDENT ( ";" | type )
     ;
 
 struct_declaration =

@@ -1,0 +1,6 @@
+type Buffer char[16]
+
+int main() {
+    Buffer b;
+    return (int)sizeof(Buffer);
+}

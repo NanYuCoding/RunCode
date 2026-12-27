@@ -1,0 +1,11 @@
+// Expected: E_SEMA_TYPE_BASE.
+struct Pair {
+    int a;
+    int b;
+}
+
+type Bad Pair
+
+int main() {
+    return 0;
+}

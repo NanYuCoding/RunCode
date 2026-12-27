@@ -1,0 +1,8 @@
+type T;
+
+type T int
+
+int main() {
+    T x = (T)3;
+    return (int)x;
+}

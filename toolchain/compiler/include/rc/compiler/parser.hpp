@@ -35,6 +35,7 @@ private:
     void parse_top_level();
     void parse_struct();
     void parse_enum();
+    void parse_type_decl();
     void parse_function_or_variable();
     FunctionDeclPtr parse_function(TypePtr return_type, const std::string& name,
                                    const SourceLocation& location);

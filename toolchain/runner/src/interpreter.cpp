@@ -127,6 +127,7 @@ bool same_type(TypePtr a, TypePtr b) {
     case TypeKind::Struct:
     case TypeKind::Enum:
     case TypeKind::Named:
+    case TypeKind::Nominal:
         return a->name == b->name;
     case TypeKind::Bool:
     case TypeKind::Void:
@@ -218,6 +219,7 @@ std::string type_name(TypePtr type) {
     case TypeKind::Struct: return "struct " + type->name;
     case TypeKind::Enum: return "enum " + type->name;
     case TypeKind::Named: return type->name;
+    case TypeKind::Nominal: return type->name;
     case TypeKind::Null: return "nullptr";
     }
     return "<unknown>";
@@ -279,6 +281,8 @@ struct Interpreter::Impl {
         }
         case TypeKind::Named:
             return 0;
+        case TypeKind::Nominal:
+            return type->element ? size_of(type->element) : 0;
         case TypeKind::Null: return 0;
         }
         return 0;
@@ -463,6 +467,14 @@ Value Interpreter::Impl::default_value(TypePtr type) {
         }
         return value;
     }
+    case TypeKind::Nominal: {
+        if (!type->element) {
+            fail("E_RUNTIME_TYPE", "incomplete nominal type");
+        }
+        Value value = default_value(type->element);
+        value.type = type;
+        return value;
+    }
     case TypeKind::Null:
         return make_null(type);
     }
@@ -497,6 +509,33 @@ Value Interpreter::Impl::convert(Value value, TypePtr to) {
         value.kind != ValueKind::Struct) {
         value.type = to;
         return value;
+    }
+
+    if (to->kind == TypeKind::Nominal) {
+        if (value.type && value.type->kind == TypeKind::Nominal &&
+            value.type->element && to->element &&
+            same_type(value.type->element, to)) {
+            Value result = clone(value);
+            result.type = to;
+            return result;
+        }
+        if (to->element && value.type && same_type(value.type, to->element)) {
+            Value result = clone(value);
+            result.type = to;
+            return result;
+        }
+        fail("E_RUNTIME_CONVERT", "cannot convert " + type_name(value.type) + " to " +
+                                     type_name(to));
+    }
+
+    if (value.type && value.type->kind == TypeKind::Nominal) {
+        if (value.type->element && same_type(value.type->element, to)) {
+            Value result = clone(value);
+            result.type = to;
+            return result;
+        }
+        fail("E_RUNTIME_CONVERT", "cannot convert " + type_name(value.type) + " to " +
+                                     type_name(to));
     }
 
     if (to->kind == TypeKind::Bool) {
@@ -1085,12 +1124,12 @@ Value Interpreter::Impl::eval_incdec(const ExprPtr& expr) {
 
 Value Interpreter::Impl::eval_sizeof(const ExprPtr& expr) {
     if (expr->target_type) {
-        return make_int(makeScalar(TypeKind::Long), size_of(expr->target_type));
+        return make_int(makeScalar(TypeKind::Long, true), size_of(expr->target_type));
     }
     if (!expr->lhs || !expr->lhs->type) {
         fail("E_RUNTIME_SIZEOF", "sizeof expression has no type");
     }
-    return make_int(makeScalar(TypeKind::Long), size_of(expr->lhs->type));
+    return make_int(makeScalar(TypeKind::Long, true), size_of(expr->lhs->type));
 }
 
 Value Interpreter::Impl::eval_index(const ExprPtr& expr) {
@@ -1360,6 +1399,8 @@ void Interpreter::Impl::setup() {
                         top.enum_decl, member.value};
                 }
             }
+            break;
+        case TopKind::Type:
             break;
         case TopKind::Function:
             if (top.function && top.function->has_body) {

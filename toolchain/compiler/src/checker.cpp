@@ -88,6 +88,9 @@ void Checker::check_top(const TopDecl& top) {
     case TopKind::Enum:
         check_enum(top.enum_decl);
         break;
+    case TopKind::Type:
+        check_type_decl(top.type_decl);
+        break;
     case TopKind::Function:
         check_function(top.function);
         break;
@@ -101,9 +104,9 @@ void Checker::check_struct(StructDeclPtr decl) {
     if (!decl) return;
     const std::string& name = decl->name;
 
-    if (enums_.count(name)) {
+    if (enums_.count(name) || type_decls_.count(name)) {
         error("E_SEMA_TYPE_CONFLICT", decl->location,
-              "type name '" + name + "' is already an enum");
+              "type name '" + name + "' is already an enum or type");
         return;
     }
 
@@ -151,9 +154,9 @@ void Checker::check_enum(EnumDeclPtr decl) {
     if (!decl) return;
     const std::string& name = decl->name;
 
-    if (structs_.count(name)) {
+    if (structs_.count(name) || type_decls_.count(name)) {
         error("E_SEMA_TYPE_CONFLICT", decl->location,
-              "type name '" + name + "' is already a struct");
+              "type name '" + name + "' is already a struct or type");
         return;
     }
 
@@ -311,6 +314,88 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
     globals_[variable->name] = variable;
 }
 
+void Checker::check_type_decl(TypeDeclPtr decl) {
+    if (!decl) return;
+    const std::string& name = decl->name;
+
+    if (structs_.count(name) || enums_.count(name)) {
+        error("E_SEMA_TYPE_CONFLICT", decl->location,
+              "type name '" + name + "' is already a struct or enum");
+        return;
+    }
+
+    auto existing = type_decls_.find(name);
+    if (!decl->complete) {
+        if (existing != type_decls_.end()) {
+            if (existing->second->complete) {
+                error("E_SEMA_TYPE_REDECLARATION", decl->location,
+                      "forward declaration after type definition: " + name);
+            }
+        } else {
+            type_decls_[name] = decl;
+        }
+        return;
+    }
+
+    if (existing != type_decls_.end() && existing->second->complete) {
+        error("E_SEMA_TYPE_REDEFINITION", decl->location,
+              "duplicate type definition: " + name);
+        return;
+    }
+
+    TypePtr base = resolve_type(decl->underlying, true);
+    if (!valid_type_base(base)) {
+        error("E_SEMA_TYPE_BASE", decl->location,
+              "type base must be a complete scalar, pointer, fixed array, or existing type");
+        return;
+    }
+
+    decl->underlying = base;
+    type_decls_[name] = decl;
+}
+
+bool Checker::valid_type_base(TypePtr type) const {
+    if (!type) return false;
+    switch (type->kind) {
+    case TypeKind::Void:
+    case TypeKind::Struct:
+    case TypeKind::Enum:
+    case TypeKind::Null:
+        return false;
+    case TypeKind::Array:
+        return type->array_size >= 0 && valid_array_element(type->element);
+    case TypeKind::Pointer:
+    case TypeKind::Nominal:
+    case TypeKind::Bool:
+    case TypeKind::Char:
+    case TypeKind::Short:
+    case TypeKind::Int:
+    case TypeKind::Long:
+    case TypeKind::Float:
+    case TypeKind::Double:
+        return true;
+    case TypeKind::Named:
+        return false;
+    }
+    return false;
+}
+
+bool Checker::valid_array_element(TypePtr type) const {
+    if (!type) return false;
+    switch (type->kind) {
+    case TypeKind::Struct:
+    case TypeKind::Enum:
+    case TypeKind::Void:
+    case TypeKind::Null:
+    case TypeKind::Named:
+        return false;
+    case TypeKind::Array:
+        return type->array_size >= 0 && valid_array_element(type->element);
+    default:
+        return true;
+    }
+}
+
 void Checker::compute_struct_layout(StructDeclPtr decl) {
     int64_t offset = 0;
     int64_t alignment = 1;
@@ -384,9 +469,28 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
             result->is_const = type->is_const;
             return result;
         }
+        auto nominal_it = type_decls_.find(type->name);
+        if (nominal_it != type_decls_.end()) {
+            if (require_complete && !nominal_it->second->complete) {
+                error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
+                      "type '" + type->name + "' is incomplete");
+            }
+            TypePtr result = makeNominalType(type->name, nominal_it->second->underlying,
+                                             nominal_it->second->complete);
+            result->is_const = type->is_const;
+            return result;
+        }
         error("E_SEMA_UNKNOWN_TYPE", SourceLocation{},
               "unknown type '" + type->name + "'");
         return makeScalar(TypeKind::Int);
+    }
+
+    if (type->kind == TypeKind::Nominal) {
+        if (require_complete && !type->is_complete) {
+            error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
+                  "type '" + type->name + "' is incomplete");
+        }
+        return type;
     }
 
     if (type->kind == TypeKind::Struct) {
@@ -455,6 +559,13 @@ int64_t Checker::size_of(TypePtr type) {
     }
     case TypeKind::Named:
         return 0;
+    case TypeKind::Nominal:
+        if (!type->is_complete || !type->element) {
+            error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
+                  "cannot take the size of incomplete type '" + type->name + "'");
+            return 0;
+        }
+        return size_of(type->element);
     case TypeKind::Null:
         return 0;
     }
@@ -482,6 +593,10 @@ int64_t Checker::align_of(TypePtr type) {
         return it->second->align;
     }
     case TypeKind::Named:
+        return 1;
+    case TypeKind::Nominal:
+        if (!type->element) return 1;
+        return align_of(type->element);
     default: return 1;
     }
 }
@@ -1107,6 +1222,7 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
 TypePtr Checker::check_cast(const ExprPtr& expr) {
     TypePtr from = check_expr(expr->lhs);
     TypePtr to = resolve_type(expr->target_type, true);
+    expr->target_type = to;
     if (!can_explicit_cast(from, to)) {
         error("E_SEMA_CAST", expr->location,
               "cannot cast " + type_name(from) + " to " + type_name(to));
@@ -1117,12 +1233,13 @@ TypePtr Checker::check_cast(const ExprPtr& expr) {
 TypePtr Checker::check_sizeof(const ExprPtr& expr) {
     if (expr->target_type) {
         TypePtr type = resolve_type(expr->target_type, true);
+        expr->target_type = type;
         if (type->kind == TypeKind::Void) {
             error("E_SEMA_SIZEOF_VOID", expr->location,
                   "sizeof(void) is not valid");
         }
         size_of(type);
-        return makeScalar(TypeKind::Long);
+        return makeScalar(TypeKind::Long, true);
     }
 
     TypePtr type = check_expr(expr->lhs);
@@ -1131,7 +1248,7 @@ TypePtr Checker::check_sizeof(const ExprPtr& expr) {
               "sizeof(void) is not valid");
     }
     size_of(type);
-    return makeScalar(TypeKind::Long);
+    return makeScalar(TypeKind::Long, true);
 }
 
 TypePtr Checker::check_incdec(const ExprPtr& expr) {
@@ -1296,6 +1413,10 @@ bool Checker::is_void(TypePtr type) const {
     return type && type->kind == TypeKind::Void;
 }
 
+bool Checker::is_nominal(TypePtr type) const {
+    return type && type->kind == TypeKind::Nominal;
+}
+
 bool Checker::same_type(const TypePtr& a, const TypePtr& b) const {
     if (!a || !b) return false;
     if (a->kind != b->kind) return false;
@@ -1307,6 +1428,7 @@ bool Checker::same_type(const TypePtr& a, const TypePtr& b) const {
     case TypeKind::Struct:
     case TypeKind::Enum:
     case TypeKind::Named:
+    case TypeKind::Nominal:
         return a->name == b->name;
     case TypeKind::Bool:
     case TypeKind::Void:
@@ -1401,6 +1523,8 @@ bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
 
     if (same_type(from, to)) return true;
 
+    if (is_nominal(from) || is_nominal(to)) return false;
+
     if (expr->kind == ExprKind::NullLiteral && is_pointer(to)) return true;
     if (expr->kind == ExprKind::IntLiteral && expr->int_value == 0 && is_pointer(to)) {
         return true;
@@ -1463,6 +1587,18 @@ bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
 bool Checker::can_explicit_cast(TypePtr from, TypePtr to) const {
     if (!from || !to) return false;
     if (same_type(from, to)) return true;
+
+    if (is_nominal(from) || is_nominal(to)) {
+        if (is_nominal(from) && is_nominal(to)) {
+            return (to->element && same_type(from, to->element)) ||
+                   (from->element && same_type(from->element, to));
+        }
+        if (is_nominal(to)) {
+            return to->element && same_type(from, to->element);
+        }
+        return from->element && same_type(from->element, to);
+    }
+
     if (is_numeric(from) && is_numeric(to)) return true;
     if (is_bool(from) && is_integer(to)) return true;
     if (is_integer(from) && is_bool(to)) return true;
@@ -1599,6 +1735,7 @@ std::string Checker::type_name(TypePtr type) const {
     case TypeKind::Struct: return "struct " + type->name;
     case TypeKind::Enum: return "enum " + type->name;
     case TypeKind::Named: return type->name;
+    case TypeKind::Nominal: return type->name;
     case TypeKind::Null: return "nullptr";
     }
     return "<unknown>";

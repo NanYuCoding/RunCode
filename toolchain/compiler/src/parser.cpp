@@ -141,6 +141,10 @@ void Parser::parse_top_level() {
         parse_enum();
         return;
     }
+    if (check(TokenKind::KwType)) {
+        parse_type_decl();
+        return;
+    }
 
     switch (current().kind) {
     case TokenKind::KwClass:
@@ -152,9 +156,6 @@ void Parser::parse_top_level() {
     case TokenKind::KwNamespace:
         fail(current().location, "E_PARSE_UNSUPPORTED_NAMESPACE",
              "namespaces are not supported in M0");
-    case TokenKind::KwType:
-        fail(current().location, "E_PARSE_UNSUPPORTED_TYPE_ALIAS",
-             "type declarations are not supported in M0");
     case TokenKind::KwAuto:
         fail(current().location, "E_PARSE_UNSUPPORTED_AUTO",
              "auto is not supported in M0");
@@ -297,6 +298,39 @@ void Parser::parse_enum() {
     top.kind = TopKind::Enum;
     top.location = decl->location;
     top.enum_decl = std::move(decl);
+    program_.declarations.push_back(std::move(top));
+}
+
+void Parser::parse_type_decl() {
+    expect(TokenKind::KwType, "expected 'type'");
+    const Token& name = expect(TokenKind::Identifier, "expected type name");
+    type_names_.insert(name.text);
+
+    auto decl = std::make_shared<TypeDecl>();
+    decl->name = name.text;
+    decl->location = name.location;
+
+    if (match(TokenKind::Semicolon)) {
+        decl->complete = false;
+        TopDecl top;
+        top.kind = TopKind::Type;
+        top.location = decl->location;
+        top.type_decl = std::move(decl);
+        program_.declarations.push_back(std::move(top));
+        return;
+    }
+
+    decl->underlying = parse_type();
+    decl->complete = true;
+    if (check(TokenKind::Semicolon)) {
+        fail(current().location, "E_PARSE_TYPE_SEMICOLON",
+             "type definitions do not take a trailing semicolon");
+    }
+
+    TopDecl top;
+    top.kind = TopKind::Type;
+    top.location = decl->location;
+    top.type_decl = std::move(decl);
     program_.declarations.push_back(std::move(top));
 }
 

@@ -1,0 +1,6 @@
+type UserID int
+
+int main() {
+    UserID id = (UserID)42;
+    return (int)id;
+}

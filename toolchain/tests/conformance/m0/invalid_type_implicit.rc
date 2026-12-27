@@ -1,0 +1,7 @@
+// Expected: E_SEMA_INITIALIZER_TYPE.
+type UserID int
+
+int main() {
+    UserID id = 42;
+    return 0;
+}

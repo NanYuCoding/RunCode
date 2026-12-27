@@ -10,6 +10,11 @@ RC-TYP-01	declarations.rc	run	6
 RC-TYP-02	arrays_pointers.rc	run	9
 RC-TYP-03	arrays_pointers.rc	run	9
 RC-TYP-05	struct_enum.rc	run	0
+RC-TYP-06	type.rc	run	42
+RC-TYP-06	type_size.rc	run	16
+RC-TYP-06	type_forward.rc	run	3
+RC-TYP-06	invalid_type_implicit.rc	compile-error	E_SEMA_INITIALIZER_TYPE
+RC-TYP-06	invalid_type_base.rc	compile-error	E_SEMA_TYPE_BASE
 RC-TYP-07	struct_enum.rc	run	0
 RC-TYP-08	invalid_const.rc	compile-error	E_SEMA_ASSIGN_CONST
 RC-TYP-09	invalid_narrowing.rc	compile-error	E_SEMA_INITIALIZER_TYPE

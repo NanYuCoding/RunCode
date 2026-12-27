@@ -148,6 +148,27 @@ int main() {
         {"exit_statement", "int main() { exit(3); return 0; }", true, 3},
         {"const_assign", "int main() { const int x = 1; x = 2; return 0; }", false, 0,
          "E_SEMA_ASSIGN_CONST"},
+        {"nominal_type", "type UserID int "
+                         "int main() { UserID id = (UserID)42; return (int)id; }", true, 42},
+        {"nominal_chain", "type UserID int type UserID2 UserID "
+                          "int main() { UserID id = (UserID)7; "
+                          "UserID2 id2 = (UserID2)id; return (int)(UserID)id2; }", true, 7},
+        {"nominal_sizeof", "type Buffer char[16] "
+                           "int main() { Buffer b; return (int)sizeof(Buffer); }", true, 16},
+        {"nominal_forward", "type T; type T int "
+                            "int main() { T x = (T)3; return (int)x; }", true, 3},
+        {"nominal_implicit", "type UserID int "
+                             "int main() { UserID id = 42; return 0; }", false, 0,
+         "E_SEMA_INITIALIZER_TYPE"},
+        {"nominal_base", "struct Pair { int a; int b; } type Bad Pair "
+                         "int main() { return 0; }", false, 0,
+         "E_SEMA_TYPE_BASE"},
+        {"nominal_void", "type Bad void int main() { return 0; }", false, 0,
+         "E_SEMA_TYPE_BASE"},
+        {"nominal_pointer", "type Handle void* "
+                            "int main() { return (int)sizeof(Handle); }", true, 8},
+        {"sizeof_unsigned", "int main() { unsigned long n = sizeof(int); return (int)n; }",
+         true, 4},
     };
 
     for (const TestCase& test : cases) {
