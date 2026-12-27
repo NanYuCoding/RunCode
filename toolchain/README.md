@@ -52,10 +52,11 @@ toolchain/
   common/       诊断模型
   compiler/     词法/语法/类型检查 + RunCodeCompiler
   runner/       M0 AST 解释器（RunCodeRunner 库）
+  format/       D37 ISA / D17 RCIF1 / D39 RCS1 格式库（尚无编译器产物集成）
   builder/      RunCodeBuilder 占位
   debugger/     RunCodeDebugger 占位库
   cli/          RunCodeCLI check/run
-  tests/        M0 回归与一致性用例
+  tests/        M0 回归、一致性用例、格式库测试
 ```
 
 ```text
@@ -67,12 +68,12 @@ M0 范围、命令和限制见 MVP.md
   RunCodeCompiler check
   RunCodeCLI check / run
   M0 类型检查与 AST 解释执行
-  M0 测试
-```
+  M0 测试（263 回归 / 202 conformance）
+  ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
 
-```text
 尚未实现：
-  RCIF1 / RCS1 / JIT / AOT
+  编译器到 RCIF1/RCS1 的 lowering 与产物生成
+  Runner 的 loader/linker/verifier/JIT/AOT
   Builder / Debugger 的实际功能
   C ABI / #cmd / 标准库
 ```
@@ -86,6 +87,8 @@ M0 范围、命令和限制见 MVP.md
 | `COMPILER.md` | 编译管线、前端、后端、AOT |
 | `RUNNER.md` | Supervisor/Worker、链接、JIT、缓存 |
 | `MVP.md` | M0 实现范围、命令、界限 |
+| `M0-FREEZE.md` | M0 语言/验证面冻结与解冻规则 |
+| `M0-COVERAGE.md` | M0 规则覆盖审计 |
 | `PENDING.md` | 工具链未定项 |
 
 ## 依赖

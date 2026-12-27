@@ -95,8 +95,9 @@ code cache  RCC1
   M0 子集 EBNF 与完整核心 EBNF 已落地；编译器实现仍以 M0 为准
 
 工具链：
-  M0 前端/类型检查/AST 解释器已实现
-  RCIF1 / RCS1 / JIT / AOT 尚未实现
+  M0 前端/类型检查/AST 解释器已实现并冻结
+  RCIF1 / RCS1 后端格式库已实现（toolchain/format）
+  编译器尚未产出 RCIF1/RCS1；loader / linker / JIT / AOT 未实现
   Builder / Debugger 仅有占位
 
 标准库：

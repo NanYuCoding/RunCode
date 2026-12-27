@@ -31,7 +31,8 @@
 ## 2. `.rci` — RCIF1
 
 ```text
-magic: RCIF1
+format: RCIF1
+magic: RCIF (4B; format_major at offset 4 carries the version suffix)
 format_major: 1
 format_minor: 0
 64B header
@@ -97,7 +98,7 @@ u32 reserved
 u64 file_size
 u8  fingerprint[16]
 u32 compiler_version
-u32 isa_version    = 1
+u32 isa_version    = 0x00010000
 u32 reserved3
 ```
 
@@ -136,10 +137,16 @@ module blob 独立压缩
 ### 4.4 Module
 
 ```text
-magic: RCSM1
+magic: RCSM (4B; format_version at offset 4 carries the version suffix)
 format_version: 1
 64B header
-9 sections
+9 sections + 9 × 28B module section table
+```
+
+```text
+RCSM1 模块头后紧跟与容器段表同形的 9 × 28B ModuleSectionEntry 表：
+id 升序、互不重叠、8B 对齐，section hash 为 FNV-1a-64。
+该表是 D39 §7 未写明处的实现裁决；DEBUG 仍为最后一段。
 ```
 
 ```text
@@ -294,4 +301,53 @@ magic suffix = 1
 
 ```text
 不得出现 v2 / RCS2
+```
+
+## 9. 本轮后端格式实现状态
+
+```text
+实现位置：
+  toolchain/format/include/rc/format/{binary,isa,rcif,rcs}.hpp
+  toolchain/format/src/{isa,rcif,rcs}.cpp
+  toolchain/tests/{isa,rcif,rcs}_tests.cpp
+
+未实现：
+  编译器 lowering / 产物生成
+  RCS1 装载、链接、target 选择
+  Runner verifier / JIT / AOT
+  签名块、缓存布局
+```
+
+```text
+D37 ISA：
+  12B 指令编码/解码、0..67 连续数值注册表、基础结构验证
+  数值表唯一来源：format/include/rc/format/isa.hpp
+  未做类型/栈/调用签名的完整验证；未做 JIT
+```
+
+```text
+D17 RCIF1：
+  已实现 64B header、segments、STRINGS、IR（Function/Block/Instruction/Operand）、
+  CONST（kind 0..6）以及非核心段的 opaque 往返
+  TYPES / SYMBOLS / IMPORTS / DEPENDS / GLOBALS / TEMPLATES / EMBED /
+  EXTINFO / TARGETS / ALIASES / DEBUG 的 payload 语义仍未实现
+  D17 类型 kind 0..15 缺 short/long/double/signed/unsigned/引用；
+  type_ref/signature_ref 当前保持 opaque varuint，未发明新 kind
+  CONST payload 采用：i64/u64/f64 8B LE；string/bytes varuint+bytes；
+  type_ref 单 varuint；null 无 payload（需在真实常量发射前确认）
+```
+
+```text
+D39 RCS1/RCSM1：
+  已实现 header、6 段容器、9×28B 模块段表、module header、checksum、
+  SYMBOLS/IMPORTS/RELOCS 记录表与结构校验
+  裁决：4B magic "RCSM" + format_version=1；模块段表为 D39 §7 省略处的实现补充；
+  checksum 计算时校验和字段置零；isa_version=0x00010000；
+  writer 只写 codec 0，reader 对 codec 1/2 仅结构接受、不解压
+  未做 target 选择、链接、符号解析、重定位应用、JIT
+```
+
+```text
+这些实现只建立后端格式基础，不代表 RCIF1/RCS1 已进入编译器产物链。
+M0 仍由 AST 解释器执行。
 ```

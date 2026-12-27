@@ -1,0 +1,1238 @@
+#include "rc/format/rcif.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <set>
+#include <sstream>
+#include <utility>
+
+namespace rc::format::rcif {
+namespace {
+
+[[noreturn]] void fail(ErrorCode code, const std::string& message) {
+    throw Error(code, message);
+}
+
+std::string number_text(std::uint64_t value) {
+    std::ostringstream out;
+    out << value;
+    return out.str();
+}
+
+std::string id_text(std::uint16_t id) {
+    std::ostringstream out;
+    out << "0x" << std::hex << id;
+    return out.str();
+}
+
+std::string name_text(SegmentId id) {
+    std::ostringstream out;
+    out << segment_name(id) << " (" << id_text(static_cast<std::uint16_t>(id)) << ")";
+    return out.str();
+}
+
+bool is_known_segment_id(std::uint16_t id) {
+    return id >= 0x01u && id <= 0x10u;
+}
+
+bool is_forbidden_in_rci(SegmentId id) {
+    return id == SegmentId::Exports || id == SegmentId::Docs;
+}
+
+const SegmentId* mandatory_segments_begin();
+const SegmentId* mandatory_segments_end();
+
+const SegmentId kMandatorySegments[] = {
+    SegmentId::Ir,      SegmentId::Strings, SegmentId::Const,
+    SegmentId::Types,   SegmentId::Symbols, SegmentId::Imports,
+    SegmentId::Depends, SegmentId::Globals,
+};
+
+const SegmentId* mandatory_segments_begin() {
+    return kMandatorySegments;
+}
+
+const SegmentId* mandatory_segments_end() {
+    return kMandatorySegments + sizeof(kMandatorySegments) / sizeof(kMandatorySegments[0]);
+}
+
+void validate_segment_flags(std::uint16_t flags) {
+    if ((flags & static_cast<std::uint16_t>(~kSegmentFlagsMask)) != 0) {
+        fail(ErrorCode::SegmentFlags,
+             "segment flags contain reserved bits: " + id_text(flags));
+    }
+    const bool required = (flags & kSegmentFlagRequired) != 0;
+    const bool optional = (flags & kSegmentFlagOptional) != 0;
+    if (required && optional) {
+        fail(ErrorCode::SegmentFlags,
+             "segment flags set both required and optional");
+    }
+}
+
+void validate_header_fields(const Header& header) {
+    if (header.format_major != kFormatMajor || header.format_minor != kFormatMinor) {
+        fail(ErrorCode::UnsupportedVersion,
+             "unsupported RCIF version " + number_text(header.format_major) + "." +
+                 number_text(header.format_minor) + " (expected " +
+                 number_text(kFormatMajor) + "." + number_text(kFormatMinor) + ")");
+    }
+    if (header.kind != kKindRci) {
+        fail(ErrorCode::BadHeader,
+             "header kind must be 1 (.rci), got " + number_text(header.kind));
+    }
+    if (header.endian != kEndianLittle) {
+        fail(ErrorCode::BadHeader,
+             "header endian must be 1 (little), got " + number_text(header.endian));
+    }
+    if ((header.flags & static_cast<std::uint16_t>(~kHeaderFlagsMask)) != 0) {
+        fail(ErrorCode::BadHeader,
+             "header flags contain reserved bits: " + id_text(header.flags));
+    }
+    if ((header.required_features & ~kKnownFeaturesMask) != 0) {
+        fail(ErrorCode::UnsupportedFeature,
+             "required_features has unknown bits: " + id_text(header.required_features));
+    }
+    if (header.target_id > kTargetIdMax) {
+        fail(ErrorCode::BadTargetId,
+             "target_id " + number_text(header.target_id) + " is not in 0..4");
+    }
+}
+
+// Count * min_bytes must fit the remaining section bytes. This runs before
+// reserve(), so a corrupt count can never force a huge allocation.
+void check_count_fits(std::uint64_t count, std::size_t remaining,
+                      std::size_t min_bytes, const char* what) {
+    if (min_bytes != 0 &&
+        count > static_cast<std::uint64_t>(remaining / min_bytes)) {
+        fail(ErrorCode::Truncated,
+             std::string(what) + " exceeds the remaining section bytes");
+    }
+}
+
+void require_reader(const Reader& reader, const char* section, const char* what) {
+    if (!reader.ok()) {
+        fail(ErrorCode::Truncated,
+             std::string(section) + ": section is truncated or contains an invalid varuint while reading " +
+                 what);
+    }
+}
+
+std::uint64_t align8(std::uint64_t value) {
+    return (value + 7u) & ~std::uint64_t(7u);
+}
+
+std::uint16_t segment_raw_id(SegmentId id) {
+    return static_cast<std::uint16_t>(id);
+}
+
+constexpr std::size_t kMinFunctionBytes = 13;
+constexpr std::size_t kMinBlockBytes = 2;
+constexpr std::size_t kMinInstructionBytes = 5;
+constexpr std::size_t kMinOperandBytes = 2;
+constexpr std::size_t kMinExceptionBytes = 6;
+constexpr std::size_t kMinConstantBytes = 3;
+
+} // namespace
+
+const char* segment_name(SegmentId id) noexcept {
+    switch (id) {
+    case SegmentId::Ir: return "IR";
+    case SegmentId::Strings: return "STRINGS";
+    case SegmentId::Const: return "CONST";
+    case SegmentId::Types: return "TYPES";
+    case SegmentId::Symbols: return "SYMBOLS";
+    case SegmentId::Exports: return "EXPORTS";
+    case SegmentId::Imports: return "IMPORTS";
+    case SegmentId::Depends: return "DEPENDS";
+    case SegmentId::Globals: return "GLOBALS";
+    case SegmentId::Templates: return "TEMPLATES";
+    case SegmentId::Embed: return "EMBED";
+    case SegmentId::Extinfo: return "EXTINFO";
+    case SegmentId::Docs: return "DOCS";
+    case SegmentId::Targets: return "TARGETS";
+    case SegmentId::Aliases: return "ALIASES";
+    case SegmentId::Debug: return "DEBUG";
+    }
+    return "unknown";
+}
+
+const char* error_code_name(ErrorCode code) noexcept {
+    switch (code) {
+    case ErrorCode::BadMagic: return "bad-magic";
+    case ErrorCode::UnsupportedVersion: return "unsupported-version";
+    case ErrorCode::BadHeader: return "bad-header";
+    case ErrorCode::BadFileSize: return "bad-file-size";
+    case ErrorCode::UnsupportedFeature: return "unsupported-feature";
+    case ErrorCode::BadTargetId: return "bad-target-id";
+    case ErrorCode::BadSegmentTable: return "bad-segment-table";
+    case ErrorCode::SegmentOrder: return "segment-order";
+    case ErrorCode::SegmentDuplicate: return "segment-duplicate";
+    case ErrorCode::SegmentOverlap: return "segment-overlap";
+    case ErrorCode::SegmentAlignment: return "segment-alignment";
+    case ErrorCode::SegmentRange: return "segment-range";
+    case ErrorCode::SegmentFlags: return "segment-flags";
+    case ErrorCode::UnknownSegment: return "unknown-segment";
+    case ErrorCode::ForbiddenSegment: return "forbidden-segment";
+    case ErrorCode::MissingSegment: return "missing-segment";
+    case ErrorCode::Truncated: return "truncated";
+    case ErrorCode::MalformedSection: return "malformed-section";
+    case ErrorCode::TrailingBytes: return "trailing-bytes";
+    case ErrorCode::InvalidOperandKind: return "invalid-operand-kind";
+    case ErrorCode::InvalidConstKind: return "invalid-const-kind";
+    case ErrorCode::InvalidExceptionReference: return "invalid-exception-reference";
+    case ErrorCode::DuplicateFunctionVariant: return "duplicate-function-variant";
+    case ErrorCode::CountOverflow: return "count-overflow";
+    case ErrorCode::BuilderMisuse: return "builder-misuse";
+    }
+    return "unknown";
+}
+
+Error::Error(ErrorCode code, const std::string& message)
+    : std::runtime_error("rcif[" + std::string(error_code_name(code)) + "]: " + message),
+      code_(code) {}
+
+// ---------------------------------------------------------------------------
+// Header and segment table
+// ---------------------------------------------------------------------------
+
+void encode_header(Bytes& out, const Header& header) {
+    validate_header_fields(header);
+    // D17 labels the 4-byte magic "RCIF1"; the offset table puts format_major
+    // at 4, so the literal 4-byte field is "RCIF" and format_major=1 carries
+    // the version suffix. See the file header notes.
+    append_bytes(out, reinterpret_cast<const std::uint8_t*>("RCIF"), 4);
+    append_u16(out, header.format_major);
+    append_u16(out, header.format_minor);
+    append_u16(out, 0); // reserved
+    append_u16(out, static_cast<std::uint16_t>(kHeaderSize));
+    append_u8(out, header.kind);
+    append_u8(out, header.endian);
+    append_u16(out, header.flags);
+    append_u32(out, header.segment_count);
+    append_u32(out, 0); // reserved
+    append_u64(out, header.file_size);
+    append_u64(out, header.required_features);
+    append_u64(out, header.optional_features);
+    append_u16(out, header.target_id);
+    append_zeros(out, 14); // reserved
+}
+
+Header decode_header(const std::uint8_t* data, std::size_t size) {
+    if (data == nullptr || size < kHeaderSize) {
+        fail(ErrorCode::Truncated, "RCIF header requires 64 bytes");
+    }
+    if (data[0] != 'R' || data[1] != 'C' || data[2] != 'I' || data[3] != 'F') {
+        fail(ErrorCode::BadMagic,
+             "expected 4-byte magic \"RCIF\" (RCIF1; format_major must be 1)");
+    }
+
+    Reader reader(data, size);
+    if (!reader.skip(4)) { // magic, already checked above
+        fail(ErrorCode::Truncated, "RCIF header requires 64 bytes");
+    }
+    Header header;
+    header.format_major = reader.u16();
+    header.format_minor = reader.u16();
+    const std::uint16_t reserved0 = reader.u16();
+    const std::uint16_t header_size = reader.u16();
+    header.kind = reader.u8();
+    header.endian = reader.u8();
+    header.flags = reader.u16();
+    header.segment_count = reader.u32();
+    const std::uint32_t reserved1 = reader.u32();
+    header.file_size = reader.u64();
+    header.required_features = reader.u64();
+    header.optional_features = reader.u64();
+    header.target_id = reader.u16();
+    Bytes reserved_tail;
+    const bool tail_ok = reader.bytes(kHeaderSize - 50, reserved_tail);
+    if (!reader.ok() || !tail_ok) {
+        fail(ErrorCode::Truncated, "RCIF header requires 64 bytes");
+    }
+    for (std::uint8_t byte : reserved_tail) {
+        if (byte != 0) {
+            fail(ErrorCode::BadHeader, "reserved header bytes must be zero");
+        }
+    }
+    if (reserved0 != 0 || reserved1 != 0) {
+        fail(ErrorCode::BadHeader, "reserved header fields must be zero");
+    }
+    if (header_size != kHeaderSize) {
+        fail(ErrorCode::BadHeader,
+             "header_size must be 64, got " + number_text(header_size));
+    }
+    validate_header_fields(header);
+    return header;
+}
+
+void encode_segment_entry(Bytes& out, const SegmentEntry& entry) {
+    const std::uint16_t raw_id = segment_raw_id(entry.id);
+    if (!is_known_segment_id(raw_id)) {
+        fail(ErrorCode::UnknownSegment, "unknown segment id " + id_text(raw_id));
+    }
+    validate_segment_flags(entry.flags);
+    append_u16(out, raw_id);
+    append_u16(out, entry.flags);
+    append_u64(out, entry.offset);
+    append_u64(out, entry.size);
+    append_u32(out, 0); // reserved
+}
+
+SegmentEntry decode_segment_entry(const std::uint8_t* data, std::size_t size) {
+    if (data == nullptr || size < kSegmentEntrySize) {
+        fail(ErrorCode::Truncated, "segment table entry requires 24 bytes");
+    }
+    Reader reader(data, size);
+    SegmentEntry entry;
+    const std::uint16_t raw_id = reader.u16();
+    entry.flags = reader.u16();
+    entry.offset = reader.u64();
+    entry.size = reader.u64();
+    const std::uint32_t reserved = reader.u32();
+    if (!reader.ok()) {
+        fail(ErrorCode::Truncated, "segment table entry requires 24 bytes");
+    }
+    if (!is_known_segment_id(raw_id)) {
+        fail(ErrorCode::UnknownSegment, "unknown segment id " + id_text(raw_id));
+    }
+    entry.id = static_cast<SegmentId>(raw_id);
+    validate_segment_flags(entry.flags);
+    if (reserved != 0) {
+        fail(ErrorCode::BadSegmentTable,
+             "segment table entry reserved word must be zero");
+    }
+    return entry;
+}
+
+// ---------------------------------------------------------------------------
+// STRINGS
+// ---------------------------------------------------------------------------
+
+std::uint32_t StringTable::add(const std::string& value) {
+    const std::uint64_t max_count = std::numeric_limits<std::uint32_t>::max();
+    if (static_cast<std::uint64_t>(entries.size()) >= max_count) {
+        fail(ErrorCode::CountOverflow, "STRINGS string_count exceeds u32");
+    }
+    entries.push_back(value);
+    return static_cast<std::uint32_t>(entries.size() - 1);
+}
+
+const std::string& StringTable::at(std::uint32_t index) const {
+    if (static_cast<std::size_t>(index) >= entries.size()) {
+        fail(ErrorCode::BuilderMisuse, "STRINGS index " + number_text(index) + " is out of range");
+    }
+    return entries[index];
+}
+
+bool StringTable::find(const std::string& value, std::uint32_t& index) const {
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i] == value) {
+            index = static_cast<std::uint32_t>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+Bytes encode_strings(const StringTable& table) {
+    if (static_cast<std::uint64_t>(table.entries.size()) >
+        std::numeric_limits<std::uint32_t>::max()) {
+        fail(ErrorCode::CountOverflow, "STRINGS string_count exceeds u32");
+    }
+    Bytes out;
+    append_u32(out, static_cast<std::uint32_t>(table.entries.size()));
+    for (const std::string& value : table.entries) {
+        append_string(out, value);
+    }
+    return out;
+}
+
+StringTable decode_strings(const std::uint8_t* data, std::size_t size) {
+    Reader reader(data, size);
+    const std::uint32_t count = reader.u32();
+    require_reader(reader, "STRINGS", "string_count");
+
+    StringTable table;
+    // Every string needs at least one byte for its varuint length.
+    check_count_fits(count, reader.remaining(), 1, "STRINGS string_count");
+    table.entries.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint64_t length = reader.varuint();
+        require_reader(reader, "STRINGS", "string length");
+        if (length > static_cast<std::uint64_t>(reader.remaining())) {
+            fail(ErrorCode::Truncated,
+                 "STRINGS string length " + number_text(length) +
+                     " exceeds the segment payload");
+        }
+        Bytes bytes;
+        if (!reader.bytes(static_cast<std::size_t>(length), bytes)) {
+            fail(ErrorCode::Truncated, "STRINGS: truncated string bytes");
+        }
+        table.entries.emplace_back(bytes.begin(), bytes.end());
+    }
+    if (reader.remaining() != 0) {
+        fail(ErrorCode::TrailingBytes,
+             "STRINGS has " + number_text(reader.remaining()) +
+                 " trailing bytes after string_count strings");
+    }
+    return table;
+}
+
+// ---------------------------------------------------------------------------
+// CONST
+// ---------------------------------------------------------------------------
+
+Constant Constant::make_i64(std::uint64_t const_id, std::uint64_t type_ref,
+                            std::int64_t value) {
+    Constant constant;
+    constant.id = const_id;
+    constant.kind = ConstKind::I64;
+    constant.type_ref = type_ref;
+    constant.i64_value = value;
+    return constant;
+}
+
+Constant Constant::make_u64(std::uint64_t const_id, std::uint64_t type_ref,
+                            std::uint64_t value) {
+    Constant constant;
+    constant.id = const_id;
+    constant.kind = ConstKind::U64;
+    constant.type_ref = type_ref;
+    constant.u64_value = value;
+    return constant;
+}
+
+Constant Constant::make_f64(std::uint64_t const_id, std::uint64_t type_ref,
+                            double value) {
+    Constant constant;
+    constant.id = const_id;
+    constant.kind = ConstKind::F64;
+    constant.type_ref = type_ref;
+    constant.f64_value = value;
+    return constant;
+}
+
+Constant Constant::make_string(std::uint64_t const_id, std::uint64_t type_ref,
+                               std::string value) {
+    Constant constant;
+    constant.id = const_id;
+    constant.kind = ConstKind::String;
+    constant.type_ref = type_ref;
+    constant.string_value = std::move(value);
+    return constant;
+}
+
+Constant Constant::make_bytes(std::uint64_t const_id, std::uint64_t type_ref,
+                              Bytes value) {
+    Constant constant;
+    constant.id = const_id;
+    constant.kind = ConstKind::Bytes;
+    constant.type_ref = type_ref;
+    constant.bytes_value = std::move(value);
+    return constant;
+}
+
+Constant Constant::make_type_ref(std::uint64_t const_id, std::uint64_t type_ref,
+                                 std::uint64_t referenced_type_ref) {
+    Constant constant;
+    constant.id = const_id;
+    constant.kind = ConstKind::TypeRef;
+    constant.type_ref = type_ref;
+    constant.reference = referenced_type_ref;
+    return constant;
+}
+
+Constant Constant::make_null(std::uint64_t const_id, std::uint64_t type_ref) {
+    Constant constant;
+    constant.id = const_id;
+    constant.kind = ConstKind::Null;
+    constant.type_ref = type_ref;
+    return constant;
+}
+
+std::size_t ConstPool::add(Constant value) {
+    const std::uint64_t max_count = std::numeric_limits<std::uint32_t>::max();
+    if (static_cast<std::uint64_t>(constants.size()) >= max_count) {
+        fail(ErrorCode::CountOverflow, "CONST const_count exceeds u32");
+    }
+    constants.push_back(std::move(value));
+    return constants.size() - 1;
+}
+
+const Constant* ConstPool::find(std::uint64_t const_id) const noexcept {
+    for (const Constant& constant : constants) {
+        if (constant.id == const_id) return &constant;
+    }
+    return nullptr;
+}
+
+Bytes encode_consts(const ConstPool& pool) {
+    if (static_cast<std::uint64_t>(pool.constants.size()) >
+        std::numeric_limits<std::uint32_t>::max()) {
+        fail(ErrorCode::CountOverflow, "CONST const_count exceeds u32");
+    }
+    Bytes out;
+    append_u32(out, static_cast<std::uint32_t>(pool.constants.size()));
+    for (const Constant& constant : pool.constants) {
+        const std::uint8_t kind = static_cast<std::uint8_t>(constant.kind);
+        if (kind > static_cast<std::uint8_t>(ConstKind::Null)) {
+            fail(ErrorCode::InvalidConstKind,
+                 "invalid CONST kind " + number_text(kind));
+        }
+        append_varuint(out, constant.id);
+        append_u8(out, kind);
+        append_varuint(out, constant.type_ref);
+        switch (constant.kind) {
+        case ConstKind::I64:
+            append_u64(out, static_cast<std::uint64_t>(constant.i64_value));
+            break;
+        case ConstKind::U64:
+            append_u64(out, constant.u64_value);
+            break;
+        case ConstKind::F64:
+            append_f64(out, constant.f64_value);
+            break;
+        case ConstKind::String:
+            append_string(out, constant.string_value);
+            break;
+        case ConstKind::Bytes:
+            append_varuint(out, static_cast<std::uint64_t>(constant.bytes_value.size()));
+            append_bytes(out, constant.bytes_value);
+            break;
+        case ConstKind::TypeRef:
+            append_varuint(out, constant.reference);
+            break;
+        case ConstKind::Null:
+            break;
+        }
+    }
+    return out;
+}
+
+ConstPool decode_consts(const std::uint8_t* data, std::size_t size) {
+    Reader reader(data, size);
+    const std::uint32_t count = reader.u32();
+    require_reader(reader, "CONST", "const_count");
+
+    ConstPool pool;
+    check_count_fits(count, reader.remaining(), kMinConstantBytes, "CONST const_count");
+    pool.constants.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        Constant constant;
+        constant.id = reader.varuint();
+        require_reader(reader, "CONST", "const_id");
+        const std::uint8_t kind = reader.u8();
+        require_reader(reader, "CONST", "kind");
+        constant.type_ref = reader.varuint();
+        require_reader(reader, "CONST", "type_ref");
+        if (kind > static_cast<std::uint8_t>(ConstKind::Null)) {
+            fail(ErrorCode::InvalidConstKind,
+                 "invalid CONST kind " + number_text(kind) + " for const_id " +
+                     number_text(constant.id));
+        }
+        constant.kind = static_cast<ConstKind>(kind);
+
+        switch (constant.kind) {
+        case ConstKind::I64:
+            constant.i64_value = static_cast<std::int64_t>(reader.u64());
+            require_reader(reader, "CONST", "i64 payload");
+            break;
+        case ConstKind::U64:
+            constant.u64_value = reader.u64();
+            require_reader(reader, "CONST", "u64 payload");
+            break;
+        case ConstKind::F64:
+            constant.f64_value = reader.f64();
+            require_reader(reader, "CONST", "f64 payload");
+            break;
+        case ConstKind::String: {
+            const std::uint64_t length = reader.varuint();
+            require_reader(reader, "CONST", "string length");
+            if (length > static_cast<std::uint64_t>(reader.remaining())) {
+                fail(ErrorCode::Truncated,
+                     "CONST string length " + number_text(length) +
+                         " exceeds the segment payload");
+            }
+            Bytes bytes;
+            if (!reader.bytes(static_cast<std::size_t>(length), bytes)) {
+                fail(ErrorCode::Truncated, "CONST: truncated string bytes");
+            }
+            constant.string_value.assign(bytes.begin(), bytes.end());
+            break;
+        }
+        case ConstKind::Bytes: {
+            const std::uint64_t length = reader.varuint();
+            require_reader(reader, "CONST", "bytes length");
+            if (length > static_cast<std::uint64_t>(reader.remaining())) {
+                fail(ErrorCode::Truncated,
+                     "CONST bytes length " + number_text(length) +
+                         " exceeds the segment payload");
+            }
+            if (!reader.bytes(static_cast<std::size_t>(length), constant.bytes_value)) {
+                fail(ErrorCode::Truncated, "CONST: truncated bytes payload");
+            }
+            break;
+        }
+        case ConstKind::TypeRef:
+            constant.reference = reader.varuint();
+            require_reader(reader, "CONST", "type_ref payload");
+            break;
+        case ConstKind::Null:
+            break;
+        }
+        pool.constants.push_back(std::move(constant));
+    }
+    if (reader.remaining() != 0) {
+        fail(ErrorCode::TrailingBytes,
+             "CONST has " + number_text(reader.remaining()) +
+                 " trailing bytes after const_count constants");
+    }
+    return pool;
+}
+
+// ---------------------------------------------------------------------------
+// IR
+// ---------------------------------------------------------------------------
+
+Operand Operand::value_id(std::uint64_t id) {
+    return Operand{OperandKind::ValueId, id};
+}
+
+Operand Operand::const_id(std::uint64_t id) {
+    return Operand{OperandKind::ConstId, id};
+}
+
+Operand Operand::symbol_id(std::uint64_t id) {
+    return Operand{OperandKind::SymbolId, id};
+}
+
+Operand Operand::block_id(std::uint64_t id) {
+    return Operand{OperandKind::BlockId, id};
+}
+
+Operand Operand::field_id(std::uint64_t id) {
+    return Operand{OperandKind::FieldId, id};
+}
+
+Operand Operand::immediate(std::uint64_t value) {
+    return Operand{OperandKind::Immediate, value};
+}
+
+Operand Operand::import_id(std::uint64_t id) {
+    return Operand{OperandKind::ImportId, id};
+}
+
+void validate_ir(const IrModule& module) {
+    if (static_cast<std::uint64_t>(module.functions.size()) >
+        std::numeric_limits<std::uint32_t>::max()) {
+        fail(ErrorCode::CountOverflow, "IR function_count exceeds u32");
+    }
+    std::set<std::pair<std::uint64_t, std::uint16_t>> variants;
+    for (const Function& function : module.functions) {
+        if (function.target_id > kTargetIdMax) {
+            fail(ErrorCode::BadTargetId,
+                 "IR function " + number_text(function.func_id) + " has target_id " +
+                     number_text(function.target_id) + " outside 0..4");
+        }
+        for (const Block& block : function.blocks) {
+            for (const Instruction& instruction : block.instructions) {
+                for (const Operand& operand : instruction.operands) {
+                    const unsigned kind = static_cast<unsigned>(operand.kind);
+                    if (kind > kOperandKindMax) {
+                        fail(ErrorCode::InvalidOperandKind,
+                             "IR operand kind " + number_text(kind) +
+                                 " is not in 0..6");
+                    }
+                }
+            }
+        }
+        std::set<std::uint64_t> block_ids;
+        for (const Block& block : function.blocks) {
+            block_ids.insert(block.block_id);
+        }
+        for (const ExceptionRecord& exception : function.exceptions) {
+            const std::uint64_t references[3] = {exception.try_block,
+                                                 exception.catch_block,
+                                                 exception.cleanup_block};
+            for (std::uint64_t reference : references) {
+                if (reference != 0 && block_ids.find(reference) == block_ids.end()) {
+                    fail(ErrorCode::InvalidExceptionReference,
+                         "IR function " + number_text(function.func_id) +
+                             " exception references block " + number_text(reference) +
+                             " which is not in the function");
+                }
+            }
+        }
+        if (!variants
+                 .insert(std::make_pair(function.symbol_id, function.target_id))
+                 .second) {
+            fail(ErrorCode::DuplicateFunctionVariant,
+                 "IR has more than one function for symbol " +
+                     number_text(function.symbol_id) + " and target " +
+                     number_text(function.target_id));
+        }
+    }
+}
+
+Bytes encode_ir(const IrModule& module) {
+    validate_ir(module);
+    Bytes out;
+    append_u32(out, static_cast<std::uint32_t>(module.functions.size()));
+    for (const Function& function : module.functions) {
+        append_varuint(out, function.func_id);
+        append_varuint(out, function.symbol_id);
+        append_u16(out, function.target_id);
+        append_u32(out, function.unit_id);
+        append_u16(out, function.flags);
+        append_varuint(out, function.local_count);
+        append_varuint(out, static_cast<std::uint64_t>(function.blocks.size()));
+        append_varuint(out, static_cast<std::uint64_t>(function.exceptions.size()));
+        if (function.template_body()) {
+            append_varuint(out, function.template_id);
+            append_varuint(out, function.member_index);
+        }
+        for (const Block& block : function.blocks) {
+            append_varuint(out, block.block_id);
+            append_varuint(out, static_cast<std::uint64_t>(block.instructions.size()));
+            for (const Instruction& instruction : block.instructions) {
+                append_u16(out, instruction.opcode);
+                append_u8(out, instruction.flags);
+                append_varuint(out, instruction.type_ref);
+                append_varuint(out,
+                               static_cast<std::uint64_t>(instruction.operands.size()));
+                for (const Operand& operand : instruction.operands) {
+                    append_u8(out, static_cast<std::uint8_t>(operand.kind));
+                    append_varuint(out, operand.value);
+                }
+            }
+        }
+        for (const ExceptionRecord& exception : function.exceptions) {
+            append_varuint(out, exception.try_block);
+            append_varuint(out, exception.catch_block);
+            append_varuint(out, exception.cleanup_block);
+            append_varuint(out, exception.catch_type);
+            append_u16(out, exception.flags);
+        }
+    }
+    return out;
+}
+
+IrModule decode_ir(const std::uint8_t* data, std::size_t size) {
+    Reader reader(data, size);
+    IrModule module;
+    const std::uint32_t function_count = reader.u32();
+    require_reader(reader, "IR", "function_count");
+    check_count_fits(function_count, reader.remaining(), kMinFunctionBytes,
+                     "IR function_count");
+    module.functions.reserve(function_count);
+
+    for (std::uint32_t function_index = 0; function_index < function_count;
+         ++function_index) {
+        Function function;
+        function.func_id = reader.varuint();
+        require_reader(reader, "IR", "func_id");
+        function.symbol_id = reader.varuint();
+        require_reader(reader, "IR", "symbol_id");
+        function.target_id = reader.u16();
+        require_reader(reader, "IR", "target_id");
+        function.unit_id = reader.u32();
+        require_reader(reader, "IR", "unit_id");
+        function.flags = reader.u16();
+        require_reader(reader, "IR", "function flags");
+        function.local_count = reader.varuint();
+        require_reader(reader, "IR", "local_count");
+        const std::uint64_t block_count = reader.varuint();
+        require_reader(reader, "IR", "block_count");
+        const std::uint64_t exception_count = reader.varuint();
+        require_reader(reader, "IR", "exception_count");
+        if (function.template_body()) {
+            function.template_id = reader.varuint();
+            require_reader(reader, "IR", "template_id");
+            function.member_index = reader.varuint();
+            require_reader(reader, "IR", "member_index");
+        }
+
+        check_count_fits(block_count, reader.remaining(), kMinBlockBytes,
+                         "IR block_count");
+        function.blocks.reserve(static_cast<std::size_t>(block_count));
+        for (std::uint64_t block_index = 0; block_index < block_count;
+             ++block_index) {
+            Block block;
+            block.block_id = reader.varuint();
+            require_reader(reader, "IR", "block_id");
+            const std::uint64_t instruction_count = reader.varuint();
+            require_reader(reader, "IR", "inst_count");
+            check_count_fits(instruction_count, reader.remaining(),
+                             kMinInstructionBytes, "IR inst_count");
+            block.instructions.reserve(static_cast<std::size_t>(instruction_count));
+            for (std::uint64_t instruction_index = 0;
+                 instruction_index < instruction_count; ++instruction_index) {
+                Instruction instruction;
+                instruction.opcode = reader.u16();
+                require_reader(reader, "IR", "instruction opcode");
+                instruction.flags = reader.u8();
+                require_reader(reader, "IR", "instruction flags");
+                instruction.type_ref = reader.varuint();
+                require_reader(reader, "IR", "instruction type_ref");
+                const std::uint64_t operand_count = reader.varuint();
+                require_reader(reader, "IR", "operand_count");
+                check_count_fits(operand_count, reader.remaining(), kMinOperandBytes,
+                                 "IR operand_count");
+                instruction.operands.reserve(static_cast<std::size_t>(operand_count));
+                for (std::uint64_t operand_index = 0;
+                     operand_index < operand_count; ++operand_index) {
+                    const std::uint8_t kind = reader.u8();
+                    require_reader(reader, "IR", "operand kind");
+                    const std::uint64_t value = reader.varuint();
+                    require_reader(reader, "IR", "operand value");
+                    if (kind > kOperandKindMax) {
+                        fail(ErrorCode::InvalidOperandKind,
+                             "IR operand kind " + number_text(kind) +
+                                 " is not in 0..6");
+                    }
+                    instruction.operands.push_back(
+                        Operand{static_cast<OperandKind>(kind), value});
+                }
+                block.instructions.push_back(std::move(instruction));
+            }
+            function.blocks.push_back(std::move(block));
+        }
+
+        check_count_fits(exception_count, reader.remaining(), kMinExceptionBytes,
+                         "IR exception_count");
+        function.exceptions.reserve(static_cast<std::size_t>(exception_count));
+        for (std::uint64_t exception_index = 0; exception_index < exception_count;
+             ++exception_index) {
+            ExceptionRecord exception;
+            exception.try_block = reader.varuint();
+            require_reader(reader, "IR", "exception try_block");
+            exception.catch_block = reader.varuint();
+            require_reader(reader, "IR", "exception catch_block");
+            exception.cleanup_block = reader.varuint();
+            require_reader(reader, "IR", "exception cleanup_block");
+            exception.catch_type = reader.varuint();
+            require_reader(reader, "IR", "exception catch_type");
+            exception.flags = reader.u16();
+            require_reader(reader, "IR", "exception flags");
+            function.exceptions.push_back(exception);
+        }
+        module.functions.push_back(std::move(function));
+    }
+
+    if (reader.remaining() != 0) {
+        fail(ErrorCode::TrailingBytes,
+             "IR has " + number_text(reader.remaining()) +
+                 " trailing bytes after function_count functions");
+    }
+    validate_ir(module);
+    return module;
+}
+
+FunctionBuilder::FunctionBuilder(std::uint64_t func_id, std::uint64_t symbol_id) {
+    function_.func_id = func_id;
+    function_.symbol_id = symbol_id;
+}
+
+FunctionBuilder& FunctionBuilder::target(std::uint16_t target_id) {
+    function_.target_id = target_id;
+    return *this;
+}
+
+FunctionBuilder& FunctionBuilder::unit(std::uint32_t unit_id) {
+    function_.unit_id = unit_id;
+    return *this;
+}
+
+FunctionBuilder& FunctionBuilder::flags(std::uint16_t function_flags) {
+    function_.flags = function_flags;
+    return *this;
+}
+
+FunctionBuilder& FunctionBuilder::locals(std::uint64_t local_count) {
+    function_.local_count = local_count;
+    return *this;
+}
+
+FunctionBuilder& FunctionBuilder::template_body(std::uint64_t template_id,
+                                                std::uint64_t member_index) {
+    function_.flags = static_cast<std::uint16_t>(function_.flags |
+                                                 kFunctionFlagTemplateBody);
+    function_.template_id = template_id;
+    function_.member_index = member_index;
+    return *this;
+}
+
+FunctionBuilder& FunctionBuilder::begin_block(std::uint64_t block_id) {
+    Block block;
+    block.block_id = block_id;
+    function_.blocks.push_back(std::move(block));
+    has_block_ = true;
+    return *this;
+}
+
+FunctionBuilder& FunctionBuilder::emit(std::uint16_t opcode,
+                                       std::uint64_t type_ref,
+                                       std::vector<Operand> operands,
+                                       std::uint8_t instruction_flags) {
+    if (!has_block_ || function_.blocks.empty()) {
+        fail(ErrorCode::BuilderMisuse,
+             "FunctionBuilder::emit requires begin_block() first");
+    }
+    Instruction instruction;
+    instruction.opcode = opcode;
+    instruction.flags = instruction_flags;
+    instruction.type_ref = type_ref;
+    instruction.operands = std::move(operands);
+    function_.blocks.back().instructions.push_back(std::move(instruction));
+    return *this;
+}
+
+FunctionBuilder& FunctionBuilder::emit(Opcode opcode, std::uint64_t type_ref,
+                                       std::vector<Operand> operands,
+                                       std::uint8_t instruction_flags) {
+    return emit(static_cast<std::uint16_t>(opcode), type_ref, std::move(operands),
+                instruction_flags);
+}
+
+FunctionBuilder& FunctionBuilder::add_exception(const ExceptionRecord& exception) {
+    function_.exceptions.push_back(exception);
+    return *this;
+}
+
+FunctionBuilder& IrBuilder::begin_function(std::uint64_t func_id,
+                                           std::uint64_t symbol_id) {
+    builders_.push_back(std::make_unique<FunctionBuilder>(func_id, symbol_id));
+    return *builders_.back();
+}
+
+IrModule IrBuilder::build() const {
+    IrModule module;
+    module.functions.reserve(builders_.size());
+    for (const std::unique_ptr<FunctionBuilder>& builder : builders_) {
+        module.functions.push_back(builder->function());
+    }
+    return module;
+}
+
+// ---------------------------------------------------------------------------
+// RCIF1 file container
+// ---------------------------------------------------------------------------
+
+Segment* RcifFile::find(SegmentId id) noexcept {
+    for (Segment& segment : segments) {
+        if (segment.id == id) return &segment;
+    }
+    return nullptr;
+}
+
+const Segment* RcifFile::find(SegmentId id) const noexcept {
+    for (const Segment& segment : segments) {
+        if (segment.id == id) return &segment;
+    }
+    return nullptr;
+}
+
+bool RcifFile::has(SegmentId id) const noexcept {
+    return find(id) != nullptr;
+}
+
+void RcifFile::set_segment(SegmentId id, Bytes payload, std::uint16_t flags) {
+    Segment* existing = find(id);
+    if (existing != nullptr) {
+        existing->flags = flags;
+        existing->payload = std::move(payload);
+        return;
+    }
+    Segment segment;
+    segment.id = id;
+    segment.flags = flags;
+    segment.payload = std::move(payload);
+    segments.push_back(std::move(segment));
+}
+
+void RcifFile::set_strings(const StringTable& table) {
+    Bytes payload = encode_strings(table);
+    Segment* existing = find(SegmentId::Strings);
+    if (existing != nullptr) {
+        existing->payload = std::move(payload);
+        return;
+    }
+    set_segment(SegmentId::Strings, std::move(payload), kSegmentFlagRequired);
+}
+
+void RcifFile::set_ir(const IrModule& module) {
+    Bytes payload = encode_ir(module);
+    Segment* existing = find(SegmentId::Ir);
+    if (existing != nullptr) {
+        existing->payload = std::move(payload);
+        return;
+    }
+    set_segment(SegmentId::Ir, std::move(payload), kSegmentFlagRequired);
+}
+
+void RcifFile::set_constants(const ConstPool& pool) {
+    Bytes payload = encode_consts(pool);
+    Segment* existing = find(SegmentId::Const);
+    if (existing != nullptr) {
+        existing->payload = std::move(payload);
+        return;
+    }
+    set_segment(SegmentId::Const, std::move(payload), kSegmentFlagRequired);
+}
+
+StringTable RcifFile::strings() const {
+    const Segment* segment = find(SegmentId::Strings);
+    if (segment == nullptr) {
+        fail(ErrorCode::MissingSegment, "STRINGS segment is absent");
+    }
+    return decode_strings(segment->payload.data(), segment->payload.size());
+}
+
+IrModule RcifFile::ir() const {
+    const Segment* segment = find(SegmentId::Ir);
+    if (segment == nullptr) {
+        fail(ErrorCode::MissingSegment, "IR segment is absent");
+    }
+    return decode_ir(segment->payload.data(), segment->payload.size());
+}
+
+ConstPool RcifFile::constants() const {
+    const Segment* segment = find(SegmentId::Const);
+    if (segment == nullptr) {
+        fail(ErrorCode::MissingSegment, "CONST segment is absent");
+    }
+    return decode_consts(segment->payload.data(), segment->payload.size());
+}
+
+Bytes RcifFile::serialize() const {
+    std::vector<Segment> ordered = segments;
+    for (const Segment& segment : ordered) {
+        const std::uint16_t raw_id = segment_raw_id(segment.id);
+        if (!is_known_segment_id(raw_id)) {
+            fail(ErrorCode::UnknownSegment, "unknown segment id " + id_text(raw_id));
+        }
+        validate_segment_flags(segment.flags);
+        if (is_forbidden_in_rci(segment.id)) {
+            fail(ErrorCode::ForbiddenSegment,
+                 "segment " + name_text(segment.id) + " is forbidden in .rci");
+        }
+    }
+    std::sort(ordered.begin(), ordered.end(),
+              [](const Segment& left, const Segment& right) {
+                  return static_cast<std::uint16_t>(left.id) <
+                         static_cast<std::uint16_t>(right.id);
+              });
+    for (std::size_t i = 1; i < ordered.size(); ++i) {
+        if (ordered[i].id == ordered[i - 1].id) {
+            fail(ErrorCode::SegmentDuplicate,
+                 "segment " + name_text(ordered[i].id) + " appears more than once");
+        }
+    }
+    for (std::size_t i = 0; i < ordered.size(); ++i) {
+        if (ordered[i].id == SegmentId::Debug && i + 1 != ordered.size()) {
+            fail(ErrorCode::SegmentOrder, "DEBUG must be the last segment");
+        }
+    }
+    for (const SegmentId* it = mandatory_segments_begin();
+         it != mandatory_segments_end(); ++it) {
+        bool found = false;
+        for (const Segment& segment : ordered) {
+            if (segment.id == *it) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            fail(ErrorCode::MissingSegment,
+                 "mandatory .rci segment " + name_text(*it) + " is absent");
+        }
+    }
+    // Validate the structured payloads; opaque segments stay opaque.
+    for (const Segment& segment : ordered) {
+        if (segment.id == SegmentId::Ir) {
+            (void)decode_ir(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Strings) {
+            (void)decode_strings(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Const) {
+            (void)decode_consts(segment.payload.data(), segment.payload.size());
+        }
+    }
+
+    if (static_cast<std::uint64_t>(ordered.size()) >
+        std::numeric_limits<std::uint32_t>::max()) {
+        fail(ErrorCode::CountOverflow, "segment_count exceeds u32");
+    }
+
+    Header encoded_header;
+    encoded_header.flags = header.flags;
+    encoded_header.required_features = header.required_features;
+    encoded_header.optional_features = header.optional_features;
+    encoded_header.target_id = header.target_id;
+    encoded_header.segment_count = static_cast<std::uint32_t>(ordered.size());
+
+    std::uint64_t cursor =
+        static_cast<std::uint64_t>(kHeaderSize) +
+        static_cast<std::uint64_t>(ordered.size()) * kSegmentEntrySize;
+    std::vector<SegmentEntry> entries;
+    entries.reserve(ordered.size());
+    for (const Segment& segment : ordered) {
+        cursor = align8(cursor);
+        SegmentEntry entry;
+        entry.id = segment.id;
+        entry.flags = segment.flags;
+        entry.offset = cursor;
+        entry.size = static_cast<std::uint64_t>(segment.payload.size());
+        cursor += entry.size;
+        entries.push_back(entry);
+    }
+    encoded_header.file_size = cursor;
+    if (cursor > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
+        fail(ErrorCode::CountOverflow, "RCIF file size exceeds size_t");
+    }
+
+    Bytes out;
+    out.reserve(static_cast<std::size_t>(cursor));
+    encode_header(out, encoded_header);
+    for (const SegmentEntry& entry : entries) {
+        encode_segment_entry(out, entry);
+    }
+    for (std::size_t i = 0; i < ordered.size(); ++i) {
+        while (out.size() < static_cast<std::size_t>(entries[i].offset)) {
+            out.push_back(0);
+        }
+        append_bytes(out, ordered[i].payload);
+    }
+    if (out.size() != static_cast<std::size_t>(cursor)) {
+        fail(ErrorCode::MalformedSection, "internal RCIF writer size mismatch");
+    }
+    return out;
+}
+
+RcifFile RcifFile::parse(const Bytes& data) {
+    if (data.size() < kHeaderSize) {
+        fail(ErrorCode::BadFileSize, "RCIF file is smaller than the 64-byte header");
+    }
+    const Header header = decode_header(data.data(), data.size());
+    if (header.file_size != static_cast<std::uint64_t>(data.size())) {
+        fail(ErrorCode::BadFileSize,
+             "header file_size " + number_text(header.file_size) +
+                 " does not equal the actual file size " +
+                 number_text(data.size()));
+    }
+    if (header.segment_count >
+        (data.size() - kHeaderSize) / kSegmentEntrySize) {
+        fail(ErrorCode::BadSegmentTable,
+             "segment_count " + number_text(header.segment_count) +
+                 " does not fit the file");
+    }
+
+    std::vector<SegmentEntry> entries;
+    entries.reserve(header.segment_count);
+    for (std::uint32_t i = 0; i < header.segment_count; ++i) {
+        const std::size_t offset =
+            kHeaderSize + static_cast<std::size_t>(i) * kSegmentEntrySize;
+        SegmentEntry entry =
+            decode_segment_entry(data.data() + offset, kSegmentEntrySize);
+        if (is_forbidden_in_rci(entry.id)) {
+            fail(ErrorCode::ForbiddenSegment,
+                 "segment " + name_text(entry.id) + " is forbidden in .rci");
+        }
+        if (!entries.empty()) {
+            const std::uint16_t previous =
+                static_cast<std::uint16_t>(entries.back().id);
+            const std::uint16_t current = static_cast<std::uint16_t>(entry.id);
+            if (current == previous) {
+                fail(ErrorCode::SegmentDuplicate,
+                     "segment " + name_text(entry.id) + " appears more than once");
+            }
+            if (current < previous) {
+                fail(ErrorCode::SegmentOrder,
+                     "segment table is not sorted by ascending id");
+            }
+        }
+        entries.push_back(entry);
+    }
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i].id == SegmentId::Debug && i + 1 != entries.size()) {
+            fail(ErrorCode::SegmentOrder, "DEBUG must be the last segment");
+        }
+    }
+
+    const std::uint64_t table_end =
+        static_cast<std::uint64_t>(kHeaderSize) +
+        static_cast<std::uint64_t>(entries.size()) * kSegmentEntrySize;
+    for (const SegmentEntry& entry : entries) {
+        if ((entry.offset % 8u) != 0) {
+            fail(ErrorCode::SegmentAlignment,
+                 "segment " + name_text(entry.id) + " offset " +
+                     number_text(entry.offset) + " is not 8-byte aligned");
+        }
+        if (entry.offset < table_end || entry.offset > header.file_size) {
+            fail(ErrorCode::SegmentRange,
+                 "segment " + name_text(entry.id) + " offset " +
+                     number_text(entry.offset) + " is outside the file body");
+        }
+        if (entry.size > header.file_size - entry.offset) {
+            fail(ErrorCode::SegmentRange,
+                 "segment " + name_text(entry.id) + " extends past the end of the file");
+        }
+    }
+
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
+    for (const SegmentEntry& entry : entries) {
+        if (entry.size != 0) {
+            ranges.emplace_back(entry.offset, entry.offset + entry.size);
+        }
+    }
+    std::sort(ranges.begin(), ranges.end());
+    for (std::size_t i = 1; i < ranges.size(); ++i) {
+        if (ranges[i].first < ranges[i - 1].second) {
+            fail(ErrorCode::SegmentOverlap, "segment payload ranges overlap");
+        }
+    }
+
+    for (const SegmentId* it = mandatory_segments_begin();
+         it != mandatory_segments_end(); ++it) {
+        bool found = false;
+        for (const SegmentEntry& entry : entries) {
+            if (entry.id == *it) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            fail(ErrorCode::MissingSegment,
+                 "mandatory .rci segment " + name_text(*it) + " is absent");
+        }
+    }
+
+    RcifFile file;
+    file.header.flags = header.flags;
+    file.header.required_features = header.required_features;
+    file.header.optional_features = header.optional_features;
+    file.header.target_id = header.target_id;
+    file.segments.reserve(entries.size());
+    for (const SegmentEntry& entry : entries) {
+        Segment segment;
+        segment.id = entry.id;
+        segment.flags = entry.flags;
+        segment.payload.assign(
+            data.begin() + static_cast<std::ptrdiff_t>(entry.offset),
+            data.begin() + static_cast<std::ptrdiff_t>(entry.offset + entry.size));
+        file.segments.push_back(std::move(segment));
+    }
+
+    // Structural validation of the sections this pass understands.
+    for (const Segment& segment : file.segments) {
+        if (segment.id == SegmentId::Ir) {
+            (void)decode_ir(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Strings) {
+            (void)decode_strings(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Const) {
+            (void)decode_consts(segment.payload.data(), segment.payload.size());
+        }
+    }
+    return file;
+}
+
+} // namespace rc::format::rcif

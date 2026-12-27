@@ -47,13 +47,25 @@ tmp sweep 时机
 ## 3. ISA 数值注册表
 
 ```text
-opcode 名字/分组已定
-opcode 具体数值表需实现前冻结
+已冻结：
+  数值编号 0..67，连续编号，按 D37 §5 分组/书写顺序
+  注册表唯一位置：
+    toolchain/format/include/rc/format/isa.hpp
+  名称表：
+    toolchain/format/src/isa.cpp
 ```
 
 ```text
 冻结后不重排
+任何重排序 = ISA 主版本升级
 版本锁 1
+```
+
+```text
+仍然未定：
+  语义级验证（类型/栈/调用签名）
+  JIT 映射
+  异常/边界行为
 ```
 
 ## 4. 宿主 API 迁移
@@ -236,11 +248,11 @@ Worker 退出 OS 回收：已固定
 ## 11. 结论
 
 ```text
-产品可以开始实现前
-先关闭：
+ISA 数值表：已冻结（见 §3）
+
+产品继续实现前仍需关闭：
   签名
   缓存字节布局
-  ISA 数值表
   宿主 API
   库线程
   Builder ABI
@@ -249,6 +261,29 @@ Worker 退出 OS 回收：已固定
 
 ```text
 标准库另见 stdlib/PENDING.md
-M0 前端、类型检查与 AST 解释器已实现（见 MVP.md）；
-RCIF1/RCS1/JIT/AOT、模块装载与真实 Builder/Debugger 仍待完成
+M0 前端、类型检查与 AST 解释器已实现并冻结（见 MVP.md、M0-FREEZE.md）；
+RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Builder/Debugger 仍待完成
+```
+
+## 12. RCIF1 类型/IR 设计缺口
+
+```text
+进入 M0 → RCIF1 lowering 前必须裁决：
+  D17 TYPES kind 0..15 缺 short / long / double、
+  signed/unsigned 变体、引用 (&) 与右值引用 (&&)
+  D17 的 type_ref / signature_ref 仍是 opaque varuint
+  D17 CONST kind 5 的 payload 未定义
+  D17 没有定义 IR terminator opcode 集合
+```
+
+```text
+当前实现：
+  不发明类型 kind
+  TYPES / SYMBOLS / IMPORTS / DEPENDS / GLOBALS 等保持 opaque
+  仅完成容器、STRINGS、IR 指令结构、CONST 编码（含上述 payload 选择）
+```
+
+```text
+这些是 RCIF1 设计缺口，不是语言语义缺口；
+不得用类型名字符串或指针类型悄悄替代引用/位宽语义。
 ```

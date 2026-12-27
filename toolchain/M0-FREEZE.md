@@ -1,0 +1,91 @@
+# RunCode M0 Feature Freeze
+
+> 冻结基线：`38b61aa`（`Add M0 function values and fix conformance defects`）。
+> 目的：在开始 RCIF1 / RCS1 / Runner 装载与执行后端前，明确 M0 的语言与验证边界，避免继续无界扩语法。
+
+## 1. 冻结状态
+
+```text
+M0 语言前端：已实现并冻结
+M0 类型检查：已实现并冻结
+M0 AST 解释器：已实现；作为后端落地前的验证路径
+M0 回归：263 passed
+M0 conformance：202 passed
+M0 core EBNF：language/grammar/core.ebnf（review artifact）
+M0 子集 EBNF：language/grammar/m0.ebnf
+```
+
+```text
+冻结后允许：
+  后端正交实现（RCIF1 / RCS1 / loader / verifier / JIT / AOT）
+  诊断、错误恢复、性能与重构
+  一致性补测、文档修正、明确 bug 修复
+  不改变 M0 语言可观察语义的实现细节
+
+冻结后不允许（除非用户明确解除冻结并列出新清单）：
+  新增 M0 语言特性
+  放宽 M0 已有语义限制
+  用“后端需要”为理由改变前端语言表面
+  把尚未实现的完整核心特性伪装成 M0
+```
+
+## 2. 冻结的 M0 语言面
+
+以 `toolchain/MVP.md` §2 为准，包括：
+
+```text
+标量、signed/unsigned 变体
+struct / enum / nominal type / type alias
+指针、左值引用、右值引用参数与返回、引用折叠
+定长一维数组、const
+auto / auto* / auto[] / auto&
+函数声明/定义/前向声明、递归
+函数重载、默认参数、空参数位
+函数值 / 函数指针、&f、fv(args)、(*fp)(args)、目标函数类型重载选择
+namespace 块、:: 限定名、namespace 内声明
+全局/局部变量、结构体字段、初始化
+算术/比较/逻辑/位运算/移位、显式 cast、sizeof、三元
+块、if/else、while、do/while、for、switch、break/continue/return/exit
+main、exit、宿主 print(int)
+```
+
+```text
+M0 明确不包含：
+  class/object/方法/构造析构/继承/virtual
+  template/lambda/闭包/异常
+  using/alias/import/export/#define/#cmd
+  static、引用字段、全局引用、T&& 变量/字段/全局
+  多维数组/数组退化/数组传参/指针算术
+  new/delete、C ABI、C varargs、stdarg、标准库
+  语言包关键字别名
+```
+
+## 3. 后端阶段的约束
+
+```text
+后端不得重新定义语言语义
+前端语义只实现一次，JIT/AOT 共用
+RCIF1 是 JIT/AOT 共同输入，不直接交给 Runner
+RCS1 是模块容器；Runner 选 common/exact target 模块
+Runner 的装载/链接/JIT/缓存路径不得违反 ARCHITECTURE.md / RUNNER.md
+私有临时实现不得写入语言规范；临时限制必须写明并可在后续替换
+```
+
+```text
+当前不是完整编译器 MVP：
+  还没有 RCIF1 产物
+  还没有 RCS1 容器产物
+  还没有 loader/linker/verifier/JIT/AOT
+  Builder/Debugger 仍为占位
+```
+
+## 4. 解除冻结
+
+解除冻结需要用户显式确认。解除时应列出：
+
+```text
+要新增/改变的词法或语法
+新的语义规则或诊断
+需要同步更新的 language/、m0.ebnf、MVP.md、测试与 conformance
+是否保持冻结基线兼容
+```

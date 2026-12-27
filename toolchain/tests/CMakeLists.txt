@@ -11,3 +11,15 @@ add_test(
     COMMAND rc_m0_conformance
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m0/manifest.tsv
 )
+
+add_executable(rc_isa_format_tests isa_tests.cpp)
+target_link_libraries(rc_isa_format_tests PRIVATE rc_format)
+add_test(NAME rc_isa_format_tests COMMAND rc_isa_format_tests)
+
+add_executable(rc_rcif_format_tests rcif_tests.cpp)
+target_link_libraries(rc_rcif_format_tests PRIVATE rc_format)
+add_test(NAME rc_rcif_format_tests COMMAND rc_rcif_format_tests)
+
+add_executable(rc_rcs_format_tests rcs_tests.cpp)
+target_link_libraries(rc_rcs_format_tests PRIVATE rc_format)
+add_test(NAME rc_rcs_format_tests COMMAND rc_rcs_format_tests)

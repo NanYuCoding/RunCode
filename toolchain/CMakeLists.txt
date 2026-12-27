@@ -19,6 +19,15 @@ target_include_directories(rc_compiler PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/compiler/include
 )
 
+add_library(rc_format STATIC
+    format/src/isa.cpp
+    format/src/rcif.cpp
+    format/src/rcs.cpp
+)
+target_include_directories(rc_format PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/format/include
+)
+
 add_library(RunCodeRunner STATIC
     runner/src/interpreter.cpp
 )

@@ -1,7 +1,8 @@
 # RunCode Compiler MVP (M0)
 
-> 状态：M0 前端与语义验证已实现；执行使用 AST 解释器，暂未实现 RCIF1 / RCS1 / JIT / AOT。
+> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；后端格式库（ISA/RCIF1/RCS1）已实现，编译器尚未产出 RCIF1/RCS1，JIT/AOT 尚未实现。
 > 本文件定义 M0 实现范围；不修改 `language/` 标准，也不定义 FFI/ABI。
+> 冻结规则见 `M0-FREEZE.md`。
 
 ## 1. 工具链结构
 
@@ -131,8 +132,8 @@ M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 见 language/grammar/core.ebnf；M0 EBNF 只是其子集。
 
 尚未实现：
-  RCIF1 指令/类型中间表示
-  RCS1 模块格式
+  编译器到 RCIF1 的 lowering / 产物生成
+  RCS1 模块容器的编译器产出（format 层已实现读写）
   JIT/AOT 后端
   Runner 的模块装载与链接
   Builder、Debugger 的真实功能
@@ -162,7 +163,7 @@ M0 是标准核心的语言子集，不是完整语言版本 1：
   不支持方法值/方法指针、calling convention、C varargs、
   返回数组的函数类型、显式函数值转 void*、nominal 函数指针调用
   class / template / lambda / exception 未实现
-  没有 ABI、模块、RCIF1、RCS1、JIT、AOT
+  没有编译器生成的 RCIF1/RCS1 产物、ABI、模块、JIT、AOT
   print(int) 是宿主符号，不是标准库
 ```
 
