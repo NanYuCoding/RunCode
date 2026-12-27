@@ -1,0 +1,5 @@
+// Expected: E_SEMA_BREAK_OUTSIDE.
+int main() {
+    break;
+    return 0;
+}

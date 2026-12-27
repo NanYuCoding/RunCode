@@ -1,0 +1,6 @@
+// ordinary line comment
+//! @function main > M0 comment fixture
+int main() {
+    // trailing comment
+    return 0; // return zero
+}

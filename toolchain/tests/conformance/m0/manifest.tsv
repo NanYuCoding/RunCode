@@ -1,0 +1,35 @@
+# M0 subset conformance map.
+# Columns: rule<TAB>file<TAB>mode<TAB>expected
+# mode: run | compile-error | runtime-error | check
+# This is not full core-rule coverage; it maps M0-visible clauses to fixtures.
+RC-LEX-03	lex_comments.rc	run	0
+RC-LEX-03	invalid_block_comment.rc	compile-error	E_LEX_BLOCK_COMMENT
+RC-LEX-05	basic.rc	run	7
+RC-LEX-07	declarations.rc	run	6
+RC-TYP-01	declarations.rc	run	6
+RC-TYP-02	arrays_pointers.rc	run	9
+RC-TYP-03	arrays_pointers.rc	run	9
+RC-TYP-05	struct_enum.rc	run	0
+RC-TYP-07	struct_enum.rc	run	0
+RC-TYP-08	invalid_const.rc	compile-error	E_SEMA_ASSIGN_CONST
+RC-TYP-09	invalid_narrowing.rc	compile-error	E_SEMA_INITIALIZER_TYPE
+RC-TYP-10	expressions.rc	run	14
+RC-DEC-01	declarations.rc	run	6
+RC-DEC-02	declarations.rc	run	6
+RC-DEC-04	functions.rc	run	0
+RC-EXP-01	expressions.rc	run	14
+RC-EXP-02	expressions.rc	run	14
+RC-EXP-03	struct_enum.rc	run	0
+RC-EXP-04	basic.rc	run	7
+RC-EXP-09	eval_order.rc	run	0
+RC-EXP-10	runtime_div_zero.rc	runtime-error	E_RUNTIME_DIV_ZERO
+RC-STM-02	invalid_condition.rc	compile-error	E_SEMA_CONDITION_TYPE
+RC-STM-03	control.rc	run	0
+RC-STM-04	control.rc	run	0
+RC-STM-05	invalid_break.rc	compile-error	E_SEMA_BREAK_OUTSIDE
+RC-STM-06	statements_bool.rc	run	4
+RC-PRG-01	basic.rc	run	7
+RC-PRG-01	no_main_lib.rc	check	ok
+RC-PRG-02	declarations.rc	run	6
+RC-DIAG-01	invalid_switch_case.rc	compile-error	E_SEMA_CASE_DUPLICATE
+M0-SCOPE	invalid_class.rc	compile-error	E_PARSE_UNSUPPORTED_CLASS

@@ -1,0 +1,4 @@
+// A library translation unit has no main.
+int helper() {
+    return 1;
+}

@@ -114,6 +114,10 @@ ctest --test-dir toolchain/build --output-on-failure
   AST 解释执行
   宿主 print(int)
   36 个 M0 回归测试
+  31 个 M0 conformance 条目（rule → fixture 映射）
+
+M0 语法子集：language/grammar/m0.ebnf
+完整核心 EBNF 尚未完成；M0 EBNF 不冒充完整语言语法。
 
 尚未实现：
   RCIF1 指令/类型中间表示

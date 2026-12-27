@@ -1,0 +1,5 @@
+// Expected runtime error: E_RUNTIME_DIV_ZERO.
+int main() {
+    int x = 0;
+    return 1 / x;
+}

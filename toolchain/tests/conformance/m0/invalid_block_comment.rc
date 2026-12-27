@@ -1,0 +1,5 @@
+// Expected: E_LEX_BLOCK_COMMENT.
+/* block comments are not allowed in RC */
+int main() {
+    return 0;
+}

@@ -1,0 +1,14 @@
+int side = 0;
+
+int bump() {
+    side = side + 1;
+    return side;
+}
+
+int main() {
+    bool b = false && (bump() != 0);
+    if (b) {
+        return 1;
+    }
+    return side;
+}

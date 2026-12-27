@@ -112,8 +112,6 @@ bool Parser::is_type_start(TokenKind kind) const {
     case TokenKind::KwLong:
     case TokenKind::KwFloat:
     case TokenKind::KwDouble:
-    case TokenKind::KwStruct:
-    case TokenKind::KwEnum:
         return true;
     default:
         return false;
@@ -702,16 +700,6 @@ TypePtr Parser::parse_base_type() {
     if (match(TokenKind::KwLong)) return makeScalar(TypeKind::Long);
     if (match(TokenKind::KwFloat)) return makeScalar(TypeKind::Float);
     if (match(TokenKind::KwDouble)) return makeScalar(TypeKind::Double);
-    if (match(TokenKind::KwStruct)) {
-        const Token& name = expect(TokenKind::Identifier, "expected struct name");
-        type_names_.insert(name.text);
-        return makeStructType(name.text);
-    }
-    if (match(TokenKind::KwEnum)) {
-        const Token& name = expect(TokenKind::Identifier, "expected enum name");
-        type_names_.insert(name.text);
-        return makeEnumType(name.text);
-    }
     if (check(TokenKind::Identifier)) {
         const Token& name = current();
         if (type_names_.find(name.text) != type_names_.end()) {

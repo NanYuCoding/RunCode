@@ -1,0 +1,226 @@
+(*
+  RunCode M0 grammar (normative subset of the core language).
+
+  This grammar is intentionally narrower than the full RC core:
+  it describes exactly the M0 parser surface implemented by the M0 compiler.
+  Unsupported core features (class, template, lambda, type, reference,
+  new/delete, exception, namespace, import/export, C FFI, etc.) are not
+  productions in this grammar.
+
+  Lexical rules not expressible in EBNF:
+    - comments: // and //! to end of line
+    - identifiers: ASCII [A-Za-z_][A-Za-z0-9_]*
+    - canonical keywords only; language-pack aliases are not M0
+    - integer, float, character, bool and null literals use M0 token forms
+  *)
+
+translation_unit = { top_level_declaration } ;
+
+top_level_declaration =
+      struct_declaration
+    | enum_declaration
+    | function_declaration
+    | variable_declaration
+    ;
+
+struct_declaration =
+    "struct" IDENT ( ";" | "{" { field_declaration } "}" )
+    ;
+
+field_declaration = type IDENT ";" ;
+
+enum_declaration =
+    "enum" IDENT
+      ( ";"
+      | "{" [ enum_member { "," enum_member } [ "," ] ] "}"
+      )
+    ;
+
+enum_member = IDENT [ "=" [ "-" ] INTEGER ] ;
+
+function_declaration =
+    type IDENT "(" [ parameter_list ] ")" ( ";" | block )
+    ;
+
+parameter_list = parameter { "," parameter } ;
+parameter = type IDENT ;
+
+variable_declaration = type IDENT [ "=" initializer ] ";" ;
+
+initializer =
+      expression
+    | "{" [ initializer { "," initializer } [ "," ] ] "}"
+    ;
+
+(* M0 permits at most one array dimension, but pointers may surround it. *)
+type = [ "const" ] base_type { "*" } [ array_suffix { "*" } ] ;
+array_suffix = "[" [ INTEGER ] "]" ;
+
+base_type =
+      "void"
+    | "bool"
+    | "char"
+    | "short"
+    | "int"
+    | "long"
+    | "float"
+    | "double"
+    | ( "unsigned" | "signed" )
+      [ "char" | "short" | "int" | "long" ]
+    | IDENT
+    ;
+
+block = "{" { statement } "}" ;
+
+statement =
+      block
+    | variable_declaration
+    | expression_statement
+    | if_statement
+    | while_statement
+    | do_while_statement
+    | for_statement
+    | switch_statement
+    | "break" ";"
+    | "continue" ";"
+    | return_statement
+    | exit_statement
+    | ";"
+    ;
+
+expression_statement = expression ";" ;
+
+if_statement =
+    "if" "(" expression ")" block
+    [ "else" block ]
+    ;
+
+while_statement =
+    "while" "(" expression ")" block
+    ;
+
+do_while_statement =
+    "do" block "while" "(" expression ")" ";"
+    ;
+
+for_statement =
+    "for" "(" for_initializer [ expression ] ";" [ expression ] ")" block
+    ;
+
+for_initializer =
+      ";"
+    | variable_declaration
+    | expression ";"
+    ;
+
+switch_statement =
+    "switch" "(" expression ")" "{"
+        { switch_section }
+    "}"
+    ;
+
+switch_section =
+    switch_label { statement }
+    ;
+
+switch_label =
+      "case" expression ":"
+    | "default" ":"
+    ;
+
+return_statement = "return" [ expression ] ";" ;
+exit_statement = "exit" "(" expression ")" ";" ;
+
+(* Expressions, lowest precedence first. *)
+expression = assignment_expression ;
+
+assignment_expression =
+    conditional_expression
+    [ assignment_operator assignment_expression ]
+    ;
+
+assignment_operator =
+      "=" | "+=" | "-=" | "*=" | "/=" | "%="
+    | "&=" | "|=" | "^=" | "<<=" | ">>="
+    ;
+
+conditional_expression =
+    logical_or_expression
+    [ "?" assignment_expression ":" assignment_expression ]
+    ;
+
+logical_or_expression =
+    logical_and_expression { "||" logical_and_expression } ;
+
+logical_and_expression =
+    bitwise_or_expression { "&&" bitwise_or_expression } ;
+
+bitwise_or_expression =
+    bitwise_xor_expression { "|" bitwise_xor_expression } ;
+
+bitwise_xor_expression =
+    bitwise_and_expression { "^" bitwise_and_expression } ;
+
+bitwise_and_expression =
+    equality_expression { "&" equality_expression } ;
+
+equality_expression =
+    relational_expression { ( "==" | "!=" ) relational_expression } ;
+
+relational_expression =
+    shift_expression
+    { ( "<" | "<=" | ">" | ">=" ) shift_expression }
+    ;
+
+shift_expression =
+    additive_expression { ( "<<" | ">>" ) additive_expression } ;
+
+additive_expression =
+    multiplicative_expression
+    { ( "+" | "-" ) multiplicative_expression }
+    ;
+
+multiplicative_expression =
+    unary_expression
+    { ( "*" | "/" | "%" ) unary_expression }
+    ;
+
+unary_expression =
+      ( "+" | "-" | "!" | "~" | "&" | "*" ) unary_expression
+    | ( "++" | "--" ) unary_expression
+    | "sizeof" unary_expression
+    | "sizeof" "(" type ")"
+    | "sizeof" "(" expression ")"
+    | "(" type ")" unary_expression
+    | postfix_expression
+    ;
+
+postfix_expression =
+    primary_expression
+    { "(" [ argument_list ] ")"
+    | "[" expression "]"
+    | "." IDENT
+    | "->" IDENT
+    | "++"
+    | "--"
+    }
+    ;
+
+argument_list = expression { "," expression } ;
+
+primary_expression =
+      integer_literal
+    | float_literal
+    | character_literal
+    | "true"
+    | "false"
+    | "null"
+    | "nullptr"
+    | IDENT
+    | IDENT "::" IDENT
+    | "(" expression ")"
+    ;
+
+(* Terminals not shown above:
+     INTEGER, integer_literal, float_literal, character_literal, IDENT
+   are lexical tokens. No string literal production exists in M0. *)
