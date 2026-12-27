@@ -1,0 +1,1252 @@
+(*
+  RunCode v1 -- full core EBNF (surface grammar).
+
+  Normative sources
+    language/SPEC.md and language/spec/01-lexical.md ... 08-program.md.
+    Rule ids (the RC-LEX, RC-PRE, RC-TYP, RC-DEC, RC-EXP, RC-STM, RC-CLS,
+    RC-MEM and RC-PRG rule families) and section numbers are cited at the
+    productions. This file is review material: no parser-generator input or
+    build step is required.
+
+  Relationship to M0
+    language/grammar/m0.ebnf is the implemented M0 subset. This grammar is a
+    superset of the M0 surface syntax; M0-only spellings that are needed for
+    compatibility are retained (for example unparenthesized sizeof operands and
+    integer enumerator initializers).
+
+  Core versus extension
+    "Core" below is the v1 language described by the specs, including its core
+    preprocessing forms (#define, #if family, #endif). The following are NOT
+    core and appear only in the final NON-CORE section: #cmd, calling-convention
+    tokens and prefixed function types/declarations/lambda, C-style untyped
+    variadics (bare ...), and C ABI details. Language-pack alias mapping and the
+    --lang source prelude are lexical configuration, not EBNF productions.
+
+  Review notes -- spec gaps and ambiguities (nothing here is an invented feature)
+    1. Task brief versus spec: the brief names #module and #include as core
+       preprocessor forms. The current normative spec has no #module (it is absent
+       from 01 SS1.5/SS1.9; 08 SS8.5 says there is no #meta/#module entry metadata)
+       and explicitly does not support #include (00 SS0.2, 01 SS1.9, 09 SS9.2).
+       Both are therefore absent below, not even in the extension section.
+    2. pack(N) is listed as a contextual specifier (01 SS1.5, 06 SS6.7), but the
+       specs do not show where it is attached to a struct/class. Its placement is
+       omitted rather than guessed.
+    3. 01 SS1.4 says A::B::C is folded into one IDENT and does not define a leading
+       ::, while examples use ::g/::name (03 SS3.10, 01 SS1.3). The surface grammar
+       permits an optional leading ::; the lexer's leading-:: behavior still needs
+       a normative decision.
+    4. Template arguments use <...> and there is no "template" disambiguator
+       keyword (03 SS3.9.1). In expression position a < b versus a<b> is therefore
+       not context-free; resolution needs name lookup/tentative parsing. The same
+       context dependence applies to type-name versus identifier, to splitting
+       C::R(S) into method owner C and return type R, and to Foo f(x) as a
+       direct-initialized variable versus a function declaration. Direct
+       initialization (06 SS6.3: Foo f(1)) uses the ordinary argument list.
+       Because that list allows an empty slot, the spelling Foo f() also has both
+       a direct-initialization parse and a function-declaration parse; the spec
+       gives no most-vexing-parse rule. A nested template closer is also written
+       as >> by the lexer, with no specified split rule. Notes are placed at those
+       productions.
+    5. 02 SS2.5 writes a group pack as (T1, T2, ...)... while 04 SS4.8 uses fixed
+       group arity and forbids a runtime pack inside a group. This grammar follows
+       the concrete 04 SS4.8 form: ordinary group element types, then ... after the
+       closing ).
+    6. 05 SS5.7 defines catch only as catch (type name), while the quick-reference
+       guide (agent.md SS11) shows catch (...). No catch-all production is included.
+    7. 03 SS3.1 allows = delete generally on functions/methods/constructors/
+       destructors/operators; 07 SS7.2 restricts deleted definitions to the four
+       copy/move special members. The grammar follows the general 03 form and leaves
+       the 07 restriction to semantics.
+    8. Appendix C's precedence table omits countof and alignof. They are placed with
+       sizeof at unary precedence here, consistent with 02 SS2.11's compile-time
+       query forms; this is a coordination gap rather than a new precedence rule.
+    9. Enumerator initializers (= [-] integer) are present in m0.ebnf and retained
+       for M0 compatibility. 02 SS2.6's full enum description does not state
+       initializer syntax.
+   10. 04 SS4.6's allowed-operator list includes & (and the lexical operator list
+       has &=) while its forbidden list also names &. The grammar keeps & and &=
+       in the operator-symbol set; the restriction must be settled normatively.
+   11. 06 SS6.8 restricts class bodies to members (fields/methods/constructors/
+       destructors/member operators), while 03 SS3.9 says template groups may contain
+       export/using/alias. This grammar keeps top/namespace template groups broad
+       and restricts class method-template groups to ordinary methods; the exact
+       membership of class method-template groups remains unclear.
+   12. 03 SS3.8 says export may be used on declarations and must precede a
+       "template", but also says export cannot decorate a template group itself.
+       The grammar follows the latter: export applies to declarations inside the
+       group (and to declarations generally), never to template<...> { ... }.
+   13. The core/extension split follows the review brief and the specs' own
+       "compiler extension" labels. #cmd is listed among preprocessor directives by
+       01 SS1.9 but is a native-binding extension (01 SS1.10); 02 SS2.5 labels
+       C-style untyped variadics R(S, ...) as a core function type, but they are a
+       C-ABI extension. They are placed only in the final NON-CORE section.
+   14. 03 SS3.9 says template aliases are not supported, but also says template
+       groups may contain using/alias. A using type alias inside a group can depend
+       on group parameters and would be a template alias. The grammar permits the
+       group forms; whether such parameter-dependent aliases are legal remains a
+       semantic question.
+   15. 02 SS2.5's compile-time-pack list writes "T args..." for a function parameter
+       pack, while its runtime-pack rules and every example use "T... args"; 04
+       SS4.8 also uses "T... args". The grammar follows T... args and does not invent
+       T args... as a second declaration form.
+*)
+
+(* ======================================================================
+   1. Lexical layer
+   ======================================================================
+   01 SS1.1-1.8, RC-LEX-01..08; 02 SS2.2 for scalar spelling. Whitespace and
+   comments are skipped by the token lexer. The productions below name the lexical
+   terminals; their character-level forms are stated in comments. Token spelling
+   shown in this file is the canonical ASCII spelling unless a language pack maps
+   a local keyword/tag/directive name; language-pack mapping is deliberately not
+   part of this grammar.
+*)
+
+identifier = IDENT ;
+(* IDENT: start is _ or Unicode XID_Start; continuation is Unicode XID_Continue;
+   legal UTF-8; $ is not an identifier character (01 SS1.4 RC-LEX-04).
+   The lexer folds a qualified spelling A::B::C into one IDENT. This grammar
+   writes the :: components for readability; see review note 3. *)
+
+integer_literal = INTEGER_LITERAL ;
+float_literal = FLOAT_LITERAL ;
+character_literal = CHARACTER_LITERAL ;
+string_literal = STRING_LITERAL ;
+(* INTEGER_LITERAL: decimal digits, 0x/0X hex digits, or 0b/0B binary digits;
+   no octal, no suffix. Float literal: decimal floating form with optional
+   exponent; no suffix. Character literal: one decoded byte; string literal:
+   bytes with a terminating NUL. '_' is allowed only between digits. Escape
+   forms are C++ character-literal escapes, including octal, \x, \u and \U;
+   char literals must decode to exactly one byte. See 01 SS1.6 RC-LEX-06.
+   Comments are skipped: // to end of line and //! structured documentation to end
+   of line; /* ... */ is not a comment. Structured-comment tags/documentation are
+   collected outside this syntax grammar (and tag-name mapping is not part of it). *)
+
+(* Contextual specifiers virtual, override, final, main and pack(N) are not
+   keywords (01 SS1.5). This grammar writes virtual/override/final in the positions
+   where they are recognized, but a conforming lexer keeps their text as ordinary
+   IDENT and the parser recognizes them contextually. main is simply an identifier;
+   pack(N) has no specified attachment point (review note 2). *)
+
+qualified_name =
+    [ "::" ] name_segment { "::" name_segment }
+  ;
+name_segment = IDENT [ template_arguments ] ;
+(* Surface spelling. 01 SS1.4 says the lexer folds A::B into one IDENT; a leading
+   :: and template-argument segments are review note 3 and note 4. *)
+
+(* ======================================================================
+   2. Preprocessing (core)
+   ======================================================================
+   01 SS1.9 RC-PRE-01. Preprocessing happens before the token grammar below and is
+   line-oriented; macro expansion is not expressible as an EBNF production. The
+   directives must nest correctly as #if/#ifdef/#ifndef ... #else if... #else
+   ... #endif. A directive occupies the rest of its physical line (comments are
+   lexical trivia). #if/#ifdef/#ifndef may appear anywhere their expanded text is
+   legal. #include, #undef, #elif, defined, and function-like macros are explicitly
+   unsupported (01 SS1.9); #module and #include are not core (see review note 1). *)
+
+pp_directive =
+      define_directive
+    | if_directive
+    | ifdef_directive
+    | ifndef_directive
+    | else_if_directive
+    | else_ifdef_directive
+    | else_ifndef_directive
+    | else_directive
+    | endif_directive
+  ;
+
+define_directive =
+    "#define" IDENT [ pp_replacement ] PP_LINE_END
+  ;
+(* #define NAME -> 1 when no replacement is given. The macro name/body are not
+   language-pack mapped. No function macros, stringization, or token pasting.
+   A replacement spelling that begins with an adjacent ( must not be read as a
+   function macro (01 SS1.9); the lexer must enforce that spelling distinction. *)
+
+if_directive = "#if" pp_expression PP_LINE_END ;
+ifdef_directive = "#ifdef" IDENT PP_LINE_END ;
+ifndef_directive = "#ifndef" IDENT PP_LINE_END ;
+else_if_directive = "#else" "if" pp_expression PP_LINE_END ;
+else_ifdef_directive = "#else" "ifdef" IDENT PP_LINE_END ;
+else_ifndef_directive = "#else" "ifndef" IDENT PP_LINE_END ;
+else_directive = "#else" PP_LINE_END ;
+endif_directive = "#endif" PP_LINE_END ;
+
+pp_expression = expression ;
+pp_replacement = PP_TOKEN { PP_TOKEN } ;
+PP_TOKEN = ? one preprocessing token from the current physical line, with comments removed ? ;
+PP_LINE_END = ? end of the directive's physical line ? ;
+(* #else if is one multi-word command name for language-pack matching (01 SS1.8).
+   pp_expression is syntactically the core expression grammar, but RC-PRE-01 limits
+   semantic evaluation to the 64-bit signed constant-expression subset: && || !
+   comparisons, arithmetic and parentheses; undefined identifiers are 0; division
+   by zero/overflow are errors; `defined` is unsupported. The type checker must
+   enforce those limits. *)
+
+(* ======================================================================
+   3. Translation unit and top-level declarations
+   ======================================================================
+   03 SS3.1/3.4/3.7/3.8/3.11; 08 SS8.1. Top level allows declarations/definitions
+   and registration statements only -- no executable top-level statements. Import,
+   export import, and embed registration are line-oriented and never end in ';'
+   (01 SS1.2, 03 SS3.11, 01 SS1.11). *)
+
+translation_unit = { top_level_item } ;
+
+top_level_item =
+      import_registration
+    | export_import_registration
+    | embed_registration
+    | top_level_declaration
+  ;
+
+top_level_declaration =
+      namespace_declaration
+    | template_group
+    | class_declaration
+    | struct_declaration
+    | enum_declaration
+    | type_declaration
+    | function_declaration
+    | operator_declaration
+    | conversion_declaration
+    | out_of_line_constructor_definition
+    | out_of_line_destructor_definition
+    | variable_declaration
+    | using_declaration
+    | alias_declaration
+    | export_declaration
+  ;
+
+namespace_declaration =
+    "namespace" IDENT "{" { namespace_item } "}"
+  ;
+namespace_item = top_level_declaration ;
+(* 03 SS3.7 RC-DEC-07: namespaces may nest and reopen; same-name blocks merge.
+   A namespace cannot appear in a class/struct/function body. Only declarations
+   are valid here, so registration is import-independent. *)
+
+(* --- registration statements ----------------------------------------- *)
+
+import_registration = "import" import_source ;
+import_source = "<" IDENT ">" | string_literal ;
+export_import_registration = "export" "import" string_literal ;
+embed_registration = "embed" string_literal string_literal ;
+
+(* 03 SS3.11 RC-DEC-11: import <name> imports the public API; import "path" imports
+   an API file; export import "path" re-exports. Both are single-line, top-level,
+   and never write ';'. export import <name> is not allowed, which this grammar
+   enforces by giving export import only the string form. `import` is not a
+   preprocessor directive.
+   01 SS1.11 RC-PRE-03: embed "vpath" "sourcepath" registers a file/directory at
+   top level, may span lines, has exactly two string literals, no parentheses, no
+   comma, and no ';'. The parser distinguishes it from the embed expression by the
+   string token that follows the keyword. *)
+
+(* ======================================================================
+   4. Types
+   ======================================================================
+   02 SS2.2-2.12; 03 SS3.4/3.9. Types are postfix: the array/pointer/reference
+   suffix follows the type expression, never the declared name (02 SS2.3 RC-TYP-02).
+   const applies to the type atom that follows it; pointers/arrays/references then
+   attach outside it (02 SS2.9 RC-TYP-08). A trailing const cannot be written. *)
+
+type = [ "const" ] type_atom { type_suffix } ;
+type_suffix =
+      "*"
+    | "&"
+    | "&&"
+    | "[" [ expression ] "]"
+  ;
+
+type_atom =
+      scalar_type
+    | type_name
+    | "(" type ")"
+    | group_type
+    | function_type
+    | method_type
+  ;
+
+type_name = qualified_name ;
+
+scalar_type =
+      "void"
+    | "bool"
+    | "char"
+    | "short"
+    | "int"
+    | "long"
+    | "float"
+    | "double"
+    | ( "signed" | "unsigned" ) [ "char" | "short" | "int" | "long" ]
+  ;
+(* 02 SS2.2 RC-TYP-01: short and long are first-class names; long int, long long,
+   long double, and short int are not produced. signed/unsigned select integer
+   variants; signed is the default (see 02 SS2.2 for semantic width rules). *)
+
+(* -- grouped types and function/method types ------------------------- *)
+
+group_type = "(" type "," type { "," type } ")" ;
+(* Two or more comma-separated types are a group type (02 SS2.5 RC-TYP-04).
+   A single parenthesized type is the separate parenthesized-type atom. This is a
+   surface ambiguity when parsing "(T1, T2)" in a type context: the comma decides. *)
+
+function_return_type = [ "const" ] return_type_atom { type_suffix } ;
+return_type_atom =
+      scalar_type
+    | type_name
+    | "(" type ")"
+    | group_type
+  ;
+(* Function and method declarations require an explicit return type (03 SS3.4
+   RC-DEC-04). A complex return type uses parentheses for disambiguation, e.g.
+   (R)(Args...); function values/pointers as return types require the parenthesized
+   form. Function_return_type deliberately excludes an unparenthesized function or
+   method type to keep R(Args) vs C::R(S) parseable. *)
+
+function_type = function_return_type "(" [ type_parameter_list ] ")" ;
+method_owner = type_name | "(" "const" type_name ")" ;
+method_type =
+    method_owner "::" function_return_type "(" [ type_parameter_list ] ")"
+  ;
+(* Core function type R(Args) and function pointer R(Args)*; the pointer is the
+   outer type_suffix. Method value type C::R(Args) and method pointer
+   C::R(Args)* use a class owner; (const C)::R(Args) is the const-owner spelling
+   (02 SS2.5; 04 SS4.4). C-style untyped ... is intentionally absent; see the
+   NON-CORE section. Note that C::R(S) can also be read as a function type whose
+   return type is a qualified type C::R -- a semantic owner/return split (review
+   note 4). *)
+
+type_parameter_list = type_parameter { "," type_parameter } ;
+type_parameter = type [ "..." ] ;
+(* Type packs: T... / (T1,T2)... . Type parameters in signatures carry no names
+   or defaults. The tail-pack and single-pack restrictions are semantic (02 SS2.5,
+   04 SS4.8). *)
+
+(* -- local auto types -------------------------------------------------- *)
+
+local_type = type | auto_type ;
+auto_type = [ "const" ] "auto" { type_suffix } ;
+(* 03 SS3.3 RC-DEC-03: auto is only a local-variable type; auto*, auto&, auto[]
+   are accepted by the suffix list. Function signatures, fields, type declarations,
+   globals, casts and sizeof still use type, not auto_type. *)
+
+(* -- type declarations ------------------------------------------------- *)
+
+type_declaration = "type" IDENT ( ";" | type ) ;
+(* 02 SS2.7 RC-TYP-06, 03 SS3.1 RC-DEC-01: "type T;" is a forward declaration;
+   "type T Base" is the unique brace-less type definition and does not end in ';'.
+   Base is constrained semantically (no struct/enum/class/reference/void, etc.). *)
+
+(* ======================================================================
+   5. Classes, structs, enums, and member declarations
+   ======================================================================
+   02 SS2.6-2.8; 03 SS3.1/3.4; 06. Class/struct definitions end in '}' with no ';';
+   forward declarations end in ';'. Access control is block-shaped: public { ... },
+   not public: (06 SS6.2). *)
+
+class_declaration =
+    "class" IDENT [ template_arguments ]
+      ( ";"
+      | [ "final" ] [ ":" [ access_specifier ] type_name ] class_body
+      )
+  ;
+class_body = "{" { class_member } "}" ;
+class_member =
+      access_block
+    | class_member_item
+  ;
+class_member_item =
+      field_declaration
+    | class_constructor
+    | class_destructor
+    | class_method_declaration
+    | class_operator_declaration
+    | class_conversion_declaration
+    | method_template_group
+  ;
+access_block = access_specifier "{" { class_member_item } "}" ;
+access_specifier = "public" | "private" | "protected" ;
+(* 06 SS6.2 RC-CLS-02, 06 SS6.6 RC-CLS-06, 06 SS6.8 RC-CLS-08:
+   - omitted access means public; access blocks are not nested.
+   - final appears after the class name and before ':'; inheritance is a single
+     base with an optional access specifier (default public).
+   - class bodies allow fields, methods, constructors, destructors and member
+     operators only; nested types are absent.
+   - a class template specialization is written as class Box<T*> { ... };
+     template_arguments after the class name is the optional specialization pattern
+     (it may be empty, X<>). The rule is surface-level: only class templates have
+     documented specialization syntax (03 SS3.9). *)
+
+struct_declaration =
+    "struct" IDENT
+      ( ";"
+      | [ ":" type_name ] "{" { field_declaration } "}"
+      )
+  ;
+(* 06 SS6.1 RC-CLS-01: struct is pure data; implicit public single inheritance,
+   no access blocks, no methods/constructors/destructors/member operators. *)
+
+field_declaration = type [ "..." ] IDENT ";" ;
+(* 06 SS6.9 RC-CLS-09 allows a final field pack T... fields; after a field pack no
+   ordinary field is allowed (semantic). *)
+
+enum_declaration =
+    "enum" IDENT
+      ( ";"
+      | [ "(" integer_scalar_type ")" ] [ ":" type_name ]
+          "{" [ enumerator_list [ "," ] ] "}"
+      )
+  ;
+integer_scalar_type =
+      "char"
+    | "short"
+    | "int"
+    | "long"
+    | ( "signed" | "unsigned" ) [ "char" | "short" | "int" | "long" ]
+  ;
+enumerator_list = enumerator { "," enumerator } ;
+enumerator = IDENT [ "=" signed_integer_literal ] ;
+signed_integer_literal = [ "-" ] integer_literal ;
+(* 02 SS2.6 RC-TYP-05: enum Name [(integer type)] [: BaseEnum] { ... }; empty body
+   with a BaseEnum copies the base members; enum Name; is an incomplete forward
+   declaration. There is no enum class/struct and no anonymous enum. The M0
+   enumerator initializer is retained (review note 9). Trailing comma is allowed by
+   m0.ebnf. *)
+
+(* --- class constructors, destructors, methods, member operators ----- *)
+
+class_constructor =
+    [ "explicit" ] IDENT "(" [ parameter_list ] ")"
+      ( ";"
+      | "=" "delete" ";"
+      | [ ":" member_initializer_list ] block
+      )
+  ;
+class_destructor =
+    [ "virtual" ] "~" IDENT "(" ")"
+      [ "override" ] [ "final" ]
+      ( ";"
+      | block
+      | "=" "0" ";"
+      | "=" "delete" ";"
+      )
+  ;
+
+method_declaration_suffix =
+      ";"
+    | block
+    | ":" forward_target ";"
+    | "=" "0" ";"
+    | "=" "delete" ";"
+  ;
+operator_member_suffix =
+      ";"
+    | block
+    | "=" "0" ";"
+    | "=" "delete" ";"
+  ;
+class_method_declaration =
+    [ "virtual" ] function_return_type IDENT
+      "(" [ parameter_list ] ")" [ "const" ]
+      [ "override" ] [ "final" ] method_declaration_suffix
+  ;
+class_operator_declaration =
+    [ "virtual" ] function_return_type unqualified_operator_name
+      "(" [ parameter_list ] ")" [ "const" ]
+      [ "override" ] [ "final" ] operator_member_suffix
+  ;
+(* class_operator_declaration covers operator+, operator+=, operator[], operator->,
+   operator++ (prefix/suffix), and the call operator operator()(...). A conversion
+   operator is the separate class_conversion_declaration below. The bare token
+   "operator" followed by a parameter list is a free conversion, not a member call
+   operator. Virtual/override/final are contextual specifiers, not keywords
+   (01 SS1.5); they are recognized only in these positions. 06 SS6.6 says virtual
+   is for class methods/destructors, so whether it applies to operator/conversion
+   functions is an open wording question. *)
+
+class_conversion_declaration =
+    [ "explicit" ] function_return_type "operator" "(" ")" [ "const" ]
+      ( ";"
+      | block
+      | "=" "0" ";"
+      | "=" "delete" ";"
+      )
+  ;
+(* R operator() const is the class-member conversion form (02 SS2.10 RC-TYP-09;
+   04 SS4.6 RC-EXP-06). It is deliberately separate from the call operator: the
+   call operator writes R operator()(Args...), i.e. two parameter-list pairs when
+   it has parameters. [explicit] is allowed only on constructors and conversions
+   (03 SS3.6 RC-DEC-06). = 0 here follows 03's general pure-virtual form; see the
+   virtual/operator wording comment above. *)
+
+method_template_group =
+    "template" "<" [ template_parameter_list ] ">"
+      "{" class_method_declaration { class_method_declaration } "}"
+  ;
+(* 03 SS3.9: inside a class only method template groups are allowed. This grammar
+   restricts them to ordinary method declarations/definitions; templated operators,
+   conversions, constructors and destructors are not described by the spec. The
+   group may not contain a nested type. See review note 11. *)
+
+member_initializer_list =
+    member_initializer { "," member_initializer }
+  ;
+member_initializer =
+    qualified_name "(" [ argument_list ] ")"
+  ;
+(* 06 SS6.3 RC-CLS-03: constructor initializer list is base first, fields in
+   declaration order; names are written as Base(args) or field(args). It is allowed
+   only on a constructor definition with a body. *)
+
+(* --- out-of-line constructors and destructors ----------------------- *)
+
+out_of_line_constructor_definition =
+    qualified_name "(" [ parameter_list ] ")"
+      [ ":" member_initializer_list ] block
+  ;
+out_of_line_destructor_definition =
+    qualified_name "::~" IDENT "(" ")" block
+  ;
+(* 03 SS3.1/06 SS6.4: Counter::Counter(int) : Base(x), value(x) { }; and
+   Counter::~Counter() { }. Out-of-line methods with a return type use
+   function_declaration below; class-qualified names are parsed as names and the
+   parser/semantic layer determines whether they denote members. Surface names may
+   carry explicit template arguments. Out-of-line definitions that require the
+   enclosing class-template parameter scope for constructors/destructors (or member
+   conversions) are not described by the specs and are not invented here. *)
+
+(* ======================================================================
+   6. Functions, parameter lists, forwarding, and literals in declarations
+   ======================================================================
+   03 SS3.4 RC-DEC-04; 03 SS3.10 RC-DEC-10; 03 SS3.9. The return type is always
+   explicit. C-style bare ... is not core. *)
+
+function_declaration =
+    function_return_type function_name
+      "(" [ parameter_list ] ")" [ "const" ] function_declaration_suffix
+  ;
+function_name = qualified_name ;
+function_declaration_suffix =
+      ";"
+    | block
+    | ":" forward_target ";"
+    | "=" "delete" ";"
+  ;
+(* The optional trailing const permits an out-of-line const method definition
+   (R C::f(...) const {}) and is not a free-function construct. A qualified name
+   with a class-owner prefix is an out-of-line member definition; whether a name
+   denotes a free function, a namespace-scope function or a class member is a name
+   resolution question. Function templates are declared in template groups. *)
+
+forward_target = qualified_name ;
+(* 03 SS3.10: f(int) : g; creates a new symbol and forwards directly. Targets can
+   be unqualified, Namespace::g, Base::g, C::g, ::g, or an explicit template
+   instance such as g<T> (qualified_name carries template arguments). Forwarding
+   cannot target this.g/this.Base::g; semantic. Constructors/destructors/operators
+   cannot be forwarded (03 SS3.10), so their suffixes omit this production. *)
+
+parameter_list = parameter { "," parameter } ;
+parameter = type [ "..." ] [ IDENT ] [ "=" expression ] ;
+(* Parameter order in a declaration is: type, optional pack marker, optional name,
+   optional default. A type pack is T... args; a group pack is (T1,T2)... args.
+   Defaults may appear at any parameter position and are completed at compile time
+   (03 SS3.5 RC-DEC-05). Names are optional in declarations such as f(int); when
+   definitions need names is semantic. C-style bare ... is not a core parameter;
+   see the NON-CORE section. *)
+
+(* --- operators and conversions -------------------------------------- *)
+
+operator_symbol =
+      "+" | "-" | "*" | "/" | "%"
+    | "==" | "!=" | "<" | "<=" | ">" | ">="
+    | "&" | "|" | "^" | "~" | "!"
+    | "<<" | ">>" | "++" | "--"
+    | "=" | "+=" | "-=" | "*=" | "/=" | "%="
+    | "&=" | "|=" | "^=" | "<<=" | ">>="
+    | "[" "]" | "->"
+  ;
+(* 04 SS4.6 RC-EXP-06, 10 Appendix C. Forbidden overloads: &&, ||, comma,
+   ->*, .*, <=>, operator new/delete. The & / &= disagreement is review note 10.
+   operator() is the separate call-operator name below, not in this symbol list. *)
+
+unqualified_operator_name =
+      "operator" operator_symbol
+    | "operator" "(" ")"
+  ;
+operator_declaration =
+    function_return_type [ qualified_name "::" ] unqualified_operator_name
+      "(" [ parameter_list ] ")" [ "const" ] operator_declaration_suffix
+  ;
+operator_declaration_suffix =
+      ";"
+    | block
+    | "=" "delete" ";"
+  ;
+(* Top-level/namespace free operators (R operator+(...)), and class-qualified
+   out-of-line member operators (R C::operator+(...) const {}) both use this
+   production. A top-level operator with a class-qualified prefix is an out-of-line
+   member definition. Required-member operators (=, [], (), ->, per 04 SS4.6) are
+   a semantic restriction; this grammar only records their surface names. The call
+   operator spelling is operator()(...), i.e. unqualified_operator_name consumes
+   operator() and the following parameter list belongs to the call. Operators do
+   not use = 0 outside a class and cannot forward. *)
+
+conversion_declaration =
+    [ "explicit" ] function_return_type [ qualified_name "::" ] "operator"
+      "(" [ parameter_list ] ")" ( ";" | block | "=" "delete" ";" )
+  ;
+(* 03 SS3.6, 04 SS4.6, 02 SS2.10: R operator(S) is a free conversion operator
+   (struct free conversion); it is written in a namespace/global scope. A class
+   member conversion is R C::operator() const in class_conversion_declaration.
+   explicit is allowed on conversion declarations. The function has an ordinary
+   parameter list (the source type/argument), unlike the member conversion whose
+   source is this. Operators/conversions cannot forward; they have no = 0 form
+   outside a class. The generic qualified prefix is parsed as a name; a
+   class-qualified out-of-line conversion is not separately specified by the spec
+   and is not added here. *)
+
+(* ======================================================================
+   7. Variables, using, alias, export
+   ======================================================================
+   03 SS3.2, 3.3, 3.7, 3.8; 02 SS2.9. *)
+
+variable_declaration =
+    type IDENT
+      ( ";"
+      | "=" initializer ";"
+      | direct_initialization
+      )
+  ;
+local_variable_declaration =
+    [ "static" ] local_type IDENT
+      ( ";"
+      | "=" initializer ";"
+      | direct_initialization
+      )
+  ;
+direct_initialization = "(" argument_list ")" ";" ;
+(* 06 SS6.3 RC-CLS-03 / 04 SS4.4: Foo f(1); is constructor/direct initialization,
+   including constructor arguments; Foo g = Foo(1) uses an ordinary initializer
+   expression. The parenthesized form uses the ordinary argument list, whose slots
+   may be empty; Foo f() therefore has both this parse (one empty slot) and the
+   function-declaration parse, and Foo f(x) can be a direct-initialized variable or
+   a declaration whose parameter type is x. The spec states no most-vexing-parse
+   rule (review note 4); name lookup must decide. *)
+(* 03 SS3.2 RC-DEC-02: static is local-only and precedes the type; top-level static
+   is removed. static reference/void/auto and variable auto restrictions are
+   semantic. const is part of the type and is not automatically a compile-time
+   constant.
+   03 SS3.3: auto is local-only. A variable has exactly one declarator; the array
+   bound is part of its type, never an identifier suffix. *)
+
+initializer = expression | brace_initializer ;
+brace_initializer =
+    "{" [ initializer_element { "," initializer_element } [ "," ] ] "}"
+  ;
+initializer_element =
+      initializer
+    | "." IDENT "=" initializer
+    | "[" expression "]" "=" initializer
+    | pack_expansion
+  ;
+(* 06 SS6.1: aggregate order initialization and designated initialization
+   .field = value / [index] = value, trailing omission, empty {}; 04 SS4.8 permits
+   pack expansion in initializer lists. Ordering and no-designator-mixing rules are
+   semantic. Class aggregate initialization is forbidden semantically (06 SS6.3). *)
+
+using_declaration = "using" qualified_name [ type ] ";" ;
+(* Surface unification of the two documented using forms:
+     using Alias Type;          -- transparent type/symbol alias (03 SS3.8)
+     using A::name; using A;    -- bring a name/namespace into the current scope
+   A following type selects the alias form; absence selects the name form. `using`
+   does not use '='. using is allowed in the current scope (including a block). *)
+
+alias_declaration =
+    "alias" IDENT alias_target [ alias_signature ] ";"
+  ;
+alias_target = qualified_name ;
+alias_signature =
+    "(" [ type_parameter_list ] ")" [ "const" ]
+  ;
+(* 03 SS3.8 RC-DEC-08: alias A target; aliases an identifier/qualified name/
+   template name/member; alias A f(T); selects one overload by parameter types;
+   alias A C::m(T) const; selects a const method. Signatures contain only parameter
+   types + optional const; no return type/calling convention. C-style trailing ...
+   in an alias signature is an extension (see NON-CORE). An alias name cannot be
+   overloaded. alias is declaration surface here; local alias placement is not
+   specified by the specs. *)
+
+export_declaration =
+    "export" exportable_declaration
+  ;
+exportable_declaration =
+      class_declaration
+    | struct_declaration
+    | enum_declaration
+    | type_declaration
+    | function_declaration
+    | operator_declaration
+    | conversion_declaration
+    | variable_declaration
+    | using_declaration
+    | alias_declaration
+  ;
+(* 03 SS3.8: export is a declaration modifier that is first on a top-level or
+   namespace declaration; it can appear on declarations, definitions, and forward
+   declarations; duplicate export is allowed; it cannot decorate members, locals,
+   #cmd, a template group itself, or static (top-level static is absent). This
+   grammar allows the documented declaration forms. export on a class-qualified
+   member is semantically invalid (members cannot be exported). export import is
+   the separate registration form above. *)
+
+(* --- export inside a template group (no variables) ------------------ *)
+
+template_group_export_declaration =
+    "export" template_group_exportable_declaration
+  ;
+template_group_exportable_declaration =
+      class_declaration
+    | struct_declaration
+    | enum_declaration
+    | type_declaration
+    | function_declaration
+    | operator_declaration
+    | conversion_declaration
+    | using_declaration
+    | alias_declaration
+  ;
+
+(* ======================================================================
+   8. Templates and template values
+   ======================================================================
+   03 SS3.9 RC-DEC-09, SS3.9.1 RC-DEC-09.1. A template group is template<...>
+   followed by a braced declaration group; it ends with '}', not ';' (03 SS3.9).
+   The group's parameters are in scope inside the braces only. *)
+
+template_group =
+    "template" "<" [ template_parameter_list ] ">"
+      "{" template_group_item { template_group_item } "}"
+  ;
+template_group_item =
+      template_group_export_declaration
+    | class_declaration
+    | struct_declaration
+    | enum_declaration
+    | type_declaration
+    | function_declaration
+    | operator_declaration
+    | conversion_declaration
+    | using_declaration
+    | alias_declaration
+  ;
+(* 03 SS3.9: top/namespace template groups may contain type definitions and
+   forward declarations, functions, and (per that rule) export/using/alias. The
+   group may not contain import or global variable declarations. The grammar makes
+   the group non-empty via the at-least-one item below; the spec says an empty
+   group is illegal. General type definitions for struct/enum/type are accepted in
+   a group (03 SS3.1); class specialization patterns are documented only for class
+   templates. *)
+
+template_parameter_list = template_parameter { "," template_parameter } ;
+template_parameter =
+      IDENT [ "..." ]
+    | type IDENT
+    | type "..." IDENT
+    | group_type IDENT "..."
+    | group_type "..." IDENT
+  ;
+(* 03 SS3.9: bare identifier = type parameter; type name = value parameter; T... =
+   type pack; long... N = value pack; (T1,T2) P... = grouped value pack;
+   (T1,T2)... P = flat value pack. No defaults, no template-template parameters
+   (non-pack), no trailing commas, no empty parameter slots. At most one top-level
+   pack, and it must be last (semantic). template<> with an empty parameter list is
+   only for explicit full specialization; the empty form is still syntactically
+   available through the optional list. Empty template argument lists X<> are
+   legal. *)
+
+template_arguments = "<" [ template_argument_list ] ">" ;
+template_argument_list =
+    template_argument { "," template_argument }
+  ;
+template_argument =
+      template_type_argument
+    | template_value_argument
+  ;
+template_type_argument = type [ "..." ] ;
+template_value_argument = expression [ "..." ] ;
+(* 03 SS3.9 templates carry type, value and pack arguments. A type argument is
+   parsed by type; a value argument by expression; the matching template parameter
+   kind resolves the alternative (review note 4). The explicit template arguments
+   after a name are the name's template_arguments; a call/value use is built from
+   the resulting template name. Class template arguments must be explicit (03
+   SS3.9.1), while method-template arguments may be explicit or inferred from a
+   target type. There is no template-disambiguation keyword; `a < b` and `a<b>` are
+   syntactically ambiguous without name lookup (review note 4). *)
+
+(* --- explicit class-template specialization surface ---------------- *)
+
+(* class_declaration above uses [ template_arguments ] after the class name; this
+   covers class Box<T*> { ... } and class Box<int> { ... }. Inside template<>, the
+   template_parameter_list supplies the pattern variables. The specs describe
+   explicit specialization only for class templates; function templates use
+   overloading, not partial specialization, and no function-specialization syntax is
+   supplied. *)
+
+(* ======================================================================
+   9. Statements
+   ======================================================================
+   05 SS5.1-5.7 RC-STM-01..07. Branches of if/for/while must be blocks; a block
+   statement is the only branch form. *)
+
+block = "{" { statement } "}" ;
+
+statement =
+      block
+    | local_variable_declaration
+    | using_declaration
+    | expression_statement
+    | if_statement
+    | while_statement
+    | do_while_statement
+    | for_statement
+    | switch_statement
+    | break_statement
+    | continue_statement
+    | return_statement
+    | exit_statement
+    | throw_statement
+    | try_statement
+    | empty_statement
+  ;
+
+expression_statement = expression ";" ;
+empty_statement = ";" ;
+
+if_statement =
+    "if" "(" expression ")" block [ "else" block ]
+  ;
+while_statement =
+    "while" "(" expression ")" block
+  ;
+do_while_statement =
+    "do" block "while" "(" expression ")" ";"
+  ;
+for_statement =
+    "for" "(" for_initializer [ expression ] ";" [ expression ] ")" block
+  ;
+for_initializer =
+      ";"
+    | local_variable_declaration
+    | expression ";"
+  ;
+switch_statement =
+    "switch" "(" expression ")" "{" { switch_section } "}"
+  ;
+switch_section =
+    switch_label { switch_label } { statement }
+  ;
+switch_label =
+      "case" expression ":"
+    | "default" ":"
+  ;
+break_statement = "break" ";" ;
+continue_statement = "continue" ";" ;
+return_statement = "return" [ expression ] ";" ;
+exit_statement = "exit" "(" expression ")" ";" ;
+throw_statement = "throw" expression ";" ;
+try_statement =
+    "try" block
+      [ catch_clause { catch_clause } ] [ finally_clause ]
+  ;
+catch_clause = "catch" "(" type IDENT ")" block ;
+finally_clause = "finally" block ;
+
+(* 05 SS5.1: if/else/for/while branches are blocks only; else-if is not a distinct
+   production (write else { if ... }). for's init scope is the for; all three
+   clauses may be empty. 05 SS5.4: switch cases are compile-time constants, are
+   ordered, do not implicitly break, and duplicate case values/defaults are errors
+   (semantic). 05 SS5.5-5.6: return expression matching and exit integer argument
+   are semantic. exit is a statement, not an ordinary call. 05 SS5.7: catch clauses
+   are matched in order; finally always runs; exit/runtime errors do not enter
+   catch. No catch-all (review note 6) and no throw; rethrow form are defined.
+   A try without any catch/finally is syntactically possible here but the type
+   checker should enforce the spec's handling structure. Contextual bool applies to
+   if/while/for/?:/!/&&/|| conditions (05 SS5.2). *)
+
+(* ======================================================================
+   10. Expressions
+   ======================================================================
+   04 RC-EXP-01..10; 01 SS1.7 (precedence/associativity); 10 Appendix C.
+   Precedence is stratified from lowest to highest. There is no comma operator;
+   the comma appears only in group expressions/initializers/argument lists and
+   declarations. No .*, ->*, <=>, co_await, or custom precedence. Evaluation is
+   left-to-right except short-circuit &&/|| and the selected ?: branch. *)
+
+expression = assignment_expression ;
+
+assignment_expression =
+    conditional_expression
+  | unary_expression assignment_operator assignment_expression
+  ;
+assignment_operator =
+      "=" | "+=" | "-=" | "*=" | "/=" | "%="
+    | "&=" | "|=" | "^=" | "<<=" | ">>="
+  ;
+(* Assignment is right-associative; the target must be a modifiable lvalue
+   (04 SS4.1/4.10). The grammar's unary-expression LHS reflects the C++-style
+   precedence table; lvalue/modifiability is semantic. *)
+
+conditional_expression =
+    logical_or_expression
+      [ "?" assignment_expression ":" assignment_expression ]
+  ;
+(* Right-associative; both result branches use assignment_expression. The
+   condition is contextual bool (05 SS5.2). Only one branch is evaluated. *)
+
+logical_or_expression =
+    logical_and_expression { "||" logical_and_expression }
+  ;
+logical_and_expression =
+    bitwise_or_expression { "&&" bitwise_or_expression }
+  ;
+bitwise_or_expression =
+    bitwise_xor_expression { "|" bitwise_xor_expression }
+  ;
+bitwise_xor_expression =
+    bitwise_and_expression { "^" bitwise_and_expression }
+  ;
+bitwise_and_expression =
+    equality_expression { "&" equality_expression }
+  ;
+equality_expression =
+    relational_expression { ( "==" | "!=" ) relational_expression }
+  ;
+relational_expression =
+    shift_expression
+      { ( "<" | "<=" | ">" | ">=" ) shift_expression }
+  ;
+shift_expression =
+    additive_expression { ( "<<" | ">>" ) additive_expression }
+  ;
+additive_expression =
+    multiplicative_expression
+      { ( "+" | "-" ) multiplicative_expression }
+  ;
+multiplicative_expression =
+    unary_expression
+      { ( "*" | "/" | "%" ) unary_expression }
+  ;
+(* Left-associative binary levels in the exact order of 01 SS1.7 / 10 Appendix C:
+   ||, &&, |, ^, &, ==/!=, relational, << >>, + -, * / %. All operands of &&/||
+   must be contextual bool and the right operand is not evaluated when the left
+   decides the result; != / == order above reflects the table. Binary & here is
+   distinct from unary address-of. *)
+
+(* --- unary level: operators, casts, queries, allocation -------------- *)
+
+unary_expression =
+      unary_operator unary_expression
+    | "++" unary_expression
+    | "--" unary_expression
+    | sizeof_expression
+    | countof_expression
+    | alignof_expression
+    | typeof_expression
+    | typecast_expression
+    | new_expression
+    | delete_expression
+    | cast_expression
+    | postfix_expression
+  ;
+unary_operator = "+" | "-" | "!" | "~" | "&" | "*" ;
+(* Unary + - ! ~ & * and prefix ++/-- are right-associative. ! accepts contextual
+   bool. &lvalue takes an address; *T* dereferences; &reference yields a pointer
+   to the referred object; address-of an array/function/method/lambda follows the
+   value rules in 04 SS4.10. *)
+
+sizeof_expression =
+      "sizeof" "(" type ")"
+    | "sizeof" "(" type "..." ")"
+    | "sizeof" "(" expression ")"
+    | "sizeof" unary_expression
+  ;
+(* 02 SS2.11 RC-TYP-10; 03 SS3.4.1; 10 Appendix C. sizeof(type), sizeof(expr), the
+   type-parameter-pack sizeof(T...), and the M0 unparenthesized sizeof unary form.
+   The parser must choose type versus expression context for the parenthesized
+   form; a type-name/identifier lookup decides. The unary alternative also makes
+   sizeof (int)x valid as sizeof of the cast expression (03 SS3.4.1). *)
+
+countof_expression =
+    "countof" "(" countof_operand ")"
+  ;
+countof_operand = expression | pack_expansion ;
+(* 02 SS2.11, 03 SS3.9, 04 SS4.8: countof of an array/group/pack/type pack is a
+   count query; countof(pack...) is the per-member expansion form accepted here.
+   A single value still has an unsigned long result. countof is unary in this
+   grammar (review note 8); it is not a runtime function call. *)
+
+alignof_expression =
+      "alignof" "(" type ")"
+    | "alignof" "(" expression ")"
+  ;
+(* 02 SS2.11: alignof(type) or alignof(expr), both compile-time constants. Unlike
+   sizeof, 02 does not define an unparenthesized form or a pack form, so only the
+   parenthesized forms are produced here. Appendix C omits alignof (review note 8). *)
+
+typeof_expression =
+      "typeof" "(" type ")"
+    | "typeof" "<" type ">" "(" type ")"
+  ;
+typecast_expression = "typecast" "<" type ">" "(" expression ")" ;
+(* 02 SS2.12 RC-TYP-11: typeof(T) yields const (void pointer); typeof<T>(T) is the only
+   typeof<T> form (it constructs T from typeof(T)); typecast<T>(p) is the runtime
+   checked polymorphic pointer cast. The template argument is a type, not a value
+   expression. *)
+
+new_expression =
+    "new" new_type
+      [ "(" [ argument_list ] ")" | "[" expression "]" ]
+  ;
+new_type = [ "const" ] new_type_atom { new_type_suffix } ;
+new_type_atom =
+      scalar_type
+    | type_name
+    | "(" type ")"
+    | group_type
+  ;
+new_type_suffix = "*" | "&" | "&&" ;
+(* 07 SS7.3 RC-MEM-03: new T, new T(args...), new T[n]. new_type excludes the
+   array suffix so the bracketed form is the allocation bound rather than part of
+   the type, and excludes unparenthesized function/method types so T(args) is
+   constructor arguments rather than a function type. A parenthesized complex type
+   remains possible. T[n](...) is not a production. There is no new T{}, placement
+   new, or array constructor arguments; new type cannot be void (and allocation
+   failures are runtime errors). *)
+
+delete_expression = "delete" unary_expression ;
+(* 07 SS7.3: delete p releases an object/array; delete nullptr is a no-op; there is
+   no delete[]. *)
+
+(* --- postfix level ---------------------------------------------------- *)
+
+postfix_expression = primary_expression { postfix_operator } ;
+postfix_operator =
+      "(" [ argument_list ] ")"
+    | "[" expression "]"
+    | "." member_name
+    | "->" member_name
+    | "++"
+    | "--"
+  ;
+member_name = IDENT [ template_arguments ] ;
+(* Left-associative. . is for values/references, -> only for object pointers;
+   p->m is the only implicit pointer-member spelling (04 SS4.3), and chains are
+   allowed. Function-pointer calls must be written with a dereferenced pointer
+   expression in parentheses, as specified in 04 SS4.4.
+   member_name may carry method-template arguments; C::map<int> is represented by
+   qualified_name. *)
+
+argument_list = argument_slot { "," argument_slot } ;
+argument_slot = pack_expansion | [ expression ] ;
+(* Empty slots are legal in a call (e.g. f(, 5)); defaults are filled by overload
+   resolution at compile time (03 SS3.5). Because a slot may be empty, f() can be
+   surface-parsed as zero arguments or one empty slot, and f(a,) as an empty final
+   slot; the spec's zero-argument/full-default and per-slot default rules decide
+   the meaning. There is no separate trailing-comma production. Pack expansion is
+   allowed in call arguments and only the positions listed in 04 SS4.8. *)
+
+pack_expansion = postfix_expression "..." ;
+(* 04 SS4.8: args... expands in call arguments, template arguments, initializer
+   lists, field pack declarations, fold operands and countof. This production is
+   intentionally not a general expression; the grammar admits it only in those
+   contexts. *)
+
+(* --- cast and primary levels ---------------------------------------- *)
+
+cast_expression =
+      "(" type ")" unary_expression
+    | "(" type "," type { "," type } ")" unary_expression
+  ;
+(* 04 SS4.5 and 02 SS2.10: (T)expression, including function/type-name casts.
+   The second alternative is the group-type cast spelling (T1,T2)src; without it
+   the group type's own parentheses would require the doubled spelling
+   ((T1,T2))src. The first alternative's type can be a parenthesized type or a
+   function type, e.g. (int(int))add or a function-pointer return cast; the parse
+   is decided by type-name versus identifier context. Type packs cannot be cast
+   targets. *)
+
+primary_expression =
+      literal
+    | "this"
+    | lambda_expression
+    | embed_expression
+    | scalar_construction_expression
+    | group_value
+    | fold_expression
+    | "(" expression ")"
+    | qualified_name
+  ;
+literal =
+      integer_literal
+    | float_literal
+    | character_literal
+    | string_literal
+    | "true"
+    | "false"
+    | "null"
+    | "nullptr"
+  ;
+(* Literals are classified before target-type checking (01 SS1.6); null is the
+   ordinary zero value, nullptr is the null pointer, and they are not
+   interchangeable. String literals have type const char[N] including NUL. *)
+
+scalar_construction_expression =
+    scalar_type "(" [ argument_list ] ")"
+  ;
+(* 04 SS4.5 lists explicit conversion T(expression). Named-class construction is
+   the ordinary postfix call on a type name (qualified_name "(" args ")"), which
+   includes class templates. The scalar spelling int(1)/... is explicitly added
+   here for the T(expression) form; semantic rules still reject invalid conversions
+   and void constructions. *)
+
+group_value = "(" expression "," expression { "," expression } ")" ;
+(* 02 SS2.5/04 SS4.8: group values are written (v1, v2, ...); a group has at
+   least two members. A single parenthesized expression is not a group and an
+   empty group is illegal. Group values are distinct from call argument lists and
+   from the comma operator, which does not exist. *)
+
+embed_expression =
+    "embed" [ "<" type ">" ] "(" argument_list ")"
+  ;
+(* 01 SS1.11 RC-PRE-03: embed(vpath), embed<T>(vpath), embed(vfile, p, n),
+   embed<T>(vfile, out). The optional <T> is a single type argument; T must be a
+   class. The keyword with two string literals at top level is the registration
+   form in section 3. *)
+
+lambda_expression =
+    "[" [ capture_list ] "]" function_return_type
+      "(" [ parameter_list ] ")" block
+  ;
+capture_list = capture { "," capture } ;
+capture = [ "&" ] IDENT | "this" ;
+(* 04 SS4.7 RC-EXP-07: [] / [x] / [&x] / [this] / mixed captures; no [=] or [&]
+   default capture; no mutable; capture list, return type, parameter list and
+   body are all written. default parameter values and packs follow the ordinary
+   parameter rules. Captured classes copy-construct/destruct; duplicate capture
+   is an error. A no-capture lambda may convert to a function value/pointer, while
+   captured lambdas cannot. Calling-convention-prefixed lambdas are non-core. *)
+
+fold_expression =
+      "(" expression binary_operator "..." [ binary_operator expression ] ")"
+    | "(" "..." binary_operator expression ")"
+  ;
+binary_operator =
+      "+" | "-" | "*" | "/" | "%"
+    | "<<" | ">>" | "<" | "<=" | ">" | ">="
+    | "==" | "!=" | "&" | "^" | "|" | "&&" | "||"
+  ;
+(* 03 SS3.9 and 04 SS4.8 RC-EXP-08: folds must be parenthesized and have one
+   operator plus ...; (T op ...), (... op T), and the initializer forms
+   (init op ... op T) / (T op ... op init) are all represented by the first
+   alternative. The fold_operator spelling in the spec is op; the second operator in
+   initializer folds is an ordinary binary operator. One fold may have only one
+   pack, <> is not a fold symbol, and a right/left fold retains its direction
+   (semantic); packages still must be last. binary_operator is syntactically wider
+   than the spec's foldable-operator subset, if any; semantic rules may narrow it. *)
+
+(* ======================================================================
+   11. Runtime and program constraints (syntax already above)
+   ======================================================================
+   08 SS8.1 RC-PRG-01: main is an ordinary identifier, not a keyword. The only
+   permitted entry signatures are int main() and the packed form taking a
+   const-char-pointer parameter pack (as written in 08 SS8.1);
+   main needs an int return type, cannot be exported/static, cannot use a calling
+   convention or C-style ..., and a program needs exactly one definition. Top-level
+   executable statements are absent from this grammar. 08 SS8.5 RC-PRG-02: global
+   initialization order/cycles and destructor order are semantic. This grammar does
+   not invent script/module source markers; none exist in v1. *)
+
+(* ======================================================================
+   12. NON-CORE COMPILER / FFI EXTENSIONS
+   ======================================================================
+   Everything in this final section is explicitly outside the v1 core language.
+   It is included only to separate it from the core and to make the exclusion
+   reviewable. None of these productions is reachable from translation_unit.
+   Sources: 01 SS1.9-1.10, 02 SS2.5, 03 SS3.4/3.8, 04 SS4.4/4.7, 06 SS6.6,
+   10 Appendix B/D, PENDING SS2. Language-pack alias mapping and the leading
+   --lang prelude are intentionally not represented: they are lexical configuration,
+   not syntax. *)
+
+convention_token =
+      "DEFAULT" | "CDECL" | "STDCALL" | "FASTCALL" | "WIN64" | "SYSV64"
+  ;
+(* Predefined compiler tokens, not RC keywords and not language-pack controlled
+   (01 SS1.9). The core grammar refuses them as type prefixes. *)
+
+extension_function_type = convention_token function_type ;
+extension_declaration =
+    [ "export" ] convention_token function_return_type function_name
+      "(" [ parameter_list ] ")"
+      ( ";" | block | ":" forward_target ";" )
+  ;
+extension_lambda =
+    convention_token "[" "]" function_return_type
+      "(" [ parameter_list ] ")" block
+  ;
+(* 03 SS3.4, 04 SS4.7, 06 SS6.6: STDCALL R f(...), export STDCALL R f(...), and
+   STDCALL []R(...) { ... } only for empty-capture lambdas. Captured lambdas cannot
+   carry a convention. Conventions are not part of core function type identity. *)
+
+extension_c_style_variadic_function_type =
+    function_return_type "(" type_parameter_list "," "..." ")"
+  ;
+extension_c_style_variadic_declaration =
+    function_return_type function_name
+      "(" parameter_list "," "..." ")"
+      ( ";" | block )
+  ;
+extension_c_style_variadic_alias_signature =
+    "(" type_parameter_list "," "..." ")" [ "const" ]
+  ;
+(* 02 SS2.5/03 SS3.4/03 SS3.8: C-style untyped variadic forms need at least one
+   fixed parameter: R(S, ...), R(S, ...)* (the * suffix is the core type suffix),
+   and declarations R f(S, ...) { ... }. The ... has no name, must be last, at most
+   one, and is only for free functions; methods/constructors/destructors use typed
+   packs instead. C varargs impose C ABI/default promotion details (outside this
+   grammar). This is not the core typed-pack syntax T.... *)
+
+cmd_directive =
+    "#cmd" [ IDENT ] native_library_source [ convention_token ]
+      function_return_type native_export_name
+      "(" [ extension_cmd_parameter_list ] ")" ";"
+  ;
+native_library_source = string_literal | "embed" "(" string_literal ")" ;
+native_export_name = IDENT | string_literal ;
+extension_cmd_parameter_list =
+    extension_cmd_parameter { "," extension_cmd_parameter } [ "," "..." ]
+  ;
+extension_cmd_parameter = function_return_type [ IDENT ] [ "=" expression ] ;
+(* 01 SS1.10 RC-PRE-02: #cmd [RC name] <library source> [convention] return type
+   export-name(params); at top level/namespace only; not export; RC name omitted
+   means the export name. Library source is a string or embed("vpath"). The return
+   type/parameter types use the C ABI alias layer (CInt, CLong, CLongLong,
+   CDouble, ...), which is a library naming contract and has no separate grammar
+   production. Export-name strings are exact and unmodified; identifiers may be
+   decorated. #cmd targets cannot be templates; default arguments, overloads and
+   alias resolution follow the ordinary rules. Native ABI width, lowering, loader
+   checks, x86 Windows cdecl restrictions and symbol decoration are toolchain/ABI
+   details, not core grammar. *)
+
+(* Additional explicitly unsupported spellings (not productions anywhere):
+   #include (01 SS1.9, 00 SS0.2), #undef, #elif, defined, function-like macros,
+   template-template parameters, default template arguments, template class
+   explicit instantiation, enum class/struct, block comments, .* / ->* / <=>,
+   delete[], placement new, new T{}, C-style bare ... for methods/lambdas, and
+   #meta/#module (08 SS8.5). #module is not an RC core directive; it is not
+   promoted here. Also not represented: language-pack alias mapping and the --lang
+   first-line prelude (lexical configuration, per 01 SS1.8). *)

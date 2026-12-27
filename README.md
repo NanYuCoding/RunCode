@@ -92,7 +92,7 @@ code cache  RCC1
 ```text
 语言规范：
   核心规范已冻结
-  M0 子集 EBNF 已落地；完整核心 EBNF 仍待补齐
+  M0 子集 EBNF 与完整核心 EBNF 已落地；编译器实现仍以 M0 为准
 
 工具链：
   M0 前端/类型检查/AST 解释器已实现

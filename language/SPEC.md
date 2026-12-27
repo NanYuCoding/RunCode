@@ -47,7 +47,7 @@ spec/10-appendices.md 关键字、预处理、优先级、语法速查
 ```text
 MVP 实现使用的子集文法：
   grammar/m0.ebnf
-它不是完整核心文法；完整核心 EBNF 仍待补齐。
+它不是完整核心文法；完整核心 EBNF 见 grammar/core.ebnf。
 ```
 
 ## 目录
