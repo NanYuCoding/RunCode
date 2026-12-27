@@ -1,0 +1,11 @@
+namespace A {
+    namespace B {
+        int f() {
+            return 4;
+        }
+    }
+}
+
+int main() {
+    return A::B::f();
+}

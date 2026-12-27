@@ -1,0 +1,14 @@
+namespace A {
+    enum E {
+        X,
+        Y,
+    }
+
+    int f(E e = E::Y) {
+        return (int)e;
+    }
+}
+
+int main() {
+    return A::f();
+}

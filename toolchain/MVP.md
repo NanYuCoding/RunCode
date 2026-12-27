@@ -54,6 +54,8 @@ libRunCodeDebugger.a  占位静态库
   函数声明与定义、前向声明、递归
   函数重载；重载按精确匹配/宽化选择，并列最优算歧义
   默认参数可出现在任意位置；以空位跳过；默认值必须是编译期常量
+  namespace 命名空间块：可嵌套、同名块合并；用 :: 限定
+  命名空间内可声明函数、全局变量、struct/enum/type
   指针参数；struct 按值传入/返回
 
 表达式：
@@ -87,7 +89,7 @@ M0 不实现标准库、模块导入、类型包、类/模板/lambda/异常。
 class / object / 方法 / 构造析构 / 继承 / virtual
 template / lambda / 闭包
 异常 try/catch/throw
-namespace / import / export / #module / #include / #define
+using / alias / import / export / #module / #include / #define
 static / rvalue reference variables, fields, and globals
 函数值/函数指针
 多维数组、数组退化到指针、数组传参
@@ -121,8 +123,8 @@ ctest --test-dir toolchain/build --output-on-failure
   声明、名称解析、类型检查
   AST 解释执行
   宿主 print(int)
-  133 个 M0 回归测试
-  98 个 M0 conformance 条目（rule → fixture 映射）
+  147 个 M0 回归测试
+  106 个 M0 conformance 条目（rule → fixture 映射）
 
 M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 尚未完成；M0 EBNF 不冒充完整语言语法。
@@ -153,6 +155,7 @@ M0 是标准核心的语言子集，不是完整语言版本 1：
   支持 T&& 参数/返回，但 T&& 变量、引用字段、全局引用变量仍拒绝；
   const T& 仍只绑定左值，不绑定临时值
   默认参数必须是编译期常量，且 M0 暂不支持引用形参的默认值
+  namespace 支持嵌套/同名合并/限定查找；using/alias 尚未实现
   函数值/函数指针仍未实现；重载直接调用按参数排序选择
   class / template / lambda / exception 未实现
   没有 ABI、模块、RCIF1、RCS1、JIT、AOT

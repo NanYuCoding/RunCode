@@ -30,9 +30,11 @@ private:
 
     bool is_type_start(TokenKind kind) const;
     bool is_type_token(const Token& token) const;
+    bool is_type_token_at(std::size_t index) const;
     bool is_current_type_start() const;
 
     void parse_top_level();
+    void parse_namespace();
     void parse_struct();
     void parse_enum();
     void parse_type_decl();
@@ -40,7 +42,8 @@ private:
     FunctionDeclPtr parse_function(TypePtr return_type, const std::string& name,
                                    const SourceLocation& location);
     VariableDeclPtr parse_variable(TypePtr type, const std::string& name,
-                                   const SourceLocation& location, bool expect_semicolon);
+                                   const SourceLocation& location, bool expect_semicolon,
+                                   bool qualify_name);
     ExprPtr parse_initializer();
 
     StmtPtr parse_statement();
@@ -78,11 +81,18 @@ private:
     ExprPtr make_binary(const std::string& op, ExprPtr left, ExprPtr right,
                         const SourceLocation& location);
 
+    std::string current_namespace() const;
+    std::string qualify_name(const std::string& name) const;
+    std::string lookup_type_name(const std::string& name) const;
+    bool qualified_name_ahead(std::size_t start, std::string& name,
+                              std::size_t& end_index) const;
+
     std::vector<Token> tokens_;
     Diagnostics& diagnostics_;
     Program& program_;
     std::size_t index_ = 0;
     std::unordered_set<std::string> type_names_;
+    std::vector<std::string> namespace_stack_;
 };
 
 } // namespace rc

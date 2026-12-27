@@ -122,18 +122,82 @@ bool Parser::is_type_start(TokenKind kind) const {
 bool Parser::is_type_token(const Token& token) const {
     if (is_type_start(token.kind)) return true;
     return token.kind == TokenKind::Identifier &&
-           type_names_.find(token.text) != type_names_.end();
+           lookup_type_name(token.text) != "";
 }
 
-bool Parser::is_current_type_start() const {
-    if (!is_type_token(current())) return false;
-    if (current().kind == TokenKind::Identifier && peek(1).kind == TokenKind::Scope) {
-        return false;
+bool Parser::qualified_name_ahead(std::size_t start, std::string& name,
+                                  std::size_t& end_index) const {
+    if (start >= tokens_.size() || tokens_[start].kind != TokenKind::Identifier) return false;
+    name = tokens_[start].text;
+    end_index = start + 1;
+    while (end_index + 1 < tokens_.size() &&
+           tokens_[end_index].kind == TokenKind::Scope &&
+           tokens_[end_index + 1].kind == TokenKind::Identifier) {
+        name += "::";
+        name += tokens_[end_index + 1].text;
+        end_index += 2;
     }
     return true;
 }
 
+bool Parser::is_type_token_at(std::size_t index) const {
+    if (index >= tokens_.size()) return false;
+    if (is_type_start(tokens_[index].kind)) return true;
+    std::string name;
+    std::size_t end = 0;
+    if (!qualified_name_ahead(index, name, end)) return false;
+    return lookup_type_name(name) != "";
+}
+
+bool Parser::is_current_type_start() const {
+    return is_type_token_at(index_);
+}
+
+std::string Parser::current_namespace() const {
+    std::string result;
+    for (const std::string& part : namespace_stack_) {
+        if (!result.empty()) result += "::";
+        result += part;
+    }
+    return result;
+}
+
+std::string Parser::qualify_name(const std::string& name) const {
+    const std::string ns = current_namespace();
+    return ns.empty() ? name : ns + "::" + name;
+}
+
+std::string Parser::lookup_type_name(const std::string& name) const {
+    for (std::size_t count = namespace_stack_.size(); count > 0; --count) {
+        std::string prefix;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!prefix.empty()) prefix += "::";
+            prefix += namespace_stack_[i];
+        }
+        const std::string candidate = prefix + "::" + name;
+        if (type_names_.count(candidate)) return candidate;
+    }
+    if (type_names_.count(name)) return name;
+    return "";
+}
+
+void Parser::parse_namespace() {
+    expect(TokenKind::KwNamespace, "expected 'namespace'");
+    const Token& name = expect(TokenKind::Identifier, "expected namespace name");
+    expect(TokenKind::LBrace, "expected '{' after namespace name");
+    namespace_stack_.push_back(name.text);
+    while (!check(TokenKind::RBrace) && !check(TokenKind::End)) {
+        parse_top_level();
+    }
+    expect(TokenKind::RBrace, "expected '}' after namespace body");
+    namespace_stack_.pop_back();
+}
+
 void Parser::parse_top_level() {
+    if (check(TokenKind::KwNamespace)) {
+        parse_namespace();
+        return;
+    }
     if (check(TokenKind::KwStruct)) {
         parse_struct();
         return;
@@ -154,9 +218,6 @@ void Parser::parse_top_level() {
     case TokenKind::KwTemplate:
         fail(current().location, "E_PARSE_UNSUPPORTED_TEMPLATE",
              "templates are not supported in M0");
-    case TokenKind::KwNamespace:
-        fail(current().location, "E_PARSE_UNSUPPORTED_NAMESPACE",
-             "namespaces are not supported in M0");
     case TokenKind::KwAuto:
         fail(current().location, "E_PARSE_AUTO_SCOPE",
              "auto is only allowed in local variable declarations");
@@ -194,7 +255,7 @@ void Parser::parse_top_level() {
         return;
     }
 
-    VariableDeclPtr variable = parse_variable(std::move(type), name.text, location, true);
+    VariableDeclPtr variable = parse_variable(std::move(type), name.text, location, true, true);
     TopDecl top;
     top.kind = TopKind::Variable;
     top.location = location;
@@ -205,9 +266,10 @@ void Parser::parse_top_level() {
 void Parser::parse_struct() {
     expect(TokenKind::KwStruct, "expected 'struct'");
     const Token& name = expect(TokenKind::Identifier, "expected struct name");
-    type_names_.insert(name.text);
+    const std::string qualified = qualify_name(name.text);
+    type_names_.insert(qualified);
     auto decl = std::make_shared<StructDecl>();
-    decl->name = name.text;
+    decl->name = qualified;
     decl->location = name.location;
 
     if (match(TokenKind::Semicolon)) {
@@ -248,9 +310,10 @@ void Parser::parse_struct() {
 void Parser::parse_enum() {
     expect(TokenKind::KwEnum, "expected 'enum'");
     const Token& name = expect(TokenKind::Identifier, "expected enum name");
-    type_names_.insert(name.text);
+    const std::string qualified = qualify_name(name.text);
+    type_names_.insert(qualified);
     auto decl = std::make_shared<EnumDecl>();
-    decl->name = name.text;
+    decl->name = qualified;
     decl->location = name.location;
 
     if (match(TokenKind::Semicolon)) {
@@ -305,10 +368,11 @@ void Parser::parse_enum() {
 void Parser::parse_type_decl() {
     expect(TokenKind::KwType, "expected 'type'");
     const Token& name = expect(TokenKind::Identifier, "expected type name");
-    type_names_.insert(name.text);
+    const std::string qualified = qualify_name(name.text);
+    type_names_.insert(qualified);
 
     auto decl = std::make_shared<TypeDecl>();
-    decl->name = name.text;
+    decl->name = qualified;
     decl->location = name.location;
 
     if (match(TokenKind::Semicolon)) {
@@ -339,7 +403,8 @@ FunctionDeclPtr Parser::parse_function(TypePtr return_type, const std::string& n
                                        const SourceLocation& location) {
     auto function = std::make_shared<FunctionDecl>();
     function->return_type = std::move(return_type);
-    function->name = name;
+    function->name = qualify_name(name);
+    function->namespace_prefix = current_namespace();
     function->location = location;
 
     expect(TokenKind::LParen, "expected '(' after function name");
@@ -380,10 +445,12 @@ FunctionDeclPtr Parser::parse_function(TypePtr return_type, const std::string& n
 }
 
 VariableDeclPtr Parser::parse_variable(TypePtr type, const std::string& name,
-                                       const SourceLocation& location, bool expect_semicolon) {
+                                       const SourceLocation& location, bool expect_semicolon,
+                                       bool qualify_name_here) {
     auto variable = std::make_shared<VariableDecl>();
     variable->type = std::move(type);
-    variable->name = name;
+    variable->name = qualify_name_here ? qualify_name(name) : name;
+    variable->namespace_prefix = qualify_name_here ? current_namespace() : "";
     variable->location = location;
     variable->is_const = variable->type->is_const;
 
@@ -648,7 +715,7 @@ StmtPtr Parser::parse_variable_statement() {
     const SourceLocation location = current().location;
     TypePtr type = parse_type();
     const Token& name = expect(TokenKind::Identifier, "expected variable name");
-    VariableDeclPtr variable = parse_variable(std::move(type), name.text, location, true);
+    VariableDeclPtr variable = parse_variable(std::move(type), name.text, location, true, false);
     auto stmt = std::make_shared<Stmt>();
     stmt->kind = StmtKind::VarDecl;
     stmt->location = location;
@@ -740,10 +807,14 @@ TypePtr Parser::parse_base_type() {
     if (match(TokenKind::KwDouble)) return makeScalar(TypeKind::Double);
     if (match(TokenKind::KwAuto)) return makeAutoType();
     if (check(TokenKind::Identifier)) {
-        const Token& name = current();
-        if (type_names_.find(name.text) != type_names_.end()) {
-            ++index_;
-            return makeNamedType(name.text);
+        std::string name;
+        std::size_t end = 0;
+        if (qualified_name_ahead(index_, name, end)) {
+            const std::string resolved = lookup_type_name(name);
+            if (!resolved.empty()) {
+                index_ = end;
+                return makeNamedType(resolved);
+            }
         }
     }
     fail(current().location, "E_PARSE_EXPECTED_TYPE", "expected a type");
@@ -1011,8 +1082,7 @@ ExprPtr Parser::parse_unary() {
         return expr;
     }
 
-    if (check(TokenKind::LParen) && is_type_token(peek(1)) &&
-        !(peek(1).kind == TokenKind::Identifier && peek(2).kind == TokenKind::Scope)) {
+    if (check(TokenKind::LParen) && is_type_token_at(index_ + 1)) {
         const SourceLocation location = current().location;
         expect(TokenKind::LParen, "expected '('");
         TypePtr target = parse_type();
@@ -1151,7 +1221,7 @@ ExprPtr Parser::parse_primary() {
     if (check(TokenKind::Identifier)) {
         const Token& token = consume();
         std::string name = token.text;
-        if (match(TokenKind::Scope)) {
+        while (match(TokenKind::Scope)) {
             const Token& member = expect(TokenKind::Identifier, "expected name after '::'");
             name += "::";
             name += member.text;

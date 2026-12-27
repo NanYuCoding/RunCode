@@ -84,6 +84,10 @@ private:
     bool call_argument_present(const ExprPtr& call, std::size_t index) const;
     void check_single_call_argument(const ExprPtr& arg, TypePtr param,
                                     std::size_t index, const std::string& name);
+    std::vector<std::string> namespace_prefixes() const;
+    std::string resolve_global_name(const std::string& name) const;
+    std::string resolve_enum_name(const std::string& name) const;
+    const std::vector<FunctionInfo>* find_functions(const std::string& name) const;
 
     TypePtr type_of_named(const std::string& name, const SourceLocation& location);
     TypePtr enum_constant_type(const std::string& name, int64_t* value);
@@ -136,6 +140,7 @@ private:
     std::vector<std::unordered_map<std::string, LocalInfo>> scopes_;
 
     TypePtr current_return_type_;
+    std::string current_namespace_;
     int loop_depth_ = 0;
     int switch_depth_ = 0;
 };

@@ -98,12 +98,20 @@ void Checker::check_top(const TopDecl& top) {
     case TopKind::Type:
         check_type_decl(top.type_decl);
         break;
-    case TopKind::Function:
+    case TopKind::Function: {
+        std::string previous = current_namespace_;
+        if (top.function) current_namespace_ = top.function->namespace_prefix;
         check_function(top.function);
+        current_namespace_ = previous;
         break;
-    case TopKind::Variable:
+    }
+    case TopKind::Variable: {
+        std::string previous = current_namespace_;
+        if (top.variable) current_namespace_ = top.variable->namespace_prefix;
         check_global_variable(top.variable);
+        current_namespace_ = previous;
         break;
+    }
     }
 }
 
@@ -1094,22 +1102,31 @@ TypePtr Checker::check_expr(const ExprPtr& expr) {
             expr->type = strip_reference(local.type);
             return expr->type;
         }
-        auto global = globals_.find(expr->name);
-        if (global != globals_.end()) {
-            expr->type = strip_reference(global->second->type);
-            return expr->type;
+        std::vector<std::string> candidates;
+        for (const std::string& prefix : namespace_prefixes()) {
+            candidates.push_back(prefix.empty() ? expr->name : prefix + "::" + expr->name);
         }
-        int64_t value = 0;
-        TypePtr enum_type = enum_constant_type(expr->name, &value);
-        if (enum_type) {
-            expr->type = enum_type;
-            return expr->type;
-        }
-        if (functions_.count(expr->name)) {
-            error("E_SEMA_FUNCTION_VALUE", expr->location,
-                  "function values are not supported in M0");
-            expr->type = makeScalar(TypeKind::Int);
-            return expr->type;
+        for (const std::string& candidate : candidates) {
+            auto global = globals_.find(candidate);
+            if (global != globals_.end()) {
+                expr->resolved_name = candidate;
+                expr->type = strip_reference(global->second->type);
+                return expr->type;
+            }
+            int64_t value = 0;
+            TypePtr enum_type = enum_constant_type(candidate, &value);
+            if (enum_type) {
+                expr->resolved_name = candidate;
+                expr->type = enum_type;
+                return expr->type;
+            }
+            if (functions_.count(candidate)) {
+                expr->resolved_name = candidate;
+                error("E_SEMA_FUNCTION_VALUE", expr->location,
+                      "function values are not supported in M0");
+                expr->type = makeScalar(TypeKind::Int);
+                return expr->type;
+            }
         }
         error("E_SEMA_UNDECLARED_NAME", expr->location,
               "use of undeclared name '" + expr->name + "'");
@@ -1183,7 +1200,8 @@ bool Checker::is_constant_expression(const ExprPtr& expr) const {
     case ExprKind::Sizeof:
         return true;
     case ExprKind::Name:
-        return enum_constants_.count(expr->name) != 0;
+        return enum_constants_.count(expr->resolved_name.empty() ? expr->name
+                                                                 : expr->resolved_name) != 0;
     case ExprKind::Unary:
         if (expr->op == "&" || expr->op == "*") return false;
         return is_constant_expression(expr->lhs);
@@ -1263,6 +1281,55 @@ bool Checker::same_signature_list(const std::vector<TypePtr>& a,
     return true;
 }
 
+std::vector<std::string> Checker::namespace_prefixes() const {
+    std::vector<std::string> result;
+    if (current_namespace_.empty()) {
+        result.push_back("");
+        return result;
+    }
+    std::string prefix;
+    std::size_t start = 0;
+    while (start <= current_namespace_.size()) {
+        const std::size_t end = current_namespace_.find("::", start);
+        const std::string part = current_namespace_.substr(
+            start, end == std::string::npos ? std::string::npos : end - start);
+        if (!prefix.empty()) prefix += "::";
+        prefix += part;
+        result.push_back(prefix);
+        if (end == std::string::npos) break;
+        start = end + 2;
+    }
+    std::reverse(result.begin(), result.end());
+    result.push_back("");
+    return result;
+}
+
+std::string Checker::resolve_global_name(const std::string& name) const {
+    for (const std::string& prefix : namespace_prefixes()) {
+        const std::string candidate = prefix.empty() ? name : prefix + "::" + name;
+        if (globals_.count(candidate)) return candidate;
+    }
+    return "";
+}
+
+std::string Checker::resolve_enum_name(const std::string& name) const {
+    for (const std::string& prefix : namespace_prefixes()) {
+        const std::string candidate = prefix.empty() ? name : prefix + "::" + name;
+        if (enum_constants_.count(candidate)) return candidate;
+    }
+    return "";
+}
+
+const std::vector<Checker::FunctionInfo>* Checker::find_functions(
+    const std::string& name) const {
+    for (const std::string& prefix : namespace_prefixes()) {
+        const std::string candidate = prefix.empty() ? name : prefix + "::" + name;
+        auto it = functions_.find(candidate);
+        if (it != functions_.end()) return &it->second;
+    }
+    return nullptr;
+}
+
 bool Checker::call_argument_present(const ExprPtr& call, std::size_t index) const {
     if (!call || index >= call->args.size()) return false;
     if (index < call->arg_present.size() && call->arg_present[index] == 0) return false;
@@ -1310,8 +1377,8 @@ TypePtr Checker::check_call(const ExprPtr& expr) {
     }
 
     const std::string& name = expr->lhs->name;
-    auto it = functions_.find(name);
-    if (it == functions_.end() || it->second.empty()) {
+    const std::vector<FunctionInfo>* function_list = find_functions(name);
+    if (!function_list || function_list->empty()) {
         error("E_SEMA_UNDECLARED_FUNCTION", expr->location,
               "call to undeclared function '" + name + "'");
         return makeScalar(TypeKind::Int);
@@ -1321,7 +1388,7 @@ TypePtr Checker::check_call(const ExprPtr& expr) {
         if (call_argument_present(expr, i)) check_expr(expr->args[i]);
     }
 
-    const std::vector<FunctionInfo>& list = it->second;
+    const std::vector<FunctionInfo>& list = *function_list;
 
     auto result_type = [&](const FunctionInfo& function) {
         return strip_reference(function.return_type ? function.return_type
@@ -2294,7 +2361,8 @@ bool Checker::const_int_value(const ExprPtr& expr, int64_t& value) {
         value = expr->bool_value ? 1 : 0;
         return true;
     case ExprKind::Name: {
-        auto it = enum_constants_.find(expr->name);
+        const std::string& key = expr->resolved_name.empty() ? expr->name : expr->resolved_name;
+        auto it = enum_constants_.find(key);
         if (it == enum_constants_.end()) return false;
         value = it->second.second;
         return true;

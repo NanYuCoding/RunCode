@@ -184,6 +184,7 @@ struct Expr {
     bool is_float_literal = false;
 
     std::string name;
+    std::string resolved_name;
     std::string op;
     bool arrow = false;
     bool prefix = false;
@@ -204,6 +205,7 @@ struct VariableDecl {
     std::string name;
     ExprPtr init;
     bool is_const = false;
+    std::string namespace_prefix;
     SourceLocation location;
 };
 
@@ -261,6 +263,7 @@ struct Param {
 struct FunctionDecl {
     TypePtr return_type;
     std::string name;
+    std::string namespace_prefix;
     std::vector<Param> params;
     std::vector<StmtPtr> body;
     bool has_body = false;

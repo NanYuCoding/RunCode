@@ -1,0 +1,10 @@
+namespace A {
+    struct S {
+        int x;
+    }
+}
+
+int main() {
+    A::S s = {7};
+    return s.x;
+}

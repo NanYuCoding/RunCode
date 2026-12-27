@@ -813,13 +813,14 @@ Value Interpreter::Impl::eval(const ExprPtr& expr) {
     case ExprKind::NullLiteral:
         return make_null(expr->type ? expr->type : makeNullType());
     case ExprKind::Name: {
-        if (auto cell = lookup_variable(expr->name)) return read_cell(cell);
-        auto enum_it = enum_constants_.find(expr->name);
+        const std::string& name = expr->resolved_name.empty() ? expr->name : expr->resolved_name;
+        if (auto cell = lookup_variable(name)) return read_cell(cell);
+        auto enum_it = enum_constants_.find(name);
         if (enum_it != enum_constants_.end()) {
             return make_int(expr->type ? expr->type : makeEnumType(enum_it->second.first->name),
                             enum_it->second.second);
         }
-        fail("E_RUNTIME_UNDECLARED", "undeclared name '" + expr->name + "'");
+        fail("E_RUNTIME_UNDECLARED", "undeclared name '" + name + "'");
     }
     case ExprKind::Unary:
         return eval_unary(expr);

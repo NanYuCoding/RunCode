@@ -84,6 +84,14 @@ RC-DEC-05	invalid_default_not_constant.rc	compile-error	E_SEMA_DEFAULT_NOT_CONST
 RC-DEC-05	invalid_default_type.rc	compile-error	E_SEMA_DEFAULT_TYPE
 RC-DEC-05	invalid_default_reference.rc	compile-error	E_SEMA_DEFAULT_REFERENCE
 RC-DEC-05	invalid_default_redefinition.rc	compile-error	E_SEMA_DEFAULT_REDEFINITION
+RC-DEC-07	ns_function.rc	run	5
+RC-DEC-07	ns_nested.rc	run	4
+RC-DEC-07	ns_type.rc	run	7
+RC-DEC-07	ns_enum.rc	run	1
+RC-DEC-07	ns_outer.rc	run	7
+RC-DEC-07	ns_overload.rc	run	1
+RC-DEC-07	ns_merge.rc	run	3
+RC-DEC-07	ns_default.rc	run	1
 RC-EXP-01	expressions.rc	run	14
 RC-EXP-02	expressions.rc	run	14
 RC-EXP-03	struct_enum.rc	run	0

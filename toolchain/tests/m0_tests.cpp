@@ -355,6 +355,39 @@ int main() {
          "E_SEMA_DEFAULT_TYPE"},
         {"main_overload", "int main() { return 0; } int main(int x) { return x; }", false,
          0, "E_SEMA_MAIN_OVERLOAD"},
+        {"namespace_function", "namespace N { int add(int a, int b) { return a + b; } } "
+                               "int main() { return N::add(2, 3); }", true, 5},
+        {"namespace_nested", "namespace A { namespace B { int f() { return 4; } } } "
+                             "int main() { return A::B::f(); }", true, 4},
+        {"namespace_merge", "namespace A { int x = 1; } namespace A { int y = 2; } "
+                            "int main() { return A::x + A::y; }", true, 3},
+        {"namespace_global", "namespace A { int g = 6; } int main() { return A::g; }",
+         true, 6},
+        {"namespace_type", "namespace A { struct S { int x; } } "
+                           "int main() { A::S s = {7}; return s.x; }", true, 7},
+        {"namespace_type_alias", "namespace A { type ID int } "
+                                 "int main() { A::ID id = (A::ID)9; return (int)id; }",
+         true, 9},
+        {"namespace_enum", "namespace A { enum E { X, Y } } int main() { return (int)A::E::Y; }",
+         true, 1},
+        {"namespace_default", "namespace A { enum E { X, Y } int f(E e = E::Y) { return (int)e; } } "
+                              "int main() { return A::f(); }", true, 1},
+        {"namespace_overload", "namespace A { int f(int x) { return 1; } "
+                               "int f(double x) { return 2; } } "
+                               "int main() { return A::f(1); }", true, 1},
+        {"namespace_outer", "namespace A { int g = 7; namespace B { int f() { return g; } } } "
+                            "int main() { return A::B::f(); }", true, 7},
+        {"namespace_recursion", "namespace A { int fact(int n) { "
+                                "if (n <= 1) { return 1; } return n * fact(n - 1); } } "
+                                "int main() { return A::fact(5); }", true, 120},
+        {"namespace_main", "namespace A { int main() { return 1; } } "
+                           "int main() { return 0; }", true, 0},
+        {"namespace_using", "namespace A { int f() { return 1; } } using A::f; "
+                            "int main() { return f(); }", false, 0,
+         "E_PARSE_UNSUPPORTED_ALIAS"},
+        {"namespace_global_undeclared", "namespace A { int x = 1; } "
+                                        "int main() { return x; }", false, 0,
+         "E_SEMA_UNDECLARED_NAME"},
     };
 
     for (const TestCase& test : cases) {
