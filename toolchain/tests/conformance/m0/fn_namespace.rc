@@ -1,0 +1,10 @@
+namespace N {
+    int f(int x) { return 10 + x; }
+    int f(double x) { return 20 + (int)x; }
+    int(int) g = f;
+    int(int)* p = &f;
+}
+
+int main() {
+    return N::g(1) + (*N::p)(2);
+}

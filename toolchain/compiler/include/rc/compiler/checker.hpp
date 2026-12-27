@@ -57,11 +57,22 @@ private:
     void check_initializer(TypePtr type, ExprPtr init);
     void check_variable_declaration(VariableDeclPtr decl, bool global);
 
-    TypePtr check_expr(const ExprPtr& expr);
+    TypePtr function_type_of(const FunctionInfo& info) const;
+    TypePtr target_function_type(TypePtr target) const;
+    const FunctionInfo* select_function(const std::string& resolved_name,
+                                        const std::vector<FunctionInfo>& list,
+                                        TypePtr target_function,
+                                        const SourceLocation& location);
+    TypePtr argument_target(const std::vector<FunctionInfo>& list, std::size_t index) const;
+    bool is_function(TypePtr type) const;
+    bool is_function_pointer(TypePtr type) const;
+
+    TypePtr check_expr(const ExprPtr& expr, TypePtr target = nullptr);
     TypePtr check_call(const ExprPtr& expr);
+    TypePtr check_indirect_call(const ExprPtr& expr);
     TypePtr check_member(const ExprPtr& expr);
     TypePtr check_index(const ExprPtr& expr);
-    TypePtr check_unary(const ExprPtr& expr);
+    TypePtr check_unary(const ExprPtr& expr, TypePtr target = nullptr);
     TypePtr check_binary(const ExprPtr& expr);
     TypePtr check_assignment(const ExprPtr& expr);
     TypePtr check_cast(const ExprPtr& expr);
@@ -122,6 +133,7 @@ private:
     bool check_return_value(TypePtr expected, TypePtr actual, bool has_value,
                             const SourceLocation& location);
     bool const_int_value(const ExprPtr& expr, int64_t& value);
+    void check_constant_division(const ExprPtr& expr, TypePtr result);
     std::string type_name(TypePtr type) const;
     void error(const std::string& code, const SourceLocation& location,
                const std::string& message);

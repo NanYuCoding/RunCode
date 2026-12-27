@@ -1,0 +1,8 @@
+int add(int a, int b) { return a + b; }
+
+type Callback int(int, int)*
+
+int main() {
+    Callback cb = (Callback)&add;
+    return sizeof(Callback) == 8 ? 1 : 0;
+}

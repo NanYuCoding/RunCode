@@ -1,0 +1,4 @@
+// invalid € byte
+int main() {
+    return 0;
+}

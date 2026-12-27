@@ -32,6 +32,7 @@ private:
     bool is_type_token(const Token& token) const;
     bool is_type_token_at(std::size_t index) const;
     bool is_current_type_start() const;
+    bool parenthesized_type_declaration_ahead() const;
 
     void parse_top_level();
     void parse_namespace();

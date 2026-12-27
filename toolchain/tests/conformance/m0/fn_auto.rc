@@ -1,0 +1,10 @@
+int add(int a, int b) { return a + b; }
+int f(int x) { return 10 + x; }
+int f(double x) { return 20 + (int)x; }
+
+int main() {
+    auto g = add;
+    auto p = &add;
+    auto h = (int(int))f;
+    return g(1, 2) + (*p)(3, 4) + h(5);
+}

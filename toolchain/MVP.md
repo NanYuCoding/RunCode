@@ -46,6 +46,8 @@ libRunCodeDebugger.a  占位静态库
   右值引用 T&& 参数/返回；只绑定右值；不能声明 T&& 变量/字段/全局
   左值引用只能绑定左值；不能重新绑定；不能绑定临时值
   定长一维数组：T[N]；未知长度可由初始化列表推断
+  函数值 R(P...) / 函数指针 R(P...)*；函数名作值、&f 取指针
+  函数值/指针可作为变量、参数、返回、全局和 struct 字段
   全局和局部 const（变量只读）
 
 声明：
@@ -91,7 +93,6 @@ template / lambda / 闭包
 异常 try/catch/throw
 using / alias / import / export / #module / #include / #define
 static / rvalue reference variables, fields, and globals
-函数值/函数指针
 多维数组、数组退化到指针、数组传参
 new / delete
 C ABI / #cmd / 调用约定 / C varargs / stdarg / VaList
@@ -123,11 +124,11 @@ ctest --test-dir toolchain/build --output-on-failure
   声明、名称解析、类型检查
   AST 解释执行
   宿主 print(int)
-  147 个 M0 回归测试
-  106 个 M0 conformance 条目（rule → fixture 映射）
+  263 个 M0 回归测试
+  202 个 M0 conformance 条目（rule → fixture 映射）
 
 M0 语法子集：language/grammar/m0.ebnf
-完整核心 EBNF 尚未完成；M0 EBNF 不冒充完整语言语法。
+完整核心 EBNF 见 language/grammar/core.ebnf；M0 EBNF 只是其子集。
 
 尚未实现：
   RCIF1 指令/类型中间表示
@@ -156,7 +157,10 @@ M0 是标准核心的语言子集，不是完整语言版本 1：
   const T& 仍只绑定左值，不绑定临时值
   默认参数必须是编译期常量，且 M0 暂不支持引用形参的默认值
   namespace 支持嵌套/同名合并/限定查找；using/alias 尚未实现
-  函数值/函数指针仍未实现；重载直接调用按参数排序选择
+  函数值/函数指针已支持值/指针调用、目标函数类型重载选择、
+  函数值/指针参数/返回/struct 字段；
+  不支持方法值/方法指针、calling convention、C varargs、
+  返回数组的函数类型、显式函数值转 void*、nominal 函数指针调用
   class / template / lambda / exception 未实现
   没有 ABI、模块、RCIF1、RCS1、JIT、AOT
   print(int) 是宿主符号，不是标准库

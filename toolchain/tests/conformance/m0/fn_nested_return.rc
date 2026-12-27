@@ -1,0 +1,12 @@
+int add(int a, int b) { return a + b; }
+
+int(int, int)* pick(int which) {
+    if (which == 0) { return &add; }
+    return &add;
+}
+
+int(int, int)*(int) fp = pick;
+
+int main() {
+    return (*fp(0))(3, 4);
+}

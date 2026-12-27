@@ -1,0 +1,4 @@
+int main() {
+    int(int) f;
+    return (int)sizeof(f);
+}

@@ -30,6 +30,7 @@ enum class TypeKind {
     Named,
     Nominal,
     Auto,
+    Function,
 };
 
 struct Type {
@@ -40,6 +41,8 @@ struct Type {
     bool is_rvalue = false;
     int64_t array_size = -1;
     std::shared_ptr<Type> element;
+    // Function types only: element is the return type, params are the parameter types.
+    std::vector<std::shared_ptr<Type>> params;
     std::string name;
 };
 
@@ -134,6 +137,15 @@ inline TypePtr makeAutoType() {
     return type;
 }
 
+inline TypePtr makeFunctionType(TypePtr result, std::vector<TypePtr> params) {
+    auto type = std::make_shared<Type>();
+    type->kind = TypeKind::Function;
+    type->element = std::move(result);
+    type->params = std::move(params);
+    type->is_complete = true;
+    return type;
+}
+
 struct HostFunction {
     std::string name;
     TypePtr return_type;
@@ -182,6 +194,17 @@ struct Expr {
     bool bool_value = false;
     bool is_unsigned_literal = false;
     bool is_float_literal = false;
+    // `null` (true) is the ordinary zero value; `nullptr` (false) is the
+    // pointer-only null literal.
+    bool null_value = false;
+    // Integer literal whose magnitude is 2^63 (9223372036854775808): it can
+    // only be used directly after unary '-' for the long minimum, or as a
+    // positive value with an unsigned long target.
+    bool is_int64_min_magnitude = false;
+    // True for a unary '-' immediately followed by an integer literal token,
+    // as opposed to `-(literal)`.  Only the direct spelling may obtain the
+    // target integer's minimum value.
+    bool direct_negative_literal = false;
 
     std::string name;
     std::string resolved_name;
@@ -196,6 +219,12 @@ struct Expr {
     TypePtr target_type;
     FunctionDeclPtr callee;
     std::vector<unsigned char> arg_present;
+    // Name expression that denotes a function (yields a function value or, under
+    // unary '&', a function pointer) rather than a variable.
+    bool function_ref = false;
+    // Call expression that invokes a function value/pointer expression instead
+    // of a directly named function.
+    bool indirect_call = false;
 };
 
 using ExprPtr = std::shared_ptr<Expr>;

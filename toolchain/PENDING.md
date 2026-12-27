@@ -249,6 +249,6 @@ Worker 退出 OS 回收：已固定
 
 ```text
 标准库另见 stdlib/PENDING.md
-当前仍为设计阶段
-未实现
+M0 前端、类型检查与 AST 解释器已实现（见 MVP.md）；
+RCIF1/RCS1/JIT/AOT、模块装载与真实 Builder/Debugger 仍待完成
 ```

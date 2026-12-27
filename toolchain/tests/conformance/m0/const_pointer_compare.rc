@@ -1,0 +1,6 @@
+int main() {
+    int x = 1;
+    int* p = &x;
+    const int* q = p;
+    return p == q ? 1 : 0;
+}

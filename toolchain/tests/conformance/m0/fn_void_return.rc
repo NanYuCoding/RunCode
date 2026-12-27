@@ -1,0 +1,12 @@
+int g = 0;
+
+void set(int x) { g = x; }
+
+void(int) vf = set;
+void(int)* vp = &set;
+
+int main() {
+    vf(3);
+    (*vp)(4);
+    return g;
+}

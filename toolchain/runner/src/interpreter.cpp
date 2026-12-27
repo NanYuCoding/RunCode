@@ -23,6 +23,7 @@ enum class ValueKind {
     Array,
     Struct,
     Null,
+    Function,
 };
 
 struct Cell;
@@ -37,6 +38,10 @@ struct Value {
     std::shared_ptr<ArrayStorage> array;
     int64_t index = 0;
     std::vector<std::shared_ptr<Cell>> fields;
+    // Function values: the selected callee (null for host functions) and the
+    // resolved function name used for host dispatch and diagnostics.
+    FunctionDeclPtr function;
+    std::string function_name;
 };
 
 struct Cell {
@@ -116,6 +121,13 @@ bool same_type(TypePtr a, TypePtr b) {
     if (!a || !b) return false;
     if (a->kind != b->kind) return false;
     switch (a->kind) {
+    case TypeKind::Function:
+        if (!same_type(a->element, b->element)) return false;
+        if (a->params.size() != b->params.size()) return false;
+        for (std::size_t i = 0; i < a->params.size(); ++i) {
+            if (!same_type(a->params[i], b->params[i])) return false;
+        }
+        return true;
     case TypeKind::Pointer:
         return same_type(a->element, b->element);
     case TypeKind::Reference:
@@ -140,6 +152,12 @@ bool same_type(TypePtr a, TypePtr b) {
         return a->is_unsigned == b->is_unsigned;
     }
     return false;
+}
+
+int64_t signed_minimum(TypePtr type) {
+    const int64_t bits = integer_bits(type);
+    if (bits <= 0 || bits >= 64) return std::numeric_limits<int64_t>::min();
+    return -(int64_t{1} << (bits - 1));
 }
 
 int64_t truncate_integer(int64_t value, TypePtr type) {
@@ -209,6 +227,15 @@ std::string type_name(TypePtr type) {
     case TypeKind::Long: return type->is_unsigned ? "unsigned long" : "long";
     case TypeKind::Float: return "float";
     case TypeKind::Double: return "double";
+    case TypeKind::Function: {
+        std::string text = type_name(type->element) + "(";
+        for (std::size_t i = 0; i < type->params.size(); ++i) {
+            if (i > 0) text += ", ";
+            text += type_name(type->params[i]);
+        }
+        text += ")";
+        return text;
+    }
     case TypeKind::Pointer: return type_name(type->element) + "*";
     case TypeKind::Reference:
         return type_name(type->element) + (type->is_rvalue ? "&&" : "&");
@@ -243,6 +270,9 @@ struct Interpreter::Impl {
     std::vector<VariableDeclPtr> globals_order_;
     std::unordered_map<std::string, std::shared_ptr<Cell>> globals_;
     std::vector<std::unordered_map<std::string, std::shared_ptr<Cell>>> scopes_;
+    // Canonical cells for function pointers so that &f compares equal to &f.
+    std::unordered_map<const FunctionDecl*, std::shared_ptr<Cell>> function_pointer_cells_;
+    std::unordered_map<std::string, std::shared_ptr<Cell>> host_pointer_cells_;
 
     int call_depth_ = 0;
     std::size_t steps_ = 0;
@@ -273,7 +303,8 @@ struct Interpreter::Impl {
         case TypeKind::Enum: return 4;
         case TypeKind::Long:
         case TypeKind::Double:
-        case TypeKind::Pointer: return 8;
+        case TypeKind::Pointer:
+        case TypeKind::Function: return 8;
         case TypeKind::Array:
             if (type->array_size < 0) return 0;
             return type->array_size * size_of(type->element);
@@ -299,6 +330,8 @@ struct Interpreter::Impl {
     Value make_pointer_to(TypePtr type, std::shared_ptr<Cell> cell) const;
     Value make_pointer_to_element(TypePtr type, std::shared_ptr<ArrayStorage> array, int64_t index) const;
     Value make_null(TypePtr type) const;
+    Value make_function_value(TypePtr type, FunctionDeclPtr decl, const std::string& name) const;
+    std::shared_ptr<Cell> function_pointer_cell(const Value& function);
 
     std::shared_ptr<Cell> make_cell(Value value) const {
         auto cell = std::make_shared<Cell>();
@@ -420,6 +453,34 @@ Value Interpreter::Impl::make_null(TypePtr type) const {
     return result;
 }
 
+Value Interpreter::Impl::make_function_value(TypePtr type, FunctionDeclPtr decl,
+                                             const std::string& name) const {
+    Value result;
+    result.type = type;
+    result.kind = ValueKind::Function;
+    result.function = std::move(decl);
+    result.function_name = name;
+    return result;
+}
+
+std::shared_ptr<Cell> Interpreter::Impl::function_pointer_cell(const Value& function) {
+    if (function.function) {
+        auto it = function_pointer_cells_.find(function.function.get());
+        if (it != function_pointer_cells_.end()) return it->second;
+        auto cell = make_cell(function);
+        function_pointer_cells_[function.function.get()] = cell;
+        return cell;
+    }
+    if (!function.function_name.empty()) {
+        auto it = host_pointer_cells_.find(function.function_name);
+        if (it != host_pointer_cells_.end()) return it->second;
+        auto cell = make_cell(function);
+        host_pointer_cells_[function.function_name] = cell;
+        return cell;
+    }
+    return make_cell(function);
+}
+
 Value Interpreter::Impl::default_value(TypePtr type) {
     if (!type) {
         Value value;
@@ -446,6 +507,14 @@ Value Interpreter::Impl::default_value(TypePtr type) {
         return make_float(type, 0.0);
     case TypeKind::Pointer:
         return make_null(type);
+    case TypeKind::Function: {
+        // An uninitialized function value has no selected callee; calling it
+        // is a runtime error rather than an arbitrary default.
+        Value value;
+        value.type = type;
+        value.kind = ValueKind::Function;
+        return value;
+    }
     case TypeKind::Array: {
         Value value;
         value.type = type;
@@ -542,6 +611,19 @@ Value Interpreter::Impl::convert(Value value, TypePtr to) {
                                      type_name(to));
     }
 
+    // `null` is an ordinary zero value; `nullptr` is only accepted by pointer
+    // targets, which are handled below.  The checker rejects all other cases,
+    // so treating a null ValueKind as zero here covers scalar/bool/aggregate
+    // conversions for `null` without making `nullptr` convertible.
+    if (value.kind == ValueKind::Null) {
+        if (to->kind == TypeKind::Bool) return make_bool(false);
+        if (is_integer(to)) return make_int(to, 0);
+        if (is_floating(to)) return make_float(to, 0.0);
+        if (to->kind == TypeKind::Struct || to->kind == TypeKind::Array) {
+            return default_value(to);
+        }
+    }
+
     if (to->kind == TypeKind::Bool) {
         if (value.kind == ValueKind::Bool) return value;
         if (value.kind == ValueKind::Int) return make_bool(value.integer != 0);
@@ -568,6 +650,11 @@ Value Interpreter::Impl::convert(Value value, TypePtr to) {
         if (value.kind == ValueKind::Float) return make_float(to, value.floating);
         if (value.kind == ValueKind::Bool) return make_float(to, value.integer != 0 ? 1.0 : 0.0);
         fail("E_RUNTIME_CONVERT", "cannot convert " + type_name(value.type) + " to " + type_name(to));
+    }
+
+    if (to->kind == TypeKind::Function) {
+        fail("E_RUNTIME_CONVERT", "cannot convert " + type_name(value.type) + " to " +
+                                     type_name(to));
     }
 
     if (to->kind == TypeKind::Pointer) {
@@ -672,6 +759,12 @@ bool Interpreter::Impl::is_lvalue_expr(const ExprPtr& expr) const {
     case ExprKind::Member:
         return true;
     case ExprKind::Call: {
+        if (expr->indirect_call) {
+            TypePtr function = expr->lhs ? expr->lhs->type : nullptr;
+            return function && function->kind == TypeKind::Function && function->element &&
+                   function->element->kind == TypeKind::Reference &&
+                   !function->element->is_rvalue;
+        }
         return expr->callee && expr->callee->return_type &&
                expr->callee->return_type->kind == TypeKind::Reference &&
                !expr->callee->return_type->is_rvalue;
@@ -687,9 +780,16 @@ LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
     if (!expr) fail("E_RUNTIME_LVALUE", "missing lvalue expression");
 
     if (expr->kind == ExprKind::Call) {
-        if (!expr->callee || !expr->callee->return_type ||
-            expr->callee->return_type->kind != TypeKind::Reference ||
-            expr->callee->return_type->is_rvalue) {
+        if (expr->indirect_call) {
+            TypePtr function = expr->lhs ? expr->lhs->type : nullptr;
+            if (!function || function->kind != TypeKind::Function || !function->element ||
+                function->element->kind != TypeKind::Reference ||
+                function->element->is_rvalue) {
+                fail("E_RUNTIME_LVALUE", "function call is not an lvalue reference result");
+            }
+        } else if (!expr->callee || !expr->callee->return_type ||
+                   expr->callee->return_type->kind != TypeKind::Reference ||
+                   expr->callee->return_type->is_rvalue) {
             fail("E_RUNTIME_LVALUE", "function call is not an lvalue reference result");
         }
         Value value = eval_call(expr);
@@ -813,6 +913,10 @@ Value Interpreter::Impl::eval(const ExprPtr& expr) {
     case ExprKind::NullLiteral:
         return make_null(expr->type ? expr->type : makeNullType());
     case ExprKind::Name: {
+        if (expr->function_ref) {
+            return make_function_value(expr->type ? expr->type : makeScalar(TypeKind::Int),
+                                       expr->callee, expr->resolved_name);
+        }
         const std::string& name = expr->resolved_name.empty() ? expr->name : expr->resolved_name;
         if (auto cell = lookup_variable(name)) return read_cell(cell);
         auto enum_it = enum_constants_.find(name);
@@ -857,6 +961,12 @@ Value Interpreter::Impl::eval(const ExprPtr& expr) {
 
 Value Interpreter::Impl::eval_unary(const ExprPtr& expr) {
     if (expr->op == "&") {
+        if (expr->lhs && expr->lhs->kind == ExprKind::Name && expr->lhs->function_ref) {
+            Value function = make_function_value(
+                expr->lhs->type ? expr->lhs->type : makeScalar(TypeKind::Int),
+                expr->lhs->callee, expr->lhs->resolved_name);
+            return make_pointer_to(expr->type, function_pointer_cell(function));
+        }
         LValue lvalue = eval_lvalue(expr->lhs);
         if (lvalue.array) {
             return make_pointer_to_element(expr->type, lvalue.array, lvalue.index);
@@ -1006,7 +1116,7 @@ Value Interpreter::Impl::eval_binary(const ExprPtr& expr) {
         const int64_t a = left.integer;
         const int64_t b = right.integer;
         if (b == 0) fail("E_RUNTIME_DIV_ZERO", "division by zero");
-        if (a == std::numeric_limits<int64_t>::min() && b == -1) {
+        if (b == -1 && a == signed_minimum(common)) {
             fail("E_RUNTIME_OVERFLOW", "integer division overflow");
         }
         const int64_t result = expr->op == "/" ? a / b : a % b;
@@ -1084,8 +1194,8 @@ Value Interpreter::Impl::eval_assign(const ExprPtr& expr) {
             uint64_t b = as_unsigned_bits(synthetic_right.integer);
             result = make_int(common, static_cast<int64_t>(op == "/" ? a / b : a % b));
         } else {
-            if (synthetic_left.integer == std::numeric_limits<int64_t>::min() &&
-                synthetic_right.integer == -1) {
+            if (synthetic_right.integer == -1 &&
+                synthetic_left.integer == signed_minimum(common)) {
                 fail("E_RUNTIME_OVERFLOW", "integer division overflow");
             }
             result = make_int(common, op == "/" ? synthetic_left.integer / synthetic_right.integer
@@ -1175,45 +1285,95 @@ bool Interpreter::Impl::is_host_function(const std::string& name) const {
 }
 
 Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
-    if (!expr->lhs || expr->lhs->kind != ExprKind::Name) {
-        fail("E_RUNTIME_CALL", "only direct function calls are supported in M0");
-    }
-    const std::string& name = expr->lhs->name;
-
-    if (name == "print") {
-        if (!is_host_function("print")) {
-            fail("E_RUNTIME_HOST_UNBOUND", "print is not bound");
+    if (!expr->indirect_call) {
+        if (!expr->lhs || expr->lhs->kind != ExprKind::Name) {
+            fail("E_RUNTIME_CALL", "direct call does not have a function name");
         }
-        if (expr->args.size() != 1) fail("E_RUNTIME_ARGUMENTS", "print expects one argument");
-        Value value = convert(eval(expr->args[0]), makeScalar(TypeKind::Int));
-        if (print_) print_(value.integer);
-        return make_int(makeScalar(TypeKind::Int), 0);
-    }
+        const std::string& name = expr->lhs->name;
 
-    if (is_host_function(name)) {
-        fail("E_RUNTIME_HOST_UNBOUND", "host function '" + name + "' is not bound");
-    }
-
-    const FunctionDeclPtr& decl = expr->callee;
-    if (!decl || !decl->has_body) {
-        fail("E_RUNTIME_UNDEFINED_FUNCTION", "undefined function '" + name + "'");
-    }
-    if (expr->args.size() > decl->params.size()) {
-        fail("E_RUNTIME_ARGUMENTS", "too many arguments for '" + name + "'");
-    }
-
-    std::vector<Value> args(decl->params.size());
-    std::vector<std::shared_ptr<Cell>> arg_cells(decl->params.size());
-    for (std::size_t i = 0; i < decl->params.size(); ++i) {
-        const Param& param = decl->params[i];
-        const TypePtr& param_type = param.type;
-        const bool present = i < expr->args.size() &&
-                             (i >= expr->arg_present.size() || expr->arg_present[i] != 0) &&
-                             expr->args[i] != nullptr;
-        if (param_type && param_type->kind == TypeKind::Reference) {
-            if (!present) {
-                fail("E_RUNTIME_REFERENCE", "missing reference argument");
+        if (name == "print") {
+            if (!is_host_function("print")) {
+                fail("E_RUNTIME_HOST_UNBOUND", "print is not bound");
             }
+            if (expr->args.size() != 1) fail("E_RUNTIME_ARGUMENTS", "print expects one argument");
+            Value value = convert(eval(expr->args[0]), makeScalar(TypeKind::Int));
+            if (print_) print_(value.integer);
+            return make_int(makeScalar(TypeKind::Int), 0);
+        }
+
+        if (is_host_function(name)) {
+            fail("E_RUNTIME_HOST_UNBOUND", "host function '" + name + "' is not bound");
+        }
+
+        const FunctionDeclPtr& decl = expr->callee;
+        if (!decl || !decl->has_body) {
+            fail("E_RUNTIME_UNDEFINED_FUNCTION", "undefined function '" + name + "'");
+        }
+        if (expr->args.size() > decl->params.size()) {
+            fail("E_RUNTIME_ARGUMENTS", "too many arguments for '" + name + "'");
+        }
+
+        std::vector<Value> args(decl->params.size());
+        std::vector<std::shared_ptr<Cell>> arg_cells(decl->params.size());
+        for (std::size_t i = 0; i < decl->params.size(); ++i) {
+            const Param& param = decl->params[i];
+            const TypePtr& param_type = param.type;
+            const bool present = i < expr->args.size() &&
+                                 (i >= expr->arg_present.size() || expr->arg_present[i] != 0) &&
+                                 expr->args[i] != nullptr;
+            if (param_type && param_type->kind == TypeKind::Reference) {
+                if (!present) {
+                    fail("E_RUNTIME_REFERENCE", "missing reference argument");
+                }
+                if (param_type->is_rvalue) {
+                    args[i] = convert(eval(expr->args[i]), param_type->element);
+                    arg_cells[i] = make_cell(clone(args[i]));
+                } else {
+                    arg_cells[i] = eval_lvalue(expr->args[i]).cell;
+                }
+            } else {
+                Value value;
+                if (present) {
+                    value = eval(expr->args[i]);
+                } else if (param.default_value) {
+                    value = eval(param.default_value);
+                } else {
+                    fail("E_RUNTIME_ARGUMENTS", "missing argument for '" + name + "'");
+                }
+                args[i] = convert(value, param_type);
+            }
+        }
+        return call_user_function(decl, args, arg_cells);
+    }
+
+    // Call through a function value / function pointer. The callee was fully
+    // selected at compile time; arguments are checked against the function
+    // type and defaults are never applied here.
+    Value callee = eval(expr->lhs);
+    if (callee.kind != ValueKind::Function) {
+        fail("E_RUNTIME_CALL", "call target is not a function value");
+    }
+    TypePtr function_type = callee.type;
+    if (!function_type || function_type->kind != TypeKind::Function) {
+        function_type = expr->lhs ? expr->lhs->type : nullptr;
+    }
+    if (!function_type || function_type->kind != TypeKind::Function) {
+        fail("E_RUNTIME_CALL", "function value has no function type");
+    }
+    if (expr->args.size() != function_type->params.size()) {
+        fail("E_RUNTIME_ARGUMENTS", "wrong argument count in function value call");
+    }
+
+    std::vector<Value> args(function_type->params.size());
+    std::vector<std::shared_ptr<Cell>> arg_cells(function_type->params.size());
+    for (std::size_t i = 0; i < function_type->params.size(); ++i) {
+        const TypePtr& param_type = function_type->params[i];
+        const bool present = i < expr->args.size() && expr->args[i] != nullptr &&
+                             (i >= expr->arg_present.size() || expr->arg_present[i] != 0);
+        if (!present) {
+            fail("E_RUNTIME_ARGUMENTS", "missing argument in function value call");
+        }
+        if (param_type && param_type->kind == TypeKind::Reference) {
             if (param_type->is_rvalue) {
                 args[i] = convert(eval(expr->args[i]), param_type->element);
                 arg_cells[i] = make_cell(clone(args[i]));
@@ -1221,18 +1381,23 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
                 arg_cells[i] = eval_lvalue(expr->args[i]).cell;
             }
         } else {
-            Value value;
-            if (present) {
-                value = eval(expr->args[i]);
-            } else if (param.default_value) {
-                value = eval(param.default_value);
-            } else {
-                fail("E_RUNTIME_ARGUMENTS", "missing argument for '" + name + "'");
-            }
-            args[i] = convert(value, param_type);
+            args[i] = convert(eval(expr->args[i]), param_type);
         }
     }
-    return call_user_function(decl, args, arg_cells);
+
+    if (callee.function && callee.function->has_body) {
+        return call_user_function(callee.function, args, arg_cells);
+    }
+    if (callee.function_name == "print" && is_host_function("print")) {
+        if (args.size() != 1) fail("E_RUNTIME_ARGUMENTS", "print expects one argument");
+        Value value = convert(args[0], makeScalar(TypeKind::Int));
+        if (print_) print_(value.integer);
+        return make_int(makeScalar(TypeKind::Int), 0);
+    }
+    if (!callee.function_name.empty()) {
+        fail("E_RUNTIME_HOST_UNBOUND", "host function '" + callee.function_name + "' is not bound");
+    }
+    fail("E_RUNTIME_NULL_FUNCTION", "call through an empty function value");
 }
 
 Value Interpreter::Impl::call_user_function(

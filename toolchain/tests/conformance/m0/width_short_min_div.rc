@@ -1,0 +1,4 @@
+int main() {
+    short s = -32768;
+    return (s / -1) == 32768 ? 1 : 0;
+}

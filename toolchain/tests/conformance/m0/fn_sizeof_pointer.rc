@@ -1,0 +1,3 @@
+int main() {
+    return sizeof(int(int, int)*) == 8 ? 1 : 0;
+}

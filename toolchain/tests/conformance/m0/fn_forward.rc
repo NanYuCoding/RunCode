@@ -1,0 +1,9 @@
+int later(int x);
+
+int(int) g = later;
+
+int main() {
+    return g(4);
+}
+
+int later(int x) { return x + 6; }

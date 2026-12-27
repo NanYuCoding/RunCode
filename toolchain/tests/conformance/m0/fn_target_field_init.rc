@@ -1,0 +1,13 @@
+int f(int x) { return 10 + x; }
+int f(double x) { return 20 + (int)x; }
+
+struct S {
+    int(int) cb;
+}
+
+S gs = { f };
+
+int main() {
+    S s = { f };
+    return gs.cb(5) + s.cb(6);
+}

@@ -1,0 +1,15 @@
+int g = 1;
+
+int& ref(int x) {
+    g = x;
+    return g;
+}
+
+int&(int) fv = ref;
+int&(int)* fp = &ref;
+
+int main() {
+    fv(5) = 7;
+    (*fp)(9) = 4;
+    return g;
+}

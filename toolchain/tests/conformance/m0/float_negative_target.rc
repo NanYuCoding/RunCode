@@ -1,0 +1,5 @@
+int main() {
+    float f = -1.5;
+    double d = +2.5;
+    return (int)(f * 2.0) + 5 + (int)d;
+}

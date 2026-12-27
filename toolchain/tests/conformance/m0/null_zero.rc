@@ -1,0 +1,16 @@
+struct S {
+    int a;
+    int b;
+}
+
+int main() {
+    int x = null;
+    bool b = null;
+    int[3] a = null;
+    S s = null;
+    if (x != 0) { return 1; }
+    if (b) { return 2; }
+    if (a[0] + a[1] + a[2] != 0) { return 3; }
+    if (s.a + s.b != 0) { return 4; }
+    return 0;
+}

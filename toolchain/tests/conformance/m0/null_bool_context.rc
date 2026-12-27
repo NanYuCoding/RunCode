@@ -1,0 +1,11 @@
+int main() {
+    bool a = (null ? true : false);
+    bool b = !null;
+    bool c = (null && true);
+    bool d = (null || true);
+    if (a) { return 1; }
+    if (!b) { return 2; }
+    if (c) { return 3; }
+    if (!d) { return 4; }
+    return 0;
+}

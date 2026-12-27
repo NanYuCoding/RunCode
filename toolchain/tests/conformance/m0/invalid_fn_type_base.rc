@@ -1,0 +1,5 @@
+type F int(int)
+
+int main() {
+    return 0;
+}

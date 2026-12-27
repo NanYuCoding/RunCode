@@ -1,0 +1,10 @@
+int f(int x) { return 10 + x; }
+int f(double x) { return 20 + (int)x; }
+
+int apply(int(int) cb) {
+    return cb(5);
+}
+
+int main() {
+    return apply(f);
+}

@@ -22,6 +22,10 @@
   selection. Default arguments must be compile-time constants; M0 rejects
   defaults on reference parameters.
 
+  Function types R(P...) and function pointers R(P...)* are supported, including
+  function values, &function, fv(args), (*fp)(args), and target-type overload
+  selection. Calling conventions, C-style variadics, and methods are excluded.
+
   auto is parsed here only for local variable declarations. It is not valid
   in function signatures, fields, type declarations, globals, casts, or
   sizeof.
@@ -82,8 +86,16 @@ initializer =
     ;
 
 (* M0 permits at most one array dimension, but pointers may surround it. *)
-type = [ "const" ] base_type { "*" | "&" | "&&" }
-       [ array_suffix { "*" | "&" | "&&" } ] ;
+(* Function values use R(P...); function pointers add *. A leading
+   parenthesized return type disambiguates function-returning types,
+   e.g. (int(int)*)(int). Calling conventions and C-style variadics are
+   not part of M0. *)
+type = grouped_type | simple_type ;
+grouped_type = "(" type ")" { type_suffix } ;
+simple_type = [ "const" ] base_type { type_suffix } ;
+type_suffix = "*" | "&" | "&&" | array_suffix | function_suffix ;
+function_suffix = "(" [ type_list ] ")" ;
+type_list = type { "," type } ;
 array_suffix = "[" [ INTEGER ] "]" ;
 
 base_type =

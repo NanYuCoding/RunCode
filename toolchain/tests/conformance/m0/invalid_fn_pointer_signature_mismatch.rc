@@ -1,0 +1,9 @@
+int f(int x) { return x; }
+double g(int x) { return (double)x; }
+
+int main() {
+    int(int)* p = &f;
+    double(int)* q = &g;
+    p = q;
+    return 0;
+}

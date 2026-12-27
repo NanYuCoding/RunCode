@@ -1,0 +1,8 @@
+int add(int a, int b) { return a + b; }
+
+int main() {
+    int(int, int)* p = &add;
+    void* raw = (void*)p;
+    int(int, int)* q = (int(int, int)*)raw;
+    return (*q)(2, 3);
+}

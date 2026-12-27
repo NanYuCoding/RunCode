@@ -136,6 +136,7 @@ struct Token {
     double float_value = 0.0;
     bool is_unsigned_literal = false;
     bool is_float_literal = false;
+    bool is_int64_min_magnitude = false;
     SourceLocation location;
 };
 
@@ -150,6 +151,7 @@ private:
     char peek(std::size_t offset = 0) const;
     char advance();
     void skip_whitespace_and_comments();
+    void validate_utf8();
 
     Token scan_identifier();
     Token scan_number();

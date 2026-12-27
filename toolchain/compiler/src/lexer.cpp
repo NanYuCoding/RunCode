@@ -144,7 +144,78 @@ void Lexer::error(const std::string& code, const SourceLocation& location, const
     diagnostics_.error(code, location, message);
 }
 
+void Lexer::validate_utf8() {
+    std::size_t i = 0;
+    int line = 1;
+    int column = 1;
+    while (i < source_.size()) {
+        const unsigned char c = static_cast<unsigned char>(source_[i]);
+        if (c < 0x80) {
+            if (c == '\n') {
+                ++line;
+                column = 1;
+            } else {
+                ++column;
+            }
+            ++i;
+            continue;
+        }
+
+        int continuation = 0;
+        unsigned char second_min = 0x80;
+        unsigned char second_max = 0xBF;
+        if (c >= 0xC2 && c <= 0xDF) {
+            continuation = 1;
+        } else if (c == 0xE0) {
+            continuation = 2;
+            second_min = 0xA0;
+        } else if (c >= 0xE1 && c <= 0xEC) {
+            continuation = 2;
+        } else if (c == 0xED) {
+            continuation = 2;
+            second_max = 0x9F;
+        } else if (c >= 0xEE && c <= 0xEF) {
+            continuation = 2;
+        } else if (c == 0xF0) {
+            continuation = 3;
+            second_min = 0x90;
+        } else if (c >= 0xF1 && c <= 0xF3) {
+            continuation = 3;
+        } else if (c == 0xF4) {
+            continuation = 3;
+            second_max = 0x8F;
+        } else {
+            error("E_LEX_UTF8", SourceLocation{line, column},
+                  "invalid UTF-8 byte sequence");
+            return;
+        }
+
+        if (i + static_cast<std::size_t>(continuation) >= source_.size()) {
+            error("E_LEX_UTF8", SourceLocation{line, column},
+                  "truncated UTF-8 byte sequence");
+            return;
+        }
+        const unsigned char second = static_cast<unsigned char>(source_[i + 1]);
+        if (second < second_min || second > second_max) {
+            error("E_LEX_UTF8", SourceLocation{line, column},
+                  "invalid UTF-8 byte sequence");
+            return;
+        }
+        for (int k = 2; k <= continuation; ++k) {
+            const unsigned char next = static_cast<unsigned char>(source_[i + k]);
+            if (next < 0x80 || next > 0xBF) {
+                error("E_LEX_UTF8", SourceLocation{line, column},
+                      "invalid UTF-8 byte sequence");
+                return;
+            }
+        }
+        i += static_cast<std::size_t>(continuation) + 1;
+        column += continuation + 1;
+    }
+}
+
 std::vector<Token> Lexer::tokenize() {
+    validate_utf8();
     std::vector<Token> tokens;
     while (true) {
         skip_whitespace_and_comments();
@@ -396,29 +467,29 @@ Token Lexer::scan_number() {
         }
     }
 
-    bool float_suffix = false;
-    bool unsigned_suffix = false;
-    if (peek() == 'f' || peek() == 'F') {
-        float_suffix = true;
-        advance();
-    } else if (peek() == 'u' || peek() == 'U') {
-        unsigned_suffix = true;
-        advance();
+    const std::size_t numeric_end = index_;
+    bool bad_suffix = false;
+    // RC integer and floating literals have no suffixes (u/U, l/L, f/F, ...).
+    // Any identifier-like run glued to the number is a lexical error.
+    if (!at_end() && is_identifier_start(peek())) {
+        bad_suffix = true;
+        while (!at_end() && is_identifier_continue(peek())) advance();
+    }
+    if (bad_suffix) {
+        error("E_LEX_BAD_NUMBER", token.location, "numeric suffixes are not allowed");
     }
 
-    token.text = std::string(source_.substr(start, index_ - start));
-    token.is_unsigned_literal = unsigned_suffix;
+    token.text = std::string(source_.substr(start, numeric_end - start));
+    token.is_unsigned_literal = false;
+    token.is_float_literal = false;
 
     const bool has_dot = token.text.find('.') != std::string::npos;
     const bool has_exp = token.text.find('e') != std::string::npos ||
                          token.text.find('E') != std::string::npos;
-    const bool is_float = !is_hex && !is_binary && (float_suffix || has_dot || has_exp);
+    const bool is_float = !is_hex && !is_binary && (has_dot || has_exp);
 
     std::string numeric = token.text;
     if (is_float) {
-        if (!numeric.empty() && (numeric.back() == 'f' || numeric.back() == 'F')) {
-            numeric.pop_back();
-        }
         char* end = nullptr;
         errno = 0;
         token.float_value = std::strtod(numeric.c_str(), &end);
@@ -426,27 +497,45 @@ Token Lexer::scan_number() {
             error("E_LEX_BAD_NUMBER", token.location, "invalid floating literal");
         }
         token.kind = TokenKind::FloatLiteral;
-        token.is_float_literal = float_suffix;
         return token;
     }
 
-    if (unsigned_suffix && !numeric.empty() &&
-        (numeric.back() == 'u' || numeric.back() == 'U')) {
-        numeric.pop_back();
-    }
-
+    const uint64_t int64_min_magnitude = uint64_t{1} << 63;
     if (is_binary) {
-        int64_t value = 0;
+        uint64_t value = 0;
+        bool overflow = false;
         for (std::size_t i = 2; i < numeric.size(); ++i) {
-            value = value * 2 + (numeric[i] - '0');
+            const uint64_t digit = static_cast<uint64_t>(numeric[i] - '0');
+            if (value > (std::numeric_limits<uint64_t>::max() - digit) / 2) {
+                overflow = true;
+                break;
+            }
+            value = value * 2 + digit;
         }
-        token.int_value = value;
+        if (overflow) {
+            error("E_LEX_BAD_NUMBER", token.location, "invalid integer literal");
+        } else if (value == int64_min_magnitude) {
+            token.int_value = std::numeric_limits<int64_t>::min();
+            token.is_int64_min_magnitude = true;
+        } else if (value > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+            error("E_LEX_BAD_NUMBER", token.location, "invalid integer literal");
+        } else {
+            token.int_value = static_cast<int64_t>(value);
+        }
     } else {
         char* end = nullptr;
         errno = 0;
-        token.int_value = std::strtoll(numeric.c_str(), &end, is_hex ? 0 : 10);
+        const unsigned long long magnitude =
+            std::strtoull(numeric.c_str(), &end, is_hex ? 0 : 10);
         if (errno == ERANGE || end == numeric.c_str() || *end != '\0') {
             error("E_LEX_BAD_NUMBER", token.location, "invalid integer literal");
+        } else if (magnitude == int64_min_magnitude) {
+            token.int_value = std::numeric_limits<int64_t>::min();
+            token.is_int64_min_magnitude = true;
+        } else if (magnitude > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+            error("E_LEX_BAD_NUMBER", token.location, "invalid integer literal");
+        } else {
+            token.int_value = static_cast<int64_t>(magnitude);
         }
     }
     token.kind = TokenKind::IntLiteral;

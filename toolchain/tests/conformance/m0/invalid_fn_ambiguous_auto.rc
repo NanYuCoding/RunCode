@@ -1,0 +1,7 @@
+int f(int x) { return x; }
+int f(double x) { return 2; }
+
+int main() {
+    auto g = f;
+    return 0;
+}

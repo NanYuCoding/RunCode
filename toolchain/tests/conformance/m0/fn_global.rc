@@ -1,0 +1,8 @@
+int add(int a, int b) { return a + b; }
+
+int(int, int) gf = add;
+int(int, int)* gp = &add;
+
+int main() {
+    return gf(1, 2) + (*gp)(3, 4);
+}

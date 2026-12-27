@@ -1,0 +1,5 @@
+int(int)[2] a;
+
+int main() {
+    return 0;
+}

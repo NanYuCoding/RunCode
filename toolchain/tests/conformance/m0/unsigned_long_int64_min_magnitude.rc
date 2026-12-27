@@ -1,0 +1,4 @@
+int main() {
+    unsigned long x = 9223372036854775808;
+    return (int)(x >> 63);
+}

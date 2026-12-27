@@ -58,6 +58,12 @@ void run_case(const TestCase& test) {
         [&](int64_t value) { printed.push_back(value); });
     const rc::ExecutionResult result = interpreter.run();
     if (!result.ok) {
+        if (test.expected_runtime_code == nullptr) {
+            ++failures;
+            std::cerr << "[FAIL] " << test.name << ": unexpected runtime error "
+                      << result.error_code << ": " << result.error_message << '\n';
+            return;
+        }
         if (!contains(result.error_code, test.expected_runtime_code)) {
             ++failures;
             std::cerr << "[FAIL] " << test.name << ": runtime error "
@@ -65,6 +71,14 @@ void run_case(const TestCase& test) {
             return;
         }
         ++passed;
+        return;
+    }
+
+    if (test.expected_runtime_code != nullptr) {
+        ++failures;
+        std::cerr << "[FAIL] " << test.name << ": expected runtime error "
+                  << test.expected_runtime_code << ", but the program finished with exit "
+                  << result.exit_code << '\n';
         return;
     }
 
@@ -144,7 +158,7 @@ int main() {
          true, 7},
         {"void_function", "int g = 0; void set() { g = 5; } "
                           "int main() { set(); return g; }", true, 5},
-        {"float_value", "int main() { float f = 1.5f; return (int)(f * 2.0f); }", true, 3},
+        {"float_value", "int main() { float f = 1.5; return (int)(f * 2.0); }", true, 3},
         {"unsigned_value", "int main() { unsigned int u = 4; return (int)(u + 1); }", true, 5},
         {"exit_statement", "int main() { exit(3); return 0; }", true, 3},
         {"const_assign", "int main() { const int x = 1; x = 2; return 0; }", false, 0,
@@ -388,6 +402,333 @@ int main() {
         {"namespace_global_undeclared", "namespace A { int x = 1; } "
                                         "int main() { return x; }", false, 0,
          "E_SEMA_UNDECLARED_NAME"},
+        {"fn_value_local", "int add(int a, int b) { return a + b; } "
+                           "int main() { int(int, int) f = add; return f(2, 3); }", true, 5},
+        {"fn_pointer_local", "int add(int a, int b) { return a + b; } "
+                             "int main() { int(int, int)* p = &add; return (*p)(4, 5); }", true, 9},
+        {"fn_param_value", "int add(int a, int b) { return a + b; } "
+                           "int apply(int(int, int) f, int a, int b) { return f(a, b); } "
+                           "int main() { return apply(add, 3, 4); }", true, 7},
+        {"fn_param_pointer", "int add(int a, int b) { return a + b; } "
+                             "int apply(int(int, int)* f, int a, int b) { return (*f)(a, b); } "
+                             "int main() { return apply(&add, 3, 4); }", true, 7},
+        {"fn_return_pointer", "int add(int a, int b) { return a + b; } "
+                              "int(int, int)* pick() { return &add; } "
+                              "int main() { return (*pick())(2, 3); }", true, 5},
+        {"fn_global_value_pointer", "int add(int a, int b) { return a + b; } "
+                                    "int(int, int) gf = add; int(int, int)* gp = &add; "
+                                    "int main() { return gf(1, 2) + (*gp)(3, 4); }", true, 10},
+        {"fn_struct_field", "int add(int a, int b) { return a + b; } "
+                            "struct Ops { int(int, int) f; int(int, int)* p; } "
+                            "Ops gops = { add, &add }; "
+                            "int main() { Ops ops = { add, &add }; "
+                            "return ops.f(1, 2) + (*ops.p)(3, 4) + gops.f(1, 1) + (*gops.p)(2, 2); }",
+         true, 16},
+        {"fn_target_initializer", "int f(int x) { return 10 + x; } "
+                                  "int f(double x) { return 20 + (int)x; } "
+                                  "int(int) g = f; "
+                                  "int main() { int(int) h = f; return g(5) + h(6); }", true, 31},
+        {"fn_target_assignment", "int f(int x) { return 10 + x; } "
+                                 "int f(double x) { return 20 + (int)x; } "
+                                 "int base(int x) { return x; } "
+                                 "int main() { int(int) g = base; g = f; return g(5); }", true, 15},
+        {"fn_target_return", "int f(int x) { return 10 + x; } "
+                             "int f(double x) { return 20 + (int)x; } "
+                             "int(int)* pick() { return &f; } "
+                             "int main() { return (*pick())(5); }", true, 15},
+        {"fn_target_return_value", "int f(int x) { return 10 + x; } "
+                                   "int f(double x) { return 20 + (int)x; } "
+                                   "int(int) pick() { return f; } "
+                                   "int main() { return pick()(5); }", true, 15},
+        {"fn_target_cast", "int f(int x) { return 10 + x; } "
+                           "int f(double x) { return 20 + (int)x; } "
+                           "int main() { int(int) a = (int(int))f; "
+                           "int(int)* p = (int(int)*)&f; return a(5) + (*p)(6); }", true, 31},
+        {"fn_target_argument", "int f(int x) { return 10 + x; } "
+                               "int f(double x) { return 20 + (int)x; } "
+                               "int apply(int(int) cb) { return cb(5); } "
+                               "int main() { return apply(f); }", true, 15},
+        {"fn_target_field_init", "int f(int x) { return 10 + x; } "
+                                 "int f(double x) { return 20 + (int)x; } "
+                                 "struct S { int(int) cb; } S gs = { f }; "
+                                 "int main() { S s = { f }; return gs.cb(5) + s.cb(6); }", true, 31},
+        {"fn_target_field_assign", "int f(int x) { return 10 + x; } "
+                                   "int f(double x) { return 20 + (int)x; } "
+                                   "int base(int x) { return x; } "
+                                   "struct S { int(int) cb; } "
+                                   "int main() { S s = { base }; s.cb = f; return s.cb(5); }", true,
+         15},
+        {"fn_auto_unique", "int add(int a, int b) { return a + b; } "
+                           "int main() { auto g = add; auto p = &add; return g(1, 2) + (*p)(3, 4); }",
+         true, 10},
+        {"fn_auto_cast", "int f(int x) { return 10 + x; } "
+                         "int f(double x) { return 20 + (int)x; } "
+                         "int main() { auto g = (int(int))f; return g(5); }", true, 15},
+        {"fn_auto_ambiguous", "int f(int x) { return x; } int f(double x) { return 2; } "
+                              "int main() { auto g = f; return 0; }", false, 0,
+         "E_SEMA_AMBIGUOUS_OVERLOAD"},
+        {"fn_namespace", "namespace N { int f(int x) { return 10 + x; } "
+                         "int f(double x) { return 20 + (int)x; } "
+                         "int(int) g = f; int(int)* p = &f; } "
+                         "int main() { return N::g(1) + (*N::p)(2); }", true, 23},
+        {"fn_defaults", "int f(int a = 1, int b = 2) { return a * 10 + b; } "
+                        "int main() { int(int, int) g = f; return f() + g(3, 4); }", true, 46},
+        {"fn_defaults_value_missing", "int f(int a = 1, int b = 2) { return a; } "
+                                      "int main() { int(int, int) g = f; return g(3); }", false, 0,
+         "E_SEMA_MISSING_ARGUMENT"},
+        {"fn_ref_param_value", "int inc(int& x) { x = x + 1; return x; } "
+                               "int(int&) rv = inc; "
+                               "int main() { int x = 4; int n = rv(x); return x * 10 + n; }", true,
+         55},
+        {"fn_ref_to_pointer", "int add(int a, int b) { return a + b; } "
+                              "int sub(int a, int b) { return a - b; } "
+                              "int main() { int(int, int)* p = &add; int(int, int)*& r = p; "
+                              "r = &sub; return (*r)(5, 2); }", true, 3},
+        {"fn_pointer_identity", "int add(int a, int b) { return a + b; } "
+                                "int main() { int(int, int)* p = &add; int(int, int)* q = &add; "
+                                "if (p != q) { return 1; } if (p == nullptr) { return 2; } return 7; }",
+         true, 7},
+        {"fn_sizeof_pointer", "int main() { return sizeof(int(int, int)*) == 8 ? 1 : 0; }", true, 1},
+        {"fn_void_pointer_roundtrip", "int add(int a, int b) { return a + b; } "
+                                      "int main() { int(int, int)* p = &add; void* raw = (void*)p; "
+                                      "int(int, int)* q = (int(int, int)*)raw; return (*q)(2, 3); }",
+         true, 5},
+        {"fn_pointer_array", "int add(int a, int b) { return a + b; } "
+                             "int sub(int a, int b) { return a - b; } "
+                             "int main() { int(int, int)*[2] a = { &add, &sub }; "
+                             "return (*a[0])(5, 2) + (*a[1])(5, 2); }", true, 10},
+        {"fn_void_return", "int g = 0; void set(int x) { g = x; } "
+                           "void(int) vf = set; void(int)* vp = &set; "
+                           "int main() { vf(3); (*vp)(4); return g; }", true, 4},
+        {"fn_nested_return", "int add(int a, int b) { return a + b; } "
+                             "int(int, int)* pick(int which) { if (which == 0) { return &add; } "
+                             "return &add; } "
+                             "int(int, int)*(int) fp = pick; "
+                             "int main() { return (*fp(0))(3, 4); }", true, 7},
+        {"fn_forward", "int later(int x); int(int) g = later; "
+                       "int main() { return g(4); } int later(int x) { return x + 6; }", true, 10},
+        {"fn_nominal_callback", "int add(int a, int b) { return a + b; } "
+                                "type Callback int(int, int)* "
+                                "int main() { Callback cb = (Callback)&add; "
+                                "return sizeof(Callback) == 8 ? 1 : 0; }", true, 1},
+        {"fn_null_pointer_call", "int main() { int(int, int)* p = nullptr; return (*p)(1, 2); }",
+         true, 0, nullptr, "E_RUNTIME_NULL"},
+        {"fn_empty_value_call", "int main() { int(int, int) f; return f(1, 2); }", true, 0,
+         nullptr, "E_RUNTIME_NULL_FUNCTION"},
+        {"fn_sizeof_value", "int main() { int(int) f; return (int)sizeof(f); }", false, 0,
+         "E_SEMA_SIZEOF_FUNCTION"},
+        {"fn_sizeof_type", "int main() { return (int)sizeof(int(int)); }", false, 0,
+         "E_SEMA_SIZEOF_FUNCTION"},
+        {"fn_array_of_function", "int(int)[2] a; int main() { return 0; }", false, 0,
+         "E_SEMA_FUNCTION_ARRAY"},
+        {"fn_reference", "int(int)& r; int main() { return 0; }", false, 0,
+         "E_SEMA_FUNCTION_REFERENCE"},
+        {"fn_return_value", "int add(int a, int b) { return a + b; } "
+                            "int(int, int) pick() { return add; } "
+                            "int main() { return pick()(2, 3); }", true, 5},
+        {"fn_return_array", "int[3](int) g; int main() { return 0; }", false, 0,
+         "E_SEMA_FUNCTION_RETURN_ARRAY"},
+        {"fn_value_to_pointer", "int add(int a, int b) { return a + b; } "
+                                "int main() { int(int, int) f = add; int(int, int)* p = f; return 0; }",
+         false, 0, "E_SEMA_INITIALIZER_TYPE"},
+        {"fn_pointer_to_value", "int add(int a, int b) { return a + b; } "
+                                "int main() { int(int, int)* p = &add; int(int, int) f = p; return 0; }",
+         false, 0, "E_SEMA_INITIALIZER_TYPE"},
+        {"fn_pointer_direct_call", "int add(int a, int b) { return a + b; } "
+                                   "int main() { int(int, int)* p = &add; return p(1, 2); }",
+         false, 0, "E_SEMA_CALL_POINTER"},
+        {"fn_value_missing_arg", "int add(int a, int b) { return a + b; } "
+                                 "int main() { int(int, int) g = add; return g(1); }", false, 0,
+         "E_SEMA_MISSING_ARGUMENT"},
+        {"fn_value_too_many_args", "int add(int a, int b) { return a + b; } "
+                                   "int main() { int(int, int) g = add; return g(1, 2, 3); }",
+         false, 0, "E_SEMA_ARGUMENT_COUNT"},
+        {"fn_default_not_shortened", "int add(int a, int b = 1) { return a + b; } "
+                                     "int main() { int(int)* p = &add; return 0; }", false, 0,
+         "E_SEMA_OVERLOAD_UNRESOLVED"},
+        {"fn_wrong_target", "int f(int x) { return x; } int f(double x) { return 2; } "
+                            "int main() { int(long) g = f; return 0; }", false, 0,
+         "E_SEMA_OVERLOAD_UNRESOLVED"},
+        {"fn_cast_value_pointer", "int add(int a, int b) { return a + b; } "
+                                  "int main() { int(int, int) f = add; "
+                                  "int(int, int)* p = (int(int, int)*)f; return 0; }", false, 0,
+         "E_SEMA_CAST"},
+        {"fn_cast_pointer_value", "int add(int a, int b) { return a + b; } "
+                                  "int main() { int(int, int)* p = &add; "
+                                  "int(int, int) f = (int(int, int))p; return 0; }", false, 0,
+         "E_SEMA_CAST"},
+        {"fn_pointer_index", "int add(int a, int b) { return a + b; } "
+                             "int main() { int(int, int)* p = &add; "
+                             "return p[0] == nullptr ? 1 : 0; }", false, 0,
+         "E_SEMA_FUNCTION_POINTER_ARITH"},
+        {"fn_pointer_arithmetic", "int add(int a, int b) { return a + b; } "
+                                  "int main() { int(int, int)* p = &add; p = p + 1; return 0; }",
+         false, 0, "E_SEMA_ARITHMETIC_TYPE"},
+        {"fn_pointer_void_implicit", "int add(int a, int b) { return a + b; } "
+                                     "int main() { int(int, int)* p = &add; void* raw = p; return 0; }",
+         false, 0, "E_SEMA_INITIALIZER_TYPE"},
+        {"fn_void_to_pointer_implicit", "int main() { void* raw = nullptr; int(int)* p = raw; return 0; }",
+         false, 0, "E_SEMA_INITIALIZER_TYPE"},
+        {"fn_type_base", "type F int(int) int main() { return 0; }", false, 0,
+         "E_SEMA_TYPE_BASE"},
+        {"fn_param_name", "int apply(int(int x) f) { return 0; } int main() { return 0; }",
+         false, 0, "E_PARSE_FUNCTION_TYPE_PARAM"},
+        {"fn_param_default", "int apply(int(int = 0) f) { return 0; } int main() { return 0; }",
+         false, 0, "E_PARSE_FUNCTION_TYPE_PARAM"},
+        {"fn_param_void", "int apply(int(void) f) { return 0; } int main() { return 0; }",
+         false, 0, "E_SEMA_FUNCTION_PARAM_VOID"},
+        {"fn_param_array", "int apply(int(int[2]) f) { return 0; } int main() { return 0; }",
+         false, 0, "E_SEMA_FUNCTION_PARAM_ARRAY"},
+        {"fn_assign_through_pointer", "int add(int a, int b) { return a + b; } "
+                                      "int main() { int(int, int)* p = &add; int(int, int) g = add; "
+                                      "*p = g; return 0; }", false, 0,
+         "E_SEMA_ASSIGN_FUNCTION"},
+        {"fn_call_nonfunction", "int main() { int x = 1; return x(2); }", false, 0,
+         "E_SEMA_CALL_TARGET"},
+        {"fn_call_undeclared", "int main() { return nope(1); }", false, 0,
+         "E_SEMA_UNDECLARED_FUNCTION"},
+        {"fn_grouped_return_type", "int add(int a, int b) { return a + b; } "
+                                   "int(int, int)* pick(int which) { return &add; } "
+                                   "(int(int, int)*)(int) fp = pick; "
+                                   "int main() { (int(int, int)*)(int) lp = pick; "
+                                   "return (*fp(0))(3, 4) + (*lp(0))(1, 2); }", true, 10},
+        {"fn_grouped_function_return", "int add(int a, int b) { return a + b; } "
+                                       "int(int, int) pick(int which) { return add; } "
+                                       "(int(int, int))(int) fp = pick; "
+                                       "int main() { return fp(0)(2, 3); }", true, 5},
+        {"fn_grouped_cast_statement", "int main() { int x = 3; (int)x; return x; }", true, 3},
+        {"fn_value_signature_mismatch", "int f(int x) { return x; } double g(int x) { return (double)x; } "
+                                        "int main() { int(int) a = f; double(int) b = g; a = b; return 0; }",
+         false, 0, "E_SEMA_ASSIGN_TYPE"},
+        {"fn_pointer_signature_mismatch", "int f(int x) { return x; } double g(int x) { return (double)x; } "
+                                          "int main() { int(int)* p = &f; double(int)* q = &g; "
+                                          "p = q; return 0; }", false, 0,
+         "E_SEMA_ASSIGN_TYPE"},
+        {"fn_ref_return", "int g = 1; int& ref(int x) { g = x; return g; } "
+                          "int&(int) fv = ref; int&(int)* fp = &ref; "
+                          "int main() { fv(5) = 7; (*fp)(9) = 4; return g; }", true, 4},
+
+        {"null_scalar_zero", "int main() { int x = null; bool b = null; char c = null; "
+                             "float f = null; return x + (b ? 1 : 0) + (int)c + (int)f; }",
+         true, 0},
+        {"null_struct_zero", "struct S { int a; int b; } "
+                             "int main() { S s = null; return s.a + s.b; }", true, 0},
+        {"null_array_zero", "int main() { int[3] a = null; return a[0] + a[1] + a[2]; }",
+         true, 0},
+        {"null_bool_context", "int main() { bool a = (null ? true : false); bool b = !null; "
+                              "bool c = (null && true); bool d = (null || true); "
+                              "if (a) { return 1; } if (!b) { return 2; } "
+                              "if (c) { return 3; } if (!d) { return 4; } return 0; }",
+         true, 0},
+        {"null_bool_compare", "int main() { bool b = null; if (b != null) { return 1; } "
+                              "if (null == true) { return 2; } return 0; }", true, 0},
+        {"null_to_pointer_error", "int main() { int* p = null; return 0; }", false, 0,
+         "E_SEMA_INITIALIZER_TYPE"},
+        {"null_explicit_pointer_error", "int main() { int* p = (int*)null; return 0; }",
+         false, 0, "E_SEMA_CAST"},
+        {"nullptr_to_scalar_error", "int main() { int x = nullptr; return 0; }", false, 0,
+         "E_SEMA_INITIALIZER_TYPE"},
+        {"integer_zero_to_pointer_error", "int main() { int* p = 0; return 0; }", false, 0,
+         "E_SEMA_INITIALIZER_TYPE"},
+
+        {"const_pointer_add_ok", "int main() { int x = 7; int* p = &x; const int* q = p; "
+                                 "*p = 9; return *q; }", true, 9},
+        {"const_pointer_drop_error", "int main() { int x = 1; const int* p = &x; "
+                                     "int* q = p; return 0; }", false, 0,
+         "E_SEMA_INITIALIZER_TYPE"},
+        {"const_pointer_compare", "int main() { int x = 1; int* p = &x; const int* q = p; "
+                                  "return p == q ? 1 : 0; }", true, 1},
+        {"const_pointer_ternary", "int main() { int x = 3; int* p = &x; const int* q = p; "
+                                  "bool c = true; const int* r = c ? p : q; return *r; }",
+         true, 3},
+        {"const_pointer_overload", "int f(int* p) { return 1; } "
+                                   "int f(const int* p) { return 2; } "
+                                   "int main() { int x = 1; int* p = &x; const int* q = p; "
+                                   "return f(p) * 10 + f(q); }", true, 12},
+        {"const_void_pointer_error", "int main() { const void* p = nullptr; return 0; }",
+         false, 0, "E_SEMA_CONST_VOID"},
+        {"const_void_error", "int main() { const void x; return 0; }", false, 0,
+         "E_SEMA_CONST_VOID"},
+
+        {"number_suffix_u_error", "int main() { int x = 1u; return x; }", false, 0,
+         "E_LEX_BAD_NUMBER"},
+        {"number_suffix_upper_u_error", "int main() { int x = 1U; return x; }", false, 0,
+         "E_LEX_BAD_NUMBER"},
+        {"number_suffix_l_error", "int main() { long x = 1L; return 0; }", false, 0,
+         "E_LEX_BAD_NUMBER"},
+        {"number_suffix_f_error", "int main() { float f = 1.5f; return 0; }", false, 0,
+         "E_LEX_BAD_NUMBER"},
+        {"number_suffix_hex_error", "int main() { int x = 0xFFu; return 0; }", false, 0,
+         "E_LEX_BAD_NUMBER"},
+        {"numbers_without_suffix", "int main() { int a = 10; long b = 0x10; double c = 1.5; "
+                                   "return a + (int)b + (int)c; }", true, 27},
+        {"float_literal_target", "int main() { float f = 1.5; double d = 2.5; "
+                                 "return (int)(f * 2.0) + (int)d; }", true, 5},
+        {"float_literal_negative_target", "int main() { float f = -1.5; "
+                                          "double d = +2.5; "
+                                          "return (int)(f * 2.0) + 5 + (int)d; }", true, 4},
+
+        {"negative_int_min", "int main() { int x = -2147483648; "
+                             "return x == -2147483648 ? 7 : 0; }", true, 7},
+        {"negative_width_min", "int main() { short s = -32768; char c = -128; "
+                               "long l = -2147483648; if (s != -32768) { return 1; } "
+                               "if (c != -128) { return 2; } "
+                               "if (l != -2147483648) { return 3; } return 0; }", true, 0},
+        {"negative_min_auto_int", "int main() { auto x = -2147483648; "
+                                  "return sizeof(x) == 4 ? 1 : 0; }", true, 1},
+        {"negative_min_parenthesized_error", "int main() { int x = -(2147483648); return 0; }",
+         false, 0, "E_SEMA_INITIALIZER_TYPE"},
+        {"positive_min_literal_long", "int main() { long x = 2147483648; "
+                                      "return x == 2147483648 ? 1 : 0; }", true, 1},
+        {"positive_min_literal_int_error", "int main() { int x = 2147483648; return 0; }",
+         false, 0, "E_SEMA_INITIALIZER_TYPE"},
+        {"negative_long_min", "int main() { long x = -9223372036854775808; "
+                              "return x == -9223372036854775807 - 1 ? 1 : 0; }", true, 1},
+        {"negative_long_min_hex", "int main() { long x = -0x8000000000000000; "
+                                  "return x == -9223372036854775807 - 1 ? 1 : 0; }", true, 1},
+        {"unsigned_long_int64_min_magnitude", "int main() { "
+                                              "unsigned long x = 9223372036854775808; "
+                                              "return (int)(x >> 63); }", true, 1},
+        {"positive_int64_min_magnitude_error", "int main() { "
+                                               "long x = 9223372036854775808; return 0; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+        {"parenthesized_long_min_error", "int main() { long x = -(9223372036854775808); "
+                                         "return 0; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+
+        {"runtime_int_min_division", "int main() { int x = -2147483648; return x / -1; }",
+         true, 0, nullptr, "E_RUNTIME_OVERFLOW"},
+        {"runtime_int_min_modulo", "int main() { int x = -2147483648; return x % -1; }",
+         true, 0, nullptr, "E_RUNTIME_OVERFLOW"},
+        {"runtime_int_min_divide_assign", "int main() { int x = -2147483648; "
+                                          "x /= -1; return x; }",
+         true, 0, nullptr, "E_RUNTIME_OVERFLOW"},
+        {"runtime_long_min_division", "int main() { long x = -9223372036854775807 - 1; "
+                                      "return (int)(x / -1); }",
+         true, 0, nullptr, "E_RUNTIME_OVERFLOW"},
+        {"runtime_long_min_modulo", "int main() { long x = -9223372036854775807 - 1; "
+                                    "return (int)(x % -1); }",
+         true, 0, nullptr, "E_RUNTIME_OVERFLOW"},
+        {"short_min_division_ok", "int main() { short s = -32768; "
+                                  "return (s / -1) == 32768 ? 1 : 0; }", true, 1},
+
+        {"invalid_utf8_comment", "// \x80\nint main() { return 0; }", false, 0,
+         "E_LEX_UTF8"},
+        {"invalid_utf8_truncated", "// \xE4\xB8\nint main() { return 0; }", false, 0,
+         "E_LEX_UTF8"},
+        {"invalid_utf8_continuation", "// \xC3\x28\nint main() { return 0; }", false, 0,
+         "E_LEX_UTF8"},
+        {"valid_utf8_comment", "// \xE4\xB8\xAD\xE6\x96\x87\nint main() { return 0; }",
+         true, 0},
+        {"constant_div_zero", "int main() { int x = 1 / 0; return 0; }", false, 0,
+         "E_SEMA_CONST_DIV_ZERO"},
+        {"constant_mod_zero", "int main() { int x = 1 % 0; return 0; }", false, 0,
+         "E_SEMA_CONST_DIV_ZERO"},
+        {"constant_int_min_division", "int main() { int x = -2147483648 / -1; return 0; }",
+         false, 0, "E_SEMA_CONST_OVERFLOW"},
+        {"constant_long_min_division", "int main() { long x = -9223372036854775808 / -1; return 0; }",
+         false, 0, "E_SEMA_CONST_OVERFLOW"},
+        {"constant_division_ok", "int main() { int x = 4 / 2; return x; }", true, 2},
     };
 
     for (const TestCase& test : cases) {

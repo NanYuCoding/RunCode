@@ -1,0 +1,343 @@
+# RunCode M0 Conformance Coverage Audit
+
+Scope: the 69 rule IDs defined by `**规则 RC-...**` headings in
+`language/spec/*.md`, audited against `toolchain/MVP.md`,
+`toolchain/tests/conformance/m0/manifest.tsv`, the 187 fixture files in
+`toolchain/tests/conformance/m0/`, and `toolchain/tests/m0_tests.cpp`.
+Implementation claims were checked in `toolchain/compiler/src/lexer.cpp`,
+`parser.cpp`, `checker.cpp`, and `toolchain/runner/src/interpreter.cpp`.
+
+Snapshot: the current working tree at report time, i.e. HEAD `087bc31` plus
+the current uncommitted changes (function-value/pointer implementation, the six
+defect fixes, the follow-up RC-EXP-10 constant-expression fix, and related
+doc/grammar updates). `MVP.md`, `manifest.tsv`, fixtures, and `m0_tests.cpp`
+now state **263** regression tests and **202** conformance rows. Both test
+executables pass in this tree (`263 passed, 0 failed`; `202 passed, 0 failed`).
+The audit created/modified only this report;
+no source, fixture, manifest, MVP, or design file was edited by this audit.
+
+Rule-ID prefixes map to files as follows: `RC-LEX-*` and `RC-PRE-*` →
+`language/spec/01-lexical.md`; `RC-TYP-*` → `02-types.md`; `RC-DEC-*` →
+`03-declarations.md`; `RC-EXP-*` → `04-expressions.md`; `RC-STM-*` →
+`05-statements.md`; `RC-CLS-*` → `06-classes.md`; `RC-MEM-*` →
+`07-memory.md`; `RC-PRG-*` and `RC-DIAG-01` → `08-program.md`.
+`00-overview.md`, `09-cpp.md`, and `10-appendices.md` define no rule IDs.
+
+## Status vocabulary
+
+- **Mapped**: at least one `manifest.tsv` data row carries the rule ID.
+- **Mapped - full**: mapped, and the whole rule (not just the current M0 subset)
+  is implemented.
+- **Mapped - partial**: mapped, but only part of the rule is implemented.
+- **Implemented, unmapped**: not mapped, but the whole rule is implemented.
+- **Partial, unmapped**: not mapped, and only part of the rule is implemented.
+- **Not implemented**: no part of the rule is implemented.
+
+"Full" is deliberately conservative against the **whole** rule: facets that
+MVP.md §3 explicitly excludes from M0 are still listed as missing, tagged
+`out-of-M0`. This separates "not done because outside M0" from "wrong inside
+M0".
+
+Evidence is counted per manifest row: `P` = `run` or `check`, `N` =
+`compile-error` or `runtime-error`. `m0_tests.cpp` cases have no rule-ID field
+and are used only as supplementary evidence.
+
+## 1. Summary
+
+| Metric | Count |
+|---|---:|
+| Core rules in `language/spec/*.md` | 69 |
+| Rules mapped in `manifest.tsv` | 36 |
+| Rules not mapped | 33 |
+| Mapped - full | 11 |
+| Mapped - partial | 25 |
+| Implemented fully, but unmapped | 0 |
+| Partial, unmapped | 8 |
+| Not implemented | 25 |
+| Mapped with both P and N evidence | 14 |
+| Mapped with positive-only evidence | 19 |
+| Mapped with negative-only evidence | 3 |
+| Manifest rule rows | 201 |
+| Manifest `M0-SCOPE` rows | 1 |
+| Manifest data rows | 202 |
+| Fixture files | 187 |
+| M0 regression cases in `m0_tests.cpp` | 263 |
+
+Key findings:
+
+1. **14 of the 36 mapped rules have both positive and negative evidence**; 22
+   are one-sided (19 positive-only, 3 negative-only). The both-evidence rules
+   are `RC-DEC-03`, `RC-DEC-04.1`, `RC-DEC-05`, `RC-EXP-04`, `RC-EXP-10`,
+   `RC-LEX-01`, `RC-LEX-03`, `RC-LEX-06`, `RC-TYP-03`, `RC-TYP-04`,
+   `RC-TYP-06`, `RC-TYP-08`, `RC-TYP-09`, `RC-TYP-10`.
+2. **No unmapped rule is fully implemented.** Eight unmapped rules have real,
+   working subsets: `RC-LEX-02`, `RC-LEX-04`, `RC-EXP-05`, `RC-STM-01`,
+   `RC-CLS-01`, `RC-CLS-08`, `RC-MEM-01`, `RC-MEM-05`. "Not mapped" must not be
+   read as "not implemented".
+3. **Three rules are newly mapped since the prior audit:** `RC-LEX-01` (now
+   fully implemented with UTF-8 validation), `RC-LEX-06` (mapped with literal
+   fixes; still partial), and `RC-TYP-04` (mapped with function types and
+   function values/pointers; still partial).
+4. **All six M0-scope defects from the prior audit are re-verified fixed, and
+   the follow-up `RC-EXP-10` constant-expression gap is also fixed** (5 new
+   rows: four compile-error fixtures and one positive control; see §3.1).
+   `RC-EXP-10` remains mapped-partial because pointer arithmetic and
+   class/struct/user-defined comparisons are still out-of-M0.
+5. **Nine of the eleven fully implemented mapped rules are still one-sided**
+   (only `RC-LEX-01` and `RC-DEC-03` have both positive and negative evidence).
+
+### 1.1 Exact mapped list (36)
+
+| Spec file | Mapped rule IDs |
+|---|---|
+| `language/spec/01-lexical.md` | `RC-LEX-01`, `RC-LEX-03`, `RC-LEX-05`, `RC-LEX-06`, `RC-LEX-07` |
+| `language/spec/02-types.md` | `RC-TYP-01`, `RC-TYP-02`, `RC-TYP-03`, `RC-TYP-04`, `RC-TYP-05`, `RC-TYP-06`, `RC-TYP-07`, `RC-TYP-08`, `RC-TYP-09`, `RC-TYP-10` |
+| `language/spec/03-declarations.md` | `RC-DEC-01`, `RC-DEC-02`, `RC-DEC-03`, `RC-DEC-04`, `RC-DEC-04.1`, `RC-DEC-05`, `RC-DEC-07` |
+| `language/spec/04-expressions.md` | `RC-EXP-01`, `RC-EXP-02`, `RC-EXP-03`, `RC-EXP-04`, `RC-EXP-09`, `RC-EXP-10` |
+| `language/spec/05-statements.md` | `RC-STM-02`, `RC-STM-03`, `RC-STM-04`, `RC-STM-05`, `RC-STM-06` |
+| `language/spec/06-classes.md` | none |
+| `language/spec/07-memory.md` | none |
+| `language/spec/08-program.md` | `RC-PRG-01`, `RC-DIAG-01`, `RC-PRG-02` |
+| **Total** | **36** |
+
+`manifest.tsv` additionally has one `M0-SCOPE` row (not a core rule):
+`M0-SCOPE` / `invalid_class.rc` / `compile-error` /
+`E_PARSE_UNSUPPORTED_CLASS`.
+
+### 1.2 Exact unmapped list (33)
+
+| Spec file | Not-mapped rule IDs |
+|---|---|
+| `language/spec/01-lexical.md` | `RC-LEX-02`, `RC-LEX-04`, `RC-LEX-08`, `RC-PRE-01`, `RC-PRE-02`, `RC-PRE-03` |
+| `language/spec/02-types.md` | `RC-TYP-11` |
+| `language/spec/03-declarations.md` | `RC-DEC-06`, `RC-DEC-08`, `RC-DEC-09`, `RC-DEC-09.1`, `RC-DEC-10`, `RC-DEC-11` |
+| `language/spec/04-expressions.md` | `RC-EXP-05`, `RC-EXP-06`, `RC-EXP-07`, `RC-EXP-08` |
+| `language/spec/05-statements.md` | `RC-STM-01`, `RC-STM-07` |
+| `language/spec/06-classes.md` | `RC-CLS-01`, `RC-CLS-02`, `RC-CLS-03`, `RC-CLS-04`, `RC-CLS-05`, `RC-CLS-06`, `RC-CLS-07`, `RC-CLS-08`, `RC-CLS-09` |
+| `language/spec/07-memory.md` | `RC-MEM-01`, `RC-MEM-02`, `RC-MEM-03`, `RC-MEM-04`, `RC-MEM-05` |
+| `language/spec/08-program.md` | none |
+| **Total** | **33** |
+
+## 2. Rule-by-rule status
+
+### 2.1 Mapped rules (36)
+
+Evidence counts are `P/N` manifest-row counts. "Full" is against the whole rule;
+`out-of-M0` marks facets outside MVP §3.
+
+| Rule | P/N | Impl | Missing facets / notes |
+|---|---:|---|---|
+| `RC-LEX-01` | 1/2 | full | UTF-8 validation added (`E_LEX_UTF8`); valid/invalid/truncated fixtures. BOM at file start is still rejected, but BOM acceptance is optional in the rule. Source is still read path-independently. |
+| `RC-LEX-03` | 1/1 | partial | `//` and `//!` are accepted; `/* */` is rejected. `//!` tag parsing/validation and doc collection are not implemented (doc tool beyond M0). |
+| `RC-LEX-05` | 1/0 | partial | Canonical keyword table is complete; `object/function/method` stay identifiers. Language-pack keyword aliases are absent (`out-of-M0`, `RC-LEX-08`). `basic.rc` exercises only `int`, `main`, `print`, `return`. |
+| `RC-LEX-06` | 8/8 | partial | Suffix rejection, `null`/`nullptr` separation, `null` for scalar/bool/struct/array, and direct negative minima are now implemented and evidenced. Missing string literals, full escape set (`\x`, octal, `\u`, `\U`), and numeric separators (outside M0). |
+| `RC-LEX-07` | 1/0 | partial | C++20 precedence/associativity for supported operators; `->`, `::`, all assignment and bitwise operators. `...` is absent (`out-of-M0` varargs); unary `new/delete/typeof/typecast` are rejected. `declarations.rc` exercises no precedence or punctuation. |
+| `RC-TYP-01` | 1/0 | full | Widths/alignment, signed/unsigned variants, and illegal spellings are enforced. `declarations.rc` tests only `int`/`const`; `m0_tests.cpp` adds `float_value`, `unsigned_value`, `sizeof_unsigned`. |
+| `RC-TYP-02` | 1/0 | partial | One-dimensional fixed arrays and `[]` length inference work. No multi-dimensional arrays, array parameters, or array decay (`out-of-M0`; rejected with `E_PARSE_MULTIDIM_ARRAY` / `E_SEMA_*`). |
+| `RC-TYP-03` | 16/16 | partial | Pointer/reference model, folding, rvalue-reference parameters/returns, function pointer/reference fixtures. The null/nullptr and const-drop defects are fixed. Missing `const (T*)` pointer-const form, `operator->`/`this->`, and pointer arithmetic (M0 simplification). |
+| `RC-TYP-04` | 18/16 | partial | Function types, function values, function pointers, calls, target selection, and function values as variables/parameters/returns/globals/struct fields are implemented and evidenced (34 rows). Missing C varargs `R(S, ...)`, calling-convention prefixes, and method pointers (classes absent). |
+| `RC-TYP-05` | 1/0 | partial | Basic enum, `Enum::Member`, `enum E;` forward. No underlying integer, base enum, or base-member copy (`out-of-M0`). |
+| `RC-TYP-06` | 4/3 | partial | `type` over scalar, pointer, fixed array, or existing type; forward; nominal-only explicit conversion; function-pointer `type` base. No method-pointer base (`out-of-M0`). |
+| `RC-TYP-07` | 1/0 | partial | struct/enum/type forward declarations and complete definitions. No class, no inheritance (`out-of-M0`). `struct_enum.rc` tests complete struct/enum only, not forwards. |
+| `RC-TYP-08` | 1/2 | partial | Const-drop rejection and `const void` rejection are fixed and evidenced. Still no `const (T*)` pointer-const form and no const methods/`this` (`out-of-M0`). |
+| `RC-TYP-09` | 1/3 | partial | Implicit narrowing, pointer-`0`, and const-drop rejections are fixed; function pointer conversions and comparisons exist. No user-defined conversions, class/value slicing, or array decay (`out-of-M0`). |
+| `RC-TYP-10` | 2/2 | partial | `sizeof(type)`/`sizeof(expr)`, function-pointer `sizeof`, and rejection of `sizeof` on function values. `countof`/`alignof` are still absent (`out-of-M0`); no positive `sizeof(expr)` fixture. |
+| `RC-DEC-01` | 1/0 | partial | Function declaration/definition, type/struct/enum forwards and definitions. No class, methods, constructors/destructors, operators, `= delete`, or `= 0` (`out-of-M0`). |
+| `RC-DEC-02` | 1/0 | partial | `const` variables/references work. `static` is rejected entirely (`out-of-M0`); no static-local persistence, init-once, or reverse destruction. |
+| `RC-DEC-03` | 5/7 | full | `auto`, `auto*`, `auto&`, `auto[]`, including `auto` from function values; illegal contexts rejected. 12 fixtures. |
+| `RC-DEC-04` | 1/0 | partial | Function declarations/definitions/recursion. Function types are now implemented but their fixtures are mapped under `RC-TYP-04` / `RC-DEC-04.1`; C varargs, calling conventions, and `#cmd` remain absent. |
+| `RC-DEC-04.1` | 13/8 | partial | Function overload sets, function-value/pointer selection, and target function types are now evidenced. No methods, method values, or method pointers (`out-of-M0`). |
+| `RC-DEC-05` | 7/5 | partial | Defaults in any position, empty slots, compile-time constants, missing-argument errors, zero-arg priority, all-default ambiguity. Reference-parameter defaults rejected as an M0 simplification; C varargs absent. |
+| `RC-DEC-07` | 9/0 | full | Nested/merged namespaces, `::`, ASCII canonical names; function fixtures in namespaces added. `using` belongs to `RC-DEC-08`. |
+| `RC-EXP-01` | 1/0 | full | Static types, compile-time checking, lvalue/rvalue model. No runtime polymorphic typecast (unsupported). |
+| `RC-EXP-02` | 1/0 | partial | Literals, names, calls, members, unary/binary, ternary, assignment, cast, `sizeof`. Missing `new/delete`, `countof/alignof`, `typeof/typecast`, lambda, pack expansion. |
+| `RC-EXP-03` | 1/0 | partial | `.`, `->`, and `(*p).` are implemented. No `operator->` or `this->`, no class bare members. `struct_enum.rc` only exercises `p.a`; no arrow/deref. |
+| `RC-EXP-04` | 4/5 | partial | Direct calls, function-value calls, and function-pointer calls are implemented and evidenced. No methods, constructors, operators, method values, or `#cmd` (`out-of-M0`). |
+| `RC-EXP-09` | 1/0 | full | Left-to-right operands, bool short-circuit, one-branch `?:`, RHS-before-LHS assignment, LHS evaluated once. `eval_order.rc` tests only short-circuit. |
+| `RC-EXP-10` | 2/9 | partial | Width-specific `INT_MIN / -1` and `INT_MIN % -1` are runtime errors; constant-expression `/0`, `%0`, `INT_MIN / -1`, and `INT_MIN % -1` are now compile-time errors (`E_SEMA_CONST_DIV_ZERO` / `E_SEMA_CONST_OVERFLOW`); int/long/short and constant-expression fixtures added. Still missing pointer arithmetic and class/struct/user-defined comparisons (`out-of-M0`). |
+| `RC-STM-02` | 0/1 | full | bool-only conditions; implicit integer-to-bool rejected; `!`, `&&`, `||`, `?:` require bool. |
+| `RC-STM-03` | 1/0 | full | while/do/for, omitted clauses, for-init scope, break/continue. Manifest covers for/while but not do-while or `for(;;)`; `m0_tests.cpp` `do_while` covers do-while. |
+| `RC-STM-04` | 1/0 | full | Integer/enum condition, constant/unique case labels, at most one default, fallthrough. Duplicate-case negative fixture exists but is mapped to `RC-DIAG-01`; `RC-STM-04` itself has no negative row. |
+| `RC-STM-05` | 0/1 | full | break/continue/return, void/non-void and reference-return rules. Constructor/destructor return clauses are vacuous in M0. |
+| `RC-STM-06` | 1/0 | full | Integer `exit(expr)`, exit code modulo 256, terminates the execution. No destructors/catch exist in M0. |
+| `RC-PRG-01` | 2/0 | partial | Top-level declarations only, one main, int main, no parameters, implicit return 0, library/no-main. No `int main((const char*) args...)` (`out-of-M0`). |
+| `RC-PRG-02` | 1/0 | partial | Global zero initialization and declaration-order dynamic initialization. No import DAG, static locals, global destructors, or init-failure rules (`out-of-M0`). `declarations.rc` only constant globals. |
+| `RC-DIAG-01` | 0/1 | partial | Stable `E_*` codes and error categories; compile-time errors. No structured `err_id + args` / untranslated-template split; no language-pack normalization. |
+
+### 2.2 Unmapped rules with partial implementation (8)
+
+These are the counterexamples to "unmapped means unimplemented". Their
+implemented facets have no manifest row.
+
+| Rule | Implemented facets | Missing facets | Extra evidence |
+|---|---|---|---|
+| `RC-LEX-02` | Whitespace/newline separation; several statements per line; newline does not end declarations/expressions. | Single-line `import` / `export import` and multi-line `embed` termination (`out-of-M0`). | No manifest row; used by every fixture. |
+| `RC-LEX-04` | ASCII identifiers; `::` qualified names (merged in parser); `$` rejected. UTF-8 source validation is now present via `RC-LEX-01`, but identifiers remain ASCII. | Unicode `XID_Start` / `XID_Continue`; lexical `::` merge (`out-of-M0`). | No manifest row; `ns_*.rc` and `m0_tests.cpp` `namespace_*`. |
+| `RC-EXP-05` | Exact/widening/explicit narrowing; literal-range narrowing; implicit narrowing and pointer-const-drop rejections; pointer-zero rejection; function conversions. | User-defined conversions, class/value slicing, array/function conversions beyond M0, strict full conversion graph (`out-of-M0`). | No manifest row; `invalid_narrowing.rc` is mapped to `RC-TYP-09`. |
+| `RC-STM-01` | block, declaration, expression, if/else, while, do/while, for, switch, break, continue, return, exit, empty. | throw, try/catch/finally (`out-of-M0`). | No manifest row; many fixtures and `m0_tests.cpp` cover the forms. |
+| `RC-CLS-01` | struct as pure data (fields only), layout, value semantics, aggregate initialization, pass/return by value. | Inheritance, base-fields-first layout, implicit public inheritance (`out-of-M0`). | No manifest row; `m0_tests.cpp` `struct`, `struct_value`. |
+| `RC-CLS-08` | Top-level/namespace-only declarations; local type declarations rejected; struct body only fields. | class bodies and class/struct member nesting rules (`out-of-M0`). | No manifest row. |
+| `RC-MEM-01` | Struct value copy by fields, pointer/reference address semantics, arrays by value. | Class custom copy constructor/assignment (`out-of-M0`). | No manifest row; `m0_tests.cpp` `struct_value`. |
+| `RC-MEM-05` | Runtime bounds checks, divide-by-zero, null/invalid pointer diagnostics where present; `shared_ptr` lifetime (MVP §6). | Use-after-delete, data races, full UB taxonomy; the rule itself permits partial diagnosis. | No manifest row; `m0_tests.cpp` `division_zero`. |
+
+### 2.3 Unmapped rules not implemented (25)
+
+| Rule | Current M0 behavior / rejection |
+|---|---|
+| `RC-LEX-08` | Canonical keywords only; no language-pack JSON, alias lookup, or normalization. |
+| `RC-PRE-01` | No preprocessor. `#define`, `#if`, `#ifdef`, `#ifndef`, `#else`, `#else if`, `#endif` all fail at the parser (`#` is not a declaration). |
+| `RC-PRE-02` | No `#cmd`, C ABI, calling conventions, or FFI declarations. |
+| `RC-PRE-03` | No `embed` registration or `embed(...)` expression; parser reports `E_PARSE_UNSUPPORTED_MODULE`. |
+| `RC-TYP-11` | `typeof` and `typecast` are explicitly rejected (`E_PARSE_UNSUPPORTED_OPERATOR`). |
+| `RC-DEC-06` | No classes/constructors/conversion functions; `explicit` has no grammar path. |
+| `RC-DEC-08` | `using` / `alias` are explicitly rejected (`E_PARSE_UNSUPPORTED_ALIAS`). |
+| `RC-DEC-09` | `template` is explicitly rejected (`E_PARSE_UNSUPPORTED_TEMPLATE`). |
+| `RC-DEC-09.1` | No function/method templates (same rejection). |
+| `RC-DEC-10` | No function forwarding (`: target`); parser fails after the parameter list. |
+| `RC-DEC-11` | `import` / `export` are explicitly rejected (`E_PARSE_UNSUPPORTED_MODULE`). |
+| `RC-EXP-06` | No operator overloading; `operator` has no grammar path. |
+| `RC-EXP-07` | No lambdas; `[...]` has no expression grammar. |
+| `RC-EXP-08` | No templates or packs, therefore no pack expansion. |
+| `RC-STM-07` | `try` / `catch` / `throw` / `finally` are explicitly rejected (`E_PARSE_UNSUPPORTED_EXCEPTION`). |
+| `RC-CLS-02` | `class` is explicitly rejected (`E_PARSE_UNSUPPORTED_CLASS`). |
+| `RC-CLS-03` | No constructors or constructor initializer lists. |
+| `RC-CLS-04` | `this` is explicitly rejected (`E_PARSE_UNSUPPORTED_THIS`). |
+| `RC-CLS-05` | No inheritance; `struct S : Base` fails the parser. |
+| `RC-CLS-06` | No `virtual`, `override`, `final`, or pure-virtual declarations. |
+| `RC-CLS-07` | No vptr/vtable, virtual dispatch, or type descriptors. |
+| `RC-CLS-09` | No templates or field packs. |
+| `RC-MEM-02` | No class copy/move constructors or assignment; structs use implicit member copy. |
+| `RC-MEM-03` | `new` / `delete` are explicitly rejected (`E_PARSE_UNSUPPORTED_OPERATOR`). |
+| `RC-MEM-04` | No destructors; M0 uses `shared_ptr` lifetimes (MVP §6). |
+
+## 3. True implementation gaps versus manifest gaps
+
+### 3.1 Former M0-scope defects: re-verified fixed
+
+The current source and fixtures were re-checked with the existing
+`toolchain/build/RunCodeCLI.exe` and `RunCodeCompiler.exe` on scratch sources
+outside the repository. Both test executables pass (263/263 and 202/202).
+
+| # | Rules | Former defect | Current verification |
+|---|---|---|---|
+| 1 | `RC-LEX-06`, `RC-TYP-03`, `RC-TYP-09` | `null`/`nullptr` conflation; `null` accepted for pointers; `0` accepted for pointers; `null` rejected for scalar/struct/array. | `null_zero.rc`, `null_bool_context.rc`, `invalid_null_pointer.rc`, `invalid_nullptr_scalar.rc`, `invalid_pointer_zero.rc`. Probes: `int x = null`, `bool b = null`, `int[3] a = null`, `S s = null` run; `int* p = null` and `int* p = 0` are compile errors; `int* p = nullptr` runs. |
+| 2 | `RC-TYP-08`, `RC-TYP-03`, `RC-TYP-09` | Const-drop accepted; `const void*` accepted. | `const_pointer_add.rc`, `const_pointer_compare.rc`, `invalid_const_pointer_drop.rc`, `invalid_const_void.rc`. Probes: `const int*` → `int*` and `const void*` are compile errors. |
+| 3 | `RC-LEX-06` | Numeric suffixes (`1u`, `1.5f`) accepted. | `number_no_suffix.rc`, `invalid_suffix_u.rc`, `invalid_suffix_float.rc`, `invalid_suffix_long.rc`. Probes: `1u`, `1.5f`, `1L` are `E_LEX_BAD_NUMBER`. |
+| 4 | `RC-LEX-06` | `int x = -2147483648;` rejected. | `negative_min.rc`, `negative_long_min.rc`, `positive_min_literal.rc`, `invalid_negative_min_parenthesized.rc`, `invalid_positive_int64_min_magnitude.rc`, `invalid_parenthesized_long_min.rc`. Probe: `int x = -2147483648;` compiles and runs. |
+| 5 | `RC-EXP-10` | Width-specific `INT_MIN / -1` and `INT_MIN % -1` not diagnosed. | `runtime_int_min_div.rc`, `runtime_int_min_mod.rc`, `runtime_long_min_div.rc`, `runtime_long_min_mod.rc`, `width_short_min_div.rc`. Probes: `int` division/modulo by `-1` at `INT_MIN` now raise `E_RUNTIME_OVERFLOW`; the short-width case is handled. |
+| 6 | `RC-LEX-01` | Invalid UTF-8 accepted in comments. | `utf8_comment.rc`, `invalid_utf8_comment.rc`, `invalid_utf8_truncated.rc`. Probe: invalid bytes in a comment raise `E_LEX_UTF8`; valid UTF-8 comments run. |
+
+Follow-up: the `RC-EXP-10` constant-expression gap from the prior revision is
+also fixed.
+`const_div_zero.rc`, `const_mod_zero.rc`, `const_int_min_div.rc`, and
+`const_long_min_div.rc` now fail compilation with `E_SEMA_CONST_DIV_ZERO` or
+`E_SEMA_CONST_OVERFLOW`; `const_division_ok.rc` is the positive control.
+`RunCodeCompiler.exe check` probes confirm `1 / 0`, `1 % 0`, `INT_MIN / -1`,
+and `INT_MIN % -1` are all compile-time errors. The five rows are all mapped to
+`RC-EXP-10` (P/N now 2/9). No open item remains from the six prior defects or
+this follow-up.
+
+### 3.2 Manifest / evidence gaps
+
+1. **One-sided evidence (22 rules).** 19 mapped rules have only positive
+   fixtures (`RC-DEC-01`, `RC-DEC-02`, `RC-DEC-04`, `RC-DEC-07`, `RC-EXP-01`,
+   `RC-EXP-02`, `RC-EXP-03`, `RC-EXP-09`, `RC-LEX-05`, `RC-LEX-07`,
+   `RC-PRG-01`, `RC-PRG-02`, `RC-STM-03`, `RC-STM-04`, `RC-STM-06`,
+   `RC-TYP-01`, `RC-TYP-02`, `RC-TYP-05`, `RC-TYP-07`); 3 have only negative
+   fixtures (`RC-DIAG-01`, `RC-STM-02`, `RC-STM-05`).
+2. **Rows that leave core clauses unexercised.** At least these nine mapped
+   rules have fixture rows that exercise only a sliver of the rule:
+
+   | Rule | Manifest row(s) | What it does not exercise |
+   |---|---|---|
+   | `RC-LEX-05` | `basic.rc` | keyword table; only `int/main/print/return` used |
+   | `RC-LEX-07` | `declarations.rc` | operator precedence and punctuation |
+   | `RC-TYP-01` | `declarations.rc` | widths, alignment, signed/unsigned, illegal spellings |
+   | `RC-TYP-07` | `struct_enum.rc` | forward declarations; no forwards in the file |
+   | `RC-TYP-10` | `expressions.rc`, `fn_sizeof_pointer.rc` | positive `sizeof(expr)`; only `sizeof(type)` and rejection rows |
+   | `RC-DEC-01` | `declarations.rc` | type/struct/enum forwards; only a function forward |
+   | `RC-DEC-02` | `declarations.rc` | `static`; only `const` |
+   | `RC-EXP-03` | `struct_enum.rc` | `->`, `(*p).`; only `p.a` |
+   | `RC-PRG-02` | `declarations.rc` | dynamic initialization order, imports, static locals, destructors |
+
+3. **Evidence assigned to another rule.** The manifest is one-rule-per-row, so
+   some evidence exists but is attributed elsewhere. The clearest cases are
+   `invalid_switch_case.rc` (`E_SEMA_CASE_DUPLICATE`), mapped to `RC-DIAG-01`
+   although it is negative evidence for `RC-STM-04`; and the new function-type
+   fixtures, mapped to `RC-TYP-04` / `RC-DEC-04.1` / `RC-EXP-04`, so
+   `RC-DEC-04` still has only `functions.rc`.
+4. **Implemented facets of unmapped rules.** The 8 partially implemented
+   unmapped rules in §2.2 have no manifest rows at all (e.g. whitespace in
+   `RC-LEX-02`, `RC-EXP-05` conversion levels, statement forms in `RC-STM-01`,
+   struct value copy in `RC-MEM-01`).
+5. **`m0_tests.cpp` is not rule-traceable.** Its 263 cases are valuable
+   supplementary evidence (e.g. new `fn_*` cases, `type_forward`,
+   `main_overload`, `namespace_using`, `division_zero`) but carry no rule ID,
+   so they cannot substitute for a manifest row without a manual mapping.
+6. **`M0-SCOPE` is not a rule.** The manifest has 201 RC-rule rows plus one
+   `M0-SCOPE` row; the "202 entries" is a row count, not 202 covered rules.
+
+## 4. Highest-value missing work
+
+### 4.1 For M0 now
+
+1. **Close the remaining evidence gaps.** Add the missing positive or negative
+   side for the 22 one-sided mapped rules; replace the nine nominal rows above
+   with fixtures that exercise the cited clauses; add manifest rows for the
+   implemented facets of the eight partially implemented unmapped rules. Nine
+   of the eleven fully implemented mapped rules are still one-sided.
+2. **Add explicit rejection fixtures for the still-unimplemented rules.** Add
+   negative fixtures for template, lambda, `new`/`delete`, `try`/`throw`,
+   `import`/`export`, `#cmd`/`#include`, `static`, string literals,
+   `typeof`/`typecast`, `this`, inheritance, and C varargs. MVP §3 requires
+   explicit errors, not silent fallback. (Function types/pointers are no longer
+   in this list.)
+3. **Make cross-rule evidence explicit in the manifest.** Either add rows or
+   document the cross-reference for `RC-STM-04` / `RC-DIAG-01`, and for
+   function-type evidence that currently sits under `RC-TYP-04` rather than
+   `RC-DEC-04`.
+
+### 4.2 For the next milestone
+
+Ranked by rule coverage and dependency value, not by implementation order:
+
+| Rank | Work | Rules unlocked |
+|---:|---|---|
+| 1 | Class/object model: methods, `this`, constructors/destructors, single inheritance, virtual dispatch; then operator overloading | `RC-CLS-02`–`RC-CLS-07`, `RC-CLS-09`, `RC-EXP-06`, `RC-MEM-02`, `RC-MEM-04`; completes the partial `RC-CLS-01`, `RC-CLS-08`, `RC-MEM-01` |
+| 2 | Preprocessor, `#cmd`, `embed`, imports/exports, language packs | `RC-PRE-01`–`RC-PRE-03`, `RC-DEC-11`, `RC-LEX-08`; completes the partial `RC-LEX-02` |
+| 3 | Templates, packs, pack expansion, field packs | `RC-DEC-09`, `RC-DEC-09.1`, `RC-CLS-09`, `RC-EXP-08` |
+| 4 | Remaining function/pointer/array surface: C varargs, calling conventions, method values/pointers (after classes), lambdas, pointer arithmetic, array decay/multi-dimensional arrays, `const (T*)` forms | `RC-TYP-04`, `RC-EXP-07`, `RC-TYP-02`, `RC-TYP-03`, `RC-TYP-08`, `RC-EXP-10`; fills `RC-DEC-04`, `RC-EXP-04`, `RC-DEC-04.1` |
+| 5 | `new`/`delete`, exceptions, `static` locals, `typeof`/`typecast`, alias/using, explicit, function forwarding | `RC-MEM-03`, `RC-STM-07`, `RC-DEC-02`, `RC-TYP-11`, `RC-DEC-08`, `RC-DEC-06`, `RC-DEC-10` |
+| 6 | Language-level literal completion: strings, full escapes, separators | completes `RC-LEX-06`, `RC-TYP-09` |
+
+Function values/pointers are no longer a next-milestone item; the base feature
+is implemented. Method values/pointers and C varargs remain.
+
+Outside the 69-rule audit but called out by MVP §5: RCIF1/RCS1/JIT/AOT,
+module loading/linking, and real Builder/Debugger functionality are still
+missing. This report measures only rule coverage, not those pipeline gaps.
+
+## 5. Count and document consistency
+
+- `toolchain/MVP.md` §5 says "263 M0 regression tests": `m0_tests.cpp` contains
+  exactly 263 cases, and `toolchain/build/tests/rc_m0_tests.exe` reports
+  `263 passed, 0 failed`.
+- `toolchain/MVP.md` §5 says "202 M0 conformance entries": `manifest.tsv`
+  contains exactly 202 data rows, and
+  `toolchain/build/tests/rc_m0_conformance.exe` reports `202 passed, 0 failed`.
+- `toolchain/tests/CMakeLists.txt` registers exactly two tests
+  (`rc_m0_tests`, `rc_m0_conformance`); both executable targets pass, matching
+  the reported ctest 2/2.
+- Those 202 rows are **201 RC-rule rows + 1 `M0-SCOPE` row**, and the 201 rule
+  rows cover only **36 distinct rule IDs** (187 fixture files). If "202 entries"
+  is intended to mean 202 rule-to-fixture mappings, the wording is imprecise;
+  the actual rule rows are 201.
+- All 187 fixture files are referenced by at least one manifest row, and no
+  manifest row points to a missing fixture. Every negative manifest row's
+  expected `E_...` code matches the expected-code comment in its fixture.
+- No stale numeric count was found in `MVP.md` relative to the manifest or
+  `m0_tests.cpp`.
+- `toolchain/PENDING.md` §11 now matches `MVP.md` §5 and `toolchain/README.md`:
+  M0 frontend/type-check/interpreter are implemented, while
+  RCIF1/RCS1/JIT/AOT and real Builder/Debugger work remain pending. No stale
+  M0-status claim remains there.

@@ -1,0 +1,6 @@
+int f(int a = 1, int b = 2) { return a * 10 + b; }
+
+int main() {
+    int(int, int) g = f;
+    return f() + g(3, 4);
+}

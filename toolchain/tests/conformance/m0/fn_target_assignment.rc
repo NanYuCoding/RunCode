@@ -1,0 +1,9 @@
+int f(int x) { return 10 + x; }
+int f(double x) { return 20 + (int)x; }
+int base(int x) { return x; }
+
+int main() {
+    int(int) g = base;
+    g = f;
+    return g(5);
+}

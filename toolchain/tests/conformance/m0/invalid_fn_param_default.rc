@@ -1,0 +1,7 @@
+int apply(int(int = 0) f) {
+    return 0;
+}
+
+int main() {
+    return 0;
+}

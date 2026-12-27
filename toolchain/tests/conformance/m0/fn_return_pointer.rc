@@ -1,0 +1,9 @@
+int add(int a, int b) { return a + b; }
+
+int(int, int)* pick() {
+    return &add;
+}
+
+int main() {
+    return (*pick())(2, 3);
+}

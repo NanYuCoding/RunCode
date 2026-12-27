@@ -261,7 +261,7 @@ void Checker::check_function(FunctionDeclPtr decl) {
                   "reference parameters cannot have default arguments in M0");
             continue;
         }
-        check_expr(param.default_value);
+        check_expr(param.default_value, param.type);
         if (!is_constant_expression(param.default_value)) {
             error("E_SEMA_DEFAULT_NOT_CONSTANT", param.location,
                   "a default argument must be a compile-time constant");
@@ -322,11 +322,11 @@ void Checker::check_function(FunctionDeclPtr decl) {
             return;
         }
         if (decl->has_body) {
-            existing.decl = decl;
+            // Keep the declaration object identity so expressions that already
+            // took the function's value/address see the definition too.
+            *existing.decl = *decl;
             existing.defined = true;
-        }
-        if (decl->has_body) {
-            check_function_body(decl);
+            check_function_body(existing.decl);
         }
         return;
     }
@@ -447,6 +447,7 @@ bool Checker::valid_type_base(TypePtr type) const {
     case TypeKind::Null:
     case TypeKind::Auto:
     case TypeKind::Reference:
+    case TypeKind::Function:
         return false;
     case TypeKind::Array:
         return type->array_size >= 0 && valid_array_element(type->element);
@@ -476,6 +477,7 @@ bool Checker::valid_array_element(TypePtr type) const {
     case TypeKind::Named:
     case TypeKind::Auto:
     case TypeKind::Reference:
+    case TypeKind::Function:
         return false;
     case TypeKind::Array:
         return type->array_size >= 0 && valid_array_element(type->element);
@@ -528,6 +530,12 @@ TypePtr Checker::resolve_enum(const EnumDeclPtr& decl, bool require_complete) {
 TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
     if (!type) return makeScalar(TypeKind::Int);
 
+    if (type->kind == TypeKind::Void && type->is_const) {
+        error("E_SEMA_CONST_VOID", SourceLocation{},
+              "const void is not a valid type");
+        return makeScalar(TypeKind::Void);
+    }
+
     if (type->kind == TypeKind::Pointer) {
         if (type->element && type->element->kind == TypeKind::Reference) {
             error("E_SEMA_REFERENCE_COMPOSITE", SourceLocation{},
@@ -545,6 +553,10 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
                   "a reference cannot refer to void");
             return makeScalar(TypeKind::Int);
         }
+        if (target && target->kind == TypeKind::Function) {
+            error("E_SEMA_FUNCTION_REFERENCE", SourceLocation{},
+                  "a reference to a function type is not allowed; use a function pointer");
+        }
         TypePtr result = makeReference(target, type->is_rvalue);
         result->is_const = type->is_const;
         return result;
@@ -554,6 +566,10 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
             error("E_SEMA_REFERENCE_COMPOSITE", SourceLocation{},
                   "an array of references is not allowed");
         }
+        if (type->element && type->element->kind == TypeKind::Function) {
+            error("E_SEMA_FUNCTION_ARRAY", SourceLocation{},
+                  "an array of function values is not allowed; use an array of function pointers");
+        }
         if (require_complete && type->array_size < 0) {
             error("E_SEMA_INCOMPLETE_ARRAY", SourceLocation{},
                   "array element count is unknown");
@@ -562,6 +578,28 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
         TypePtr result = makeArray(element, type->array_size);
         result->is_const = type->is_const;
         return result;
+    }
+    if (type->kind == TypeKind::Function) {
+        TypePtr result = resolve_type(type->element, true);
+        if (result && result->kind == TypeKind::Array) {
+            error("E_SEMA_FUNCTION_RETURN_ARRAY", SourceLocation{},
+                  "a function type cannot return an array");
+        }
+        std::vector<TypePtr> params;
+        for (const TypePtr& param : type->params) {
+            TypePtr resolved = resolve_type(param, true);
+            if (resolved && resolved->kind == TypeKind::Void) {
+                error("E_SEMA_FUNCTION_PARAM_VOID", SourceLocation{},
+                      "a function type parameter cannot have type void");
+            } else if (resolved && resolved->kind == TypeKind::Array) {
+                error("E_SEMA_FUNCTION_PARAM_ARRAY", SourceLocation{},
+                      "a function type parameter cannot be an array in M0; use a pointer");
+            }
+            params.push_back(resolved);
+        }
+        TypePtr out = makeFunctionType(result, params);
+        out->is_const = type->is_const;
+        return out;
     }
     if (type->kind == TypeKind::Named) {
         auto struct_it = structs_.find(type->name);
@@ -678,6 +716,11 @@ int64_t Checker::size_of(TypePtr type) {
             return 0;
         }
         return size_of(type->element);
+    case TypeKind::Function:
+        // Function values are first-class objects internally. user-visible
+        // sizeof(function value) is rejected by check_sizeof, but struct
+        // layout still needs a concrete slot for a function-valued field.
+        return 8;
     case TypeKind::Null:
         return 0;
     }
@@ -696,7 +739,8 @@ int64_t Checker::align_of(TypePtr type) {
     case TypeKind::Long:
     case TypeKind::Double:
     case TypeKind::Pointer:
-    case TypeKind::Reference: return 8;
+    case TypeKind::Reference:
+    case TypeKind::Function: return 8;
     case TypeKind::Array: return align_of(type->element);
     case TypeKind::Struct: {
         auto it = structs_.find(type->name);
@@ -850,7 +894,7 @@ void Checker::check_stmt(const StmtPtr& stmt) {
                       "non-void function must return a value");
             } else {
                 TypePtr target = current_return_type_->element;
-                TypePtr actual = check_expr(stmt->expr);
+                TypePtr actual = check_expr(stmt->expr, current_return_type_);
                 if (is_rvalue_reference(current_return_type_)) {
                     if (is_lvalue(stmt->expr)) {
                         error("E_SEMA_REFERENCE_RVALUE", stmt->location,
@@ -886,7 +930,7 @@ void Checker::check_stmt(const StmtPtr& stmt) {
                 error("E_SEMA_RETURN_VALUE_MISSING", stmt->location,
                       "non-void function must return a value");
             } else {
-                TypePtr actual = check_expr(stmt->expr);
+                TypePtr actual = check_expr(stmt->expr, current_return_type_);
                 if (!can_implicit(stmt->expr, current_return_type_)) {
                     error("E_SEMA_RETURN_TYPE", stmt->location,
                           "return type mismatch: expected " +
@@ -974,7 +1018,7 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
             return;
         }
         TypePtr target = type->element;
-        check_expr(decl->init);
+        check_expr(decl->init, target);
         if (!can_bind_reference(decl->init, target)) return;
         decl->is_const = target && target->is_const;
         declare_local(decl->name, type, decl->is_const, decl->location);
@@ -1039,15 +1083,20 @@ void Checker::check_initializer(TypePtr type, ExprPtr init) {
         return;
     }
 
+    const bool null_zero = init->kind == ExprKind::NullLiteral && init->null_value;
     if (type->kind == TypeKind::Array) {
-        error("E_SEMA_ARRAY_INIT", init->location,
-              "an array must be initialized with an initializer list");
+        if (!null_zero) {
+            error("E_SEMA_ARRAY_INIT", init->location,
+                  "an array must be initialized with an initializer list");
+        } else {
+            check_expr(init, type);
+        }
         return;
     }
 
-    TypePtr actual = check_expr(init);
+    TypePtr actual = check_expr(init, type);
     if (type->kind == TypeKind::Struct) {
-        if (!same_type(type, actual)) {
+        if (!same_type(type, actual) && !null_zero) {
             error("E_SEMA_STRUCT_INIT_TYPE", init->location,
                   "struct initializer must have the same type");
         }
@@ -1061,7 +1110,7 @@ void Checker::check_initializer(TypePtr type, ExprPtr init) {
     }
 }
 
-TypePtr Checker::check_expr(const ExprPtr& expr) {
+TypePtr Checker::check_expr(const ExprPtr& expr, TypePtr target) {
     if (!expr) {
         return makeScalar(TypeKind::Int);
     }
@@ -1069,6 +1118,16 @@ TypePtr Checker::check_expr(const ExprPtr& expr) {
 
     switch (expr->kind) {
     case ExprKind::IntLiteral: {
+        if (expr->is_int64_min_magnitude) {
+            if (target && target->kind == TypeKind::Long && target->is_unsigned) {
+                expr->type = makeScalar(TypeKind::Long, true);
+                return expr->type;
+            }
+            error("E_SEMA_INTEGER_RANGE", expr->location,
+                  "integer constant is out of range");
+            expr->type = makeScalar(TypeKind::Long);
+            return expr->type;
+        }
         if (expr->is_unsigned_literal) {
             if (expr->int_value <= static_cast<int64_t>(0xFFFFFFFFULL)) {
                 expr->type = makeScalar(TypeKind::Int, true);
@@ -1084,8 +1143,13 @@ TypePtr Checker::check_expr(const ExprPtr& expr) {
         return expr->type;
     }
     case ExprKind::FloatLiteral:
-        expr->type = makeScalar(expr->is_float_literal ? TypeKind::Float
-                                                       : TypeKind::Double);
+        // Floating literals have no inherent width; a unique float/double
+        // target decides their type, otherwise they are double.
+        if (target && (target->kind == TypeKind::Float || target->kind == TypeKind::Double)) {
+            expr->type = makeScalar(target->kind);
+        } else {
+            expr->type = makeScalar(TypeKind::Double);
+        }
         return expr->type;
     case ExprKind::BoolLiteral:
         expr->type = makeScalar(TypeKind::Bool);
@@ -1120,11 +1184,19 @@ TypePtr Checker::check_expr(const ExprPtr& expr) {
                 expr->type = enum_type;
                 return expr->type;
             }
-            if (functions_.count(candidate)) {
+            auto function_it = functions_.find(candidate);
+            if (function_it != functions_.end()) {
+                TypePtr function_target = target_function_type(target);
+                const FunctionInfo* chosen = select_function(
+                    candidate, function_it->second, function_target, expr->location);
                 expr->resolved_name = candidate;
-                error("E_SEMA_FUNCTION_VALUE", expr->location,
-                      "function values are not supported in M0");
-                expr->type = makeScalar(TypeKind::Int);
+                expr->function_ref = true;
+                if (!chosen) {
+                    expr->type = makeScalar(TypeKind::Int);
+                    return expr->type;
+                }
+                expr->callee = chosen->decl;
+                expr->type = function_type_of(*chosen);
                 return expr->type;
             }
         }
@@ -1143,7 +1215,7 @@ TypePtr Checker::check_expr(const ExprPtr& expr) {
         expr->type = check_index(expr);
         return expr->type;
     case ExprKind::Unary:
-        expr->type = check_unary(expr);
+        expr->type = check_unary(expr, target);
         return expr->type;
     case ExprKind::Binary:
         expr->type = check_binary(expr);
@@ -1155,13 +1227,28 @@ TypePtr Checker::check_expr(const ExprPtr& expr) {
         require_bool(expr->lhs, "ternary condition");
         TypePtr yes = check_expr(expr->rhs);
         TypePtr no = check_expr(expr->third);
+        const bool yes_nullptr = expr->rhs && expr->rhs->kind == ExprKind::NullLiteral &&
+                                 !expr->rhs->null_value;
+        const bool no_nullptr = expr->third && expr->third->kind == ExprKind::NullLiteral &&
+                                !expr->third->null_value;
         if (same_type(yes, no)) {
             expr->type = yes;
         } else if (is_numeric(yes) && is_numeric(no)) {
             expr->type = common_type(yes, no);
-        } else if ((yes->kind == TypeKind::Null && is_pointer(no)) ||
-                   (no->kind == TypeKind::Null && is_pointer(yes))) {
+        } else if ((yes_nullptr && is_pointer(no)) ||
+                   (no_nullptr && is_pointer(yes))) {
             expr->type = yes->kind == TypeKind::Null ? no : yes;
+        } else if (is_pointer(yes) && is_pointer(no) && yes->element && no->element &&
+                   same_type(yes->element, no->element)) {
+            // Composite pointer type: adding const on one branch is allowed.
+            if (yes->element->is_const || no->element->is_const) {
+                TypePtr element = std::make_shared<Type>(
+                    *(yes->element->is_const ? yes->element : no->element));
+                element->is_const = true;
+                expr->type = makePointer(element);
+            } else {
+                expr->type = yes;
+            }
         } else {
             error("E_SEMA_TERNARY_TYPE", expr->location,
                   "ternary branches have incompatible types");
@@ -1240,6 +1327,13 @@ int Checker::conversion_rank(const ExprPtr& expr, TypePtr param) const {
 bool Checker::same_signature_type(const TypePtr& a, const TypePtr& b) const {
     if (!a || !b || a->kind != b->kind) return false;
     switch (a->kind) {
+    case TypeKind::Function:
+        if (!same_signature_type(a->element, b->element)) return false;
+        if (a->params.size() != b->params.size()) return false;
+        for (std::size_t i = 0; i < a->params.size(); ++i) {
+            if (!same_signature_type(a->params[i], b->params[i])) return false;
+        }
+        return true;
     case TypeKind::Reference:
         return a->is_rvalue == b->is_rvalue && a->element && b->element &&
                a->element->is_const == b->element->is_const &&
@@ -1339,7 +1433,7 @@ bool Checker::call_argument_present(const ExprPtr& call, std::size_t index) cons
 void Checker::check_single_call_argument(const ExprPtr& arg, TypePtr param,
                                          std::size_t index, const std::string& name) {
     if (!arg || !param) return;
-    TypePtr argument_type = check_expr(arg);
+    TypePtr argument_type = check_expr(arg, param);
     if (is_reference(param)) {
         if (is_rvalue_reference(param)) {
             if (is_lvalue(arg)) {
@@ -1370,22 +1464,40 @@ void Checker::check_single_call_argument(const ExprPtr& arg, TypePtr param,
 }
 
 TypePtr Checker::check_call(const ExprPtr& expr) {
-    if (!expr->lhs || expr->lhs->kind != ExprKind::Name) {
-        error("E_SEMA_CALL_TARGET", expr->location,
-              "only direct function calls are supported in M0");
-        return makeScalar(TypeKind::Int);
+    const std::vector<FunctionInfo>* function_list = nullptr;
+    std::string name;
+    if (expr->lhs && expr->lhs->kind == ExprKind::Name) {
+        name = expr->lhs->name;
+        function_list = find_functions(name);
     }
-
-    const std::string& name = expr->lhs->name;
-    const std::vector<FunctionInfo>* function_list = find_functions(name);
     if (!function_list || function_list->empty()) {
-        error("E_SEMA_UNDECLARED_FUNCTION", expr->location,
-              "call to undeclared function '" + name + "'");
-        return makeScalar(TypeKind::Int);
+        if (expr->lhs && expr->lhs->kind == ExprKind::Name) {
+            const std::string& lhs_name = expr->lhs->name;
+            LocalInfo local;
+            bool resolvable_value = lookup_local(lhs_name, local);
+            if (!resolvable_value) {
+                for (const std::string& prefix : namespace_prefixes()) {
+                    const std::string candidate =
+                        prefix.empty() ? lhs_name : prefix + "::" + lhs_name;
+                    if (globals_.count(candidate) || enum_constants_.count(candidate)) {
+                        resolvable_value = true;
+                        break;
+                    }
+                }
+            }
+            if (!resolvable_value) {
+                error("E_SEMA_UNDECLARED_FUNCTION", expr->location,
+                      "call to undeclared function '" + lhs_name + "'");
+                return makeScalar(TypeKind::Int);
+            }
+        }
+        return check_indirect_call(expr);
     }
 
     for (std::size_t i = 0; i < expr->args.size(); ++i) {
-        if (call_argument_present(expr, i)) check_expr(expr->args[i]);
+        if (call_argument_present(expr, i)) {
+            check_expr(expr->args[i], argument_target(*function_list, i));
+        }
     }
 
     const std::vector<FunctionInfo>& list = *function_list;
@@ -1523,6 +1635,49 @@ TypePtr Checker::check_call(const ExprPtr& expr) {
     return result_type(selected);
 }
 
+TypePtr Checker::check_indirect_call(const ExprPtr& expr) {
+    TypePtr callee_type = check_expr(expr->lhs);
+    if (is_function_pointer(callee_type)) {
+        error("E_SEMA_CALL_POINTER", expr->location,
+              "a function pointer cannot be called directly; use (*fp)(...)");
+        return makeScalar(TypeKind::Int);
+    }
+    if (!callee_type || callee_type->kind != TypeKind::Function) {
+        error("E_SEMA_CALL_TARGET", expr->location,
+              "call target is not a function value");
+        return makeScalar(TypeKind::Int);
+    }
+    expr->indirect_call = true;
+
+    TypePtr return_type = callee_type->element ? callee_type->element
+                                               : makeScalar(TypeKind::Int);
+    const std::vector<TypePtr>& params = callee_type->params;
+    if (expr->args.size() > params.size()) {
+        error("E_SEMA_ARGUMENT_COUNT", expr->location,
+              "calling a function value expects " + std::to_string(params.size()) +
+                  " arguments, got " + std::to_string(expr->args.size()));
+    }
+    for (std::size_t i = 0; i < expr->args.size(); ++i) {
+        if (i < params.size()) {
+            if (!call_argument_present(expr, i)) {
+                error("E_SEMA_MISSING_ARGUMENT", expr->location,
+                      "missing argument " + std::to_string(i + 1) +
+                          " in function value call; defaults are not applied through function values");
+                continue;
+            }
+            check_single_call_argument(expr->args[i], params[i], i, "<function value>");
+        } else if (call_argument_present(expr, i)) {
+            check_expr(expr->args[i]);
+        }
+    }
+    for (std::size_t i = expr->args.size(); i < params.size(); ++i) {
+        error("E_SEMA_MISSING_ARGUMENT", expr->location,
+              "missing argument " + std::to_string(i + 1) +
+                  " in function value call; function values require the full argument list");
+    }
+    return strip_reference(return_type);
+}
+
 TypePtr Checker::check_member(const ExprPtr& expr) {
     TypePtr base = check_expr(expr->lhs);
     TypePtr struct_type;
@@ -1570,10 +1725,20 @@ TypePtr Checker::check_index(const ExprPtr& expr) {
         error("E_SEMA_INDEX_TYPE", expr->rhs->location,
               "array index must be an integer");
     }
+    if (base->kind == TypeKind::Function) {
+        error("E_SEMA_INDEX_BASE", expr->location,
+              "indexing requires an array or pointer, not a function value");
+        return makeScalar(TypeKind::Int);
+    }
     if (base->kind == TypeKind::Array) {
         return base->element;
     }
     if (base->kind == TypeKind::Pointer) {
+        if (base->element && base->element->kind == TypeKind::Function) {
+            error("E_SEMA_FUNCTION_POINTER_ARITH", expr->location,
+                  "function pointers do not support indexing or arithmetic");
+            return makeScalar(TypeKind::Int);
+        }
         return base->element;
     }
     error("E_SEMA_INDEX_BASE", expr->location,
@@ -1581,9 +1746,17 @@ TypePtr Checker::check_index(const ExprPtr& expr) {
     return makeScalar(TypeKind::Int);
 }
 
-TypePtr Checker::check_unary(const ExprPtr& expr) {
+TypePtr Checker::check_unary(const ExprPtr& expr, TypePtr target) {
     if (expr->op == "&") {
-        TypePtr type = check_expr(expr->lhs);
+        // The target of '&' may be a function name; propagate the target so an
+        // overloaded name is selected by its function type.
+        TypePtr type = check_expr(expr->lhs, target);
+        if (expr->lhs && expr->lhs->kind == ExprKind::Name && expr->lhs->function_ref) {
+            if (type->kind != TypeKind::Function) {
+                return makeScalar(TypeKind::Int);
+            }
+            return makePointer(type);
+        }
         if (!is_lvalue(expr->lhs)) {
             error("E_SEMA_ADDRESS_OF_RVALUE", expr->location,
                   "address-of requires an lvalue");
@@ -1603,8 +1776,28 @@ TypePtr Checker::check_unary(const ExprPtr& expr) {
         require_bool(expr->lhs, "logical not");
         return makeScalar(TypeKind::Bool);
     }
+    if (expr->op == "-" && expr->direct_negative_literal && expr->lhs &&
+        expr->lhs->kind == ExprKind::IntLiteral && expr->lhs->is_int64_min_magnitude) {
+        // -9223372036854775808: only the direct negative spelling may use the
+        // 2^63 magnitude, and only the long minimum can represent it.
+        expr->lhs->type = makeScalar(TypeKind::Long);
+        if (target &&
+            (target->kind == TypeKind::Char || target->kind == TypeKind::Short ||
+             target->kind == TypeKind::Int || target->kind == TypeKind::Long) &&
+            fits_integer(std::numeric_limits<int64_t>::min(), target)) {
+            return target;
+        }
+        return makeScalar(TypeKind::Long);
+    }
 
-    TypePtr type = check_expr(expr->lhs);
+    // A unary +/- directly applied to a floating literal still gives that
+    // literal its unique float/double target; other expressions do not
+    // propagate the target.
+    TypePtr type = check_expr(expr->lhs, ((expr->op == "+" || expr->op == "-") &&
+                                         expr->lhs &&
+                                         expr->lhs->kind == ExprKind::FloatLiteral)
+                                            ? target
+                                            : nullptr);
     if (expr->op == "~") {
         if (!is_integer(type) || is_bool(type)) {
             error("E_SEMA_UNARY_TYPE", expr->location,
@@ -1617,6 +1810,22 @@ TypePtr Checker::check_unary(const ExprPtr& expr) {
               "unary operator requires a numeric operand");
         return makeScalar(TypeKind::Int);
     }
+    if (expr->op == "-" && expr->direct_negative_literal && expr->lhs &&
+        expr->lhs->kind == ExprKind::IntLiteral) {
+        const int64_t value = -expr->lhs->int_value;
+        if (target &&
+            (target->kind == TypeKind::Char || target->kind == TypeKind::Short ||
+             target->kind == TypeKind::Int || target->kind == TypeKind::Long)) {
+            if (fits_integer(value, target)) return target;
+        }
+        if (!target) {
+            if (value >= std::numeric_limits<int32_t>::min() &&
+                value <= std::numeric_limits<int32_t>::max()) {
+                return makeScalar(TypeKind::Int);
+            }
+            return makeScalar(TypeKind::Long);
+        }
+    }
     return promote(type);
 }
 
@@ -1625,14 +1834,31 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
     TypePtr right = check_expr(expr->rhs);
 
     if (expr->op == "&&" || expr->op == "||") {
-        if (!is_bool(left) || !is_bool(right)) {
+        const bool left_null_zero = expr->lhs && expr->lhs->kind == ExprKind::NullLiteral &&
+                                    expr->lhs->null_value;
+        const bool right_null_zero = expr->rhs && expr->rhs->kind == ExprKind::NullLiteral &&
+                                     expr->rhs->null_value;
+        if ((!is_bool(left) && !left_null_zero) ||
+            (!is_bool(right) && !right_null_zero)) {
             error("E_SEMA_LOGICAL_TYPE", expr->location,
                   "logical operators require bool operands");
         }
+        if (left_null_zero) expr->lhs->type = makeScalar(TypeKind::Bool);
+        if (right_null_zero) expr->rhs->type = makeScalar(TypeKind::Bool);
         return makeScalar(TypeKind::Bool);
     }
 
     if (expr->op == "==" || expr->op == "!=") {
+        if (expr->lhs && expr->lhs->kind == ExprKind::NullLiteral &&
+            expr->lhs->null_value && is_bool(right)) {
+            expr->lhs->type = makeScalar(TypeKind::Bool);
+            left = expr->lhs->type;
+        }
+        if (expr->rhs && expr->rhs->kind == ExprKind::NullLiteral &&
+            expr->rhs->null_value && is_bool(left)) {
+            expr->rhs->type = makeScalar(TypeKind::Bool);
+            right = expr->rhs->type;
+        }
         if (is_numeric(left) && is_numeric(right)) {
             common_type(left, right);
             return makeScalar(TypeKind::Bool);
@@ -1640,8 +1866,12 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
         if (is_bool(left) && is_bool(right)) {
             return makeScalar(TypeKind::Bool);
         }
-        if ((left->kind == TypeKind::Null && is_pointer(right)) ||
-            (right->kind == TypeKind::Null && is_pointer(left))) {
+        const bool left_nullptr = expr->lhs && expr->lhs->kind == ExprKind::NullLiteral &&
+                                  !expr->lhs->null_value;
+        const bool right_nullptr = expr->rhs && expr->rhs->kind == ExprKind::NullLiteral &&
+                                   !expr->rhs->null_value;
+        if ((left_nullptr && is_pointer(right)) ||
+            (right_nullptr && is_pointer(left))) {
             return makeScalar(TypeKind::Bool);
         }
         if (is_pointer(left) && is_pointer(right)) {
@@ -1669,7 +1899,9 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
                   "integer operator requires integer operands");
             return makeScalar(TypeKind::Int);
         }
-        return common_type(left, right);
+        TypePtr result = common_type(left, right);
+        if (expr->op == "%") check_constant_division(expr, result);
+        return result;
     }
 
     if (expr->op == "+" || expr->op == "-" || expr->op == "*" || expr->op == "/") {
@@ -1678,7 +1910,9 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
                   "arithmetic operator requires numeric operands");
             return makeScalar(TypeKind::Int);
         }
-        return common_type(left, right);
+        TypePtr result = common_type(left, right);
+        if (expr->op == "/" && is_integer(result)) check_constant_division(expr, result);
+        return result;
     }
 
     error("E_SEMA_BINARY_OPERATOR", expr->location,
@@ -1700,8 +1934,13 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
         error("E_SEMA_ASSIGN_ARRAY", expr->location,
               "arrays are not assignable");
     }
+    if (target->kind == TypeKind::Function && expr->lhs &&
+        expr->lhs->kind != ExprKind::Name && expr->lhs->kind != ExprKind::Member) {
+        error("E_SEMA_ASSIGN_FUNCTION", expr->location,
+              "cannot assign through a function pointer; assign to a function-value object instead");
+    }
 
-    TypePtr source = check_expr(expr->rhs);
+    TypePtr source = check_expr(expr->rhs, expr->op == "=" ? target : nullptr);
     if (expr->op == "=") {
         if (!can_implicit(expr->rhs, target)) {
             error("E_SEMA_ASSIGN_TYPE", expr->location,
@@ -1721,20 +1960,25 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
 }
 
 TypePtr Checker::check_cast(const ExprPtr& expr) {
-    TypePtr from = check_expr(expr->lhs);
     if (contains_auto(expr->target_type)) {
         error("E_SEMA_AUTO_SCOPE", expr->location,
               "auto is not allowed in a cast target");
-        return from;
+        return check_expr(expr->lhs);
     }
     TypePtr to = resolve_type(expr->target_type, true);
     expr->target_type = to;
     if (is_reference(to)) {
         error("E_SEMA_REFERENCE_TYPE", expr->location,
               "casts to reference types are not allowed");
-        return from;
+        return check_expr(expr->lhs);
     }
-    if (!can_explicit_cast(from, to)) {
+    // The cast target is an explicit function-value/pointer target for its
+    // direct operand.
+    TypePtr from = check_expr(expr->lhs, to);
+    const bool null_zero_to_pointer =
+        is_pointer(to) && expr->lhs && expr->lhs->kind == ExprKind::NullLiteral &&
+        expr->lhs->null_value;
+    if (!can_explicit_cast(from, to) || null_zero_to_pointer) {
         error("E_SEMA_CAST", expr->location,
               "cannot cast " + type_name(from) + " to " + type_name(to));
     }
@@ -1753,6 +1997,9 @@ TypePtr Checker::check_sizeof(const ExprPtr& expr) {
         if (type->kind == TypeKind::Void) {
             error("E_SEMA_SIZEOF_VOID", expr->location,
                   "sizeof(void) is not valid");
+        } else if (type->kind == TypeKind::Function) {
+            error("E_SEMA_SIZEOF_FUNCTION", expr->location,
+                  "sizeof of a function value type is not valid (sizeof a function pointer is 8)");
         }
         size_of(type);
         return makeScalar(TypeKind::Long, true);
@@ -1762,6 +2009,9 @@ TypePtr Checker::check_sizeof(const ExprPtr& expr) {
     if (type->kind == TypeKind::Void) {
         error("E_SEMA_SIZEOF_VOID", expr->location,
               "sizeof(void) is not valid");
+    } else if (type->kind == TypeKind::Function) {
+        error("E_SEMA_SIZEOF_FUNCTION", expr->location,
+              "sizeof of a function value is not valid (sizeof a function pointer is 8)");
     }
     size_of(type);
     return makeScalar(TypeKind::Long, true);
@@ -1797,6 +2047,12 @@ bool Checker::is_lvalue(const ExprPtr& expr) const {
     case ExprKind::Member:
         return expr->arrow || is_lvalue(expr->lhs);
     case ExprKind::Call:
+        if (expr->indirect_call) {
+            TypePtr function = expr->lhs ? expr->lhs->type : nullptr;
+            return function && function->kind == TypeKind::Function && function->element &&
+                   function->element->kind == TypeKind::Reference &&
+                   !function->element->is_rvalue;
+        }
         return expr->callee && expr->callee->return_type &&
                expr->callee->return_type->kind == TypeKind::Reference &&
                !expr->callee->return_type->is_rvalue;
@@ -1810,6 +2066,13 @@ bool Checker::is_lvalue(const ExprPtr& expr) const {
 bool Checker::is_const_lvalue(const ExprPtr& expr) const {
     if (!expr) return false;
     if (expr->kind == ExprKind::Call) {
+        if (expr->indirect_call) {
+            TypePtr function = expr->lhs ? expr->lhs->type : nullptr;
+            return function && function->kind == TypeKind::Function && function->element &&
+                   function->element->kind == TypeKind::Reference &&
+                   !function->element->is_rvalue && function->element->element &&
+                   function->element->element->is_const;
+        }
         return expr->callee && expr->callee->return_type &&
                expr->callee->return_type->kind == TypeKind::Reference &&
                !expr->callee->return_type->is_rvalue &&
@@ -1949,11 +2212,91 @@ bool Checker::is_enum(TypePtr type) const {
 bool Checker::contains_auto(TypePtr type) const {
     if (!type) return false;
     if (type->kind == TypeKind::Auto) return true;
+    for (const TypePtr& param : type->params) {
+        if (contains_auto(param)) return true;
+    }
     return type->element && contains_auto(type->element);
 }
 
 bool Checker::is_void(TypePtr type) const {
     return type && type->kind == TypeKind::Void;
+}
+
+bool Checker::is_function(TypePtr type) const {
+    return type && type->kind == TypeKind::Function;
+}
+
+bool Checker::is_function_pointer(TypePtr type) const {
+    return type && type->kind == TypeKind::Pointer && type->element &&
+           type->element->kind == TypeKind::Function;
+}
+
+TypePtr Checker::function_type_of(const FunctionInfo& info) const {
+    TypePtr result = info.return_type ? info.return_type : makeScalar(TypeKind::Int);
+    return makeFunctionType(result, info.param_types);
+}
+
+TypePtr Checker::target_function_type(TypePtr target) const {
+    if (!target) return nullptr;
+    if (target->kind == TypeKind::Reference) {
+        return target_function_type(target->element);
+    }
+    if (target->kind == TypeKind::Function) return target;
+    if (target->kind == TypeKind::Pointer && target->element &&
+        target->element->kind == TypeKind::Function) {
+        return target->element;
+    }
+    return nullptr;
+}
+
+const Checker::FunctionInfo* Checker::select_function(
+    const std::string& resolved_name, const std::vector<FunctionInfo>& list,
+    TypePtr target_function, const SourceLocation& location) {
+    if (target_function) {
+        std::vector<const FunctionInfo*> matches;
+        for (const FunctionInfo& info : list) {
+            TypePtr function_type = function_type_of(info);
+            if (same_signature_type(function_type, target_function)) {
+                matches.push_back(&info);
+            }
+        }
+        if (matches.size() == 1) return matches.front();
+        if (matches.empty()) {
+            error("E_SEMA_OVERLOAD_UNRESOLVED", location,
+                  "no overload of '" + resolved_name +
+                      "' matches target function type " + type_name(target_function));
+        } else {
+            error("E_SEMA_AMBIGUOUS_OVERLOAD", location,
+                  "multiple overloads of '" + resolved_name +
+                      "' match the target function type");
+        }
+        return nullptr;
+    }
+    if (list.size() == 1) return &list.front();
+    if (list.empty()) {
+        error("E_SEMA_OVERLOAD_UNRESOLVED", location,
+              "no function named '" + resolved_name + "'");
+        return nullptr;
+    }
+    error("E_SEMA_AMBIGUOUS_OVERLOAD", location,
+          "ambiguous function value for '" + resolved_name +
+              "'; supply a target function type or an explicit cast");
+    return nullptr;
+}
+
+TypePtr Checker::argument_target(const std::vector<FunctionInfo>& list,
+                                 std::size_t index) const {
+    TypePtr found;
+    for (const FunctionInfo& info : list) {
+        if (index >= info.param_types.size()) continue;
+        const TypePtr& param = info.param_types[index];
+        if (!found) {
+            found = param;
+        } else if (!same_signature_type(found, param)) {
+            return nullptr;
+        }
+    }
+    return found;
 }
 
 bool Checker::infer_auto(TypePtr declared, ExprPtr initializer, TypePtr& inferred,
@@ -2125,8 +2468,12 @@ bool Checker::same_type(const TypePtr& a, const TypePtr& b) const {
     if (!a || !b) return false;
     if (a->kind != b->kind) return false;
     switch (a->kind) {
+    case TypeKind::Function:
+        return same_signature_type(a, b);
     case TypeKind::Pointer:
-        return same_type(a->element, b->element);
+        return a->element && b->element &&
+               a->element->is_const == b->element->is_const &&
+               same_type(a->element, b->element);
     case TypeKind::Reference:
         return a->is_rvalue == b->is_rvalue && same_type(a->element, b->element);
     case TypeKind::Array:
@@ -2231,8 +2578,18 @@ bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
 
     if (is_nominal(from) || is_nominal(to)) return false;
 
-    if (expr->kind == ExprKind::NullLiteral && is_pointer(to)) return true;
-    if (expr->kind == ExprKind::IntLiteral && expr->int_value == 0 && is_pointer(to)) {
+    const bool null_zero = expr->kind == ExprKind::NullLiteral && expr->null_value;
+    if (null_zero) {
+        if (is_bool(to) || is_floating(to)) return true;
+        if (to->kind == TypeKind::Char || to->kind == TypeKind::Short ||
+            to->kind == TypeKind::Int || to->kind == TypeKind::Long) {
+            return true;
+        }
+        if (is_struct(to) || to->kind == TypeKind::Array) return true;
+        return false;
+    }
+
+    if (expr->kind == ExprKind::NullLiteral && !expr->null_value && is_pointer(to)) {
         return true;
     }
 
@@ -2275,10 +2632,19 @@ bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
     }
 
     if (is_pointer(to)) {
-        if (from->kind == TypeKind::Null) return true;
+        if (from->kind == TypeKind::Null) return !null_zero;
         if (is_pointer(from)) {
             if (same_type(from, to)) return true;
-            return to->element && to->element->kind == TypeKind::Void;
+            // Function pointers only convert to/from void* explicitly.
+            if (from->element && from->element->kind == TypeKind::Function) return false;
+            // Non-const T* -> void* is allowed; const T* -> void* drops const.
+            if (to->element && to->element->kind == TypeKind::Void) {
+                return from->element && !from->element->is_const;
+            }
+            // T* -> const T* adds const; dropping const or changing the
+            // pointee type is not an implicit conversion.
+            return from->element && to->element && !from->element->is_const &&
+                   to->element->is_const && same_type(from->element, to->element);
         }
         return false;
     }
@@ -2318,12 +2684,14 @@ bool Checker::can_explicit_cast(TypePtr from, TypePtr to) const {
 
 bool Checker::require_bool(const ExprPtr& expr, const std::string& context) {
     TypePtr type = check_expr(expr);
-    if (!is_bool(type)) {
-        error("E_SEMA_CONDITION_TYPE", expr->location,
-              context + " requires bool, got " + type_name(type));
-        return false;
+    if (is_bool(type)) return true;
+    if (expr && expr->kind == ExprKind::NullLiteral && expr->null_value) {
+        expr->type = makeScalar(TypeKind::Bool);
+        return true;
     }
-    return true;
+    error("E_SEMA_CONDITION_TYPE", expr->location,
+          context + " requires bool, got " + type_name(type));
+    return false;
 }
 
 bool Checker::require_integer(const ExprPtr& expr, const std::string& context) {
@@ -2348,6 +2716,26 @@ bool Checker::check_return_value(TypePtr expected, TypePtr actual, bool has_valu
         return false;
     }
     return true;
+}
+
+void Checker::check_constant_division(const ExprPtr& expr, TypePtr result) {
+    int64_t left = 0;
+    int64_t right = 0;
+    if (!const_int_value(expr->lhs, left) || !const_int_value(expr->rhs, right)) return;
+    if (right == 0) {
+        error("E_SEMA_CONST_DIV_ZERO", expr->location,
+              "constant division or modulo by zero");
+        return;
+    }
+    if (!result || result->is_unsigned) return;
+    const int64_t bits = bits_for(result);
+    if (bits <= 0 || bits > 64) return;
+    const int64_t minimum = (bits == 64) ? std::numeric_limits<int64_t>::min()
+                                         : -(int64_t{1} << (bits - 1));
+    if (left == minimum && right == -1) {
+        error("E_SEMA_CONST_OVERFLOW", expr->location,
+              "constant signed division overflow");
+    }
 }
 
 bool Checker::const_int_value(const ExprPtr& expr, int64_t& value) {
@@ -2434,6 +2822,15 @@ std::string Checker::type_name(TypePtr type) const {
     case TypeKind::Long: return type->is_unsigned ? "unsigned long" : "long";
     case TypeKind::Float: return "float";
     case TypeKind::Double: return "double";
+    case TypeKind::Function: {
+        std::string text = type_name(type->element) + "(";
+        for (std::size_t i = 0; i < type->params.size(); ++i) {
+            if (i > 0) text += ", ";
+            text += type_name(type->params[i]);
+        }
+        text += ")";
+        return text;
+    }
     case TypeKind::Pointer: return type_name(type->element) + "*";
     case TypeKind::Reference:
         return type_name(type->element) + (type->is_rvalue ? "&&" : "&");

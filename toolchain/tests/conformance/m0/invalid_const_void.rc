@@ -1,0 +1,4 @@
+int main() {
+    const void* p = nullptr;
+    return 0;
+}

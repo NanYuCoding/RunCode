@@ -153,6 +153,64 @@ bool Parser::is_current_type_start() const {
     return is_type_token_at(index_);
 }
 
+bool Parser::parenthesized_type_declaration_ahead() const {
+    if (index_ >= tokens_.size() || tokens_[index_].kind != TokenKind::LParen) return false;
+    std::size_t i = index_;
+    auto skip_group = [&](std::size_t& pos) {
+        if (pos >= tokens_.size() || tokens_[pos].kind != TokenKind::LParen) return false;
+        int depth = 0;
+        while (pos < tokens_.size()) {
+            if (tokens_[pos].kind == TokenKind::LParen) {
+                ++depth;
+            } else if (tokens_[pos].kind == TokenKind::RParen) {
+                --depth;
+                if (depth == 0) {
+                    ++pos;
+                    return true;
+                }
+            } else if (tokens_[pos].kind == TokenKind::End) {
+                return false;
+            }
+            ++pos;
+        }
+        return false;
+    };
+    if (!skip_group(i)) return false;
+    // A local statement like (int)x; is a cast expression, not a declaration.
+    // Only treat a parenthesized type as a declaration when it is followed by
+    // a function parameter list or an array suffix (the spec's (R)(P...) form).
+    if (i >= tokens_.size()) return false;
+    if (tokens_[i].kind != TokenKind::LParen &&
+        tokens_[i].kind != TokenKind::LBracket) {
+        return false;
+    }
+    while (i < tokens_.size()) {
+        if (tokens_[i].kind == TokenKind::LParen) {
+            if (!skip_group(i)) return false;
+        } else if (tokens_[i].kind == TokenKind::LBracket) {
+            int depth = 0;
+            while (i < tokens_.size()) {
+                if (tokens_[i].kind == TokenKind::LBracket) {
+                    ++depth;
+                } else if (tokens_[i].kind == TokenKind::RBracket) {
+                    --depth;
+                    if (depth == 0) {
+                        ++i;
+                        break;
+                    }
+                } else if (tokens_[i].kind == TokenKind::End) {
+                    return false;
+                }
+                ++i;
+            }
+            if (depth != 0) return false;
+        } else {
+            break;
+        }
+    }
+    return i < tokens_.size() && tokens_[i].kind == TokenKind::Identifier;
+}
+
 std::string Parser::current_namespace() const {
     std::string result;
     for (const std::string& part : namespace_stack_) {
@@ -237,7 +295,7 @@ void Parser::parse_top_level() {
         break;
     }
 
-    if (!is_current_type_start()) {
+    if (!is_current_type_start() && !check(TokenKind::LParen)) {
         fail(current().location, "E_PARSE_EXPECTED_DECLARATION",
              "expected a top-level declaration");
     }
@@ -344,6 +402,9 @@ void Parser::parse_enum() {
             bool negative = false;
             if (match(TokenKind::Minus)) negative = true;
             const Token& value = expect(TokenKind::IntLiteral, "expected integer enum value");
+            if (value.is_int64_min_magnitude) {
+                fail(value.location, "E_LEX_BAD_NUMBER", "invalid integer literal");
+            }
             member.value = negative ? -value.int_value : value.int_value;
         } else {
             member.value = next_value;
@@ -523,6 +584,9 @@ StmtPtr Parser::parse_statement() {
     }
 
     if (is_current_type_start()) {
+        return parse_variable_statement();
+    }
+    if (check(TokenKind::LParen) && parenthesized_type_declaration_ahead()) {
         return parse_variable_statement();
     }
 
@@ -750,6 +814,15 @@ StmtPtr Parser::parse_exit() {
 }
 
 TypePtr Parser::parse_type() {
+    if (check(TokenKind::LParen)) {
+        // Grouped return type, e.g. (int(int)*)(int) for a function type
+        // whose return type is a function pointer.
+        expect(TokenKind::LParen, "expected '('");
+        TypePtr inner = parse_type();
+        expect(TokenKind::RParen, "expected ')' after parenthesized type");
+        return parse_type_suffix(std::move(inner));
+    }
+
     bool is_const = match(TokenKind::KwConst);
     bool is_unsigned = false;
     bool qualified = false;
@@ -843,10 +916,33 @@ TypePtr Parser::parse_type_suffix(TypePtr base) {
             if (!match(TokenKind::RBracket)) {
                 const Token& length = expect(TokenKind::IntLiteral,
                                              "expected integer array length");
+                if (length.is_int64_min_magnitude) {
+                    fail(length.location, "E_LEX_BAD_NUMBER", "invalid integer literal");
+                }
                 size = length.int_value;
                 expect(TokenKind::RBracket, "expected ']' after array length");
             }
             base = makeArray(std::move(base), size);
+            continue;
+        }
+        if (match(TokenKind::LParen)) {
+            // Function type: R(P...). Suffixes bind left-to-right, so
+            // int(int)* is a pointer to a function and int*(int) is a
+            // function returning int*.
+            std::vector<TypePtr> params;
+            if (!check(TokenKind::RParen)) {
+                while (true) {
+                    TypePtr param = parse_type();
+                    if (check(TokenKind::Identifier) || check(TokenKind::Assign)) {
+                        fail(current().location, "E_PARSE_FUNCTION_TYPE_PARAM",
+                             "function type parameters are types only; names and defaults are not allowed");
+                    }
+                    params.push_back(std::move(param));
+                    if (!match(TokenKind::Comma)) break;
+                }
+            }
+            expect(TokenKind::RParen, "expected ')' after function type parameter list");
+            base = makeFunctionType(std::move(base), std::move(params));
             continue;
         }
         break;
@@ -1045,6 +1141,7 @@ ExprPtr Parser::parse_unary() {
         match(TokenKind::Tilde) || match(TokenKind::Amp) || match(TokenKind::Star)) {
         const TokenKind op = tokens_[index_ - 1].kind;
         const SourceLocation location = tokens_[index_ - 1].location;
+        const bool literal_operand = op == TokenKind::Minus && check(TokenKind::IntLiteral);
         ExprPtr operand = parse_unary();
         std::string text;
         switch (op) {
@@ -1060,6 +1157,8 @@ ExprPtr Parser::parse_unary() {
         expr->kind = ExprKind::Unary;
         expr->location = location;
         expr->op = std::move(text);
+        expr->direct_negative_literal =
+            literal_operand && operand && operand->kind == ExprKind::IntLiteral;
         expr->lhs = std::move(operand);
         return expr;
     }
@@ -1185,6 +1284,7 @@ ExprPtr Parser::parse_primary() {
         expr->location = token.location;
         expr->int_value = token.int_value;
         expr->is_unsigned_literal = token.is_unsigned_literal;
+        expr->is_int64_min_magnitude = token.is_int64_min_magnitude;
         return expr;
     }
     if (check(TokenKind::FloatLiteral)) {
@@ -1213,8 +1313,10 @@ ExprPtr Parser::parse_primary() {
         return expr;
     }
     if (match(TokenKind::KwNull) || match(TokenKind::KwNullptr)) {
+        const bool is_null_value = tokens_[index_ - 1].kind == TokenKind::KwNull;
         auto expr = std::make_shared<Expr>();
         expr->kind = ExprKind::NullLiteral;
+        expr->null_value = is_null_value;
         expr->location = tokens_[index_ - 1].location;
         return expr;
     }

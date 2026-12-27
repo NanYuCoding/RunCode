@@ -1,0 +1,10 @@
+int f(int x) { return 10 + x; }
+int f(double x) { return 20 + (int)x; }
+
+int(int) pick() {
+    return f;
+}
+
+int main() {
+    return pick()(5);
+}
