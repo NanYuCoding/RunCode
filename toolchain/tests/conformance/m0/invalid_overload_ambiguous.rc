@@ -1,0 +1,12 @@
+// Expected: E_SEMA_AMBIGUOUS_OVERLOAD.
+int f(int x = 2) {
+    return 10 + x;
+}
+
+int f(int x = 3, int y = 4) {
+    return 20 + x + y;
+}
+
+int main() {
+    return f();
+}

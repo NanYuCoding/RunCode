@@ -354,6 +354,9 @@ FunctionDeclPtr Parser::parse_function(TypePtr return_type, const std::string& n
             }
             const Token& param_name = expect(TokenKind::Identifier, "expected parameter name");
             param.name = param_name.text;
+            if (match(TokenKind::Assign)) {
+                param.default_value = parse_expression();
+            }
             function->params.push_back(std::move(param));
             if (!match(TokenKind::Comma)) break;
         }
@@ -1043,8 +1046,19 @@ ExprPtr Parser::parse_postfix() {
             call->lhs = expr;
             if (!check(TokenKind::RParen)) {
                 while (true) {
-                    call->args.push_back(parse_expression());
+                    if (check(TokenKind::Comma) || check(TokenKind::RParen)) {
+                        call->args.push_back(nullptr);
+                        call->arg_present.push_back(0);
+                    } else {
+                        call->args.push_back(parse_expression());
+                        call->arg_present.push_back(1);
+                    }
                     if (!match(TokenKind::Comma)) break;
+                    if (check(TokenKind::RParen)) {
+                        call->args.push_back(nullptr);
+                        call->arg_present.push_back(0);
+                        break;
+                    }
                 }
             }
             expect(TokenKind::RParen, "expected ')' after call arguments");

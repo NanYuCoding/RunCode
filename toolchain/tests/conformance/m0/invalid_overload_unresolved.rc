@@ -1,0 +1,12 @@
+// Expected: E_SEMA_OVERLOAD_UNRESOLVED.
+int f(int x) {
+    return 1;
+}
+
+int f(double x) {
+    return 2;
+}
+
+int main() {
+    return f(nullptr);
+}

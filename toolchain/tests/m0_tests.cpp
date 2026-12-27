@@ -44,7 +44,8 @@ void run_case(const TestCase& test) {
         if (!contains(formatted, test.expected_compile_code)) {
             ++failures;
             std::cerr << "[FAIL] " << test.name << ": expected diagnostic "
-                      << test.expected_compile_code << "\n" << formatted;
+                      << (test.expected_compile_code ? test.expected_compile_code : "(none)")
+                      << "\n" << formatted;
             return;
         }
         ++passed;
@@ -57,7 +58,7 @@ void run_case(const TestCase& test) {
         [&](int64_t value) { printed.push_back(value); });
     const rc::ExecutionResult result = interpreter.run();
     if (!result.ok) {
-        if (!contains(test.expected_runtime_code, result.error_code.c_str())) {
+        if (!contains(result.error_code, test.expected_runtime_code)) {
             ++failures;
             std::cerr << "[FAIL] " << test.name << ": runtime error "
                       << result.error_code << ": " << result.error_message << '\n';
@@ -291,6 +292,69 @@ int main() {
                                           "int&& value(int& x) { return lref(x); } "
                                           "int main() { int x = 1; return 0; }", false, 0,
          "E_SEMA_REFERENCE_RVALUE"},
+        {"default_zero", "int f(int a = 1, int b = 2) { return a + b; } "
+                         "int main() { return f(); }", true, 3},
+        {"default_empty_slot", "int f(int a = 1, int b = 2) { return a + b; } "
+                               "int main() { return f(, 5); }", true, 6},
+        {"default_any_position", "int f(int a = 1, int b) { return a * 10 + b; } "
+                                 "int main() { return f(, 5); }", true, 15},
+        {"default_decl", "int f(int a = 2); int f(int a) { return a; } "
+                         "int main() { return f(); }", true, 2},
+        {"default_pointer", "int* f(int* p = nullptr) { return p; } "
+                            "int main() { return f() == nullptr ? 0 : 1; }", true, 0},
+        {"default_float", "double f(double x = 1.5) { return x; } "
+                          "int main() { return (int)f(); }", true, 1},
+        {"default_sizeof", "int f(int a = (int)sizeof(int)) { return a; } "
+                           "int main() { return f(); }", true, 4},
+        {"default_enum", "enum E { A, B } int f(E e = E::B) { return (int)e; } "
+                         "int main() { return f(); }", true, 1},
+        {"overload_int", "int f(int x) { return 10 + x; } "
+                         "int f(double x) { return 20 + (int)x; } "
+                         "int main() { return f(1); }", true, 11},
+        {"overload_double", "int f(int x) { return 10 + x; } "
+                            "int f(double x) { return 20 + (int)x; } "
+                            "int main() { return f(1.0); }", true, 21},
+        {"overload_zero", "int f() { return 1; } int f(int x = 2) { return 10 + x; } "
+                          "int main() { return f(); }", true, 1},
+        {"overload_all_default", "int f(int x = 2) { return 10 + x; } "
+                                 "int main() { return f(); }", true, 12},
+        {"overload_ambiguous", "int f(int x = 2) { return 10 + x; } "
+                               "int f(int x = 3, int y = 4) { return 20 + x + y; } "
+                               "int main() { return f(); }", false, 0,
+         "E_SEMA_AMBIGUOUS_OVERLOAD"},
+        {"overload_ref", "int f(int& x) { return 1; } "
+                         "int f(const int& x) { return 2; } "
+                         "int main() { int x = 0; return f(x); }", true, 1},
+        {"overload_ref_const", "int f(int& x) { return 1; } "
+                               "int f(const int& x) { return 2; } "
+                               "int main() { const int x = 0; return f(x); }", true, 2},
+        {"overload_default_rank", "int f(int x = 1) { return 10 + x; } "
+                                  "int f(double x = 2) { return 20 + (int)x; } "
+                                  "int main() { return f(5); }", true, 15},
+        {"overload_unresolved", "int f(int x) { return 1; } "
+                                "int f(double x) { return 2; } "
+                                "int main() { return f(nullptr); }", false, 0,
+         "E_SEMA_OVERLOAD_UNRESOLVED"},
+        {"overload_return", "int f(int x) { return 1; } double f(int x) { return 2; } "
+                            "int main() { return 0; }", false, 0,
+         "E_SEMA_OVERLOAD_RETURN"},
+        {"default_missing", "int f(int a = 1, int b) { return a + b; } "
+                            "int main() { return f(); }", false, 0,
+         "E_SEMA_MISSING_ARGUMENT"},
+        {"default_duplicate", "int f(int a = 1); int f(int a = 2); "
+                              "int main() { return 0; }", false, 0,
+         "E_SEMA_DEFAULT_REDEFINITION"},
+        {"default_not_const", "int g = 1; int f(int a = g) { return a; } "
+                              "int main() { return 0; }", false, 0,
+         "E_SEMA_DEFAULT_NOT_CONSTANT"},
+        {"default_reference", "int f(int& a = 1) { return a; } "
+                              "int main() { return 0; }", false, 0,
+         "E_SEMA_DEFAULT_REFERENCE"},
+        {"default_type", "int f(int a = 1.5) { return a; } "
+                         "int main() { return 0; }", false, 0,
+         "E_SEMA_DEFAULT_TYPE"},
+        {"main_overload", "int main() { return 0; } int main(int x) { return x; }", false,
+         0, "E_SEMA_MAIN_OVERLOAD"},
     };
 
     for (const TestCase& test : cases) {

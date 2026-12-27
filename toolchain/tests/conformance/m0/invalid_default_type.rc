@@ -1,0 +1,8 @@
+// Expected: E_SEMA_DEFAULT_TYPE.
+int f(int a = 1.5) {
+    return a;
+}
+
+int main() {
+    return 0;
+}

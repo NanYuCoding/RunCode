@@ -76,7 +76,14 @@ private:
                        const SourceLocation& location);
     void push_scope();
     void pop_scope();
-    FunctionInfo* find_function(const std::string& name);
+    bool is_constant_expression(const ExprPtr& expr) const;
+    int conversion_rank(const ExprPtr& expr, TypePtr param) const;
+    bool same_signature_type(const TypePtr& a, const TypePtr& b) const;
+    bool same_signature_list(const std::vector<TypePtr>& a,
+                             const std::vector<TypePtr>& b) const;
+    bool call_argument_present(const ExprPtr& call, std::size_t index) const;
+    void check_single_call_argument(const ExprPtr& arg, TypePtr param,
+                                    std::size_t index, const std::string& name);
 
     TypePtr type_of_named(const std::string& name, const SourceLocation& location);
     TypePtr enum_constant_type(const std::string& name, int64_t* value);
@@ -124,7 +131,7 @@ private:
     std::unordered_map<std::string, EnumInfo> enums_;
     std::unordered_map<std::string, TypeDeclPtr> type_decls_;
     std::unordered_map<std::string, std::pair<EnumDeclPtr, int64_t>> enum_constants_;
-    std::unordered_map<std::string, FunctionInfo> functions_;
+    std::unordered_map<std::string, std::vector<FunctionInfo>> functions_;
     std::unordered_map<std::string, VariableDeclPtr> globals_;
     std::vector<std::unordered_map<std::string, LocalInfo>> scopes_;
 

@@ -13,6 +13,11 @@
   Rvalue reference variables, reference fields, and global reference
   variables are rejected semantically.
 
+  Parameters may have a default expression in any position. A call argument
+  slot may be empty; it is filled from the parameter default during overload
+  selection. Default arguments must be compile-time constants; M0 rejects
+  defaults on reference parameters.
+
   auto is parsed here only for local variable declarations. It is not valid
   in function signatures, fields, type declarations, globals, casts, or
   sizeof.
@@ -58,7 +63,7 @@ function_declaration =
     ;
 
 parameter_list = parameter { "," parameter } ;
-parameter = type IDENT ;
+parameter = type IDENT [ "=" expression ] ;
 
 variable_declaration = type IDENT [ "=" initializer ] ";" ;
 
@@ -223,7 +228,8 @@ postfix_expression =
     }
     ;
 
-argument_list = expression { "," expression } ;
+argument_list = argument_slot { "," argument_slot } ;
+argument_slot = [ expression ] ;
 
 primary_expression =
       integer_literal

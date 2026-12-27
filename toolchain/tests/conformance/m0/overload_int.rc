@@ -1,0 +1,11 @@
+int f(int x) {
+    return 10 + x;
+}
+
+int f(double x) {
+    return 20 + (int)x;
+}
+
+int main() {
+    return f(1);
+}

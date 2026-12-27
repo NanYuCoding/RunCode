@@ -37,16 +37,18 @@ bool Checker::check(bool require_main) {
     require_main_ = require_main;
 
     for (const HostFunction& host : hosts_) {
-        if (functions_.count(host.name)) {
+        auto& list = functions_[host.name];
+        if (!list.empty()) {
             error("E_SEMA_DUPLICATE_HOST", SourceLocation{},
                   "duplicate host function '" + host.name + "'");
             continue;
         }
         FunctionInfo info;
         info.host = true;
+        info.defined = true;
         info.return_type = host.return_type;
         info.param_types = host.param_types;
-        functions_[host.name] = std::move(info);
+        list.push_back(std::move(info));
     }
 
     for (const TopDecl& top : program_.declarations) {
@@ -54,21 +56,26 @@ bool Checker::check(bool require_main) {
     }
 
     auto main_it = functions_.find("main");
-    if (main_it != functions_.end()) {
-        if (main_it->second.host) {
+    if (main_it != functions_.end() && !main_it->second.empty()) {
+        if (main_it->second.size() > 1) {
+            error("E_SEMA_MAIN_OVERLOAD", SourceLocation{},
+                  "main cannot be overloaded");
+        }
+        const FunctionInfo& main_info = main_it->second.front();
+        if (main_info.host) {
             error("E_SEMA_MAIN_HOST", SourceLocation{}, "main cannot be a host function");
         } else {
-            if (!main_it->second.defined) {
+            if (!main_info.defined) {
                 error("E_SEMA_MAIN_UNDEFINED", SourceLocation{},
                       "main must have a definition");
             }
-            if (!main_it->second.return_type ||
-                main_it->second.return_type->kind != TypeKind::Int ||
-                main_it->second.return_type->is_unsigned) {
+            if (!main_info.return_type ||
+                main_info.return_type->kind != TypeKind::Int ||
+                main_info.return_type->is_unsigned) {
                 error("E_SEMA_MAIN_RETURN", SourceLocation{},
                       "main must return signed int");
             }
-            if (!main_it->second.param_types.empty()) {
+            if (!main_info.param_types.empty()) {
                 error("E_SEMA_MAIN_PARAMS", SourceLocation{},
                       "main does not take parameters in M0");
             }
@@ -239,56 +246,90 @@ void Checker::check_function(FunctionDeclPtr decl) {
         param_types.push_back(resolved);
     }
 
-    auto existing = functions_.find(decl->name);
-    if (existing != functions_.end()) {
-        if (existing->second.host) {
+    for (Param& param : decl->params) {
+        if (!param.default_value) continue;
+        if (is_reference(param.type)) {
+            error("E_SEMA_DEFAULT_REFERENCE", param.location,
+                  "reference parameters cannot have default arguments in M0");
+            continue;
+        }
+        check_expr(param.default_value);
+        if (!is_constant_expression(param.default_value)) {
+            error("E_SEMA_DEFAULT_NOT_CONSTANT", param.location,
+                  "a default argument must be a compile-time constant");
+        }
+        if (!can_implicit(param.default_value, param.type)) {
+            error("E_SEMA_DEFAULT_TYPE", param.location,
+                  "default argument type does not match parameter type");
+        }
+    }
+
+    auto& list = functions_[decl->name];
+    for (const FunctionInfo& info : list) {
+        if (info.host) {
             error("E_SEMA_FUNCTION_HOST_CONFLICT", decl->location,
                   "function '" + decl->name + "' conflicts with a host symbol");
             return;
         }
-        const bool same_return = same_type(existing->second.return_type, return_type);
-        bool same_params = existing->second.param_types.size() == param_types.size();
-        if (same_params) {
-            for (std::size_t i = 0; i < param_types.size(); ++i) {
-                if (!same_type(existing->second.param_types[i], param_types[i])) {
-                    same_params = false;
-                    break;
-                }
-            }
-        }
-        if (!same_return || !same_params) {
-            error("E_SEMA_OVERLOAD_UNSUPPORTED", decl->location,
-                  "overloads are not supported in M0: " + decl->name);
+    }
+    if (list.empty() && (globals_.count(decl->name) || enum_constants_.count(decl->name))) {
+        error("E_SEMA_FUNCTION_NAME_CONFLICT", decl->location,
+              "function name conflicts with another symbol: " + decl->name);
+        return;
+    }
+
+    for (FunctionInfo& existing : list) {
+        if (!same_signature_list(existing.param_types, param_types)) continue;
+
+        if (!same_type(existing.return_type, return_type)) {
+            error("E_SEMA_OVERLOAD_RETURN", decl->location,
+                  "overloads cannot differ only by return type: " + decl->name);
             return;
         }
-        if (existing->second.defined && decl->has_body) {
+
+        for (std::size_t i = 0; i < decl->params.size(); ++i) {
+            Param& old_param = existing.decl->params[i];
+            Param& new_param = decl->params[i];
+            if (old_param.default_value && new_param.default_value) {
+                error("E_SEMA_DEFAULT_REDEFINITION", decl->location,
+                      "default argument for parameter " + std::to_string(i + 1) +
+                          " is specified more than once");
+                return;
+            }
+            if (old_param.default_value && !new_param.default_value) {
+                new_param.default_value = old_param.default_value;
+            } else if (!old_param.default_value && new_param.default_value) {
+                old_param.default_value = new_param.default_value;
+            }
+        }
+
+        if (existing.defined && decl->has_body) {
             error("E_SEMA_FUNCTION_REDEFINITION", decl->location,
                   "duplicate definition of function '" + decl->name + "'");
             return;
         }
-        if (existing->second.defined && !decl->has_body) {
+        if (existing.defined && !decl->has_body) {
             error("E_SEMA_DECL_AFTER_DEFINITION", decl->location,
                   "declaration after definition of function '" + decl->name + "'");
             return;
         }
         if (decl->has_body) {
-            existing->second.decl = decl;
-            existing->second.defined = true;
+            existing.decl = decl;
+            existing.defined = true;
         }
-    } else {
-        if (globals_.count(decl->name) || enum_constants_.count(decl->name)) {
-            error("E_SEMA_FUNCTION_NAME_CONFLICT", decl->location,
-                  "function name conflicts with another symbol: " + decl->name);
-            return;
+        if (decl->has_body) {
+            check_function_body(decl);
         }
-        FunctionInfo info;
-        info.decl = decl;
-        info.defined = decl->has_body;
-        info.host = false;
-        info.return_type = return_type;
-        info.param_types = param_types;
-        functions_[decl->name] = std::move(info);
+        return;
     }
+
+    FunctionInfo info;
+    info.decl = decl;
+    info.defined = decl->has_body;
+    info.host = false;
+    info.return_type = return_type;
+    info.param_types = param_types;
+    list.push_back(std::move(info));
 
     if (decl->has_body) {
         check_function_body(decl);
@@ -1131,6 +1172,136 @@ TypePtr Checker::check_expr(const ExprPtr& expr) {
     return expr->type;
 }
 
+bool Checker::is_constant_expression(const ExprPtr& expr) const {
+    if (!expr) return false;
+    switch (expr->kind) {
+    case ExprKind::IntLiteral:
+    case ExprKind::FloatLiteral:
+    case ExprKind::BoolLiteral:
+    case ExprKind::CharLiteral:
+    case ExprKind::NullLiteral:
+    case ExprKind::Sizeof:
+        return true;
+    case ExprKind::Name:
+        return enum_constants_.count(expr->name) != 0;
+    case ExprKind::Unary:
+        if (expr->op == "&" || expr->op == "*") return false;
+        return is_constant_expression(expr->lhs);
+    case ExprKind::Binary:
+        return is_constant_expression(expr->lhs) && is_constant_expression(expr->rhs);
+    case ExprKind::Ternary:
+        return is_constant_expression(expr->lhs) && is_constant_expression(expr->rhs) &&
+               is_constant_expression(expr->third);
+    case ExprKind::Cast:
+        return is_constant_expression(expr->lhs);
+    default:
+        return false;
+    }
+}
+
+int Checker::conversion_rank(const ExprPtr& expr, TypePtr param) const {
+    if (!expr || !param || !expr->type) return 0;
+    if (is_reference(param)) {
+        TypePtr target = param->element;
+        if (!target) return 0;
+        if (is_rvalue_reference(param)) {
+            if (is_lvalue(expr)) return 0;
+        } else {
+            if (!is_lvalue(expr)) return 0;
+        }
+        TypePtr from = strip_reference(expr->type);
+        if (!same_type(from, target)) return 0;
+        if (!target->is_const && from->is_const) return 0;
+        return (target->is_const && !from->is_const) ? 2 : 3;
+    }
+    if (same_type(expr->type, param)) return 3;
+    if (can_implicit(expr, param)) return 2;
+    return 0;
+}
+
+bool Checker::same_signature_type(const TypePtr& a, const TypePtr& b) const {
+    if (!a || !b || a->kind != b->kind) return false;
+    switch (a->kind) {
+    case TypeKind::Reference:
+        return a->is_rvalue == b->is_rvalue && a->element && b->element &&
+               a->element->is_const == b->element->is_const &&
+               same_signature_type(a->element, b->element);
+    case TypeKind::Pointer:
+        return a->element && b->element &&
+               a->element->is_const == b->element->is_const &&
+               same_signature_type(a->element, b->element);
+    case TypeKind::Array:
+        return a->array_size == b->array_size &&
+               same_signature_type(a->element, b->element);
+    case TypeKind::Struct:
+    case TypeKind::Enum:
+    case TypeKind::Named:
+    case TypeKind::Nominal:
+        return a->name == b->name;
+    case TypeKind::Bool:
+    case TypeKind::Void:
+    case TypeKind::Null:
+        return true;
+    case TypeKind::Char:
+    case TypeKind::Short:
+    case TypeKind::Int:
+    case TypeKind::Long:
+    case TypeKind::Float:
+    case TypeKind::Double:
+        return a->is_unsigned == b->is_unsigned;
+    default:
+        return same_type(a, b);
+    }
+}
+
+bool Checker::same_signature_list(const std::vector<TypePtr>& a,
+                                  const std::vector<TypePtr>& b) const {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (!same_signature_type(a[i], b[i])) return false;
+    }
+    return true;
+}
+
+bool Checker::call_argument_present(const ExprPtr& call, std::size_t index) const {
+    if (!call || index >= call->args.size()) return false;
+    if (index < call->arg_present.size() && call->arg_present[index] == 0) return false;
+    return call->args[index] != nullptr;
+}
+
+void Checker::check_single_call_argument(const ExprPtr& arg, TypePtr param,
+                                         std::size_t index, const std::string& name) {
+    if (!arg || !param) return;
+    TypePtr argument_type = check_expr(arg);
+    if (is_reference(param)) {
+        if (is_rvalue_reference(param)) {
+            if (is_lvalue(arg)) {
+                error("E_SEMA_REFERENCE_RVALUE", arg->location,
+                      "an rvalue reference parameter requires an rvalue argument");
+            }
+            if (!same_type(strip_reference(argument_type), param->element)) {
+                error("E_SEMA_ARGUMENT_TYPE", arg->location,
+                      "argument " + std::to_string(index + 1) + " of '" + name +
+                          "' expects " + type_name(param) + ", got " +
+                          type_name(argument_type));
+            }
+            if (param->element && !param->element->is_const &&
+                argument_type && argument_type->is_const) {
+                error("E_SEMA_REFERENCE_CONST", arg->location,
+                      "a non-const rvalue reference cannot bind to a const object");
+            }
+        } else {
+            can_bind_reference(arg, param->element);
+        }
+        return;
+    }
+    if (!can_implicit(arg, param)) {
+        error("E_SEMA_ARGUMENT_TYPE", arg->location,
+              "argument " + std::to_string(index + 1) + " of '" + name + "' expects " +
+                  type_name(param) + ", got " + type_name(argument_type));
+    }
+}
+
 TypePtr Checker::check_call(const ExprPtr& expr) {
     if (!expr->lhs || expr->lhs->kind != ExprKind::Name) {
         error("E_SEMA_CALL_TARGET", expr->location,
@@ -1139,59 +1310,150 @@ TypePtr Checker::check_call(const ExprPtr& expr) {
     }
 
     const std::string& name = expr->lhs->name;
-    FunctionInfo* function = find_function(name);
-    if (!function) {
+    auto it = functions_.find(name);
+    if (it == functions_.end() || it->second.empty()) {
         error("E_SEMA_UNDECLARED_FUNCTION", expr->location,
               "call to undeclared function '" + name + "'");
         return makeScalar(TypeKind::Int);
     }
 
-    if (expr->args.size() != function->param_types.size()) {
-        error("E_SEMA_ARGUMENT_COUNT", expr->location,
-              "function '" + name + "' expects " +
-                  std::to_string(function->param_types.size()) +
-                  " arguments, got " + std::to_string(expr->args.size()));
+    for (std::size_t i = 0; i < expr->args.size(); ++i) {
+        if (call_argument_present(expr, i)) check_expr(expr->args[i]);
     }
 
-    const std::size_t count = std::min(expr->args.size(), function->param_types.size());
-    for (std::size_t i = 0; i < count; ++i) {
-        TypePtr parameter_type = function->param_types[i];
-        TypePtr argument_type = check_expr(expr->args[i]);
-        if (is_reference(parameter_type)) {
-            if (is_rvalue_reference(parameter_type)) {
-                if (is_lvalue(expr->args[i])) {
-                    error("E_SEMA_REFERENCE_RVALUE", expr->args[i]->location,
-                          "an rvalue reference parameter requires an rvalue argument");
-                }
-                if (!same_type(strip_reference(argument_type), parameter_type->element)) {
-                    error("E_SEMA_ARGUMENT_TYPE", expr->args[i]->location,
-                          "argument " + std::to_string(i + 1) + " of '" + name +
-                              "' expects " + type_name(parameter_type) +
-                              ", got " + type_name(argument_type));
-                }
-                if (parameter_type->element && !parameter_type->element->is_const &&
-                    argument_type && argument_type->is_const) {
-                    error("E_SEMA_REFERENCE_CONST", expr->args[i]->location,
-                          "a non-const rvalue reference cannot bind to a const object");
-                }
-            } else {
-                can_bind_reference(expr->args[i], parameter_type->element);
+    const std::vector<FunctionInfo>& list = it->second;
+
+    auto result_type = [&](const FunctionInfo& function) {
+        return strip_reference(function.return_type ? function.return_type
+                                                    : makeScalar(TypeKind::Int));
+    };
+
+    if (list.size() == 1) {
+        const FunctionInfo& function = list.front();
+        if (expr->args.size() > function.param_types.size()) {
+            error("E_SEMA_ARGUMENT_COUNT", expr->location,
+                  "function '" + name + "' expects at most " +
+                      std::to_string(function.param_types.size()) +
+                      " arguments, got " + std::to_string(expr->args.size()));
+        }
+        for (std::size_t i = 0; i < function.param_types.size(); ++i) {
+            if (i < expr->args.size() && call_argument_present(expr, i)) {
+                check_single_call_argument(expr->args[i], function.param_types[i], i, name);
+                continue;
             }
-            continue;
+            if (i >= expr->args.size() || !call_argument_present(expr, i)) {
+                if (!function.decl || i >= function.decl->params.size() ||
+                    !function.decl->params[i].default_value) {
+                    error("E_SEMA_MISSING_ARGUMENT", expr->location,
+                          "missing argument " + std::to_string(i + 1) + " of '" + name + "'");
+                }
+            }
         }
-        if (!can_implicit(expr->args[i], parameter_type)) {
-            error("E_SEMA_ARGUMENT_TYPE", expr->args[i]->location,
-                  "argument " + std::to_string(i + 1) + " of '" + name +
-                      "' expects " + type_name(parameter_type) +
-                      ", got " + type_name(argument_type));
-        }
-    }
-    for (std::size_t i = count; i < expr->args.size(); ++i) {
-        check_expr(expr->args[i]);
+        expr->callee = function.decl;
+        return result_type(function);
     }
 
-    return strip_reference(function->return_type ? function->return_type
-                                                 : makeScalar(TypeKind::Int));
+    struct Candidate {
+        std::size_t index = 0;
+        std::vector<int> ranks;
+    };
+    std::vector<Candidate> feasible;
+    for (std::size_t index = 0; index < list.size(); ++index) {
+        const FunctionInfo& function = list[index];
+        if (expr->args.size() > function.param_types.size()) continue;
+        Candidate candidate;
+        candidate.index = index;
+        candidate.ranks.assign(expr->args.size(), 0);
+        bool ok = true;
+        for (std::size_t i = 0; i < function.param_types.size(); ++i) {
+            if (i < expr->args.size() && call_argument_present(expr, i)) {
+                const int rank = conversion_rank(expr->args[i], function.param_types[i]);
+                if (rank == 0) {
+                    ok = false;
+                    break;
+                }
+                candidate.ranks[i] = rank;
+            } else {
+                if (!function.decl || i >= function.decl->params.size() ||
+                    !function.decl->params[i].default_value) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (ok) feasible.push_back(std::move(candidate));
+    }
+
+    if (expr->args.empty()) {
+        std::vector<std::size_t> zero_param;
+        for (const Candidate& candidate : feasible) {
+            if (list[candidate.index].param_types.empty()) {
+                zero_param.push_back(candidate.index);
+            }
+        }
+        if (zero_param.size() == 1) {
+            const FunctionInfo& selected = list[zero_param.front()];
+            expr->callee = selected.decl;
+            return result_type(selected);
+        }
+        if (zero_param.size() > 1) {
+            error("E_SEMA_AMBIGUOUS_OVERLOAD", expr->location,
+                  "ambiguous overload for '" + name + "'");
+            return makeScalar(TypeKind::Int);
+        }
+        if (feasible.size() == 1) {
+            const FunctionInfo& selected = list[feasible.front().index];
+            expr->callee = selected.decl;
+            return result_type(selected);
+        }
+        if (feasible.size() > 1) {
+            error("E_SEMA_AMBIGUOUS_OVERLOAD", expr->location,
+                  "ambiguous overload for '" + name + "'");
+            return makeScalar(TypeKind::Int);
+        }
+        error("E_SEMA_OVERLOAD_UNRESOLVED", expr->location,
+              "no matching overload for '" + name + "'");
+        return makeScalar(TypeKind::Int);
+    }
+
+    if (feasible.empty()) {
+        error("E_SEMA_OVERLOAD_UNRESOLVED", expr->location,
+              "no matching overload for '" + name + "'");
+        return makeScalar(TypeKind::Int);
+    }
+
+    auto better = [&](const Candidate& a, const Candidate& b) {
+        bool any_better = false;
+        for (std::size_t i = 0; i < expr->args.size(); ++i) {
+            if (!call_argument_present(expr, i)) continue;
+            if (a.ranks[i] < b.ranks[i]) return false;
+            if (a.ranks[i] > b.ranks[i]) any_better = true;
+        }
+        return any_better;
+    };
+
+    std::size_t best = 0;
+    bool ambiguous = false;
+    for (std::size_t i = 1; i < feasible.size(); ++i) {
+        const bool candidate_better = better(feasible[i], feasible[best]);
+        const bool best_better = better(feasible[best], feasible[i]);
+        if (candidate_better) {
+            best = i;
+            ambiguous = false;
+        } else if (!best_better) {
+            ambiguous = true;
+        }
+    }
+
+    if (ambiguous) {
+        error("E_SEMA_AMBIGUOUS_OVERLOAD", expr->location,
+              "ambiguous overload for '" + name + "'");
+        return makeScalar(TypeKind::Int);
+    }
+
+    const FunctionInfo& selected = list[feasible[best].index];
+    expr->callee = selected.decl;
+    return result_type(selected);
 }
 
 TypePtr Checker::check_member(const ExprPtr& expr) {
@@ -1467,13 +1729,10 @@ bool Checker::is_lvalue(const ExprPtr& expr) const {
         return true;
     case ExprKind::Member:
         return expr->arrow || is_lvalue(expr->lhs);
-    case ExprKind::Call: {
-        if (!expr->lhs || expr->lhs->kind != ExprKind::Name) return false;
-        auto it = functions_.find(expr->lhs->name);
-        return it != functions_.end() && it->second.return_type &&
-               it->second.return_type->kind == TypeKind::Reference &&
-               !it->second.return_type->is_rvalue;
-    }
+    case ExprKind::Call:
+        return expr->callee && expr->callee->return_type &&
+               expr->callee->return_type->kind == TypeKind::Reference &&
+               !expr->callee->return_type->is_rvalue;
     case ExprKind::Unary:
         return expr->op == "*";
     default:
@@ -1484,13 +1743,11 @@ bool Checker::is_lvalue(const ExprPtr& expr) const {
 bool Checker::is_const_lvalue(const ExprPtr& expr) const {
     if (!expr) return false;
     if (expr->kind == ExprKind::Call) {
-        if (!expr->lhs || expr->lhs->kind != ExprKind::Name) return false;
-        auto it = functions_.find(expr->lhs->name);
-        return it != functions_.end() && it->second.return_type &&
-               it->second.return_type->kind == TypeKind::Reference &&
-               !it->second.return_type->is_rvalue &&
-               it->second.return_type->element &&
-               it->second.return_type->element->is_const;
+        return expr->callee && expr->callee->return_type &&
+               expr->callee->return_type->kind == TypeKind::Reference &&
+               !expr->callee->return_type->is_rvalue &&
+               expr->callee->return_type->element &&
+               expr->callee->return_type->element->is_const;
     }
     if (expr->kind == ExprKind::Name) {
         LocalInfo local;
@@ -1556,11 +1813,6 @@ void Checker::push_scope() {
 
 void Checker::pop_scope() {
     if (!scopes_.empty()) scopes_.pop_back();
-}
-
-Checker::FunctionInfo* Checker::find_function(const std::string& name) {
-    auto it = functions_.find(name);
-    return it == functions_.end() ? nullptr : &it->second;
 }
 
 TypePtr Checker::type_of_named(const std::string&, const SourceLocation&) {

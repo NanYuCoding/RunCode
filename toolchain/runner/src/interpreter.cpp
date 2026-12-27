@@ -69,11 +69,6 @@ struct ExitSignal {
     int code = 0;
 };
 
-struct FunctionInfo {
-    FunctionDeclPtr decl;
-    bool has_body = false;
-};
-
 int64_t integer_bits(TypePtr type) {
     if (!type) return 0;
     switch (type->kind) {
@@ -244,7 +239,7 @@ struct Interpreter::Impl {
     std::unordered_map<std::string, StructDeclPtr> structs_;
     std::unordered_map<std::string, EnumDeclPtr> enums_;
     std::unordered_map<std::string, std::pair<EnumDeclPtr, int64_t>> enum_constants_;
-    std::unordered_map<std::string, FunctionInfo> functions_;
+    FunctionDeclPtr main_function_;
     std::vector<VariableDeclPtr> globals_order_;
     std::unordered_map<std::string, std::shared_ptr<Cell>> globals_;
     std::vector<std::unordered_map<std::string, std::shared_ptr<Cell>>> scopes_;
@@ -677,12 +672,9 @@ bool Interpreter::Impl::is_lvalue_expr(const ExprPtr& expr) const {
     case ExprKind::Member:
         return true;
     case ExprKind::Call: {
-        if (!expr->lhs || expr->lhs->kind != ExprKind::Name) return false;
-        auto it = functions_.find(expr->lhs->name);
-        return it != functions_.end() && it->second.decl &&
-               it->second.decl->return_type &&
-               it->second.decl->return_type->kind == TypeKind::Reference &&
-               !it->second.decl->return_type->is_rvalue;
+        return expr->callee && expr->callee->return_type &&
+               expr->callee->return_type->kind == TypeKind::Reference &&
+               !expr->callee->return_type->is_rvalue;
     }
     case ExprKind::Unary:
         return expr->op == "*";
@@ -695,14 +687,9 @@ LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
     if (!expr) fail("E_RUNTIME_LVALUE", "missing lvalue expression");
 
     if (expr->kind == ExprKind::Call) {
-        if (!expr->lhs || expr->lhs->kind != ExprKind::Name) {
-            fail("E_RUNTIME_LVALUE", "only reference-returning direct calls are lvalues");
-        }
-        auto it = functions_.find(expr->lhs->name);
-        if (it == functions_.end() || !it->second.decl ||
-            !it->second.decl->return_type ||
-            it->second.decl->return_type->kind != TypeKind::Reference ||
-            it->second.decl->return_type->is_rvalue) {
+        if (!expr->callee || !expr->callee->return_type ||
+            expr->callee->return_type->kind != TypeKind::Reference ||
+            expr->callee->return_type->is_rvalue) {
             fail("E_RUNTIME_LVALUE", "function call is not an lvalue reference result");
         }
         Value value = eval_call(expr);
@@ -1206,21 +1193,26 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
         fail("E_RUNTIME_HOST_UNBOUND", "host function '" + name + "' is not bound");
     }
 
-    auto it = functions_.find(name);
-    if (it == functions_.end() || !it->second.decl || !it->second.has_body) {
+    const FunctionDeclPtr& decl = expr->callee;
+    if (!decl || !decl->has_body) {
         fail("E_RUNTIME_UNDEFINED_FUNCTION", "undefined function '" + name + "'");
     }
-
-    const FunctionDeclPtr& decl = it->second.decl;
-    if (expr->args.size() != decl->params.size()) {
-        fail("E_RUNTIME_ARGUMENTS", "wrong number of arguments for '" + name + "'");
+    if (expr->args.size() > decl->params.size()) {
+        fail("E_RUNTIME_ARGUMENTS", "too many arguments for '" + name + "'");
     }
 
     std::vector<Value> args(decl->params.size());
     std::vector<std::shared_ptr<Cell>> arg_cells(decl->params.size());
     for (std::size_t i = 0; i < decl->params.size(); ++i) {
-        const TypePtr& param_type = decl->params[i].type;
+        const Param& param = decl->params[i];
+        const TypePtr& param_type = param.type;
+        const bool present = i < expr->args.size() &&
+                             (i >= expr->arg_present.size() || expr->arg_present[i] != 0) &&
+                             expr->args[i] != nullptr;
         if (param_type && param_type->kind == TypeKind::Reference) {
+            if (!present) {
+                fail("E_RUNTIME_REFERENCE", "missing reference argument");
+            }
             if (param_type->is_rvalue) {
                 args[i] = convert(eval(expr->args[i]), param_type->element);
                 arg_cells[i] = make_cell(clone(args[i]));
@@ -1228,7 +1220,15 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
                 arg_cells[i] = eval_lvalue(expr->args[i]).cell;
             }
         } else {
-            args[i] = convert(eval(expr->args[i]), param_type);
+            Value value;
+            if (present) {
+                value = eval(expr->args[i]);
+            } else if (param.default_value) {
+                value = eval(param.default_value);
+            } else {
+                fail("E_RUNTIME_ARGUMENTS", "missing argument for '" + name + "'");
+            }
+            args[i] = convert(value, param_type);
         }
     }
     return call_user_function(decl, args, arg_cells);
@@ -1495,8 +1495,8 @@ void Interpreter::Impl::setup() {
         case TopKind::Type:
             break;
         case TopKind::Function:
-            if (top.function && top.function->has_body) {
-                functions_[top.function->name] = FunctionInfo{top.function, true};
+            if (top.function && top.function->has_body && top.function->name == "main") {
+                main_function_ = top.function;
             }
             break;
         case TopKind::Variable:
@@ -1523,14 +1523,13 @@ int Interpreter::Impl::run() {
     setup();
     initialize_globals();
 
-    auto main_it = functions_.find("main");
-    if (main_it == functions_.end() || !main_it->second.decl) {
+    if (!main_function_) {
         fail("E_RUNTIME_NO_MAIN", "no main function");
     }
 
     std::vector<Value> arguments;
     std::vector<std::shared_ptr<Cell>> argument_cells;
-    Value result = call_user_function(main_it->second.decl, arguments, argument_cells);
+    Value result = call_user_function(main_function_, arguments, argument_cells);
     if (is_integer(result.type)) {
         Value integer = convert(result, makeScalar(TypeKind::Int));
         return static_cast<int>(integer.integer & 0xFF);

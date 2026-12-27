@@ -1,0 +1,12 @@
+enum E {
+    A,
+    B,
+}
+
+int f(E e = E::B) {
+    return (int)e;
+}
+
+int main() {
+    return f();
+}

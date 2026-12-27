@@ -1,0 +1,12 @@
+// Expected: E_SEMA_OVERLOAD_RETURN.
+int f(int x) {
+    return 1;
+}
+
+double f(int x) {
+    return 2;
+}
+
+int main() {
+    return 0;
+}

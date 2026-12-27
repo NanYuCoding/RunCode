@@ -1,0 +1,8 @@
+// Expected: E_SEMA_DEFAULT_REDEFINITION.
+int f(int a = 1);
+
+int f(int a = 2);
+
+int main() {
+    return 0;
+}

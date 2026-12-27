@@ -1,0 +1,7 @@
+int* f(int* p = nullptr) {
+    return p;
+}
+
+int main() {
+    return f() == nullptr ? 0 : 1;
+}

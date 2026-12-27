@@ -1,0 +1,10 @@
+// Expected: E_SEMA_DEFAULT_NOT_CONSTANT.
+int g = 1;
+
+int f(int a = g) {
+    return a;
+}
+
+int main() {
+    return 0;
+}

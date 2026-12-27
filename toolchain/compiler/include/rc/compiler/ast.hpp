@@ -9,6 +9,9 @@
 
 namespace rc {
 
+struct FunctionDecl;
+using FunctionDeclPtr = std::shared_ptr<FunctionDecl>;
+
 enum class TypeKind {
     Void,
     Bool,
@@ -190,6 +193,8 @@ struct Expr {
     std::shared_ptr<Expr> third;
     std::vector<std::shared_ptr<Expr>> args;
     TypePtr target_type;
+    FunctionDeclPtr callee;
+    std::vector<unsigned char> arg_present;
 };
 
 using ExprPtr = std::shared_ptr<Expr>;
@@ -249,6 +254,7 @@ using StmtPtr = std::shared_ptr<Stmt>;
 struct Param {
     TypePtr type;
     std::string name;
+    ExprPtr default_value;
     SourceLocation location;
 };
 
@@ -261,8 +267,6 @@ struct FunctionDecl {
     bool is_host = false;
     SourceLocation location;
 };
-
-using FunctionDeclPtr = std::shared_ptr<FunctionDecl>;
 
 struct Field {
     TypePtr type;

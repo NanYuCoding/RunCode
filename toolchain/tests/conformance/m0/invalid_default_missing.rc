@@ -1,0 +1,8 @@
+// Expected: E_SEMA_MISSING_ARGUMENT.
+int f(int a = 1, int b) {
+    return a + b;
+}
+
+int main() {
+    return f();
+}
