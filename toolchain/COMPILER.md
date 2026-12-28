@@ -3,10 +3,11 @@
 > 工具链版本：1。
 > 遵守 `language/` 语言规范版本 1。
 >
-> M0 实现注记：当前只实现前端（词法/语法/M0 类型检查）与临时 AST 解释执行；
-> 后端格式库（D37 ISA / D17 RCIF1 / D39 RCS1 的编码与校验）已实现，
-> 但编译器尚未产出 RCIF1/RCS1，JIT/AOT 尚未实现。M0 范围见 `MVP.md`，
-> 冻结规则见 `M0-FREEZE.md`。
+> M0 实现注记：当前实现前端（词法/语法/M0 类型检查）、临时 AST 解释执行，
+> 以及直线标量 M0 子集的 RCIF1 lowering（RunCodeCompiler emit-rcif）。
+> 后端格式库（D37 ISA / D17 RCIF1 / D39 RCS1 的编码与校验）已实现；
+> 其余 M0 结构尚未 lowering，RCS1 产出、JIT/AOT 尚未实现。M0 范围见
+> `MVP.md`，冻结规则见 `M0-FREEZE.md`。
 
 ## 1. 职责
 

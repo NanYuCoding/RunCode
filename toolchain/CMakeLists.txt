@@ -13,6 +13,7 @@ add_library(rc_compiler STATIC
     compiler/src/parser.cpp
     compiler/src/checker.cpp
     compiler/src/compiler.cpp
+    compiler/src/rcif_lowering.cpp
 )
 target_include_directories(rc_compiler PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/common/include
@@ -27,6 +28,8 @@ add_library(rc_format STATIC
 target_include_directories(rc_format PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/format/include
 )
+
+target_link_libraries(rc_compiler PUBLIC rc_format)
 
 add_library(RunCodeRunner STATIC
     runner/src/interpreter.cpp

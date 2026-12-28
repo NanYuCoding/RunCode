@@ -23,3 +23,7 @@ add_test(NAME rc_rcif_format_tests COMMAND rc_rcif_format_tests)
 add_executable(rc_rcs_format_tests rcs_tests.cpp)
 target_link_libraries(rc_rcs_format_tests PRIVATE rc_format)
 add_test(NAME rc_rcs_format_tests COMMAND rc_rcs_format_tests)
+
+add_executable(rc_rcif_lowering_tests rcif_lowering_tests.cpp)
+target_link_libraries(rc_rcif_lowering_tests PRIVATE rc_compiler rc_format)
+add_test(NAME rc_rcif_lowering_tests COMMAND rc_rcif_lowering_tests)

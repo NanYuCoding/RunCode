@@ -50,9 +50,9 @@ Runner/Context 不定义标准库内存
 toolchain/
   CMakeLists.txt
   common/       诊断模型
-  compiler/     词法/语法/类型检查 + RunCodeCompiler
+  compiler/     词法/语法/类型检查 + RunCodeCompiler（含标量 RCIF1 lowering）
   runner/       M0 AST 解释器（RunCodeRunner 库）
-  format/       D37 ISA / D17 RCIF1 / D39 RCS1 格式库（尚无编译器产物集成）
+  format/       D37 ISA / D17 RCIF1 / D39 RCS1 格式库（尚无 RCS1 编译器产物集成）
   builder/      RunCodeBuilder 占位
   debugger/     RunCodeDebugger 占位库
   cli/          RunCodeCLI check/run
@@ -66,13 +66,16 @@ M0 范围、命令和限制见 MVP.md
 ```text
 当前已实现：
   RunCodeCompiler check
+  RunCodeCompiler emit-rcif（直线标量 M0 子集 -> .rci）
   RunCodeCLI check / run
   M0 类型检查与 AST 解释执行
   M0 测试（263 回归 / 202 conformance）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
+  RCIF1 lowering 测试（572 项断言）
 
 尚未实现：
-  编译器到 RCIF1/RCS1 的 lowering 与产物生成
+  其余 M0 结构的 RCIF1 lowering（控制流、全局、指针/引用、数组、struct/enum/nominal、函数值）
+  RCS1 模块容器的编译器产出
   Runner 的 loader/linker/verifier/JIT/AOT
   Builder / Debugger 的实际功能
   C ABI / #cmd / 标准库

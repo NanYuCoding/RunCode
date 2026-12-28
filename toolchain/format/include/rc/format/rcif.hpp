@@ -878,7 +878,8 @@ enum class Opcode : std::uint16_t {
     TryEnd = 0x38,
     Catch = 0x39,
     Cleanup = 0x3A,
-    TypeId = 0x3B
+    TypeId = 0x3B,
+    Pop = 0x3C
 };
 
 enum class OperandKind : std::uint8_t {

@@ -283,10 +283,16 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
   canonical TypeId（domain/kind/semantic_flags + 各 kind payload）
   GroupItem=11 / PackItem=12；TypeItem canonical 与命名聚合排序
   Array 维度、TypeParam index、命名类型全限定名 owner/name 拆分
+  M0 直线标量 lowering（函数/局部/算术/调用/赋值/return；emit-rcif）
+  D17 IR 伪指令 Pop=0x3C
 ```
 
 ```text
-进入 lowering 前仍需裁决/实现：
+仍需实现：
+  M0 lowering 的其余结构：
+    控制流（if/while/do/for/switch/break/continue）、全局变量、指针/引用、
+    数组、struct/enum/nominal、函数值/指针、显式 cast/sizeof/ternary/&&/||/
+    compound/++--/init-list/exit；host print 需要 import/ABI 支持
   TYPES/跨表引用的解析/校验
   CONST kind 5 payload 与 type_ref 的确认
   TypeItem flags/visibility/default_kind/param_kind 的最终语义

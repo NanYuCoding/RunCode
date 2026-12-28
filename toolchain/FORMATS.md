@@ -363,6 +363,10 @@ D17 RCIF1：
   DEBUG payload 语义
   CONST payload 采用：i64/u64/f64 8B LE；string/bytes varuint+bytes；
   type_ref 单 varuint；null 无 payload
+  M0 直线标量 lowering 已实现：scalar/void 函数、局部变量、字面量、算术/位/
+  比较、局部赋值、直接调用、return；控制流/全局/指针/引用/数组/struct/enum/
+  nominal/函数值尚未 lowering
+  D17 IR 伪指令 Pop=0x3C（D05 允许）；stack 约定见 rcif_lowering.hpp
 ```
 
 ```text

@@ -1,6 +1,6 @@
 # RunCode Compiler MVP (M0)
 
-> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；后端格式库（ISA/RCIF1/RCS1）已实现，编译器尚未产出 RCIF1/RCS1，JIT/AOT 尚未实现。
+> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；后端格式库（ISA/RCIF1/RCS1）已实现；编译器可把直线标量 M0 子集降为 RCIF1 并产出 .rci；RCS1、JIT/AOT 尚未实现。
 > 本文件定义 M0 实现范围；不修改 `language/` 标准，也不定义 FFI/ABI。
 > 冻结规则见 `M0-FREEZE.md`。
 
@@ -21,7 +21,7 @@ toolchain/
 M0 产物：
 
 ```text
-RunCodeCompiler.exe   check <file.rc>
+RunCodeCompiler.exe   check <file.rc> | emit-rcif <file.rc> <out.rci>
 RunCodeCLI.exe        check <file.rc> | run <file.rc>
 RunCodeBuilder.exe    占位，未实现
 libRunCodeRunner.a    解释器静态库
@@ -115,6 +115,7 @@ ctest --test-dir toolchain/build --output-on-failure
 ```bash
 ./toolchain/build/RunCodeCLI.exe run toolchain/tests/conformance/m0/basic.rc
 ./toolchain/build/RunCodeCompiler.exe check toolchain/tests/conformance/m0/basic.rc
+./toolchain/build/RunCodeCompiler.exe emit-rcif <直线标量 .rc> <out.rci>
 ```
 
 ## 5. 当前实现边界
@@ -124,15 +125,17 @@ ctest --test-dir toolchain/build --output-on-failure
   词法/语法解析
   声明、名称解析、类型检查
   AST 解释执行
+  直线标量 M0 子集的 RCIF1 lowering（emit-rcif）
   宿主 print(int)
   263 个 M0 回归测试
   202 个 M0 conformance 条目（rule → fixture 映射）
+  572 项 RCIF1 lowering 测试
 
 M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 见 language/grammar/core.ebnf；M0 EBNF 只是其子集。
 
 尚未实现：
-  编译器到 RCIF1 的 lowering / 产物生成
+  其余 M0 结构的 RCIF1 lowering（控制流、全局、指针/引用、数组、struct/enum/nominal、函数值）
   RCS1 模块容器的编译器产出（format 层已实现读写）
   JIT/AOT 后端
   Runner 的模块装载与链接
@@ -163,7 +166,7 @@ M0 是标准核心的语言子集，不是完整语言版本 1：
   不支持方法值/方法指针、calling convention、C varargs、
   返回数组的函数类型、显式函数值转 void*、nominal 函数指针调用
   class / template / lambda / exception 未实现
-  没有编译器生成的 RCIF1/RCS1 产物、ABI、模块、JIT、AOT
+  RCIF1 仅覆盖直线标量子集；没有 RCS1 产物、ABI、模块、JIT、AOT
   print(int) 是宿主符号，不是标准库
 ```
 
