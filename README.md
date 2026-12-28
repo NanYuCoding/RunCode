@@ -97,7 +97,7 @@ code cache  RCC1
 工具链：
   M0 前端/类型检查/AST 解释器已实现并冻结
   RCIF1 / RCS1 后端格式库已实现（toolchain/format）
-  编译器可把直线标量 M0 子集降为 RCIF1 并产出 .rci；其余 M0 结构仍未 lowering
+  编译器可把标量 M0 子集（含控制流）降为 RCIF1 并产出 .rci；其余 M0 结构仍未 lowering
   RCS1 产物、loader / linker / JIT / AOT 未实现
   Builder / Debugger 仅有占位
 

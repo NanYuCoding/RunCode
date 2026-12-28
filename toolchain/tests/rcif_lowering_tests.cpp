@@ -118,6 +118,69 @@ const rcif::Instruction* instruction_at(const rcif::Function& function,
     return &block.instructions[instruction_index];
 }
 
+const rcif::Block* block_with_id(const rcif::Function& function,
+                                 std::uint64_t block_id) {
+    for (const rcif::Block& block : function.blocks) {
+        if (block.block_id == block_id) return &block;
+    }
+    return nullptr;
+}
+
+bool ends_with_opcode(const rcif::Block* block, rcif::Opcode opcode) {
+    if (!block || block->instructions.empty()) return false;
+    return block->instructions.back().opcode == op(opcode);
+}
+
+bool ends_with_br(const rcif::Block* block, std::uint64_t target) {
+    if (!ends_with_opcode(block, rcif::Opcode::Br)) return false;
+    const rcif::Instruction& instruction = block->instructions.back();
+    return instruction.operands.size() == 1 &&
+           instruction.operands[0].kind == rcif::OperandKind::BlockId &&
+           instruction.operands[0].value == target;
+}
+
+bool ends_with_cond_br(const rcif::Block* block, std::uint64_t true_target,
+                       std::uint64_t false_target) {
+    if (!ends_with_opcode(block, rcif::Opcode::CondBr)) return false;
+    const rcif::Instruction& instruction = block->instructions.back();
+    return instruction.operands.size() == 2 &&
+           instruction.operands[0].kind == rcif::OperandKind::BlockId &&
+           instruction.operands[0].value == true_target &&
+           instruction.operands[1].kind == rcif::OperandKind::BlockId &&
+           instruction.operands[1].value == false_target;
+}
+
+bool has_opcode(const rcif::Block* block, rcif::Opcode opcode) {
+    if (!block) return false;
+    for (const rcif::Instruction& instruction : block->instructions) {
+        if (instruction.opcode == op(opcode)) return true;
+    }
+    return false;
+}
+
+bool uses_local_slot(const rcif::Block* block, std::uint64_t slot) {
+    if (!block) return false;
+    for (const rcif::Instruction& instruction : block->instructions) {
+        if (instruction.opcode != op(rcif::Opcode::Local)) continue;
+        if (instruction.operands.size() == 1 &&
+            instruction.operands[0].kind == rcif::OperandKind::Immediate &&
+            instruction.operands[0].value == slot) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool all_blocks_terminated(const rcif::Function& function) {
+    for (const rcif::Block& block : function.blocks) {
+        if (block.instructions.empty()) return false;
+        if (!rcif::is_terminator_opcode(block.instructions.back().opcode)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 const rcif::TypeRecord* type_record(const rcif::TypeTable& types,
                                     std::uint64_t id) {
     return types.find(id);
@@ -869,6 +932,402 @@ void test_unreachable_unsupported_declaration_is_ignored() {
 }
 
 // ---------------------------------------------------------------------------
+// Control flow
+// ---------------------------------------------------------------------------
+
+void test_if_else_both_paths() {
+    Lowered lowered = lower_source(
+        "int main() { int x = 1; if (x > 0) { x = 2; } else { x = 3; } "
+        "return x; }");
+    if (!expect_lowered(lowered, "if/else both paths")) return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& function = module.functions[0];
+    CHECK(function.local_count == 1);
+    CHECK(function.blocks.size() == 4);
+    CHECK(ends_with_cond_br(block_with_id(function, 0), 1, 2));
+    CHECK(ends_with_br(block_with_id(function, 1), 3));
+    CHECK(ends_with_br(block_with_id(function, 2), 3));
+    CHECK(ends_with_opcode(block_with_id(function, 3), rcif::Opcode::Ret));
+    CHECK(all_blocks_terminated(function));
+}
+
+void test_if_without_else() {
+    Lowered lowered = lower_source(
+        "int main() { int x = 1; if (x > 0) { x = 2; } return x; }");
+    if (!expect_lowered(lowered, "if without else")) return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& function = module.functions[0];
+    CHECK(function.blocks.size() == 3);
+    // The false branch of an if without else targets the join block.
+    CHECK(ends_with_cond_br(block_with_id(function, 0), 1, 2));
+    CHECK(ends_with_br(block_with_id(function, 1), 2));
+    CHECK(ends_with_opcode(block_with_id(function, 2), rcif::Opcode::Ret));
+    CHECK(all_blocks_terminated(function));
+}
+
+void test_nested_if() {
+    Lowered lowered = lower_source(
+        "int main() { int x = 0; if (true) { if (false) { x = 1; } else "
+        "{ x = 2; } } return x; }");
+    if (!expect_lowered(lowered, "nested if")) return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& function = module.functions[0];
+    CHECK(function.local_count == 1);
+    CHECK(function.blocks.size() == 6);
+    CHECK(ends_with_cond_br(block_with_id(function, 0), 1, 2));
+    CHECK(ends_with_cond_br(block_with_id(function, 1), 3, 4));
+    CHECK(ends_with_br(block_with_id(function, 3), 5));
+    CHECK(ends_with_br(block_with_id(function, 4), 5));
+    // The inner join flows to the outer join.
+    CHECK(ends_with_br(block_with_id(function, 5), 2));
+    CHECK(ends_with_opcode(block_with_id(function, 2), rcif::Opcode::Ret));
+    CHECK(all_blocks_terminated(function));
+}
+
+void test_while_loop() {
+    Lowered lowered = lower_source(
+        "int main() { int x = 0; while (x < 3) { x = x + 1; } return x; }");
+    if (!expect_lowered(lowered, "while loop")) return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& function = module.functions[0];
+    CHECK(function.local_count == 1);
+    CHECK(function.blocks.size() == 4);
+    CHECK(ends_with_br(block_with_id(function, 0), 1));
+    CHECK(ends_with_cond_br(block_with_id(function, 1), 2, 3));
+    CHECK(has_opcode(block_with_id(function, 1), rcif::Opcode::Lt));
+    CHECK(ends_with_br(block_with_id(function, 2), 1));
+    CHECK(ends_with_opcode(block_with_id(function, 3), rcif::Opcode::Ret));
+    CHECK(all_blocks_terminated(function));
+}
+
+void test_do_while() {
+    Lowered lowered = lower_source(
+        "int main() { int x = 0; do { x = x + 1; } while (x < 3); return x; }");
+    if (!expect_lowered(lowered, "do-while loop")) return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& function = module.functions[0];
+    CHECK(function.local_count == 1);
+    CHECK(function.blocks.size() == 4);
+    CHECK(ends_with_br(block_with_id(function, 0), 1));
+    CHECK(ends_with_br(block_with_id(function, 1), 2));
+    CHECK(ends_with_cond_br(block_with_id(function, 2), 1, 3));
+    CHECK(ends_with_opcode(block_with_id(function, 3), rcif::Opcode::Ret));
+    CHECK(all_blocks_terminated(function));
+}
+
+void test_for_with_init_step_and_continue() {
+    Lowered lowered = lower_source(
+        "int main() { int s = 0; for (int i = 0; i < 4; i = i + 1) { "
+        "if (i == 1) { continue; } s = s + i; } return s; }");
+    if (!expect_lowered(lowered, "for with init, step and continue")) return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& function = module.functions[0];
+    // s and the for-init local i.
+    CHECK(function.local_count == 2);
+    CHECK(function.blocks.size() == 7);
+    CHECK(ends_with_br(block_with_id(function, 0), 1));
+    CHECK(ends_with_cond_br(block_with_id(function, 1), 2, 4));
+    CHECK(uses_local_slot(block_with_id(function, 1), 1));
+    CHECK(ends_with_cond_br(block_with_id(function, 2), 5, 6));
+    // continue targets the step block, never the condition directly.
+    CHECK(ends_with_br(block_with_id(function, 5), 3));
+    CHECK(uses_local_slot(block_with_id(function, 3), 1));
+    CHECK(ends_with_br(block_with_id(function, 6), 3));
+    CHECK(ends_with_br(block_with_id(function, 3), 1));
+    CHECK(ends_with_opcode(block_with_id(function, 4), rcif::Opcode::Ret));
+    CHECK(all_blocks_terminated(function));
+}
+
+void test_break_and_continue_in_nested_loops() {
+    Lowered lowered = lower_source(
+        "int main() { int i = 0; while (i < 3) { int j = 0; while (j < 3) "
+        "{ j = j + 1; if (j == 2) { break; } if (j == 1) { continue; } } "
+        "i = i + 1; } return i; }");
+    if (!expect_lowered(lowered, "break/continue in nested loops")) return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& function = module.functions[0];
+    CHECK(function.local_count == 2);
+    CHECK(function.blocks.size() == 11);
+    CHECK(ends_with_br(block_with_id(function, 0), 1));
+    CHECK(ends_with_cond_br(block_with_id(function, 1), 2, 3));
+    CHECK(ends_with_br(block_with_id(function, 2), 4));
+    CHECK(ends_with_cond_br(block_with_id(function, 4), 5, 6));
+    // break jumps to the inner loop end, continue to the inner condition.
+    CHECK(ends_with_br(block_with_id(function, 7), 6));
+    CHECK(ends_with_br(block_with_id(function, 9), 4));
+    // The outer body continues to the outer condition after the inner loop.
+    CHECK(ends_with_br(block_with_id(function, 6), 1));
+    CHECK(ends_with_opcode(block_with_id(function, 3), rcif::Opcode::Ret));
+    CHECK(all_blocks_terminated(function));
+}
+
+void test_switch_dispatch_order_default_and_break() {
+    Lowered lowered = lower_source(
+        "int main() { int x = 2; switch (x) { case 1: x = 10; break; "
+        "case 2: x = 20; break; default: x = 30; break; } return x; }");
+    if (!expect_lowered(lowered, "switch dispatch, order, default and break"))
+        return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& function = module.functions[0];
+    // x plus the hidden switch temp local.
+    CHECK(function.local_count == 2);
+    CHECK(function.blocks.size() == 6);
+    CHECK(ends_with_cond_br(block_with_id(function, 0), 1, 5));
+    CHECK(ends_with_cond_br(block_with_id(function, 5), 2, 3));
+    CHECK(has_opcode(block_with_id(function, 0), rcif::Opcode::Eq));
+    CHECK(has_opcode(block_with_id(function, 5), rcif::Opcode::Eq));
+    CHECK(ends_with_br(block_with_id(function, 1), 4));
+    CHECK(ends_with_br(block_with_id(function, 2), 4));
+    CHECK(ends_with_br(block_with_id(function, 3), 4));
+    CHECK(ends_with_opcode(block_with_id(function, 4), rcif::Opcode::Ret));
+    bool saw_switch_opcode = false;
+    for (const rcif::Block& block : function.blocks) {
+        for (const rcif::Instruction& instruction : block.instructions) {
+            if (instruction.opcode == op(rcif::Opcode::Switch)) {
+                saw_switch_opcode = true;
+            }
+        }
+    }
+    CHECK(!saw_switch_opcode);
+    CHECK(lowered.parsed.strings().size() == 1);
+    CHECK(all_blocks_terminated(function));
+}
+
+void test_switch_fallthrough_and_no_default() {
+    {
+        Lowered lowered = lower_source(
+            "int main() { int x = 1; int y = 0; switch (x) { case 1: y = 1; "
+            "case 2: y = 2; break; default: y = 3; } return y; }");
+        if (!expect_lowered(lowered, "switch fallthrough")) return;
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 1);
+        if (module.functions.size() != 1) return;
+        const rcif::Function& function = module.functions[0];
+        CHECK(function.local_count == 3);
+        CHECK(function.blocks.size() == 6);
+        CHECK(ends_with_cond_br(block_with_id(function, 0), 1, 5));
+        CHECK(ends_with_cond_br(block_with_id(function, 5), 2, 3));
+        // case 1 falls through to case 2; case 2 breaks to the switch end.
+        CHECK(ends_with_br(block_with_id(function, 1), 2));
+        CHECK(ends_with_br(block_with_id(function, 2), 4));
+        CHECK(ends_with_br(block_with_id(function, 3), 4));
+        CHECK(ends_with_opcode(block_with_id(function, 4), rcif::Opcode::Ret));
+        CHECK(all_blocks_terminated(function));
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { int x = 1; int y = 0; switch (x) { case 1: y = 1; "
+            "case 2: y = 2; } return y; }");
+        if (!expect_lowered(lowered, "switch without default")) return;
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 1);
+        if (module.functions.size() != 1) return;
+        const rcif::Function& function = module.functions[0];
+        CHECK(function.blocks.size() == 5);
+        // With no default, a missing match goes to the switch end.
+        CHECK(ends_with_cond_br(block_with_id(function, 0), 1, 4));
+        CHECK(ends_with_cond_br(block_with_id(function, 4), 2, 3));
+        CHECK(ends_with_br(block_with_id(function, 1), 2));
+        // The last case falls through to the switch end.
+        CHECK(ends_with_br(block_with_id(function, 2), 3));
+        CHECK(ends_with_opcode(block_with_id(function, 3), rcif::Opcode::Ret));
+        CHECK(all_blocks_terminated(function));
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { int x = 1; int y = 0; switch (x) { case 1: y = 1; "
+            "default: y = 2; case 2: y = 3; break; } return y; }");
+        if (!expect_lowered(lowered, "switch fallthrough through default"))
+            return;
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 1);
+        if (module.functions.size() != 1) return;
+        const rcif::Function& function = module.functions[0];
+        CHECK(function.blocks.size() == 6);
+        CHECK(ends_with_cond_br(block_with_id(function, 0), 1, 5));
+        // case 1 falls through to default; default falls through to case 2.
+        CHECK(ends_with_br(block_with_id(function, 1), 2));
+        CHECK(ends_with_br(block_with_id(function, 2), 3));
+        CHECK(ends_with_br(block_with_id(function, 3), 4));
+        // Dispatch still compares the non-default cases (1 then 2) in source
+        // order and falls back to the default block.
+        CHECK(ends_with_cond_br(block_with_id(function, 5), 3, 2));
+        CHECK(ends_with_opcode(block_with_id(function, 4), rcif::Opcode::Ret));
+        CHECK(all_blocks_terminated(function));
+    }
+}
+
+void test_switch_inside_loop_and_continue() {
+    Lowered lowered = lower_source(
+        "int main() { int i = 0; int s = 0; while (i < 3) { switch (i) { "
+        "case 0: i = i + 1; continue; default: break; } s = s + 1; "
+        "i = i + 1; } return s; }");
+    if (!expect_lowered(lowered, "switch inside loop with continue")) return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& function = module.functions[0];
+    // i, s and the hidden switch temp local.
+    CHECK(function.local_count == 3);
+    CHECK(function.blocks.size() == 7);
+    CHECK(ends_with_cond_br(block_with_id(function, 1), 2, 3));
+    // The switch is lowered in the while body; continue must skip the switch
+    // context and target the while condition (block 1), not the switch end.
+    CHECK(ends_with_cond_br(block_with_id(function, 2), 4, 5));
+    CHECK(ends_with_br(block_with_id(function, 4), 1));
+    // break targets the switch end (block 6).
+    CHECK(ends_with_br(block_with_id(function, 5), 6));
+    CHECK(ends_with_br(block_with_id(function, 6), 1));
+    CHECK(ends_with_opcode(block_with_id(function, 3), rcif::Opcode::Ret));
+    CHECK(all_blocks_terminated(function));
+}
+
+void test_early_returns_in_branches() {
+    Lowered lowered = lower_source(
+        "int f(int x) { if (x > 0) { return 1; } return 0; } "
+        "int main() { return f(1); }");
+    if (!expect_lowered(lowered, "early returns in branches")) return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 2);
+    if (module.functions.size() != 2) return;
+    const rcif::Function& function = module.functions[0];
+    CHECK(function.blocks.size() == 3);
+    CHECK(ends_with_cond_br(block_with_id(function, 0), 1, 2));
+    const rcif::Block* first_return = block_with_id(function, 1);
+    const rcif::Block* fallthrough_return = block_with_id(function, 2);
+    CHECK(ends_with_opcode(first_return, rcif::Opcode::Ret));
+    CHECK(ends_with_opcode(fallthrough_return, rcif::Opcode::Ret));
+    if (first_return) {
+        CHECK(first_return->instructions.back().type_ref == 1);
+    }
+    if (fallthrough_return) {
+        CHECK(fallthrough_return->instructions.back().type_ref == 1);
+    }
+    CHECK(all_blocks_terminated(function));
+}
+
+void test_unreachable_statements_after_return_in_branch() {
+    Lowered lowered = lower_source(
+        "int main() { if (true) { return 1; int x = 2; } return 0; }");
+    if (!expect_lowered(lowered, "unreachable statements after return")) return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& function = module.functions[0];
+    CHECK(function.local_count == 0);
+    CHECK(function.blocks.size() == 3);
+    CHECK(ends_with_cond_br(block_with_id(function, 0), 1, 2));
+    CHECK(ends_with_opcode(block_with_id(function, 1), rcif::Opcode::Ret));
+    CHECK(ends_with_opcode(block_with_id(function, 2), rcif::Opcode::Ret));
+    CHECK(all_blocks_terminated(function));
+}
+
+void test_unreachable_join_for_both_returning_branches() {
+    Lowered lowered = lower_source(
+        "int main() { if (true) { return 1; } else { return 2; } return 3; }");
+    if (!expect_lowered(lowered, "unreachable join for both returning branches"))
+        return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& function = module.functions[0];
+    CHECK(function.local_count == 0);
+    CHECK(function.blocks.size() == 4);
+    CHECK(ends_with_cond_br(block_with_id(function, 0), 1, 2));
+    CHECK(ends_with_opcode(block_with_id(function, 1), rcif::Opcode::Ret));
+    CHECK(ends_with_opcode(block_with_id(function, 2), rcif::Opcode::Ret));
+    const rcif::Block* join = block_with_id(function, 3);
+    CHECK(join != nullptr);
+    if (join) {
+        CHECK(join->instructions.size() == 1);
+        if (join->instructions.size() == 1) {
+            CHECK(join->instructions[0].opcode == op(rcif::Opcode::Unreachable));
+        }
+    }
+    // The statement after the if is ignored, so no constant 3 is created.
+    CHECK(lowered.parsed.constants().size() == 3);
+    CHECK(all_blocks_terminated(function));
+
+    {
+        Lowered helper = lower_source(
+            "int f(int x) { if (x > 0) { return 1; } else { return 2; } } "
+            "int main() { return f(1); }");
+        if (!expect_lowered(helper, "non-void function with both branches returning"))
+            return;
+        const rcif::IrModule helper_module = helper.parsed.ir();
+        CHECK(helper_module.functions.size() == 2);
+        if (helper_module.functions.size() != 2) return;
+        const rcif::Function& f = helper_module.functions[0];
+        CHECK(f.blocks.size() == 4);
+        CHECK(ends_with_cond_br(block_with_id(f, 0), 1, 2));
+        CHECK(ends_with_opcode(block_with_id(f, 1), rcif::Opcode::Ret));
+        CHECK(ends_with_opcode(block_with_id(f, 2), rcif::Opcode::Ret));
+        const rcif::Block* helper_join = block_with_id(f, 3);
+        CHECK(helper_join != nullptr);
+        if (helper_join) {
+            CHECK(helper_join->instructions.size() == 1);
+            if (helper_join->instructions.size() == 1) {
+                CHECK(helper_join->instructions[0].opcode ==
+                      op(rcif::Opcode::Unreachable));
+            }
+        }
+        CHECK(all_blocks_terminated(f));
+    }
+}
+
+void test_local_scopes_across_control_flow() {
+    Lowered lowered = lower_source(
+        "int main() { int x = 1; if (true) { int y = 2; x = y; } "
+        "{ int y = 3; x = y; } return x; }");
+    if (!expect_lowered(lowered, "local scopes across control flow")) return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& function = module.functions[0];
+    // x, the branch-local y (slot 1) and the later block-local y (slot 2).
+    CHECK(function.local_count == 3);
+    CHECK(function.blocks.size() == 3);
+    CHECK(uses_local_slot(block_with_id(function, 1), 1));
+    CHECK(uses_local_slot(block_with_id(function, 2), 2));
+    // The first branch-local y is out of scope after the if.
+    CHECK(!uses_local_slot(block_with_id(function, 2), 1));
+    CHECK(all_blocks_terminated(function));
+}
+
+void test_hidden_switch_temp_local_count() {
+    Lowered lowered = lower_source(
+        "int main() { int x = 1; switch (x) { case 1: break; default: break; } "
+        "return x; }");
+    if (!expect_lowered(lowered, "hidden switch temp local")) return;
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& function = module.functions[0];
+    // x (slot 0) plus the hidden temp (slot 1).
+    CHECK(function.local_count == 2);
+    CHECK(uses_local_slot(block_with_id(function, 0), 1));
+    // The hidden temp has no name entry, so the only string is the function.
+    CHECK(lowered.parsed.strings().size() == 1);
+    CHECK(all_blocks_terminated(function));
+}
+
+// ---------------------------------------------------------------------------
 // Type flags and constant kinds
 // ---------------------------------------------------------------------------
 
@@ -1111,17 +1570,8 @@ void test_no_main_required() {
 // ---------------------------------------------------------------------------
 
 void test_rejections() {
-    expect_rejected("if statement",
-                    "int main() { if (true) { return 1; } return 0; }");
-    expect_rejected("while statement",
-                    "int main() { while (true) { } return 0; }");
-    expect_rejected("do-while statement",
-                    "int main() { do { } while (false); return 0; }");
-    expect_rejected("for statement",
+    expect_rejected("increment in for step",
                     "int main() { for (int i = 0; i < 1; i++) { } return 0; }");
-    expect_rejected(
-        "switch statement",
-        "int main() { switch (1) { case 1: return 1; default: return 0; } }");
     expect_rejected("global variable",
                     "int g = 3; int main() { return g; }");
     expect_rejected("top-level struct",
@@ -1173,7 +1623,7 @@ void test_rejections() {
         "unsupported construct location",
         "int main() {\n"
         "  int x = 1;\n"
-        "  while (true) { }\n"
+        "  x += 1;\n"
         "  return 0;\n"
         "}\n",
         3);
@@ -1195,6 +1645,21 @@ int main() {
     test_declaration_without_body_is_skipped();
     test_unreachable_code_is_ignored();
     test_unreachable_unsupported_declaration_is_ignored();
+    test_if_else_both_paths();
+    test_if_without_else();
+    test_nested_if();
+    test_while_loop();
+    test_do_while();
+    test_for_with_init_step_and_continue();
+    test_break_and_continue_in_nested_loops();
+    test_switch_dispatch_order_default_and_break();
+    test_switch_fallthrough_and_no_default();
+    test_switch_inside_loop_and_continue();
+    test_early_returns_in_branches();
+    test_unreachable_statements_after_return_in_branch();
+    test_unreachable_join_for_both_returning_branches();
+    test_local_scopes_across_control_flow();
+    test_hidden_switch_temp_local_count();
     test_const_and_unsigned_types();
     test_scalar_constant_kinds();
     test_void_function();

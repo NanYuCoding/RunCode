@@ -54,6 +54,18 @@ bool is_numeric_scalar(const TypePtr& type) {
     return type->kind != TypeKind::Bool;
 }
 
+bool is_integral_scalar(const TypePtr& type) {
+    if (!is_supported_scalar_type(type)) return false;
+    switch (type->kind) {
+    case TypeKind::Bool:
+    case TypeKind::Float:
+    case TypeKind::Double:
+        return false;
+    default:
+        return true;
+    }
+}
+
 std::string describe_type(const TypePtr& type) {
     if (!type) return "<missing type>";
     std::string text;
@@ -247,6 +259,16 @@ private:
         std::uint64_t slot = 0;
     };
 
+    // A breakable control-flow context. Loop contexts carry a continue target;
+    // switch contexts do not, so continue skips them.
+    enum class ControlKind { Loop, Switch };
+
+    struct ControlContext {
+        ControlKind kind = ControlKind::Loop;
+        std::uint64_t break_target = 0;
+        std::uint64_t continue_target = 0;
+    };
+
     // ---- diagnostics -----------------------------------------------------
     bool fail(const SourceLocation& location, const std::string& message) {
         diagnostics_.error(kLowerUnsupportedCode, location, message);
@@ -288,6 +310,19 @@ private:
     bool lower_assignment(const ExprPtr& expression);
     bool lower_call(const ExprPtr& expression);
 
+    // ---- control-flow lowering ------------------------------------------
+    bool lower_condition(const ExprPtr& expression, const char* context);
+    bool lower_if(const StmtPtr& statement);
+    bool lower_while(const StmtPtr& statement);
+    bool lower_do_while(const StmtPtr& statement);
+    bool lower_for(const StmtPtr& statement);
+    bool lower_switch(const StmtPtr& statement);
+    bool lower_break(const StmtPtr& statement);
+    bool lower_continue(const StmtPtr& statement);
+    bool emit_switch_case_test(const TypePtr& switch_type, std::uint64_t temp_slot,
+                               const SwitchCase& entry);
+    bool emit_bool_constant(bool value, const SourceLocation& location);
+
     bool convert_to(const TypePtr& from, const TypePtr& to,
                     const SourceLocation& location);
     bool same_value_type(const TypePtr& a, const TypePtr& b) const;
@@ -296,6 +331,33 @@ private:
     void emit(rcif::Opcode opcode, std::uint64_t type_ref,
               std::vector<rcif::Operand> operands = {}) {
         builder_->emit(opcode, type_ref, std::move(operands));
+    }
+
+    std::uint64_t allocate_block() {
+        return next_block_id_++;
+    }
+
+    void begin_block(std::uint64_t block_id) {
+        builder_->begin_block(block_id);
+        current_block_id_ = block_id;
+        terminated_ = false;
+    }
+
+    void emit_br(std::uint64_t target) {
+        emit(rcif::Opcode::Br, 0, {rcif::Operand::block_id(target)});
+        terminated_ = true;
+    }
+
+    void emit_cond_br(std::uint64_t true_target, std::uint64_t false_target) {
+        emit(rcif::Opcode::CondBr, 0,
+             {rcif::Operand::block_id(true_target),
+              rcif::Operand::block_id(false_target)});
+        terminated_ = true;
+    }
+
+    void emit_unreachable() {
+        emit(rcif::Opcode::Unreachable, 0);
+        terminated_ = true;
     }
 
     void push_scope() {
@@ -344,6 +406,10 @@ private:
     rcif::FunctionBuilder* builder_ = nullptr;
     std::vector<std::unordered_map<std::string, LocalSlot>> scopes_;
     std::uint64_t local_count_ = 0;
+    std::uint64_t next_block_id_ = 0;
+    std::uint64_t current_block_id_ = 0;
+    bool terminated_ = false;
+    std::vector<ControlContext> controls_;
 
     rcif::RcifFile file_;
 };
@@ -681,12 +747,17 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
     scopes_.clear();
     scopes_.emplace_back();
     local_count_ = 0;
+    controls_.clear();
+    next_block_id_ = 0;
+    current_block_id_ = 0;
+    terminated_ = false;
 
     rcif::FunctionBuilder builder(entry.func_id, entry.symbol_id);
     builder.target(static_cast<std::uint16_t>(rcif::TargetId::Portable))
         .unit(0)
         .flags(0);
-    builder.begin_block(0);
+    builder.begin_block(current_block_id_);
+    next_block_id_ = 1;
     builder_ = &builder;
 
     // Parameters become assignable local slots at entry.
@@ -711,10 +782,9 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
         emit(rcif::Opcode::Store, 0);
     }
 
-    bool terminated = false;
     for (const StmtPtr& statement : entry.decl->body) {
-        if (terminated) break;
-        terminated = lower_statement(statement);
+        if (terminated_) break;
+        lower_statement(statement);
         if (failed_) {
             builder_ = nullptr;
             return false;
@@ -722,22 +792,24 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
     }
 
     const TypePtr& return_type = entry.decl->return_type;
-    if (!terminated) {
+    if (!terminated_) {
         if (return_type && return_type->kind == TypeKind::Void) {
             emit(rcif::Opcode::Ret, 0);
+            terminated_ = true;
         } else if (entry.decl->name == "main") {
             if (!emit_zero_constant(return_type, entry.decl->location)) {
                 builder_ = nullptr;
                 return false;
             }
             emit(rcif::Opcode::Ret, entry.return_type_id);
+            terminated_ = true;
         } else {
             builder_ = nullptr;
             return fail(entry.decl->location,
                         "non-void function '" + entry.decl->name +
                             "' can reach the end of its body without returning; this "
-                            "fallthrough is not representable in the straight-line M0 "
-                            "RCIF lowering subset");
+                            "fallthrough is not representable in the M0 RCIF lowering "
+                            "subset");
         }
     }
 
@@ -746,32 +818,32 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
     module_.functions.push_back(builder.function());
     current_entry_ = nullptr;
     scopes_.clear();
+    controls_.clear();
     return true;
 }
 
 bool Lowerer::lower_statement(const StmtPtr& statement) {
-    if (!statement) return false;
+    if (!statement) return terminated_;
 
     switch (statement->kind) {
     case StmtKind::Block: {
         push_scope();
-        bool terminated = false;
         for (const StmtPtr& child : statement->statements) {
-            if (terminated) break;
-            terminated = lower_statement(child);
+            if (terminated_) break;
+            lower_statement(child);
             if (failed_) {
                 pop_scope();
                 return false;
             }
         }
         pop_scope();
-        return terminated;
+        return terminated_;
     }
     case StmtKind::VarDecl:
-        lower_local(statement->var);
-        return false;
+        if (!lower_local(statement->var)) return false;
+        return terminated_;
     case StmtKind::Expr:
-        if (!statement->expr) return false;
+        if (!statement->expr) return terminated_;
         if (!lower_expression(statement->expr)) return false;
         if (!statement->expr->type) {
             return fail(statement->location,
@@ -780,35 +852,21 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
         if (statement->expr->type->kind != TypeKind::Void) {
             emit(rcif::Opcode::Pop, 0);
         }
-        return false;
+        return terminated_;
     case StmtKind::If:
-        return fail(statement->location,
-                    "if statements are not supported by the straight-line M0 RCIF "
-                    "lowering subset");
+        return lower_if(statement);
     case StmtKind::While:
-        return fail(statement->location,
-                    "while statements are not supported by the straight-line M0 RCIF "
-                    "lowering subset");
+        return lower_while(statement);
     case StmtKind::DoWhile:
-        return fail(statement->location,
-                    "do-while statements are not supported by the straight-line M0 "
-                    "RCIF lowering subset");
+        return lower_do_while(statement);
     case StmtKind::For:
-        return fail(statement->location,
-                    "for statements are not supported by the straight-line M0 RCIF "
-                    "lowering subset");
+        return lower_for(statement);
     case StmtKind::Switch:
-        return fail(statement->location,
-                    "switch statements are not supported by the straight-line M0 RCIF "
-                    "lowering subset");
+        return lower_switch(statement);
     case StmtKind::Break:
-        return fail(statement->location,
-                    "break statements are not supported by the straight-line M0 RCIF "
-                    "lowering subset");
+        return lower_break(statement);
     case StmtKind::Continue:
-        return fail(statement->location,
-                    "continue statements are not supported by the straight-line M0 "
-                    "RCIF lowering subset");
+        return lower_continue(statement);
     case StmtKind::Return: {
         const TypePtr& return_type = current_entry_->decl->return_type;
         if (return_type && return_type->kind == TypeKind::Void) {
@@ -818,6 +876,7 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
                                 "' cannot return a value in the M0 RCIF lowering pass");
             }
             emit(rcif::Opcode::Ret, 0);
+            terminated_ = true;
             return true;
         }
         if (!statement->expr) {
@@ -831,16 +890,354 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
             return false;
         }
         emit(rcif::Opcode::Ret, current_entry_->return_type_id);
+        terminated_ = true;
         return true;
     }
     case StmtKind::Exit:
         return fail(statement->location,
                     "exit statements are not supported by the M0 RCIF lowering subset");
     case StmtKind::Empty:
-        return false;
+        return terminated_;
     }
     return fail(statement->location,
                 "unsupported statement kind in the M0 RCIF lowering subset");
+}
+
+// ---------------------------------------------------------------------------
+// Control-flow lowering
+// ---------------------------------------------------------------------------
+
+bool Lowerer::emit_bool_constant(bool value, const SourceLocation& location) {
+    (void)location;
+    const TypePtr bool_type = makeScalar(TypeKind::Bool);
+    const std::uint64_t type_id = intern_scalar_type(bool_type);
+    const std::uint64_t constant_id =
+        intern_i64_constant(bool_type, value ? 1 : 0);
+    if (failed_) return false;
+    emit(rcif::Opcode::Const, type_id, {rcif::Operand::const_id(constant_id)});
+    return !failed_;
+}
+
+bool Lowerer::lower_condition(const ExprPtr& expression, const char* context) {
+    if (!expression) {
+        return fail(SourceLocation{},
+                    std::string(context) + " condition is missing from the AST");
+    }
+    if (!lower_expression(expression)) return false;
+    if (!expression->type || expression->type->kind != TypeKind::Bool) {
+        return fail(expression->location,
+                    std::string(context) + " condition has type " +
+                        describe_type(expression->type) +
+                        ", but RCIF1 control flow requires a bool condition");
+    }
+    return true;
+}
+
+bool Lowerer::lower_if(const StmtPtr& statement) {
+    if (!lower_condition(statement->cond, "if")) return false;
+
+    const std::uint64_t then_block = allocate_block();
+    const std::uint64_t else_block =
+        statement->else_branch ? allocate_block() : 0;
+    const std::uint64_t join_block = allocate_block();
+
+    emit_cond_br(then_block, statement->else_branch ? else_block : join_block);
+
+    begin_block(then_block);
+    lower_statement(statement->then_branch);
+    if (failed_) return false;
+    const bool then_falls_through = !terminated_;
+    if (then_falls_through) emit_br(join_block);
+
+    bool else_falls_through = false;
+    if (statement->else_branch) {
+        begin_block(else_block);
+        lower_statement(statement->else_branch);
+        if (failed_) return false;
+        else_falls_through = !terminated_;
+        if (else_falls_through) emit_br(join_block);
+    }
+
+    const bool join_reachable = !statement->else_branch ||
+                                then_falls_through || else_falls_through;
+    begin_block(join_block);
+    if (!join_reachable) {
+        // Both branches left the current path. The join is structurally
+        // unreachable; give it its required terminator and report the path as
+        // terminated so following statements in this statement list are
+        // ignored.
+        emit_unreachable();
+        return true;
+    }
+    return false;
+}
+
+bool Lowerer::lower_while(const StmtPtr& statement) {
+    if (!statement->cond) {
+        return fail(statement->location,
+                    "while statement is missing its condition");
+    }
+    const std::uint64_t cond_block = allocate_block();
+    const std::uint64_t body_block = allocate_block();
+    const std::uint64_t end_block = allocate_block();
+
+    emit_br(cond_block);
+
+    begin_block(cond_block);
+    if (!lower_condition(statement->cond, "while")) return false;
+    emit_cond_br(body_block, end_block);
+
+    begin_block(body_block);
+    controls_.push_back(ControlContext{ControlKind::Loop, end_block, cond_block});
+    lower_statement(statement->body);
+    controls_.pop_back();
+    if (failed_) return false;
+    if (!terminated_) emit_br(cond_block);
+
+    begin_block(end_block);
+    return false;
+}
+
+bool Lowerer::lower_do_while(const StmtPtr& statement) {
+    if (!statement->cond) {
+        return fail(statement->location,
+                    "do-while statement is missing its condition");
+    }
+    const std::uint64_t body_block = allocate_block();
+    const std::uint64_t cond_block = allocate_block();
+    const std::uint64_t end_block = allocate_block();
+
+    emit_br(body_block);
+
+    begin_block(body_block);
+    controls_.push_back(ControlContext{ControlKind::Loop, end_block, cond_block});
+    lower_statement(statement->body);
+    controls_.pop_back();
+    if (failed_) return false;
+    if (!terminated_) emit_br(cond_block);
+
+    begin_block(cond_block);
+    if (!lower_condition(statement->cond, "do-while")) return false;
+    emit_cond_br(body_block, end_block);
+
+    begin_block(end_block);
+    return false;
+}
+
+bool Lowerer::lower_for(const StmtPtr& statement) {
+    // The for-init local is visible through the condition, body and step.
+    push_scope();
+    if (statement->init) {
+        lower_statement(statement->init);
+        if (failed_) {
+            pop_scope();
+            return false;
+        }
+    }
+
+    const std::uint64_t cond_block = allocate_block();
+    const std::uint64_t body_block = allocate_block();
+    const std::uint64_t step_block = allocate_block();
+    const std::uint64_t end_block = allocate_block();
+
+    emit_br(cond_block);
+
+    begin_block(cond_block);
+    if (statement->cond) {
+        if (!lower_condition(statement->cond, "for")) {
+            pop_scope();
+            return false;
+        }
+    } else if (!emit_bool_constant(true, statement->location)) {
+        pop_scope();
+        return false;
+    }
+    emit_cond_br(body_block, end_block);
+
+    begin_block(body_block);
+    controls_.push_back(ControlContext{ControlKind::Loop, end_block, step_block});
+    lower_statement(statement->body);
+    controls_.pop_back();
+    if (failed_) {
+        pop_scope();
+        return false;
+    }
+    if (!terminated_) emit_br(step_block);
+
+    begin_block(step_block);
+    if (statement->step) {
+        if (!lower_expression(statement->step)) {
+            pop_scope();
+            return false;
+        }
+        if (!statement->step->type) {
+            pop_scope();
+            return fail(statement->step->location,
+                        "for step expression has no resolved type");
+        }
+        if (statement->step->type->kind != TypeKind::Void) {
+            emit(rcif::Opcode::Pop, 0);
+        }
+    }
+    emit_br(cond_block);
+
+    begin_block(end_block);
+    pop_scope();
+    return false;
+}
+
+bool Lowerer::lower_switch(const StmtPtr& statement) {
+    if (!statement->cond) {
+        return fail(statement->location,
+                    "switch statement is missing its expression");
+    }
+    if (!lower_expression(statement->cond)) return false;
+    const TypePtr switch_type = statement->cond->type;
+    if (!is_integral_scalar(switch_type)) {
+        return fail(statement->cond->location,
+                    "switch expression type " + describe_type(switch_type) +
+                        " is not a supported scalar integral type in the M0 RCIF "
+                        "lowering pass");
+    }
+
+    // The switch expression is evaluated once into a hidden scalar temp local.
+    const std::uint64_t temp_slot = local_count_;
+    ++local_count_;
+    const std::uint64_t temp_type_id = intern_scalar_type(switch_type);
+    const std::uint64_t temp_pointer_type = intern_pointer_type(temp_type_id);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrLocal, temp_pointer_type,
+         {rcif::Operand::immediate(temp_slot)});
+    emit(rcif::Opcode::Store, 0);
+
+    std::vector<std::uint64_t> case_blocks;
+    case_blocks.reserve(statement->cases.size());
+    for (std::size_t i = 0; i < statement->cases.size(); ++i) {
+        case_blocks.push_back(allocate_block());
+    }
+    const std::uint64_t end_block = allocate_block();
+
+    std::vector<std::size_t> nondefault_cases;
+    std::size_t default_index = std::size_t(-1);
+    for (std::size_t i = 0; i < statement->cases.size(); ++i) {
+        if (statement->cases[i].is_default) {
+            default_index = i;
+        } else {
+            nondefault_cases.push_back(i);
+        }
+    }
+    const std::uint64_t fallback_block =
+        default_index == std::size_t(-1) ? end_block
+                                         : case_blocks[default_index];
+
+    std::vector<std::uint64_t> dispatch_blocks;
+    for (std::size_t i = 1; i < nondefault_cases.size(); ++i) {
+        dispatch_blocks.push_back(allocate_block());
+    }
+
+    if (nondefault_cases.empty()) {
+        emit_br(fallback_block);
+    } else {
+        for (std::size_t k = 0; k < nondefault_cases.size(); ++k) {
+            if (k > 0) begin_block(dispatch_blocks[k - 1]);
+            const std::size_t case_index = nondefault_cases[k];
+            if (!emit_switch_case_test(switch_type, temp_slot,
+                                       statement->cases[case_index])) {
+                return false;
+            }
+            const std::uint64_t next_block =
+                k + 1 < nondefault_cases.size() ? dispatch_blocks[k]
+                                                : fallback_block;
+            emit_cond_br(case_blocks[case_index], next_block);
+        }
+    }
+
+    push_scope();
+    controls_.push_back(
+        ControlContext{ControlKind::Switch, end_block, 0});
+    for (std::size_t i = 0; i < statement->cases.size(); ++i) {
+        begin_block(case_blocks[i]);
+        for (const StmtPtr& child : statement->cases[i].statements) {
+            if (terminated_) break;
+            lower_statement(child);
+            if (failed_) {
+                controls_.pop_back();
+                pop_scope();
+                return false;
+            }
+        }
+        if (!terminated_) {
+            if (i + 1 < statement->cases.size()) {
+                emit_br(case_blocks[i + 1]);
+            } else {
+                emit_br(end_block);
+            }
+        }
+    }
+    begin_block(end_block);
+    controls_.pop_back();
+    pop_scope();
+    return false;
+}
+
+bool Lowerer::emit_switch_case_test(const TypePtr& switch_type,
+                                    std::uint64_t temp_slot,
+                                    const SwitchCase& entry) {
+    const TypePtr label_type =
+        (entry.label && entry.label->type) ? entry.label->type : switch_type;
+    if (!is_integral_scalar(label_type)) {
+        return fail(entry.location,
+                    "case label type " + describe_type(label_type) +
+                        " is not a supported scalar integral type in the M0 RCIF "
+                        "lowering pass");
+    }
+    const TypePtr compare_type = common_scalar_type(switch_type, label_type);
+    if (!compare_type) {
+        return fail(entry.location,
+                    "switch comparison between " + describe_type(switch_type) +
+                        " and " + describe_type(label_type) +
+                        " is not supported by the M0 RCIF lowering subset");
+    }
+
+    const std::uint64_t temp_type_id = intern_scalar_type(switch_type);
+    emit(rcif::Opcode::Local, temp_type_id,
+         {rcif::Operand::immediate(temp_slot)});
+    if (!convert_to(switch_type, compare_type, entry.location)) return false;
+
+    std::uint64_t constant_id = 0;
+    if (is_unsigned_capable(label_type->kind) && label_type->is_unsigned) {
+        constant_id = intern_u64_constant(
+            label_type, static_cast<std::uint64_t>(entry.constant_value));
+    } else {
+        constant_id = intern_i64_constant(label_type, entry.constant_value);
+    }
+    if (failed_) return false;
+    emit(rcif::Opcode::Const, intern_scalar_type(label_type),
+         {rcif::Operand::const_id(constant_id)});
+    if (!convert_to(label_type, compare_type, entry.location)) return false;
+
+    emit(rcif::Opcode::Eq, intern_scalar_type(makeScalar(TypeKind::Bool)));
+    return !failed_;
+}
+
+bool Lowerer::lower_break(const StmtPtr& statement) {
+    if (controls_.empty()) {
+        return fail(statement->location,
+                    "break is not inside a loop or switch");
+    }
+    emit_br(controls_.back().break_target);
+    return true;
+}
+
+bool Lowerer::lower_continue(const StmtPtr& statement) {
+    for (auto it = controls_.rbegin(); it != controls_.rend(); ++it) {
+        if (it->kind == ControlKind::Loop) {
+            emit_br(it->continue_target);
+            return true;
+        }
+    }
+    return fail(statement->location,
+                "continue is not inside a loop");
 }
 
 bool Lowerer::lower_local(const VariableDeclPtr& var) {
