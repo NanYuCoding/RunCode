@@ -223,6 +223,56 @@ TypePtr common_scalar_type(const TypePtr& a, const TypePtr& b) {
     return signed_type;
 }
 
+// A scalar constant folded from a global initializer. `type` is the resolved
+// type of the constant expression; integer-ish values keep their two's
+// complement bit pattern normalized to that type's width (sign-extended for
+// signed types, zero-extended for unsigned ones), while float/double values
+// use `value`.
+struct FoldedConstant {
+    TypePtr type;
+    bool is_float = false;
+    std::uint64_t bits = 0;
+    double value = 0.0;
+};
+
+int integer_width(const TypePtr& type) {
+    if (!type) return 0;
+    switch (type->kind) {
+    case TypeKind::Bool: return 1;
+    case TypeKind::Char: return 8;
+    case TypeKind::Short: return 16;
+    case TypeKind::Int: return 32;
+    case TypeKind::Long: return 64;
+    default: return 0;
+    }
+}
+
+// Mirrors the runner's truncate_integer: keep the low `width` bits and sign
+// extend for signed types. Bool keeps the canonical 0/1 representation.
+std::uint64_t normalize_integer_bits(std::uint64_t bits, const TypePtr& type) {
+    if (!type) return bits;
+    if (type->kind == TypeKind::Bool) return bits != 0 ? 1 : 0;
+    const int width = integer_width(type);
+    if (width <= 0 || width >= 64) return bits;
+    const std::uint64_t mask = (std::uint64_t{1} << width) - 1;
+    std::uint64_t masked = bits & mask;
+    if (!type->is_unsigned) {
+        const std::uint64_t sign = std::uint64_t{1} << (width - 1);
+        if ((masked & sign) != 0) masked |= ~mask;
+    }
+    return masked;
+}
+
+double integer_constant_as_double(const FoldedConstant& constant) {
+    if (constant.type && constant.type->kind == TypeKind::Bool) {
+        return constant.bits != 0 ? 1.0 : 0.0;
+    }
+    if (constant.type && constant.type->is_unsigned) {
+        return static_cast<double>(constant.bits);
+    }
+    return static_cast<double>(static_cast<std::int64_t>(constant.bits));
+}
+
 // ---------------------------------------------------------------------------
 // Lowerer
 // ---------------------------------------------------------------------------
@@ -254,6 +304,18 @@ private:
         std::uint64_t function_type_id = 0;
     };
 
+    struct GlobalEntry {
+        VariableDeclPtr decl;
+        std::string name;
+        std::uint64_t global_id = 0;
+        std::uint64_t symbol_id = 0;
+        std::uint64_t name_ref = 0;
+        TypePtr type;
+        std::uint64_t type_id = 0;
+        rcif::GlobalInitKind init_kind = rcif::GlobalInitKind::Zero;
+        std::uint64_t init_ref = 0;
+    };
+
     struct LocalSlot {
         TypePtr type;
         std::uint64_t slot = 0;
@@ -278,7 +340,18 @@ private:
 
     // ---- top-level collection -------------------------------------------
     bool collect_functions();
+    bool collect_globals();
     bool validate_signature(const FunctionDecl& decl);
+    const GlobalEntry* find_global(const std::string& name) const;
+
+    // ---- global constants -------------------------------------------------
+    bool fold_global_initializer(const ExprPtr& expression,
+                                 const std::string& global_name,
+                                 FoldedConstant& out);
+    bool emit_global_initializer_constant(const FoldedConstant& value,
+                                          const TypePtr& target,
+                                          const SourceLocation& location,
+                                          std::uint64_t& constant_id);
 
     // ---- types -----------------------------------------------------------
     std::uint64_t add_type(const std::string& key, rcif::TypeRecord record);
@@ -392,6 +465,9 @@ private:
 
     std::vector<FunctionEntry> entries_;
     std::unordered_map<std::string, std::size_t> entry_index_by_key_;
+    std::vector<GlobalEntry> globals_;
+    std::unordered_map<std::string, std::size_t> global_index_by_name_;
+    rcif::GlobalTable global_table_;
 
     rcif::StringTable strings_;
     rcif::TypeTable types_;
@@ -416,6 +492,7 @@ private:
 
 bool Lowerer::run() {
     if (!collect_functions()) return false;
+    if (!collect_globals()) return false;
     if (!build_tables()) return false;
     for (std::size_t i = 0; i < entries_.size(); ++i) {
         if (!lower_function(entries_[i])) return false;
@@ -451,16 +528,16 @@ bool Lowerer::collect_functions() {
             entries_.push_back(std::move(entry));
             continue;
         }
+        if (top.kind == TopKind::Variable) {
+            // Scalar globals are collected by collect_globals(); this pass is
+            // for functions only.
+            continue;
+        }
 
         std::string what;
         SourceLocation location = top.location;
         switch (top.kind) {
         case TopKind::Variable:
-            what = "global variable";
-            if (top.variable) {
-                what += " '" + top.variable->name + "'";
-                location = top.variable->location;
-            }
             break;
         case TopKind::Struct:
             what = "top-level struct declaration";
@@ -492,6 +569,54 @@ bool Lowerer::collect_functions() {
         }
     }
     return true;
+}
+
+bool Lowerer::collect_globals() {
+    globals_.clear();
+    global_index_by_name_.clear();
+    for (const TopDecl& top : program_.declarations) {
+        if (top.kind != TopKind::Variable) continue;
+        if (!top.variable) {
+            return fail(top.location,
+                        "top-level variable declaration is incomplete and cannot be "
+                        "lowered");
+        }
+        const VariableDecl& decl = *top.variable;
+
+        if (!is_supported_scalar_type(decl.type)) {
+            return fail(decl.location,
+                        "global variable '" + decl.name + "' has type " +
+                            describe_type(decl.type) +
+                            ", which is not a supported scalar global type in the "
+                            "M0 RCIF lowering pass");
+        }
+        if (global_index_by_name_.find(decl.name) != global_index_by_name_.end()) {
+            // The checker rejects conflicting names; keep the lowerer safe and
+            // deterministic if it is ever handed such a Program.
+            return fail(decl.location,
+                        "duplicate global variable '" + decl.name +
+                            "' in the M0 RCIF lowering pass");
+        }
+
+        GlobalEntry entry;
+        entry.decl = top.variable;
+        entry.name = decl.name;
+        entry.type = decl.type;
+        entry.global_id = static_cast<std::uint64_t>(globals_.size()) + 1;
+        // Function symbols keep ids 1..Nf (equal to function ids); globals
+        // follow in declaration order, so the ids stay unique.
+        entry.symbol_id = static_cast<std::uint64_t>(entries_.size()) + entry.global_id;
+        global_index_by_name_[entry.name] = globals_.size();
+        globals_.push_back(std::move(entry));
+    }
+    return true;
+}
+
+auto Lowerer::find_global(const std::string& name) const -> const GlobalEntry* {
+    if (name.empty()) return nullptr;
+    auto found = global_index_by_name_.find(name);
+    if (found == global_index_by_name_.end()) return nullptr;
+    return &globals_[found->second];
 }
 
 bool Lowerer::validate_signature(const FunctionDecl& decl) {
@@ -675,6 +800,193 @@ bool Lowerer::emit_zero_constant(const TypePtr& type, const SourceLocation& loca
     return !failed_;
 }
 
+bool Lowerer::fold_global_initializer(const ExprPtr& expression,
+                                      const std::string& global_name,
+                                      FoldedConstant& out) {
+    if (!expression) {
+        return fail(SourceLocation{},
+                    "global variable '" + global_name +
+                        "' has a missing initializer expression");
+    }
+
+    switch (expression->kind) {
+    case ExprKind::IntLiteral: {
+        if (!is_supported_scalar_type(expression->type) ||
+            expression->type->kind == TypeKind::Bool ||
+            expression->type->kind == TypeKind::Float ||
+            expression->type->kind == TypeKind::Double) {
+            return fail(expression->location,
+                        "integer literal initializer of global '" + global_name +
+                            "' has unsupported type " +
+                            describe_type(expression->type));
+        }
+        out = FoldedConstant{};
+        out.type = expression->type;
+        out.bits = normalize_integer_bits(
+            static_cast<std::uint64_t>(expression->int_value), expression->type);
+        return true;
+    }
+    case ExprKind::CharLiteral: {
+        if (!is_supported_scalar_type(expression->type) ||
+            expression->type->kind != TypeKind::Char) {
+            return fail(expression->location,
+                        "character literal initializer of global '" + global_name +
+                            "' has unsupported type " +
+                            describe_type(expression->type));
+        }
+        out = FoldedConstant{};
+        out.type = expression->type;
+        out.bits = normalize_integer_bits(
+            static_cast<std::uint64_t>(expression->int_value), expression->type);
+        return true;
+    }
+    case ExprKind::BoolLiteral: {
+        if (!is_supported_scalar_type(expression->type) ||
+            expression->type->kind != TypeKind::Bool) {
+            return fail(expression->location,
+                        "boolean literal initializer of global '" + global_name +
+                            "' has unsupported type " +
+                            describe_type(expression->type));
+        }
+        out = FoldedConstant{};
+        out.type = expression->type;
+        out.bits = expression->bool_value ? 1 : 0;
+        return true;
+    }
+    case ExprKind::FloatLiteral: {
+        if (!is_supported_scalar_type(expression->type) ||
+            (expression->type->kind != TypeKind::Float &&
+             expression->type->kind != TypeKind::Double)) {
+            return fail(expression->location,
+                        "floating literal initializer of global '" + global_name +
+                            "' has unsupported type " +
+                            describe_type(expression->type));
+        }
+        out = FoldedConstant{};
+        out.type = expression->type;
+        out.is_float = true;
+        out.value = expression->float_value;
+        return true;
+    }
+    case ExprKind::Unary: {
+        const std::string& op = expression->op;
+        if (op != "+" && op != "-" && op != "!" && op != "~") {
+            return fail(expression->location,
+                        "unary operator '" + op + "' in the initializer of global '" +
+                            global_name +
+                            "' is not supported by the M0 RCIF lowering subset");
+        }
+        FoldedConstant operand;
+        if (!fold_global_initializer(expression->lhs, global_name, operand)) {
+            return false;
+        }
+        if (!is_supported_scalar_type(expression->type) ||
+            !is_supported_scalar_type(operand.type)) {
+            return fail(expression->location,
+                        "unary operator '" + op + "' in the initializer of global '" +
+                            global_name + "' has an unsupported type");
+        }
+
+        if (op == "!") {
+            if (operand.type->kind != TypeKind::Bool ||
+                operand.is_float || expression->type->kind != TypeKind::Bool) {
+                return fail(expression->location,
+                            "logical not in the initializer of global '" +
+                                global_name + "' requires a bool operand");
+            }
+            out = FoldedConstant{};
+            out.type = expression->type;
+            out.bits = operand.bits == 0 ? 1 : 0;
+            return true;
+        }
+
+        if (expression->type->kind == TypeKind::Float ||
+            expression->type->kind == TypeKind::Double) {
+            if (!operand.is_float) {
+                return fail(expression->location,
+                            "floating unary operator '" + op +
+                                "' in the initializer of global '" + global_name +
+                                "' has a non-floating operand");
+            }
+            out = FoldedConstant{};
+            out.type = expression->type;
+            out.is_float = true;
+            out.value = op == "-" ? -operand.value : operand.value;
+            return true;
+        }
+
+        if (operand.is_float) {
+            return fail(expression->location,
+                        "integer unary operator '" + op +
+                            "' in the initializer of global '" + global_name +
+                            "' has a floating operand");
+        }
+        out = FoldedConstant{};
+        out.type = expression->type;
+        std::uint64_t bits = normalize_integer_bits(operand.bits, expression->type);
+        if (op == "-") {
+            bits = normalize_integer_bits(0 - bits, expression->type);
+        } else if (op == "~") {
+            bits = normalize_integer_bits(~bits, expression->type);
+        }
+        out.bits = bits;
+        return true;
+    }
+    default:
+        return fail(expression->location,
+                    "initializer of global '" + global_name +
+                        "' is not in the supported compile-time constant subset of the "
+                        "M0 RCIF lowering pass (scalar literals and unary +, -, !, ~)");
+    }
+}
+
+bool Lowerer::emit_global_initializer_constant(const FoldedConstant& value,
+                                               const TypePtr& target,
+                                               const SourceLocation& location,
+                                               std::uint64_t& constant_id) {
+    if (!is_supported_scalar_type(value.type) ||
+        !is_supported_scalar_type(target)) {
+        return fail(location,
+                    "global initializer conversion from " +
+                        describe_type(value.type) + " to " + describe_type(target) +
+                        " is not supported by the M0 RCIF lowering subset");
+    }
+
+    if (target->kind == TypeKind::Bool) {
+        if (value.is_float || value.type->kind != TypeKind::Bool) {
+            return fail(location,
+                        "global initializer of type bool requires a bool constant in "
+                        "the M0 RCIF lowering subset");
+        }
+        constant_id = intern_i64_constant(target, value.bits != 0 ? 1 : 0);
+        return !failed_;
+    }
+
+    if (target->kind == TypeKind::Float || target->kind == TypeKind::Double) {
+        const double converted = value.is_float
+                                     ? value.value
+                                     : integer_constant_as_double(value);
+        constant_id = intern_f64_constant(target, converted);
+        return !failed_;
+    }
+
+    // Integer target: the checker only allows implicit scalar conversions, so
+    // a floating constant cannot reach this point.
+    if (value.is_float) {
+        return fail(location,
+                    "floating constant cannot initialize integer global of type " +
+                        describe_type(target) + " in the M0 RCIF lowering subset");
+    }
+    const std::uint64_t converted = normalize_integer_bits(value.bits, target);
+    if (target->is_unsigned && is_unsigned_capable(target->kind)) {
+        constant_id = intern_u64_constant(target, converted);
+    } else {
+        constant_id = intern_i64_constant(target,
+                                          static_cast<std::int64_t>(converted));
+    }
+    return !failed_;
+}
+
 bool Lowerer::build_tables() {
     // Phase 1: scalar/void types used by signatures, in function order.
     for (FunctionEntry& entry : entries_) {
@@ -696,9 +1008,42 @@ bool Lowerer::build_tables() {
     }
     if (failed_) return false;
 
+    // Phase 3: global scalar types and initializer constants, in global
+    // declaration order. Global initializer constants are interned before any
+    // function-body constant.
+    global_table_ = rcif::GlobalTable{};
+    for (GlobalEntry& global : globals_) {
+        global.type = global.decl->type;
+        global.type_id = intern_scalar_type(global.type);
+        if (failed_) return false;
+
+        if (!global.decl->init) {
+            global.init_kind = rcif::GlobalInitKind::Zero;
+            global.init_ref = 0;
+            continue;
+        }
+        FoldedConstant folded;
+        if (!fold_global_initializer(global.decl->init, global.name, folded)) {
+            return false;
+        }
+        std::uint64_t initializer = 0;
+        if (!emit_global_initializer_constant(folded, global.type,
+                                              global.decl->init->location,
+                                              initializer)) {
+            return false;
+        }
+        global.init_kind = rcif::GlobalInitKind::Const;
+        global.init_ref = initializer;
+    }
+
     // Function symbol names (deduplicated) and symbols.
     for (FunctionEntry& entry : entries_) {
         entry.name_ref = string_id(entry.decl->name);
+        if (failed_) return false;
+    }
+    // Global names follow the function names in STRINGS.
+    for (GlobalEntry& global : globals_) {
+        global.name_ref = string_id(global.name);
         if (failed_) return false;
     }
     for (const FunctionEntry& entry : entries_) {
@@ -710,6 +1055,29 @@ bool Lowerer::build_tables() {
         symbol.signature_ref = entry.function_type_id;
         symbol.definition_ref = entry.func_id;
         symbols_.add(symbol);
+    }
+    for (const GlobalEntry& global : globals_) {
+        rcif::Symbol symbol;
+        symbol.symbol_id = global.symbol_id;
+        symbol.name_ref = global.name_ref;
+        symbol.kind = rcif::SymbolKind::Global;
+        symbol.flags = (global.type && global.type->is_const)
+                           ? rcif::kSymbolFlagConst
+                           : 0;
+        symbol.signature_ref = global.type_id;
+        symbol.definition_ref = global.global_id;
+        symbols_.add(symbol);
+    }
+
+    for (const GlobalEntry& global : globals_) {
+        rcif::Global record;
+        record.global_id = global.global_id;
+        record.symbol_id = global.symbol_id;
+        record.type_id = global.type_id;
+        record.init_kind = global.init_kind;
+        record.init_ref = global.init_ref;
+        record.flags = 0;
+        global_table_.add(record);
     }
     return true;
 }
@@ -728,7 +1096,7 @@ bool Lowerer::populate_file() {
         file_.set_symbols(symbols_);
         file_.set_imports(rcif::ImportTable{});
         file_.set_depends(rcif::DependTable{});
-        file_.set_globals(rcif::GlobalTable{});
+        file_.set_globals(global_table_);
     } catch (const rcif::Error& error) {
         diagnostics_.error(kLowerUnsupportedCode, SourceLocation{},
                            std::string("RCIF1 construction failed: ") + error.what());
@@ -1367,14 +1735,24 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
                         "function value '" + expression->name +
                             "' is not supported by the M0 RCIF lowering subset");
         }
+        if (const GlobalEntry* global =
+                find_global(expression->resolved_name)) {
+            const std::uint64_t type_id = intern_scalar_type(global->type);
+            if (failed_) return false;
+            emit(rcif::Opcode::Global, type_id,
+                 {rcif::Operand::symbol_id(global->symbol_id)});
+            return true;
+        }
         if (!expression->resolved_name.empty()) {
             return fail(expression->location,
                         "name '" + expression->name +
-                            "' resolves outside the supported local-variable set");
+                            "' resolves outside the supported local and global "
+                            "variable set");
         }
         return fail(expression->location,
-                    "name '" + expression->name + "' is not a local variable in the "
-                    "M0 RCIF lowering pass");
+                    "name '" + expression->name +
+                        "' is not a local or global variable in the M0 RCIF "
+                        "lowering pass");
     }
     case ExprKind::Unary:
         return lower_unary(expression);
@@ -1606,42 +1984,74 @@ bool Lowerer::lower_assignment(const ExprPtr& expression) {
     }
     if (!expression->lhs || expression->lhs->kind != ExprKind::Name) {
         return fail(expression->lhs ? expression->lhs->location : expression->location,
-                    "only assignment to a local variable is supported by the M0 RCIF "
-                    "lowering subset");
+                    "only assignment to a local or global variable is supported by the "
+                    "M0 RCIF lowering subset");
     }
 
+    const std::string& target_name = expression->lhs->name;
     LocalSlot slot;
-    if (!lookup_local(expression->lhs->name, slot)) {
-        return fail(expression->lhs->location,
-                    "assignment target '" + expression->lhs->name +
-                        "' is not a supported local variable");
+    if (lookup_local(target_name, slot)) {
+        if (!is_supported_scalar_type(slot.type)) {
+            return fail(expression->lhs->location,
+                        "assignment target '" + target_name + "' has type " +
+                            describe_type(slot.type) +
+                            ", which is not a supported scalar");
+        }
+        if (slot.type->is_const) {
+            return fail(expression->lhs->location,
+                        "assignment to const local '" + target_name +
+                            "' is not supported");
+        }
+
+        if (!lower_expression(expression->rhs)) return false;
+        if (!convert_to(expression->rhs->type, slot.type,
+                        expression->rhs->location)) {
+            return false;
+        }
+
+        const std::uint64_t local_type_id = intern_scalar_type(slot.type);
+        const std::uint64_t pointer_type_id = intern_pointer_type(local_type_id);
+        if (failed_) return false;
+        emit(rcif::Opcode::AddrLocal, pointer_type_id,
+             {rcif::Operand::immediate(slot.slot)});
+        emit(rcif::Opcode::Store, 0);
+        emit(rcif::Opcode::Local, local_type_id,
+             {rcif::Operand::immediate(slot.slot)});
+        return !failed_;
     }
-    if (!is_supported_scalar_type(slot.type)) {
+
+    const GlobalEntry* global = find_global(expression->lhs->resolved_name);
+    if (!global) {
         return fail(expression->lhs->location,
-                    "assignment target '" + expression->lhs->name + "' has type " +
-                        describe_type(slot.type) +
+                    "assignment target '" + target_name +
+                        "' is not a supported local or global variable");
+    }
+    if (!is_supported_scalar_type(global->type)) {
+        return fail(expression->lhs->location,
+                    "assignment target '" + target_name + "' has type " +
+                        describe_type(global->type) +
                         ", which is not a supported scalar");
     }
-    if (slot.type->is_const) {
+    if (global->type->is_const) {
         return fail(expression->lhs->location,
-                    "assignment to const local '" + expression->lhs->name +
+                    "assignment to const global '" + target_name +
                         "' is not supported");
     }
 
     if (!lower_expression(expression->rhs)) return false;
-    if (!convert_to(expression->rhs->type, slot.type,
+    if (!convert_to(expression->rhs->type, global->type,
                     expression->rhs->location)) {
         return false;
     }
 
-    const std::uint64_t local_type_id = intern_scalar_type(slot.type);
-    const std::uint64_t pointer_type_id = intern_pointer_type(local_type_id);
+    const std::uint64_t global_type_id = intern_scalar_type(global->type);
+    const std::uint64_t pointer_type_id = intern_pointer_type(global_type_id);
     if (failed_) return false;
-    emit(rcif::Opcode::AddrLocal, pointer_type_id,
-         {rcif::Operand::immediate(slot.slot)});
+    emit(rcif::Opcode::AddrGlobal, pointer_type_id,
+         {rcif::Operand::symbol_id(global->symbol_id)});
     emit(rcif::Opcode::Store, 0);
-    emit(rcif::Opcode::Local, local_type_id,
-         {rcif::Operand::immediate(slot.slot)});
+    emit(rcif::Opcode::Global, global_type_id,
+         {rcif::Operand::symbol_id(global->symbol_id)});
     return !failed_;
 }
 

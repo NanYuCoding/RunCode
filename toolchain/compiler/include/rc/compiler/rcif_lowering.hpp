@@ -4,8 +4,8 @@
 #include "rc/compiler/ast.hpp"
 #include "rc/format/rcif.hpp"
 
-// M0 AST -> RCIF1 lowering: straight-line scalar subset plus structured control
-// flow.
+// M0 AST -> RCIF1 lowering: straight-line scalar subset, scalar global
+// variables plus structured control flow.
 //
 // Entry point:
 //   bool lower_to_rcif(const Program&, const HostTable&, RcifFile&, Diagnostics&);
@@ -20,8 +20,8 @@
 //   * true: the output RcifFile holds the complete .rci image description with
 //     header required_features = kFeatureCore, target_id = Portable, and the
 //     IR/STRINGS/CONST/TYPES/SYMBOLS/IMPORTS/DEPENDS/GLOBALS segments set
-//     (IMPORTS/DEPENDS/GLOBALS are empty). EXPORTS, DOCS and all optional
-//     segments are absent.
+//     (IMPORTS/DEPENDS are empty; GLOBALS holds the supported scalar global
+//     variables). EXPORTS, DOCS and all optional segments are absent.
 //   * false: the output is reset to an empty RcifFile and Diagnostics receives
 //     at least one E_LOWER_UNSUPPORTED diagnostic with a source location.
 //     Every rejection caused by this pass uses exactly that code.
@@ -31,8 +31,10 @@
 //     allowed as the return type only), including signed/unsigned char/short/
 //     int/long, bool, float and double and const-qualified scalars;
 //   * scalar local declarations, with an initializer or zero-initialized;
+//   * top-level scalar global variable definitions, zero-initialized or with
+//     a supported constant initializer (see "Global variables" below);
 //   * integer, char, bool and floating literals;
-//   * names of local variables;
+//   * names of local and global variables;
 //   * unary +, -, ! and ~;
 //   * binary +, -, *, /, %, &, |, ^, <<, >>, ==, !=, <, <=, >, >=;
 //   * simple "=" assignment to a local, both as a statement and as an
@@ -44,7 +46,10 @@
 //   * statements, blocks, empty statements and expression statements.
 //
 // Explicitly rejected with E_LOWER_UNSUPPORTED:
-//   * global variables and top-level struct/enum/type declarations;
+//   * top-level struct/enum/type declarations;
+//   * pointer, reference, array, struct, enum, nominal and function-valued
+//     global variables, and global initializers outside the constant subset
+//     described under "Global variables";
 //   * host calls (for example print), calls that do not resolve to a
 //     definition in this Program, and calls to declarations without a body;
 //   * pointer, reference, array, struct, enum, nominal, function and null
@@ -57,6 +62,58 @@
 // because CALL must name a function defined in this pass. The first top-level
 // declaration with a body for a given name+parameter-signature pair wins, so a
 // forward declaration followed by its definition produces one entry.
+//
+// Global variables
+// ----------------
+// Top-level Program Variable declarations whose checked type is a supported
+// scalar become globals. The parser has already qualified a global name with
+// its namespace, and namespaces are flattened into the Program, so "all
+// functions and namespaces can see a global" means the checker resolved the
+// name to that fully qualified global; name resolution inside a function body
+// is: local scopes first (innermost to outermost), then the global resolved by
+// the checker (Expr::resolved_name). A local with the same name shadows the
+// global. Globals never denote functions or enum constants.
+//
+// Globals are processed in top-level declaration order (the Program order,
+// which is source order with namespace bodies flattened). Global ids start at
+// 1 in that order. Only a supported scalar type is accepted; pointer,
+// reference, array, struct, enum, nominal and function-valued globals are
+// rejected with E_LOWER_UNSUPPORTED at the declaration location. (Top-level
+// struct/enum/type declarations are still rejected on their own, as before.)
+//
+// Initializers:
+//   * an absent initializer is GlobalInitKind::Zero with init_ref 0;
+//   * a scalar literal (integer, char, bool, float, double) or a unary +, -,
+//     !, ~ applied to such a constant is folded at compile time and becomes
+//     GlobalInitKind::Const with init_ref equal to the constant pool id of a
+//     constant typed as the global's declared type. Nested unary operators are
+//     allowed;
+//   * anything else (binary operators, names, calls, casts, sizeof, null,
+//     initializer lists, assignments, ...) is rejected with
+//     E_LOWER_UNSUPPORTED at that initializer's source location. No runtime
+//     initialization is emitted, and GlobalInitKind::Function is never
+//     produced.
+// The folded value is converted to the global's declared type with the same
+// scalar conversions the checker already allowed (for example an integer
+// literal to an unsigned/char target or an integer literal to Float/Double).
+//
+// Symbols, strings, types and constants:
+//   * symbol ids are unique across functions and globals. Function symbols
+//     keep their previous ids 1..Nf (also equal to the function ids) in
+//     function order. Global symbols follow in global declaration order, so
+//     the symbol id of the global with global id k is Nf + k. Global symbol
+//     flags are 0, or kSymbolFlagConst when the global's type is const;
+//     signature_ref is the global's type id and definition_ref is its
+//     global_id.
+//   * STRINGS lists function symbol names in function order first (unchanged),
+//     then global symbol names in global declaration order, deduplicated.
+//   * global scalar types are interned after all function signature and
+//     function types, in global declaration order; a Pointer type used by
+//     ADDR_GLOBAL is interned only when a function body actually takes the
+//     address of that global.
+//   * global initializer constants are interned in global declaration order
+//     before any function-body constant.
+//   * the GLOBALS table holds one entry per global, in global id order.
 //
 // CFG / block conventions
 // -----------------------
@@ -147,8 +204,14 @@
 //   ARG          pushes argument operand index; type_ref is the parameter type.
 //   LOCAL        pushes the value of immediate local slot; type_ref is the
 //                local's (declared) type.
+//   GLOBAL       has one SymbolId operand naming a Global symbol; pushes the
+//                global's current value. type_ref is the global's declared
+//                type (including its const flag, if any).
 //   ADDR_LOCAL   pushes the address of immediate local slot; type_ref is a
 //                Pointer type whose base_type_id is the local's type.
+//   ADDR_GLOBAL  has one SymbolId operand naming a Global symbol; pushes the
+//                global's address. type_ref is a Pointer type whose
+//                base_type_id is the global's declared type.
 //   STORE        pops address then value, stack [value, address]; type_ref 0.
 //   POP          discards the top stack value; type_ref 0.
 //   CAST         pops one value, converts it to type_ref and pushes it. This
@@ -175,9 +238,10 @@
 // STORE, so parameters are assignable locals. Local slots start at 0 and
 // parameters occupy slots 0..parameter_count-1. local_count includes the
 // parameter copies, every reachable local and hidden switch temps. An
-// assignment evaluates the RHS first, then ADDR_LOCAL for the left-hand side,
-// then STORE (D05 F62). Assignment used as an expression stores and then
-// reloads the local with LOCAL to produce its value. POP is emitted only when a
+// assignment evaluates the RHS first, then ADDR_LOCAL (local target) or
+// ADDR_GLOBAL (global target) for the left-hand side, then STORE (D05 F62).
+// Assignment used as an expression stores and then reloads the target with
+// LOCAL or GLOBAL to produce its value. POP is emitted only when a
 // non-void expression statement's value has to be discarded (this includes for
 // step expressions).
 //
@@ -191,33 +255,45 @@
 //      record has a Return item followed by Parameter items in declaration
 //      order; all TypeItem flags and default metadata are zero. Parameter
 //      names are not recorded (name_ref is 0) in this pass;
-//   3. during body lowering, any additional scalar type first needed by a
+//   3. the scalar types of global variables, in global declaration order
+//      (types already interned by 1 or 2 are reused);
+//   4. during body lowering, any additional scalar type first needed by a
 //      local/expression/control-flow comparison, and Pointer types for
-//      ADDR_LOCAL.
+//      ADDR_LOCAL/ADDR_GLOBAL.
 // Scalar records carry the const and unsigned flags of the resolved checker
 // types; the Void record has no flags. No canonical TypeId bytes are used for
 // local IR references.
 //
-// STRINGS contains the distinct function symbol names in function order. String
-// index 0 may be a real name. SYMBOLS contains one Function symbol per defined
-// function, in function order: flags 0, name_ref -> function name,
-// signature_ref -> Function type id, definition_ref -> function id. Function
-// ids and symbol ids both start at 1.
+// STRINGS contains the distinct function symbol names in function order, then
+// the distinct global symbol names in global declaration order. String index 0
+// may be a real name. SYMBOLS contains one Function symbol per defined
+// function first (in function order), then one Global symbol per global (in
+// global declaration order). Function symbols have flags 0, name_ref -> function
+// name, signature_ref -> Function type id and definition_ref -> function id;
+// their symbol ids are 1..Nf, equal to the function ids, exactly as before.
+// Global symbols have flags 0 or kSymbolFlagConst, name_ref -> global name,
+// signature_ref -> the global's type id and definition_ref -> global id.
+// Symbol ids are unique: the global with global id k has symbol id Nf + k.
 //
-// CONST contains literals and zero initializers, deduplicated and numbered
-// from 0 in first-use order. Signed integer/bool/char constants are I64,
-// unsigned integer constants are U64 and float/double constants are F64; no
-// string, bytes, type-ref or null constants are produced. type_ref points at
-// the constant's type. Zero initialization of a local uses a zero constant of
-// the local's type. A switch case constant is produced in the case label's
-// resolved type and converted to the comparison type when needed.
+// CONST contains the global initializer constants first (in global
+// declaration order), then literals and zero initializers from function bodies,
+// deduplicated and numbered from 0 in first-use order. Signed integer/bool/char
+// constants are I64, unsigned integer constants are U64 and float/double
+// constants are F64; no string, bytes, type-ref or null constants are produced.
+// type_ref points at the constant's type. A zero-initialized global uses
+// GlobalInitKind::Zero and no constant; an explicitly initialized global uses
+// GlobalInitKind::Const with a constant typed as the global. Zero
+// initialization of a local uses a zero constant of the local's type. A switch
+// case constant is produced in the case label's resolved type and converted to
+// the comparison type when needed.
 //
-// This pass never emits NOP, LOAD, GLOBAL, ADDR_GLOBAL, field/element ops,
-// LAND/LOR, function-value ops, size pseudo ops, SWITCH, exception ops or
-// TYPEID. The only D17 opcodes it emits are:
-// CONST, ARG, LOCAL, STORE, ADDR_LOCAL, ADD, SUB, MUL, DIV, MOD, NEG, AND, OR,
-// XOR, NOT, SHL, SHR, EQ, NE, LT, LE, GT, GE, LNOT, CAST, CALL, RET, BR,
-// COND_BR, UNREACHABLE and the D05-permitted pseudo opcode POP (0x3C).
+// This pass never emits NOP, LOAD, field/element ops, LAND/LOR, function-value
+// ops, size pseudo ops, SWITCH, exception ops or TYPEID. The only D17 opcodes
+// it emits are:
+// CONST, ARG, LOCAL, GLOBAL, STORE, ADDR_LOCAL, ADDR_GLOBAL, ADD, SUB, MUL,
+// DIV, MOD, NEG, AND, OR, XOR, NOT, SHL, SHR, EQ, NE, LT, LE, GT, GE, LNOT,
+// CAST, CALL, RET, BR, COND_BR, UNREACHABLE and the D05-permitted pseudo opcode
+// POP (0x3C).
 
 namespace rc {
 

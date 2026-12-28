@@ -1477,6 +1477,653 @@ void test_scalar_constant_kinds() {
 }
 
 // ---------------------------------------------------------------------------
+// Scalar global variables
+// ---------------------------------------------------------------------------
+
+void test_global_read() {
+    Lowered lowered = lower_source("int g = 7; int main() { return g; }");
+    if (!expect_lowered(lowered, "global read")) return;
+
+    const rcif::RcifFile& file = lowered.parsed;
+    const rcif::TypeTable types = file.types();
+    const rcif::ConstPool constants = file.constants();
+    const rcif::StringTable strings = file.strings();
+    const rcif::SymbolTable symbols = file.symbols();
+    const rcif::GlobalTable globals = file.globals();
+    const rcif::IrModule module = file.ir();
+
+    CHECK(types.size() == 2);
+    CHECK(types.find(1) && types.find(1)->kind == rcif::TypeKind::Int);
+    CHECK(types.find(2) && types.find(2)->kind == rcif::TypeKind::Function);
+
+    CHECK(constants.size() == 1);
+    if (constants.size() == 1) {
+        CHECK(constants.constants[0].kind == rcif::ConstKind::I64);
+        CHECK(constants.constants[0].type_ref == 1);
+        CHECK(constants.constants[0].i64_value == 7);
+    }
+
+    CHECK(strings.size() == 2);
+    if (strings.size() == 2) {
+        CHECK(strings.at(0) == "main");
+        CHECK(strings.at(1) == "g");
+    }
+
+    CHECK(symbols.size() == 2);
+    if (symbols.size() == 2) {
+        CHECK(symbols.symbols[0].symbol_id == 1);
+        CHECK(symbols.symbols[0].kind == rcif::SymbolKind::Function);
+        CHECK(symbols.symbols[0].name_ref == 0);
+        CHECK(symbols.symbols[0].signature_ref == 2);
+        CHECK(symbols.symbols[0].definition_ref == 1);
+
+        CHECK(symbols.symbols[1].symbol_id == 2);
+        CHECK(symbols.symbols[1].kind == rcif::SymbolKind::Global);
+        CHECK(symbols.symbols[1].flags == 0);
+        CHECK(symbols.symbols[1].name_ref == 1);
+        CHECK(symbols.symbols[1].signature_ref == 1);
+        CHECK(symbols.symbols[1].definition_ref == 1);
+    }
+
+    CHECK(globals.size() == 1);
+    const rcif::Global* global = globals.find(1);
+    CHECK(global != nullptr);
+    if (global) {
+        CHECK(global->global_id == 1);
+        CHECK(global->symbol_id == 2);
+        CHECK(global->type_id == 1);
+        CHECK(global->init_kind == rcif::GlobalInitKind::Const);
+        CHECK(global->init_ref == 0);
+        CHECK(global->flags == 0);
+    }
+
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() == 1) {
+        const rcif::Function& main = module.functions[0];
+        CHECK(main.func_id == 1);
+        CHECK(main.symbol_id == 1);
+        CHECK(main.local_count == 0);
+        CHECK(opcodes(main) == (std::vector<std::uint16_t>{
+                                    op(rcif::Opcode::Global),
+                                    op(rcif::Opcode::Ret)}));
+        const rcif::Instruction* read = instruction_at(main, 0, 0);
+        if (read) {
+            CHECK(read->opcode == op(rcif::Opcode::Global));
+            CHECK(read->type_ref == 1);
+            CHECK(read->operands.size() == 1);
+            if (read->operands.size() == 1) {
+                CHECK(read->operands[0].kind == rcif::OperandKind::SymbolId);
+                CHECK(read->operands[0].value == 2);
+            }
+        }
+    }
+}
+
+void test_global_zero_initialization() {
+    {
+        Lowered lowered = lower_source("int g; int main() { return g; }");
+        if (!expect_lowered(lowered, "zero-initialized global")) return;
+
+        const rcif::ConstPool constants = lowered.parsed.constants();
+        const rcif::GlobalTable globals = lowered.parsed.globals();
+        const rcif::SymbolTable symbols = lowered.parsed.symbols();
+        CHECK(constants.size() == 0);
+        CHECK(globals.size() == 1);
+        const rcif::Global* global = globals.find(1);
+        CHECK(global != nullptr);
+        if (global) {
+            CHECK(global->symbol_id == 2);
+            CHECK(global->type_id == 1);
+            CHECK(global->init_kind == rcif::GlobalInitKind::Zero);
+            CHECK(global->init_ref == 0);
+        }
+        CHECK(symbols.size() == 2);
+        if (symbols.size() == 2) {
+            CHECK(symbols.symbols[1].kind == rcif::SymbolKind::Global);
+            CHECK(symbols.symbols[1].definition_ref == 1);
+        }
+    }
+    {
+        // An explicit zero initializer is a Const initialization, distinct
+        // from an absent initializer (Zero with init_ref 0).
+        Lowered lowered = lower_source("int g = 0; int main() { return g; }");
+        if (!expect_lowered(lowered, "explicit zero global")) return;
+
+        const rcif::ConstPool constants = lowered.parsed.constants();
+        const rcif::GlobalTable globals = lowered.parsed.globals();
+        CHECK(constants.size() == 1);
+        if (constants.size() == 1) {
+            CHECK(constants.constants[0].kind == rcif::ConstKind::I64);
+            CHECK(constants.constants[0].type_ref == 1);
+            CHECK(constants.constants[0].i64_value == 0);
+        }
+        const rcif::Global* global = globals.find(1);
+        CHECK(global != nullptr);
+        if (global) {
+            CHECK(global->init_kind == rcif::GlobalInitKind::Const);
+            CHECK(global->init_ref == 0);
+        }
+    }
+}
+
+void test_const_global() {
+    Lowered lowered =
+        lower_source("const int limit = 5; int main() { return limit; }");
+    if (!expect_lowered(lowered, "const global")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    CHECK(types.size() == 3);
+    const rcif::TypeRecord* const_int = types.find(3);
+    CHECK(const_int != nullptr);
+    if (const_int) {
+        CHECK(const_int->kind == rcif::TypeKind::Int);
+        CHECK((const_int->flags & rcif::kTypeFlagConst) != 0);
+        CHECK((const_int->flags & rcif::kTypeFlagUnsigned) == 0);
+    }
+
+    CHECK(constants.size() == 1);
+    if (constants.size() == 1) {
+        CHECK(constants.constants[0].kind == rcif::ConstKind::I64);
+        CHECK(constants.constants[0].type_ref == 3);
+        CHECK(constants.constants[0].i64_value == 5);
+    }
+
+    CHECK(symbols.size() == 2);
+    if (symbols.size() == 2) {
+        CHECK(symbols.symbols[1].kind == rcif::SymbolKind::Global);
+        CHECK(symbols.symbols[1].flags == rcif::kSymbolFlagConst);
+        CHECK(symbols.symbols[1].signature_ref == 3);
+        CHECK(symbols.symbols[1].definition_ref == 1);
+    }
+
+    const rcif::Global* global = globals.find(1);
+    CHECK(global != nullptr);
+    if (global) {
+        CHECK(global->type_id == 3);
+        CHECK(global->init_kind == rcif::GlobalInitKind::Const);
+        CHECK(global->init_ref == 0);
+    }
+
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() == 1) {
+        const rcif::Function& main = module.functions[0];
+        CHECK(opcodes(main) == (std::vector<std::uint16_t>{
+                                    op(rcif::Opcode::Global),
+                                    op(rcif::Opcode::Ret)}));
+        const rcif::Instruction* read = instruction_at(main, 0, 0);
+        if (read) {
+            CHECK(read->type_ref == 3);
+            CHECK(read->operands.size() == 1);
+            if (read->operands.size() == 1) {
+                CHECK(read->operands[0].kind == rcif::OperandKind::SymbolId);
+                CHECK(read->operands[0].value == 2);
+            }
+        }
+        const rcif::Instruction* ret = instruction_at(main, 0, 1);
+        if (ret) CHECK(ret->type_ref == 1);
+        for (std::uint16_t opcode : opcodes(main)) {
+            CHECK(opcode != op(rcif::Opcode::Cast));
+        }
+    }
+}
+
+void test_global_scalar_types() {
+    Lowered lowered = lower_source(
+        "signed char sc = -1;\n"
+        "unsigned char uc = 2;\n"
+        "short ss = -3;\n"
+        "unsigned short us = 4;\n"
+        "int si = -5;\n"
+        "unsigned int ui = 6;\n"
+        "long sl = -7;\n"
+        "unsigned long ul = 8;\n"
+        "bool bb = true;\n"
+        "char cc = 'A';\n"
+        "float ff = 1.5;\n"
+        "double dd = 2.5;\n"
+        "const double cd = 3.5;\n"
+        "int main() { return 0; }\n");
+    if (!expect_lowered(lowered, "global scalar types")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+
+    CHECK(types.size() == 13);
+    CHECK(types.find(3) && types.find(3)->kind == rcif::TypeKind::Char &&
+          (types.find(3)->flags & (rcif::kTypeFlagUnsigned | rcif::kTypeFlagConst)) == 0);
+    CHECK(types.find(4) && types.find(4)->kind == rcif::TypeKind::Char &&
+          (types.find(4)->flags & rcif::kTypeFlagUnsigned) != 0 &&
+          (types.find(4)->flags & rcif::kTypeFlagConst) == 0);
+    CHECK(types.find(5) && types.find(5)->kind == rcif::TypeKind::Short &&
+          (types.find(5)->flags & rcif::kTypeFlagUnsigned) == 0);
+    CHECK(types.find(6) && types.find(6)->kind == rcif::TypeKind::Short &&
+          (types.find(6)->flags & rcif::kTypeFlagUnsigned) != 0);
+    CHECK(types.find(1) && types.find(1)->kind == rcif::TypeKind::Int &&
+          (types.find(1)->flags & rcif::kTypeFlagUnsigned) == 0);
+    CHECK(types.find(7) && types.find(7)->kind == rcif::TypeKind::Int &&
+          (types.find(7)->flags & rcif::kTypeFlagUnsigned) != 0);
+    CHECK(types.find(8) && types.find(8)->kind == rcif::TypeKind::Long &&
+          (types.find(8)->flags & rcif::kTypeFlagUnsigned) == 0);
+    CHECK(types.find(9) && types.find(9)->kind == rcif::TypeKind::Long &&
+          (types.find(9)->flags & rcif::kTypeFlagUnsigned) != 0);
+    CHECK(types.find(10) && types.find(10)->kind == rcif::TypeKind::Bool);
+    CHECK(types.find(11) && types.find(11)->kind == rcif::TypeKind::Float);
+    CHECK(types.find(12) && types.find(12)->kind == rcif::TypeKind::Double &&
+          (types.find(12)->flags & rcif::kTypeFlagConst) == 0);
+    CHECK(types.find(13) && types.find(13)->kind == rcif::TypeKind::Double &&
+          (types.find(13)->flags & rcif::kTypeFlagConst) != 0);
+
+    CHECK(globals.size() == 13);
+    if (globals.size() == 13) {
+        const std::uint64_t expected_types[13] = {3, 4, 5,  6,  1, 7, 8,
+                                                  9, 10, 3, 11, 12, 13};
+        for (std::size_t i = 0; i < globals.globals.size(); ++i) {
+            const rcif::Global& global = globals.globals[i];
+            CHECK(global.global_id == i + 1);
+            CHECK(global.symbol_id == i + 2);
+            CHECK(global.type_id == expected_types[i]);
+            CHECK(global.init_kind == rcif::GlobalInitKind::Const);
+            CHECK(global.init_ref == i);
+            CHECK(global.flags == 0);
+        }
+    }
+
+    // Initializer constants are in global declaration order, followed by
+    // main's zero return constant.
+    CHECK(constants.size() == 14);
+    if (constants.size() == 14) {
+        const rcif::ConstPool& pool = constants;
+        CHECK(pool.constants[0].kind == rcif::ConstKind::I64);
+        CHECK(pool.constants[0].type_ref == 3);
+        CHECK(pool.constants[0].i64_value == -1);
+        CHECK(pool.constants[1].kind == rcif::ConstKind::U64);
+        CHECK(pool.constants[1].type_ref == 4);
+        CHECK(pool.constants[1].u64_value == 2);
+        CHECK(pool.constants[2].kind == rcif::ConstKind::I64);
+        CHECK(pool.constants[2].type_ref == 5);
+        CHECK(pool.constants[2].i64_value == -3);
+        CHECK(pool.constants[3].kind == rcif::ConstKind::U64);
+        CHECK(pool.constants[3].type_ref == 6);
+        CHECK(pool.constants[3].u64_value == 4);
+        CHECK(pool.constants[4].kind == rcif::ConstKind::I64);
+        CHECK(pool.constants[4].type_ref == 1);
+        CHECK(pool.constants[4].i64_value == -5);
+        CHECK(pool.constants[5].kind == rcif::ConstKind::U64);
+        CHECK(pool.constants[5].type_ref == 7);
+        CHECK(pool.constants[5].u64_value == 6);
+        CHECK(pool.constants[6].kind == rcif::ConstKind::I64);
+        CHECK(pool.constants[6].type_ref == 8);
+        CHECK(pool.constants[6].i64_value == -7);
+        CHECK(pool.constants[7].kind == rcif::ConstKind::U64);
+        CHECK(pool.constants[7].type_ref == 9);
+        CHECK(pool.constants[7].u64_value == 8);
+        CHECK(pool.constants[8].kind == rcif::ConstKind::I64);
+        CHECK(pool.constants[8].type_ref == 10);
+        CHECK(pool.constants[8].i64_value == 1);
+        CHECK(pool.constants[9].kind == rcif::ConstKind::I64);
+        CHECK(pool.constants[9].type_ref == 3);
+        CHECK(pool.constants[9].i64_value == 65);
+        CHECK(pool.constants[10].kind == rcif::ConstKind::F64);
+        CHECK(pool.constants[10].type_ref == 11);
+        CHECK(pool.constants[10].f64_value == 1.5);
+        CHECK(pool.constants[11].kind == rcif::ConstKind::F64);
+        CHECK(pool.constants[11].type_ref == 12);
+        CHECK(pool.constants[11].f64_value == 2.5);
+        CHECK(pool.constants[12].kind == rcif::ConstKind::F64);
+        CHECK(pool.constants[12].type_ref == 13);
+        CHECK(pool.constants[12].f64_value == 3.5);
+        CHECK(pool.constants[13].kind == rcif::ConstKind::I64);
+        CHECK(pool.constants[13].type_ref == 1);
+        CHECK(pool.constants[13].i64_value == 0);
+    }
+
+    CHECK(strings.size() == 14);
+    if (strings.size() == 14) {
+        CHECK(strings.at(0) == "main");
+        CHECK(strings.at(1) == "sc");
+        CHECK(strings.at(9) == "bb");
+        CHECK(strings.at(10) == "cc");
+        CHECK(strings.at(13) == "cd");
+    }
+
+    CHECK(symbols.size() == 14);
+    if (symbols.size() == 14) {
+        CHECK(symbols.symbols[0].kind == rcif::SymbolKind::Function);
+        CHECK(symbols.symbols[0].symbol_id == 1);
+        for (std::size_t i = 1; i < 14; ++i) {
+            CHECK(symbols.symbols[i].kind == rcif::SymbolKind::Global);
+            CHECK(symbols.symbols[i].symbol_id == i + 1);
+            CHECK(symbols.symbols[i].name_ref == i);
+            CHECK(symbols.symbols[i].signature_ref ==
+                  globals.globals[i - 1].type_id);
+            CHECK(symbols.symbols[i].definition_ref == i);
+        }
+        CHECK(symbols.symbols[13].flags == rcif::kSymbolFlagConst);
+        CHECK(symbols.symbols[1].flags == 0);
+        CHECK(symbols.symbols[12].flags == 0);
+    }
+}
+
+void test_global_assignment() {
+    Lowered lowered = lower_source(
+        "int g = 1;\n"
+        "int main() {\n"
+        "  int x = (g = 5);\n"
+        "  g = 6;\n"
+        "  return x + g;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "global assignment")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    CHECK(types.size() == 3);
+    CHECK(types.find(3) && types.find(3)->kind == rcif::TypeKind::Pointer &&
+          types.find(3)->base_type_id == 1);
+
+    CHECK(constants.size() == 3);
+    if (constants.size() == 3) {
+        CHECK(constants.constants[0].i64_value == 1);
+        CHECK(constants.constants[1].i64_value == 5);
+        CHECK(constants.constants[2].i64_value == 6);
+    }
+    const rcif::Global* global = globals.find(1);
+    CHECK(global != nullptr);
+    if (global) {
+        CHECK(global->init_kind == rcif::GlobalInitKind::Const);
+        CHECK(global->init_ref == 0);
+    }
+    CHECK(symbols.size() == 2);
+    if (symbols.size() == 2) {
+        CHECK(symbols.symbols[1].symbol_id == 2);
+        CHECK(symbols.symbols[1].kind == rcif::SymbolKind::Global);
+    }
+
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() == 1) {
+        const rcif::Function& main = module.functions[0];
+        CHECK(main.local_count == 1);
+        CHECK(opcodes(main) ==
+              (std::vector<std::uint16_t>{
+                  op(rcif::Opcode::Const),       op(rcif::Opcode::AddrGlobal),
+                  op(rcif::Opcode::Store),       op(rcif::Opcode::Global),
+                  op(rcif::Opcode::AddrLocal),   op(rcif::Opcode::Store),
+                  op(rcif::Opcode::Const),       op(rcif::Opcode::AddrGlobal),
+                  op(rcif::Opcode::Store),       op(rcif::Opcode::Global),
+                  op(rcif::Opcode::Pop),         op(rcif::Opcode::Local),
+                  op(rcif::Opcode::Global),      op(rcif::Opcode::Add),
+                  op(rcif::Opcode::Ret)}));
+        const rcif::Instruction* addr = instruction_at(main, 0, 1);
+        if (addr) {
+            CHECK(addr->opcode == op(rcif::Opcode::AddrGlobal));
+            CHECK(addr->type_ref == 3);
+            CHECK(addr->operands.size() == 1);
+            if (addr->operands.size() == 1) {
+                CHECK(addr->operands[0].kind == rcif::OperandKind::SymbolId);
+                CHECK(addr->operands[0].value == 2);
+            }
+        }
+        const rcif::Instruction* store = instruction_at(main, 0, 2);
+        if (store) CHECK(store->type_ref == 0);
+        const rcif::Instruction* reload = instruction_at(main, 0, 3);
+        if (reload) {
+            CHECK(reload->opcode == op(rcif::Opcode::Global));
+            CHECK(reload->type_ref == 1);
+        }
+    }
+}
+
+void test_global_local_shadowing() {
+    Lowered lowered = lower_source(
+        "int g = 1;\n"
+        "int read() { return g; }\n"
+        "int main() {\n"
+        "  int g = 2;\n"
+        "  g = 3;\n"
+        "  return g;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "global local shadowing")) return;
+
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+
+    CHECK(globals.size() == 1);
+    CHECK(constants.size() == 3);
+    CHECK(module.functions.size() == 2);
+    if (module.functions.size() != 2) return;
+
+    const rcif::Function& read = module.functions[0];
+    const rcif::Function& main = module.functions[1];
+    CHECK(read.func_id == 1);
+    CHECK(read.symbol_id == 1);
+    CHECK(read.local_count == 0);
+    CHECK(opcodes(read) == (std::vector<std::uint16_t>{
+                               op(rcif::Opcode::Global),
+                               op(rcif::Opcode::Ret)}));
+    const rcif::Instruction* read_global = instruction_at(read, 0, 0);
+    if (read_global) {
+        CHECK(read_global->operands.size() == 1);
+        if (read_global->operands.size() == 1) {
+            CHECK(read_global->operands[0].kind == rcif::OperandKind::SymbolId);
+            // Two function symbols come first, so global id 1 is symbol 3.
+            CHECK(read_global->operands[0].value == 3);
+        }
+    }
+
+    CHECK(main.func_id == 2);
+    CHECK(main.symbol_id == 2);
+    CHECK(main.local_count == 1);
+    CHECK(opcodes(main) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Const),     op(rcif::Opcode::AddrLocal),
+              op(rcif::Opcode::Store),     op(rcif::Opcode::Const),
+              op(rcif::Opcode::AddrLocal), op(rcif::Opcode::Store),
+              op(rcif::Opcode::Local),     op(rcif::Opcode::Pop),
+              op(rcif::Opcode::Local),     op(rcif::Opcode::Ret)}));
+    for (const rcif::Block& block : main.blocks) {
+        CHECK(!has_opcode(&block, rcif::Opcode::Global));
+        CHECK(!has_opcode(&block, rcif::Opcode::AddrGlobal));
+    }
+}
+
+void test_globals_in_control_flow_and_calls() {
+    Lowered lowered = lower_source(
+        "int limit = 2;\n"
+        "bool enabled = true;\n"
+        "int bump(int x) { return x + limit; }\n"
+        "int main() {\n"
+        "  if (enabled) { limit = limit - 1; }\n"
+        "  while (limit > 0) { limit = limit - 1; }\n"
+        "  return bump(1);\n"
+        "}\n");
+    if (!expect_lowered(lowered, "globals in control flow and calls")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    CHECK(types.size() == 5);
+    CHECK(types.find(4) && types.find(4)->kind == rcif::TypeKind::Bool);
+    CHECK(types.find(5) && types.find(5)->kind == rcif::TypeKind::Pointer &&
+          types.find(5)->base_type_id == 1);
+
+    CHECK(constants.size() == 4);
+    if (constants.size() == 4) {
+        CHECK(constants.constants[0].type_ref == 1);
+        CHECK(constants.constants[0].i64_value == 2);
+        CHECK(constants.constants[1].kind == rcif::ConstKind::I64);
+        CHECK(constants.constants[1].type_ref == 4);
+        CHECK(constants.constants[1].i64_value == 1);
+        CHECK(constants.constants[2].type_ref == 1);
+        CHECK(constants.constants[2].i64_value == 1);
+        CHECK(constants.constants[3].type_ref == 1);
+        CHECK(constants.constants[3].i64_value == 0);
+    }
+
+    CHECK(globals.size() == 2);
+    if (globals.size() == 2) {
+        const rcif::Global* limit = globals.find(1);
+        const rcif::Global* enabled = globals.find(2);
+        CHECK(limit != nullptr);
+        CHECK(enabled != nullptr);
+        if (limit) {
+            CHECK(limit->symbol_id == 3);
+            CHECK(limit->type_id == 1);
+            CHECK(limit->init_ref == 0);
+        }
+        if (enabled) {
+            CHECK(enabled->symbol_id == 4);
+            CHECK(enabled->type_id == 4);
+            CHECK(enabled->init_ref == 1);
+        }
+    }
+
+    CHECK(symbols.size() == 4);
+    if (symbols.size() == 4) {
+        CHECK(symbols.symbols[0].kind == rcif::SymbolKind::Function);
+        CHECK(symbols.symbols[0].symbol_id == 1);
+        CHECK(symbols.symbols[1].kind == rcif::SymbolKind::Function);
+        CHECK(symbols.symbols[1].symbol_id == 2);
+        CHECK(symbols.symbols[2].kind == rcif::SymbolKind::Global);
+        CHECK(symbols.symbols[2].symbol_id == 3);
+        CHECK(symbols.symbols[3].kind == rcif::SymbolKind::Global);
+        CHECK(symbols.symbols[3].symbol_id == 4);
+    }
+
+    CHECK(module.functions.size() == 2);
+    if (module.functions.size() != 2) return;
+
+    const rcif::Function& bump = module.functions[0];
+    const rcif::Function& main = module.functions[1];
+    CHECK(bump.func_id == 1);
+    CHECK(bump.symbol_id == 1);
+    CHECK(bump.local_count == 1);
+    CHECK(opcodes(bump) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Arg),        op(rcif::Opcode::AddrLocal),
+              op(rcif::Opcode::Store),      op(rcif::Opcode::Local),
+              op(rcif::Opcode::Global),     op(rcif::Opcode::Add),
+              op(rcif::Opcode::Ret)}));
+
+    CHECK(main.func_id == 2);
+    CHECK(main.symbol_id == 2);
+    CHECK(main.local_count == 0);
+    CHECK(main.blocks.size() == 6);
+    CHECK(all_blocks_terminated(main));
+    CHECK(has_opcode(block_with_id(main, 0), rcif::Opcode::Global));
+    CHECK(has_opcode(block_with_id(main, 1), rcif::Opcode::AddrGlobal));
+    CHECK(has_opcode(block_with_id(main, 3), rcif::Opcode::Global));
+    CHECK(has_opcode(block_with_id(main, 4), rcif::Opcode::Store));
+    CHECK(has_opcode(block_with_id(main, 5), rcif::Opcode::Call));
+    const rcif::Block* call_block = block_with_id(main, 5);
+    CHECK(call_block != nullptr && ends_with_opcode(call_block, rcif::Opcode::Ret));
+}
+
+void test_global_namespaces() {
+    Lowered lowered = lower_source(
+        "namespace N {\n"
+        "  int g = 2;\n"
+        "  int get() { return g; }\n"
+        "}\n"
+        "int main() { return N::g + N::get(); }\n");
+    if (!expect_lowered(lowered, "namespaced globals")) return;
+
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    CHECK(strings.size() == 3);
+    if (strings.size() == 3) {
+        CHECK(strings.at(0) == "N::get");
+        CHECK(strings.at(1) == "main");
+        CHECK(strings.at(2) == "N::g");
+    }
+    CHECK(symbols.size() == 3);
+    if (symbols.size() == 3) {
+        CHECK(symbols.symbols[0].kind == rcif::SymbolKind::Function);
+        CHECK(symbols.symbols[1].kind == rcif::SymbolKind::Function);
+        CHECK(symbols.symbols[2].kind == rcif::SymbolKind::Global);
+        CHECK(symbols.symbols[2].symbol_id == 3);
+        CHECK(symbols.symbols[2].definition_ref == 1);
+    }
+    CHECK(globals.size() == 1);
+    const rcif::Global* global = globals.find(1);
+    CHECK(global != nullptr);
+    if (global) {
+        CHECK(global->symbol_id == 3);
+        CHECK(global->init_kind == rcif::GlobalInitKind::Const);
+        CHECK(global->init_ref == 0);
+    }
+    CHECK(module.functions.size() == 2);
+    if (module.functions.size() != 2) return;
+    CHECK(opcodes(module.functions[0]) ==
+          (std::vector<std::uint16_t>{op(rcif::Opcode::Global),
+                                      op(rcif::Opcode::Ret)}));
+    CHECK(opcodes(module.functions[1]) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Global), op(rcif::Opcode::Call),
+              op(rcif::Opcode::Add), op(rcif::Opcode::Ret)}));
+
+    // A global declared in an outer namespace is visible from a nested
+    // namespace through the checker's namespace prefix search.
+    {
+        Lowered nested = lower_source(
+            "namespace A {\n"
+            "  int g = 4;\n"
+            "  namespace B {\n"
+            "    int read() { return g; }\n"
+            "  }\n"
+            "}\n"
+            "int main() { return A::B::read() + A::g; }\n");
+        if (!expect_lowered(nested, "nested namespace global")) return;
+
+        const rcif::StringTable nested_strings = nested.parsed.strings();
+        const rcif::SymbolTable nested_symbols = nested.parsed.symbols();
+        const rcif::GlobalTable nested_globals = nested.parsed.globals();
+        const rcif::IrModule nested_module = nested.parsed.ir();
+        CHECK(nested_strings.size() == 3);
+        if (nested_strings.size() == 3) {
+            CHECK(nested_strings.at(0) == "A::B::read");
+            CHECK(nested_strings.at(1) == "main");
+            CHECK(nested_strings.at(2) == "A::g");
+        }
+        CHECK(nested_symbols.size() == 3);
+        if (nested_symbols.size() == 3) {
+            CHECK(nested_symbols.symbols[0].kind == rcif::SymbolKind::Function);
+            CHECK(nested_symbols.symbols[1].kind == rcif::SymbolKind::Function);
+            CHECK(nested_symbols.symbols[2].kind == rcif::SymbolKind::Global);
+            CHECK(nested_symbols.symbols[2].symbol_id == 3);
+        }
+        CHECK(nested_globals.size() == 1);
+        CHECK(nested_module.functions.size() == 2);
+        if (nested_module.functions.size() == 2) {
+            CHECK(opcodes(nested_module.functions[0]) ==
+                  (std::vector<std::uint16_t>{op(rcif::Opcode::Global),
+                                              op(rcif::Opcode::Ret)}));
+            CHECK(opcodes(nested_module.functions[1]) ==
+                  (std::vector<std::uint16_t>{
+                      op(rcif::Opcode::Call), op(rcif::Opcode::Global),
+                      op(rcif::Opcode::Add), op(rcif::Opcode::Ret)}));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Void functions, forward declarations and missing main
 // ---------------------------------------------------------------------------
 
@@ -1566,14 +2213,38 @@ void test_no_main_required() {
 }
 
 // ---------------------------------------------------------------------------
+// Global variable rejections
+// ---------------------------------------------------------------------------
+
+void test_global_rejections() {
+    expect_rejected("pointer global",
+                    "int* gp; int main() { return 0; }", 1);
+    expect_rejected("array global",
+                    "int[2] ga; int main() { return 0; }", 1);
+    expect_rejected("global binary initializer",
+                    "int g = 1 + 2; int main() { return g; }", 1);
+    expect_rejected("global name initializer",
+                    "int a = 1;\nint b = a;\nint main() { return b; }\n", 2);
+    expect_rejected("global call initializer",
+                    "int f() { return 1; }\nint g = f();\nint main() { return g; }\n",
+                    2);
+    expect_rejected("global cast initializer",
+                    "int g = (int)1; int main() { return g; }", 1);
+    expect_rejected("global null initializer",
+                    "bool g = null; int main() { return 0; }", 1);
+    // An unsupported initializer must fail at its own location even when it is
+    // nested inside a supported unary operator.
+    expect_rejected("nested unsupported global initializer",
+                    "int a = 1;\nint b = -a;\nint main() { return b; }\n", 2);
+}
+
+// ---------------------------------------------------------------------------
 // Rejections
 // ---------------------------------------------------------------------------
 
 void test_rejections() {
     expect_rejected("increment in for step",
                     "int main() { for (int i = 0; i < 1; i++) { } return 0; }");
-    expect_rejected("global variable",
-                    "int g = 3; int main() { return g; }");
     expect_rejected("top-level struct",
                     "struct S { int a; } int main() { return 0; }");
     expect_rejected("top-level enum",
@@ -1662,9 +2333,18 @@ int main() {
     test_hidden_switch_temp_local_count();
     test_const_and_unsigned_types();
     test_scalar_constant_kinds();
+    test_global_read();
+    test_global_zero_initialization();
+    test_const_global();
+    test_global_scalar_types();
+    test_global_assignment();
+    test_global_local_shadowing();
+    test_globals_in_control_flow_and_calls();
+    test_global_namespaces();
     test_void_function();
     test_forward_declaration_is_deduplicated();
     test_no_main_required();
+    test_global_rejections();
     test_rejections();
 
     std::cout << passed << " passed, " << failed << " failed\n";

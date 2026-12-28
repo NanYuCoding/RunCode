@@ -285,15 +285,17 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
   Array 维度、TypeParam index、命名类型全限定名 owner/name 拆分
   M0 直线标量 lowering（函数/局部/算术/调用/赋值/return；emit-rcif）
   M0 标量控制流 lowering（if/else、while、do/while、for、switch、break/continue）
+  M0 标量全局变量（只读/赋值、ZERO/Const 初值、GLOBALS 表）
   D17 IR 伪指令 Pop=0x3C
 ```
 
 ```text
 仍需实现：
   M0 lowering 的其余结构：
-    全局变量、指针/引用、数组、struct/enum/nominal、函数值/指针、显式
+    指针/引用、数组、struct/enum/nominal、函数值/指针、显式
     cast/sizeof/ternary/&&/||/compound/++--/init-list/exit；
-    host print 需要 import/ABI 支持
+    host print 需要 import/ABI 支持；全局 non-literal 常量初值/运行期 init
+    （二进制常量表达式、名字、调用、cast、sizeof、null、init-list 目前拒绝）
   TYPES/跨表引用的解析/校验
   CONST kind 5 payload 与 type_ref 的确认
   TypeItem flags/visibility/default_kind/param_kind 的最终语义

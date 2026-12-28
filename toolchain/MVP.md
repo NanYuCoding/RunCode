@@ -1,6 +1,6 @@
 # RunCode Compiler MVP (M0)
 
-> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；后端格式库（ISA/RCIF1/RCS1）已实现；编译器可把标量 M0 子集（含控制流）降为 RCIF1 并产出 .rci；RCS1、JIT/AOT 尚未实现。
+> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；后端格式库（ISA/RCIF1/RCS1）已实现；编译器可把标量 M0 子集（含控制流/全局变量）降为 RCIF1 并产出 .rci；RCS1、JIT/AOT 尚未实现。
 > 本文件定义 M0 实现范围；不修改 `language/` 标准，也不定义 FFI/ABI。
 > 冻结规则见 `M0-FREEZE.md`。
 
@@ -125,17 +125,17 @@ ctest --test-dir toolchain/build --output-on-failure
   词法/语法解析
   声明、名称解析、类型检查
   AST 解释执行
-  标量 M0 子集（含控制流）的 RCIF1 lowering（emit-rcif）
+  标量 M0 子集（含控制流/全局变量）的 RCIF1 lowering（emit-rcif）
   宿主 print(int)
   263 个 M0 回归测试
   202 个 M0 conformance 条目（rule → fixture 映射）
-  770 项 RCIF1 lowering 测试
+  1256 项 RCIF1 lowering 测试
 
 M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 见 language/grammar/core.ebnf；M0 EBNF 只是其子集。
 
 尚未实现：
-  其余 M0 结构的 RCIF1 lowering（全局、指针/引用、数组、struct/enum/nominal、函数值）
+  其余 M0 结构的 RCIF1 lowering（指针/引用、数组、struct/enum/nominal、函数值）
   RCS1 模块容器的编译器产出（format 层已实现读写）
   JIT/AOT 后端
   Runner 的模块装载与链接
