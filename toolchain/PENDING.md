@@ -284,10 +284,9 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
 ```text
 进入 lowering 前仍需裁决/实现：
   canonical TypeId 字节与 TypeRef 规则
-  实现 TypeId 前还必须补齐 TypeRecord 的元数据：
-    Array 的 rank/bounds（当前 TypeRecord 没有维度字段）
-    TypeParam 的 index
-    命名类型的 owner（或确认 name_ref 存全限定名并规定拆分规则）
+  TypeRecord 已有 Array rank/bounds、TypeParam index；
+  命名类型 name_ref 已规定为全限定名（后续 TypeId 按最后 :: 拆 owner/name）
+  但 Group/Pack 的成员列表和 TypeItem canonical 编码仍需明确
   TYPES/跨表引用的解析/校验
   CONST kind 5 payload 与 type_ref 的最终确认
   TypeItem flags/visibility/default_kind/param_kind 的语义

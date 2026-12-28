@@ -343,7 +343,10 @@ D17 RCIF1：
   只属于 canonical TypeId 语义，不混入线格式
   TypeItem 保留 D17 公共头 role+flags；visibility/default_kind/param_kind 为
   u8，value_bits 为 u64，slot 为 u16（D17 未给宽度，已记录为当前实现口径）
-  尚未实现：canonical TypeId 字节；TYPES/跨表引用解析；
+  Array 记录：base_type_id=元素类型，array_bounds 按外→内保存维度；TypeParam
+  记录保存 type_param_index；非对应 kind 必须为空/0
+  命名聚合 name_ref 存全限定名；canonical TypeId 按最后一个 :: 拆 owner/name
+  当前实现仍未做：canonical TypeId 字节、TYPES/跨表引用解析；
   TEMPLATES/EMBED/EXTINFO/TARGETS/ALIASES/DEBUG payload 语义
   CONST payload 采用：i64/u64/f64 8B LE；string/bytes varuint+bytes；
   type_ref 单 varuint；null 无 payload

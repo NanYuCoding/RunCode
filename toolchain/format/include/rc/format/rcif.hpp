@@ -48,6 +48,11 @@
 //     flags are clear; `const (int*)` is a Pointer node carrying the const
 //     flag; `const int&` is a Reference node with no const flag whose base
 //     names the const Int node.
+//   * TypeRecord carries the metadata required for canonical TypeId:
+//     Array records store dimensions outer-to-inner in array_bounds (+ the
+//     element base_type_id); TypeParam records store type_param_index.
+//     Named aggregate name_ref holds the fully qualified name; canonical
+//     TypeId splits its final `::` into owner and name.
 //   * TYPES and every IR/CONST type reference remain local varuint type IDs,
 //     as D17 writes them. The tagged TypeRef canonical encoding (tag + payload)
 //     is not mixed into the on-disk form.
@@ -206,7 +211,8 @@ enum class ErrorCode : std::uint32_t {
     InvalidGlobalFlags = 35,
     DuplicateGlobalId = 36,
     EmptyBlock = 37,
-    InvalidBlockTerminator = 38
+    InvalidBlockTerminator = 38,
+    InvalidTypeMetadata = 39
 };
 
 const char* error_code_name(ErrorCode code) noexcept;
@@ -461,8 +467,24 @@ struct TypeRecord {
     std::uint64_t type_id = 0;
     TypeKind kind = TypeKind::Void;
     std::uint16_t flags = 0;
+
+    // For named aggregate kinds this points at the fully qualified canonical
+    // name (for example "ns::Name") in STRINGS. The canonical TypeId later
+    // splits the final "::" into owner + unqualified name; there is no
+    // separate owner_ref field. 0 remains a valid STRINGS index; consumers
+    // must only read this for named kinds.
     std::uint64_t name_ref = 0;
     std::uint64_t base_type_id = 0;
+
+    // Array only: dimensions from outermost to innermost, e.g. int[3][4]
+    // stores {3, 4} with base_type_id naming int. Non-array records must keep
+    // this empty. TypeId canonicalization uses rank = size() and these bounds.
+    std::vector<std::uint64_t> array_bounds;
+
+    // TypeParam only: zero-based template/generic type-parameter index.
+    // Non-TypeParam records must keep this zero.
+    std::uint64_t type_param_index = 0;
+
     std::vector<TypeItem> items;
 };
 

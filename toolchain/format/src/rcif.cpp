@@ -213,6 +213,7 @@ const char* error_code_name(ErrorCode code) noexcept {
     case ErrorCode::DuplicateGlobalId: return "duplicate-global-id";
     case ErrorCode::EmptyBlock: return "empty-block";
     case ErrorCode::InvalidBlockTerminator: return "invalid-block-terminator";
+    case ErrorCode::InvalidTypeMetadata: return "invalid-type-metadata";
     }
     return "unknown";
 }
@@ -672,6 +673,30 @@ void validate_types(const TypeTable& table) {
                  "TYPES has more than one type with type_id " +
                      number_text(record.type_id));
         }
+        if (record.kind == TypeKind::Array) {
+            if (record.array_bounds.empty()) {
+                fail(ErrorCode::InvalidTypeMetadata,
+                     "TYPES array type " + number_text(record.type_id) +
+                         " has no dimensions");
+            }
+            if (record.type_param_index != 0) {
+                fail(ErrorCode::InvalidTypeMetadata,
+                     "TYPES array type " + number_text(record.type_id) +
+                         " sets type_param_index");
+            }
+        } else {
+            if (!record.array_bounds.empty()) {
+                fail(ErrorCode::InvalidTypeMetadata,
+                     "TYPES non-array type " + number_text(record.type_id) +
+                         " sets array_bounds");
+            }
+            if (record.kind != TypeKind::TypeParam &&
+                record.type_param_index != 0) {
+                fail(ErrorCode::InvalidTypeMetadata,
+                     "TYPES non-type-parameter " + number_text(record.type_id) +
+                         " sets type_param_index");
+            }
+        }
         for (const TypeItem& item : record.items) {
             const unsigned role = static_cast<unsigned>(item.role);
             if (role > kTypeItemRoleMax) {
@@ -694,6 +719,14 @@ Bytes encode_types(const TypeTable& table) {
         append_u16(out, record.flags);
         append_varuint(out, record.name_ref);
         append_varuint(out, record.base_type_id);
+        if (record.kind == TypeKind::Array) {
+            append_varuint(out, static_cast<std::uint64_t>(record.array_bounds.size()));
+            for (std::uint64_t bound : record.array_bounds) {
+                append_varuint(out, bound);
+            }
+        } else if (record.kind == TypeKind::TypeParam) {
+            append_varuint(out, record.type_param_index);
+        }
         append_varuint(out, static_cast<std::uint64_t>(record.items.size()));
         for (const TypeItem& item : record.items) {
             append_u8(out, static_cast<std::uint8_t>(item.role));
@@ -777,6 +810,19 @@ TypeTable decode_types(const std::uint8_t* data, std::size_t size) {
         require_reader(reader, "TYPES", "name_ref");
         record.base_type_id = reader.varuint();
         require_reader(reader, "TYPES", "base_type_id");
+        if (record.kind == TypeKind::Array) {
+            const std::uint64_t rank = reader.varuint();
+            require_reader(reader, "TYPES", "array rank");
+            check_count_fits(rank, reader.remaining(), 1, "TYPES array rank");
+            record.array_bounds.reserve(static_cast<std::size_t>(rank));
+            for (std::uint64_t dimension = 0; dimension < rank; ++dimension) {
+                record.array_bounds.push_back(reader.varuint());
+                require_reader(reader, "TYPES", "array bound");
+            }
+        } else if (record.kind == TypeKind::TypeParam) {
+            record.type_param_index = reader.varuint();
+            require_reader(reader, "TYPES", "type_param_index");
+        }
         const std::uint64_t item_count = reader.varuint();
         require_reader(reader, "TYPES", "item_count");
         check_count_fits(item_count, reader.remaining(), kMinTypeItemBytes,

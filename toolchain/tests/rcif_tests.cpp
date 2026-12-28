@@ -1544,6 +1544,7 @@ void test_types() {
         TypeRecord record;
         record.type_id = 100 + kind;
         record.kind = static_cast<TypeKind>(kind);
+        if (record.kind == TypeKind::Array) record.array_bounds = {3};
         table.add(record);
         TypeTable back = decode_types(encode_types(table));
         CHECK(back.size() == 1);
@@ -1583,6 +1584,7 @@ void test_types() {
         TypeRecord record;
         record.type_id = 1;
         record.kind = static_cast<TypeKind>(kind);
+        if (record.kind == TypeKind::Array) record.array_bounds = {1};
         record.flags = kTypeFlagUnsigned;
         table.add(record);
         const bool unsigned_allowed = kind == 2 || kind == 3 || kind == 4 || kind == 5;
@@ -1627,6 +1629,72 @@ void test_types() {
         EXPECT_ERROR(
             decode_types(bad_unsigned_bytes.data(), bad_unsigned_bytes.size()),
             ErrorCode::InvalidTypeFlags);
+    }
+
+    // Array dimensions and TypeParam index are part of the corrected type
+    // metadata, not inferred from strings or local ids.
+    {
+        TypeTable array_table;
+        TypeRecord array_record;
+        array_record.type_id = 1;
+        array_record.kind = TypeKind::Array;
+        array_record.base_type_id = 3;
+        array_record.array_bounds = {3, 4};
+        array_table.add(array_record);
+        Bytes array_bytes = encode_types(array_table);
+        CHECK_BYTES(array_bytes,
+                    (Bytes{0x01, 0x00, 0x00, 0x00,
+                           0x01, 0x0F, 0x00, 0x00, 0x00, 0x03,
+                           0x02, 0x03, 0x04, 0x00}));
+        TypeTable array_back = decode_types(array_bytes);
+        CHECK(array_back.types[0].kind == TypeKind::Array);
+        CHECK(array_back.types[0].array_bounds ==
+              (std::vector<std::uint64_t>{3, 4}));
+        CHECK(array_back.types[0].type_param_index == 0);
+
+        TypeTable param_table;
+        TypeRecord param_record;
+        param_record.type_id = 2;
+        param_record.kind = TypeKind::TypeParam;
+        param_record.name_ref = 5;
+        param_record.type_param_index = 2;
+        param_table.add(param_record);
+        TypeTable param_back = decode_types(encode_types(param_table));
+        CHECK(param_back.types[0].kind == TypeKind::TypeParam);
+        CHECK(param_back.types[0].type_param_index == 2);
+        CHECK(param_back.types[0].array_bounds.empty());
+    }
+
+    // Array/TypeParam metadata is kind-specific and rejected on other kinds.
+    {
+        TypeTable empty_array;
+        TypeRecord array_record;
+        array_record.type_id = 1;
+        array_record.kind = TypeKind::Array;
+        empty_array.add(array_record);
+        EXPECT_ERROR(encode_types(empty_array), ErrorCode::InvalidTypeMetadata);
+
+        TypeTable scalar_bounds;
+        TypeRecord scalar;
+        scalar.type_id = 1;
+        scalar.kind = TypeKind::Int;
+        scalar.array_bounds = {4};
+        scalar_bounds.add(scalar);
+        EXPECT_ERROR(encode_types(scalar_bounds), ErrorCode::InvalidTypeMetadata);
+
+        TypeTable scalar_index;
+        scalar.array_bounds.clear();
+        scalar.type_param_index = 1;
+        scalar_index.add(scalar);
+        EXPECT_ERROR(encode_types(scalar_index), ErrorCode::InvalidTypeMetadata);
+
+        TypeTable param_bounds;
+        TypeRecord param;
+        param.type_id = 1;
+        param.kind = TypeKind::TypeParam;
+        param.array_bounds = {2};
+        param_bounds.add(param);
+        EXPECT_ERROR(encode_types(param_bounds), ErrorCode::InvalidTypeMetadata);
     }
 
     // The unsigned flag round-trips on each allowed kind.
