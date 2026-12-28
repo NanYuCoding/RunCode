@@ -328,7 +328,9 @@ D37 ISA：
 ```text
 D17 RCIF1：
   已实现 64B header、segments、STRINGS、IR（Function/Block/Instruction/Operand）、
-  CONST（kind 0..6）、TYPES（TypeRecord/TypeItem）以及非核心段的 opaque 往返
+  CONST（kind 0..6）、TYPES（TypeRecord/TypeItem）、SYMBOLS、IMPORTS、
+  DEPENDS、GLOBALS，以及不可解析段的 opaque 往返
+  IR 块必须非空，最后一条指令必须为 RET/BR/COND_BR/SWITCH/UNREACHABLE/THROW
   TypeKind 0..20，按类别连续：0..7 Void/Bool/Char/Short/Int/Long/Float/Double
   （标量块）；8..11 Struct/Class/Enum/Nominal；12..14 Pointer/Reference/
   RvalueReference；15..17 Array/Function/Method；18..20 TypeParam/Group/Pack
@@ -341,8 +343,8 @@ D17 RCIF1：
   只属于 canonical TypeId 语义，不混入线格式
   TypeItem 保留 D17 公共头 role+flags；visibility/default_kind/param_kind 为
   u8，value_bits 为 u64，slot 为 u16（D17 未给宽度，已记录为当前实现口径）
-  尚未实现：canonical TypeId 字节；TYPES 引用解析；SYMBOLS/IMPORTS/DEPENDS/
-  GLOBALS/TEMPLATES/EMBED/EXTINFO/TARGETS/ALIASES/DEBUG 的 payload 语义
+  尚未实现：canonical TypeId 字节；TYPES/跨表引用解析；
+  TEMPLATES/EMBED/EXTINFO/TARGETS/ALIASES/DEBUG payload 语义
   CONST payload 采用：i64/u64/f64 8B LE；string/bytes varuint+bytes；
   type_ref 单 varuint；null 无 payload
 ```

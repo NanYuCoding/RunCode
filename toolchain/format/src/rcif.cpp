@@ -135,6 +135,14 @@ constexpr std::size_t kMinConstantBytes = 3;
 constexpr std::size_t kMinTypeRecordBytes = 7;
 // role, flags and at least one payload byte (return has only type_id).
 constexpr std::size_t kMinTypeItemBytes = 4;
+// symbol_id, name_ref, kind, flags, signature_ref, definition_ref.
+constexpr std::size_t kMinSymbolBytes = 7;
+// import_id, name_ref, provider_ref, kind, signature_ref, flags.
+constexpr std::size_t kMinImportBytes = 7;
+// name_ref, flags.
+constexpr std::size_t kMinDependBytes = 3;
+// global_id, symbol_id, type_id, init_kind, init_ref, flags.
+constexpr std::size_t kMinGlobalBytes = 7;
 
 bool type_kind_allows_unsigned(TypeKind kind) {
     return kind == TypeKind::Char || kind == TypeKind::Short ||
@@ -196,6 +204,15 @@ const char* error_code_name(ErrorCode code) noexcept {
     case ErrorCode::InvalidTypeFlags: return "invalid-type-flags";
     case ErrorCode::InvalidTypeItemRole: return "invalid-type-item-role";
     case ErrorCode::DuplicateTypeId: return "duplicate-type-id";
+    case ErrorCode::InvalidSymbolKind: return "invalid-symbol-kind";
+    case ErrorCode::InvalidSymbolFlags: return "invalid-symbol-flags";
+    case ErrorCode::DuplicateSymbolId: return "duplicate-symbol-id";
+    case ErrorCode::DuplicateImportId: return "duplicate-import-id";
+    case ErrorCode::InvalidGlobalInitKind: return "invalid-global-init-kind";
+    case ErrorCode::InvalidGlobalFlags: return "invalid-global-flags";
+    case ErrorCode::DuplicateGlobalId: return "duplicate-global-id";
+    case ErrorCode::EmptyBlock: return "empty-block";
+    case ErrorCode::InvalidBlockTerminator: return "invalid-block-terminator";
     }
     return "unknown";
 }
@@ -864,6 +881,367 @@ TypeTable decode_types(const std::uint8_t* data, std::size_t size) {
 }
 
 // ---------------------------------------------------------------------------
+// SYMBOLS (D17 section 12)
+// ---------------------------------------------------------------------------
+
+std::size_t SymbolTable::add(Symbol value) {
+    const std::uint64_t max_count = std::numeric_limits<std::uint32_t>::max();
+    if (static_cast<std::uint64_t>(symbols.size()) >= max_count) {
+        fail(ErrorCode::CountOverflow, "SYMBOLS symbol_count exceeds u32");
+    }
+    symbols.push_back(std::move(value));
+    return symbols.size() - 1;
+}
+
+const Symbol* SymbolTable::find(std::uint64_t symbol_id) const noexcept {
+    for (const Symbol& symbol : symbols) {
+        if (symbol.symbol_id == symbol_id) return &symbol;
+    }
+    return nullptr;
+}
+
+void validate_symbols(const SymbolTable& table) {
+    if (static_cast<std::uint64_t>(table.symbols.size()) >
+        std::numeric_limits<std::uint32_t>::max()) {
+        fail(ErrorCode::CountOverflow, "SYMBOLS symbol_count exceeds u32");
+    }
+    std::set<std::uint64_t> ids;
+    for (const Symbol& symbol : table.symbols) {
+        const unsigned kind = static_cast<unsigned>(symbol.kind);
+        if (kind > kSymbolKindMax) {
+            fail(ErrorCode::InvalidSymbolKind,
+                 "SYMBOLS symbol " + number_text(symbol.symbol_id) +
+                     " has invalid kind " + number_text(kind) +
+                     " (valid 0..5)");
+        }
+        if ((symbol.flags &
+             static_cast<std::uint16_t>(~kSymbolFlagsMask)) != 0) {
+            fail(ErrorCode::InvalidSymbolFlags,
+                 "SYMBOLS symbol " + number_text(symbol.symbol_id) +
+                     " has reserved flag bits set: " +
+                     id_text(symbol.flags));
+        }
+        if (!ids.insert(symbol.symbol_id).second) {
+            fail(ErrorCode::DuplicateSymbolId,
+                 "SYMBOLS has more than one symbol with symbol_id " +
+                     number_text(symbol.symbol_id));
+        }
+    }
+}
+
+Bytes encode_symbols(const SymbolTable& table) {
+    validate_symbols(table);
+    Bytes out;
+    append_u32(out, static_cast<std::uint32_t>(table.symbols.size()));
+    for (const Symbol& symbol : table.symbols) {
+        append_varuint(out, symbol.symbol_id);
+        append_varuint(out, symbol.name_ref);
+        append_u8(out, static_cast<std::uint8_t>(symbol.kind));
+        append_u16(out, symbol.flags);
+        append_varuint(out, symbol.signature_ref);
+        append_varuint(out, symbol.definition_ref);
+    }
+    return out;
+}
+
+SymbolTable decode_symbols(const std::uint8_t* data, std::size_t size) {
+    Reader reader(data, size);
+    const std::uint32_t count = reader.u32();
+    require_reader(reader, "SYMBOLS", "symbol_count");
+
+    SymbolTable table;
+    check_count_fits(count, reader.remaining(), kMinSymbolBytes,
+                     "SYMBOLS symbol_count");
+    table.symbols.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        Symbol symbol;
+        symbol.symbol_id = reader.varuint();
+        require_reader(reader, "SYMBOLS", "symbol_id");
+        symbol.name_ref = reader.varuint();
+        require_reader(reader, "SYMBOLS", "name_ref");
+        const std::uint8_t kind = reader.u8();
+        require_reader(reader, "SYMBOLS", "kind");
+        if (kind > kSymbolKindMax) {
+            fail(ErrorCode::InvalidSymbolKind,
+                 "invalid SYMBOLS kind " + number_text(kind) + " for symbol " +
+                     number_text(symbol.symbol_id) + " (valid 0..5)");
+        }
+        symbol.kind = static_cast<SymbolKind>(kind);
+        symbol.flags = reader.u16();
+        require_reader(reader, "SYMBOLS", "flags");
+        symbol.signature_ref = reader.varuint();
+        require_reader(reader, "SYMBOLS", "signature_ref");
+        symbol.definition_ref = reader.varuint();
+        require_reader(reader, "SYMBOLS", "definition_ref");
+        table.symbols.push_back(symbol);
+    }
+    if (reader.remaining() != 0) {
+        fail(ErrorCode::TrailingBytes,
+             "SYMBOLS has " + number_text(reader.remaining()) +
+                 " trailing bytes after symbol_count symbols");
+    }
+    validate_symbols(table);
+    return table;
+}
+
+// ---------------------------------------------------------------------------
+// IMPORTS (D17 section 14)
+// ---------------------------------------------------------------------------
+
+std::size_t ImportTable::add(Import value) {
+    const std::uint64_t max_count = std::numeric_limits<std::uint32_t>::max();
+    if (static_cast<std::uint64_t>(imports.size()) >= max_count) {
+        fail(ErrorCode::CountOverflow, "IMPORTS import_count exceeds u32");
+    }
+    imports.push_back(std::move(value));
+    return imports.size() - 1;
+}
+
+const Import* ImportTable::find(std::uint64_t import_id) const noexcept {
+    for (const Import& import : imports) {
+        if (import.import_id == import_id) return &import;
+    }
+    return nullptr;
+}
+
+void validate_imports(const ImportTable& table) {
+    if (static_cast<std::uint64_t>(table.imports.size()) >
+        std::numeric_limits<std::uint32_t>::max()) {
+        fail(ErrorCode::CountOverflow, "IMPORTS import_count exceeds u32");
+    }
+    std::set<std::uint64_t> ids;
+    for (const Import& import : table.imports) {
+        if (!ids.insert(import.import_id).second) {
+            fail(ErrorCode::DuplicateImportId,
+                 "IMPORTS has more than one import with import_id " +
+                     number_text(import.import_id));
+        }
+        // D17 defines no Import.kind or Import.flags semantics or ranges;
+        // both fields are deliberately preserved without validation.
+    }
+}
+
+Bytes encode_imports(const ImportTable& table) {
+    validate_imports(table);
+    Bytes out;
+    append_u32(out, static_cast<std::uint32_t>(table.imports.size()));
+    for (const Import& import : table.imports) {
+        append_varuint(out, import.import_id);
+        append_varuint(out, import.name_ref);
+        append_varuint(out, import.provider_ref);
+        append_u8(out, import.kind);
+        append_varuint(out, import.signature_ref);
+        append_u16(out, import.flags);
+    }
+    return out;
+}
+
+ImportTable decode_imports(const std::uint8_t* data, std::size_t size) {
+    Reader reader(data, size);
+    const std::uint32_t count = reader.u32();
+    require_reader(reader, "IMPORTS", "import_count");
+
+    ImportTable table;
+    check_count_fits(count, reader.remaining(), kMinImportBytes,
+                     "IMPORTS import_count");
+    table.imports.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        Import import;
+        import.import_id = reader.varuint();
+        require_reader(reader, "IMPORTS", "import_id");
+        import.name_ref = reader.varuint();
+        require_reader(reader, "IMPORTS", "name_ref");
+        import.provider_ref = reader.varuint();
+        require_reader(reader, "IMPORTS", "provider_ref");
+        import.kind = reader.u8();
+        require_reader(reader, "IMPORTS", "kind");
+        import.signature_ref = reader.varuint();
+        require_reader(reader, "IMPORTS", "signature_ref");
+        import.flags = reader.u16();
+        require_reader(reader, "IMPORTS", "flags");
+        table.imports.push_back(import);
+    }
+    if (reader.remaining() != 0) {
+        fail(ErrorCode::TrailingBytes,
+             "IMPORTS has " + number_text(reader.remaining()) +
+                 " trailing bytes after import_count imports");
+    }
+    validate_imports(table);
+    return table;
+}
+
+// ---------------------------------------------------------------------------
+// DEPENDS (D17 section 15)
+// ---------------------------------------------------------------------------
+
+std::size_t DependTable::add(Depend value) {
+    const std::uint64_t max_count = std::numeric_limits<std::uint32_t>::max();
+    if (static_cast<std::uint64_t>(depends.size()) >= max_count) {
+        fail(ErrorCode::CountOverflow, "DEPENDS depend_count exceeds u32");
+    }
+    depends.push_back(value);
+    return depends.size() - 1;
+}
+
+const Depend* DependTable::find(std::uint64_t name_ref) const noexcept {
+    for (const Depend& depend : depends) {
+        if (depend.name_ref == name_ref) return &depend;
+    }
+    return nullptr;
+}
+
+void validate_depends(const DependTable& table) {
+    if (static_cast<std::uint64_t>(table.depends.size()) >
+        std::numeric_limits<std::uint32_t>::max()) {
+        fail(ErrorCode::CountOverflow, "DEPENDS depend_count exceeds u32");
+    }
+    // D17 defines no Depend flag bits and no uniqueness rule; every field is
+    // preserved verbatim.
+}
+
+Bytes encode_depends(const DependTable& table) {
+    validate_depends(table);
+    Bytes out;
+    append_u32(out, static_cast<std::uint32_t>(table.depends.size()));
+    for (const Depend& depend : table.depends) {
+        append_varuint(out, depend.name_ref);
+        append_u16(out, depend.flags);
+    }
+    return out;
+}
+
+DependTable decode_depends(const std::uint8_t* data, std::size_t size) {
+    Reader reader(data, size);
+    const std::uint32_t count = reader.u32();
+    require_reader(reader, "DEPENDS", "depend_count");
+
+    DependTable table;
+    check_count_fits(count, reader.remaining(), kMinDependBytes,
+                     "DEPENDS depend_count");
+    table.depends.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        Depend depend;
+        depend.name_ref = reader.varuint();
+        require_reader(reader, "DEPENDS", "name_ref");
+        depend.flags = reader.u16();
+        require_reader(reader, "DEPENDS", "flags");
+        table.depends.push_back(depend);
+    }
+    if (reader.remaining() != 0) {
+        fail(ErrorCode::TrailingBytes,
+             "DEPENDS has " + number_text(reader.remaining()) +
+                 " trailing bytes after depend_count depends");
+    }
+    validate_depends(table);
+    return table;
+}
+
+// ---------------------------------------------------------------------------
+// GLOBALS (D17 section 16)
+// ---------------------------------------------------------------------------
+
+std::size_t GlobalTable::add(Global value) {
+    const std::uint64_t max_count = std::numeric_limits<std::uint32_t>::max();
+    if (static_cast<std::uint64_t>(globals.size()) >= max_count) {
+        fail(ErrorCode::CountOverflow, "GLOBALS global_count exceeds u32");
+    }
+    globals.push_back(std::move(value));
+    return globals.size() - 1;
+}
+
+const Global* GlobalTable::find(std::uint64_t global_id) const noexcept {
+    for (const Global& global : globals) {
+        if (global.global_id == global_id) return &global;
+    }
+    return nullptr;
+}
+
+void validate_globals(const GlobalTable& table) {
+    if (static_cast<std::uint64_t>(table.globals.size()) >
+        std::numeric_limits<std::uint32_t>::max()) {
+        fail(ErrorCode::CountOverflow, "GLOBALS global_count exceeds u32");
+    }
+    std::set<std::uint64_t> ids;
+    for (const Global& global : table.globals) {
+        const unsigned init_kind = static_cast<unsigned>(global.init_kind);
+        if (init_kind > kGlobalInitKindMax) {
+            fail(ErrorCode::InvalidGlobalInitKind,
+                 "GLOBALS global " + number_text(global.global_id) +
+                     " has invalid init_kind " + number_text(init_kind) +
+                     " (valid 0..2)");
+        }
+        if ((global.flags &
+             static_cast<std::uint16_t>(~kGlobalFlagsMask)) != 0) {
+            fail(ErrorCode::InvalidGlobalFlags,
+                 "GLOBALS global " + number_text(global.global_id) +
+                     " has reserved flag bits set: " +
+                     id_text(global.flags));
+        }
+        if (!ids.insert(global.global_id).second) {
+            fail(ErrorCode::DuplicateGlobalId,
+                 "GLOBALS has more than one global with global_id " +
+                     number_text(global.global_id));
+        }
+    }
+}
+
+Bytes encode_globals(const GlobalTable& table) {
+    validate_globals(table);
+    Bytes out;
+    append_u32(out, static_cast<std::uint32_t>(table.globals.size()));
+    for (const Global& global : table.globals) {
+        append_varuint(out, global.global_id);
+        append_varuint(out, global.symbol_id);
+        append_varuint(out, global.type_id);
+        append_u8(out, static_cast<std::uint8_t>(global.init_kind));
+        append_varuint(out, global.init_ref);
+        append_u16(out, global.flags);
+    }
+    return out;
+}
+
+GlobalTable decode_globals(const std::uint8_t* data, std::size_t size) {
+    Reader reader(data, size);
+    const std::uint32_t count = reader.u32();
+    require_reader(reader, "GLOBALS", "global_count");
+
+    GlobalTable table;
+    check_count_fits(count, reader.remaining(), kMinGlobalBytes,
+                     "GLOBALS global_count");
+    table.globals.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        Global global;
+        global.global_id = reader.varuint();
+        require_reader(reader, "GLOBALS", "global_id");
+        global.symbol_id = reader.varuint();
+        require_reader(reader, "GLOBALS", "symbol_id");
+        global.type_id = reader.varuint();
+        require_reader(reader, "GLOBALS", "type_id");
+        const std::uint8_t init_kind = reader.u8();
+        require_reader(reader, "GLOBALS", "init_kind");
+        if (init_kind > kGlobalInitKindMax) {
+            fail(ErrorCode::InvalidGlobalInitKind,
+                 "invalid GLOBALS init_kind " + number_text(init_kind) +
+                     " for global " + number_text(global.global_id) +
+                     " (valid 0..2)");
+        }
+        global.init_kind = static_cast<GlobalInitKind>(init_kind);
+        global.init_ref = reader.varuint();
+        require_reader(reader, "GLOBALS", "init_ref");
+        global.flags = reader.u16();
+        require_reader(reader, "GLOBALS", "flags");
+        table.globals.push_back(global);
+    }
+    if (reader.remaining() != 0) {
+        fail(ErrorCode::TrailingBytes,
+             "GLOBALS has " + number_text(reader.remaining()) +
+                 " trailing bytes after global_count globals");
+    }
+    validate_globals(table);
+    return table;
+}
+
+// ---------------------------------------------------------------------------
 // IR
 // ---------------------------------------------------------------------------
 
@@ -895,6 +1273,22 @@ Operand Operand::import_id(std::uint64_t id) {
     return Operand{OperandKind::ImportId, id};
 }
 
+bool is_terminator_opcode(std::uint16_t opcode) noexcept {
+    // Approved correction: D17 states "the last instruction must be a
+    // terminator" but never enumerates the opcode set.
+    switch (opcode) {
+    case static_cast<std::uint16_t>(Opcode::Ret):
+    case static_cast<std::uint16_t>(Opcode::Br):
+    case static_cast<std::uint16_t>(Opcode::CondBr):
+    case static_cast<std::uint16_t>(Opcode::Switch):
+    case static_cast<std::uint16_t>(Opcode::Unreachable):
+    case static_cast<std::uint16_t>(Opcode::Throw):
+        return true;
+    default:
+        return false;
+    }
+}
+
 void validate_ir(const IrModule& module) {
     if (static_cast<std::uint64_t>(module.functions.size()) >
         std::numeric_limits<std::uint32_t>::max()) {
@@ -908,6 +1302,23 @@ void validate_ir(const IrModule& module) {
                      number_text(function.target_id) + " outside 0..4");
         }
         for (const Block& block : function.blocks) {
+            if (block.instructions.empty()) {
+                fail(ErrorCode::EmptyBlock,
+                     "IR function " + number_text(function.func_id) +
+                         " block " + number_text(block.block_id) +
+                         " has no instructions (the last instruction must be a "
+                         "terminator)");
+            }
+            const Instruction& terminator = block.instructions.back();
+            if (!is_terminator_opcode(terminator.opcode)) {
+                fail(ErrorCode::InvalidBlockTerminator,
+                     "IR function " + number_text(function.func_id) +
+                         " block " + number_text(block.block_id) +
+                         " ends with opcode " + id_text(terminator.opcode) +
+                         ", which is not a terminator (RET 0x28, BR 0x29, "
+                         "COND_BR 0x2A, SWITCH 0x2B, UNREACHABLE 0x2C, "
+                         "THROW 0x36)");
+            }
             for (const Instruction& instruction : block.instructions) {
                 for (const Operand& operand : instruction.operands) {
                     const unsigned kind = static_cast<unsigned>(operand.kind);
@@ -1263,6 +1674,46 @@ void RcifFile::set_types(const TypeTable& table) {
     set_segment(SegmentId::Types, std::move(payload), kSegmentFlagRequired);
 }
 
+void RcifFile::set_symbols(const SymbolTable& table) {
+    Bytes payload = encode_symbols(table);
+    Segment* existing = find(SegmentId::Symbols);
+    if (existing != nullptr) {
+        existing->payload = std::move(payload);
+        return;
+    }
+    set_segment(SegmentId::Symbols, std::move(payload), kSegmentFlagRequired);
+}
+
+void RcifFile::set_imports(const ImportTable& table) {
+    Bytes payload = encode_imports(table);
+    Segment* existing = find(SegmentId::Imports);
+    if (existing != nullptr) {
+        existing->payload = std::move(payload);
+        return;
+    }
+    set_segment(SegmentId::Imports, std::move(payload), kSegmentFlagRequired);
+}
+
+void RcifFile::set_depends(const DependTable& table) {
+    Bytes payload = encode_depends(table);
+    Segment* existing = find(SegmentId::Depends);
+    if (existing != nullptr) {
+        existing->payload = std::move(payload);
+        return;
+    }
+    set_segment(SegmentId::Depends, std::move(payload), kSegmentFlagRequired);
+}
+
+void RcifFile::set_globals(const GlobalTable& table) {
+    Bytes payload = encode_globals(table);
+    Segment* existing = find(SegmentId::Globals);
+    if (existing != nullptr) {
+        existing->payload = std::move(payload);
+        return;
+    }
+    set_segment(SegmentId::Globals, std::move(payload), kSegmentFlagRequired);
+}
+
 StringTable RcifFile::strings() const {
     const Segment* segment = find(SegmentId::Strings);
     if (segment == nullptr) {
@@ -1293,6 +1744,38 @@ TypeTable RcifFile::types() const {
         fail(ErrorCode::MissingSegment, "TYPES segment is absent");
     }
     return decode_types(segment->payload.data(), segment->payload.size());
+}
+
+SymbolTable RcifFile::symbols() const {
+    const Segment* segment = find(SegmentId::Symbols);
+    if (segment == nullptr) {
+        fail(ErrorCode::MissingSegment, "SYMBOLS segment is absent");
+    }
+    return decode_symbols(segment->payload.data(), segment->payload.size());
+}
+
+ImportTable RcifFile::imports() const {
+    const Segment* segment = find(SegmentId::Imports);
+    if (segment == nullptr) {
+        fail(ErrorCode::MissingSegment, "IMPORTS segment is absent");
+    }
+    return decode_imports(segment->payload.data(), segment->payload.size());
+}
+
+DependTable RcifFile::depends() const {
+    const Segment* segment = find(SegmentId::Depends);
+    if (segment == nullptr) {
+        fail(ErrorCode::MissingSegment, "DEPENDS segment is absent");
+    }
+    return decode_depends(segment->payload.data(), segment->payload.size());
+}
+
+GlobalTable RcifFile::globals() const {
+    const Segment* segment = find(SegmentId::Globals);
+    if (segment == nullptr) {
+        fail(ErrorCode::MissingSegment, "GLOBALS segment is absent");
+    }
+    return decode_globals(segment->payload.data(), segment->payload.size());
 }
 
 Bytes RcifFile::serialize() const {
@@ -1348,6 +1831,14 @@ Bytes RcifFile::serialize() const {
             (void)decode_consts(segment.payload.data(), segment.payload.size());
         } else if (segment.id == SegmentId::Types) {
             (void)decode_types(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Symbols) {
+            (void)decode_symbols(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Imports) {
+            (void)decode_imports(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Depends) {
+            (void)decode_depends(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Globals) {
+            (void)decode_globals(segment.payload.data(), segment.payload.size());
         }
     }
 
@@ -1525,6 +2016,14 @@ RcifFile RcifFile::parse(const Bytes& data) {
             (void)decode_consts(segment.payload.data(), segment.payload.size());
         } else if (segment.id == SegmentId::Types) {
             (void)decode_types(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Symbols) {
+            (void)decode_symbols(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Imports) {
+            (void)decode_imports(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Depends) {
+            (void)decode_depends(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Globals) {
+            (void)decode_globals(segment.payload.data(), segment.payload.size());
         }
     }
     return file;

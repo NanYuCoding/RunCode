@@ -277,16 +277,21 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
   TypeId semantic_flags bit5 unsigned（常量；canonical 字节尚未计算）
   const 语义：const int* / const (int*) / const int& 的 base 与 flags 规则
   TYPES 的 TypeRecord/TypeItem 结构化编解码（D17 公共头保留）
+  SYMBOLS / IMPORTS / DEPENDS / GLOBALS 编解码与结构校验
+  IR 块必须非空且以 RET/BR/COND_BR/SWITCH/UNREACHABLE/THROW 结尾
 ```
 
 ```text
 进入 lowering 前仍需裁决/实现：
   canonical TypeId 字节与 TypeRef 规则
-  TYPES 引用的解析/校验
-  IR terminator opcode 集合（D17 尚未定义，当前不强制）
+  实现 TypeId 前还必须补齐 TypeRecord 的元数据：
+    Array 的 rank/bounds（当前 TypeRecord 没有维度字段）
+    TypeParam 的 index
+    命名类型的 owner（或确认 name_ref 存全限定名并规定拆分规则）
+  TYPES/跨表引用的解析/校验
   CONST kind 5 payload 与 type_ref 的最终确认
   TypeItem flags/visibility/default_kind/param_kind 的语义
-  SYMBOLS / IMPORTS / DEPENDS / GLOBALS 等 payload
+  TEMPLATES / EMBED / EXTINFO / TARGETS / ALIASES / DEBUG payload
 ```
 
 ```text

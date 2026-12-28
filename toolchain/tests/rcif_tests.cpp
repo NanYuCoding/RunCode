@@ -87,6 +87,18 @@ void put_u64(Bytes& data, std::size_t offset, std::uint64_t value) {
     }
 }
 
+// Finds the payload offset of segment `id` in a serialized image.
+std::size_t segment_payload_offset(const Bytes& image, SegmentId id) {
+    const Header header = decode_header(image.data(), image.size());
+    for (std::uint32_t i = 0; i < header.segment_count; ++i) {
+        const SegmentEntry entry = decode_segment_entry(
+            image.data() + kHeaderSize + static_cast<std::size_t>(i) * kSegmentEntrySize,
+            kSegmentEntrySize);
+        if (entry.id == id) return static_cast<std::size_t>(entry.offset);
+    }
+    return image.size();
+}
+
 RcifFile make_base_file() {
     RcifFile file;
     file.header.required_features = kFeatureCore;
@@ -95,14 +107,12 @@ RcifFile make_base_file() {
     file.set_strings(StringTable{});
     file.set_constants(ConstPool{});
     file.set_types(TypeTable{});
-    file.set_segment(SegmentId::Symbols, Bytes{0x55, 0x66, 0x77, 0x88},
-                     kSegmentFlagRequired);
-    file.set_segment(SegmentId::Imports, Bytes{0x99, 0xAA, 0xBB, 0xCC},
-                     kSegmentFlagRequired);
-    file.set_segment(SegmentId::Depends, Bytes{0xDD, 0xEE, 0xFF, 0x01},
-                     kSegmentFlagRequired);
-    file.set_segment(SegmentId::Globals, Bytes{0x02, 0x03, 0x04, 0x05},
-                     kSegmentFlagRequired);
+    // SYMBOLS/IMPORTS/DEPENDS/GLOBALS are structured tables now; the empty
+    // tables encode as a zero u32 count, keeping the 4-byte payloads.
+    file.set_symbols(SymbolTable{});
+    file.set_imports(ImportTable{});
+    file.set_depends(DependTable{});
+    file.set_globals(GlobalTable{});
     return file;
 }
 
@@ -673,6 +683,108 @@ void test_ir() {
     CHECK(built_decoded.functions[0].flags ==
           (kFunctionFlagTemplateBody | kFunctionFlagSpecializationBody));
 
+    // Terminator rule (D17 section 8): every block needs at least one
+    // instruction and the last one must be in the approved terminator set.
+    {
+        const std::uint16_t terminators[] = {0x28, 0x29, 0x2A,
+                                             0x2B, 0x2C, 0x36};
+        for (std::uint16_t opcode : terminators) {
+            CHECK(is_terminator_opcode(opcode));
+            IrModule module;
+            Function function;
+            function.func_id = 1;
+            function.symbol_id = 1;
+            Block block;
+            block.block_id = 1;
+            Instruction instruction;
+            instruction.opcode = opcode;
+            block.instructions.push_back(instruction);
+            function.blocks.push_back(block);
+            module.functions.push_back(function);
+            Bytes terminator_bytes = encode_ir(module);
+            CHECK(decode_ir(terminator_bytes).functions.size() == 1);
+        }
+        const std::uint16_t non_terminators[] = {0x00, 0x01, 0x24, 0x27,
+                                                 0x2D, 0x37, 0x3B};
+        for (std::uint16_t opcode : non_terminators) {
+            CHECK(!is_terminator_opcode(opcode));
+        }
+
+        // A block ending in NOP is rejected by both writer and reader.
+        IrModule nop_module;
+        Function nop_function;
+        nop_function.func_id = 1;
+        nop_function.symbol_id = 1;
+        Block nop_block;
+        nop_block.block_id = 1;
+        Instruction nop_instruction;
+        nop_instruction.opcode = static_cast<std::uint16_t>(Opcode::Nop);
+        nop_block.instructions.push_back(nop_instruction);
+        nop_function.blocks.push_back(nop_block);
+        nop_module.functions.push_back(nop_function);
+        EXPECT_ERROR(encode_ir(nop_module), ErrorCode::InvalidBlockTerminator);
+
+        Bytes nop_only{
+            0x01, 0x00, 0x00, 0x00, // function_count
+            0x01,                   // func_id
+            0x01,                   // symbol_id
+            0x00, 0x00,             // target_id
+            0x00, 0x00, 0x00, 0x00, // unit_id
+            0x00, 0x00,             // flags
+            0x00,                   // local_count
+            0x01,                   // block_count
+            0x00,                   // exception_count
+            0x01,                   // block_id
+            0x01,                   // inst_count
+            0x00, 0x00,             // opcode NOP
+            0x00,                   // instruction flags
+            0x00,                   // type_ref
+            0x00                    // operand_count
+        };
+        EXPECT_ERROR(decode_ir(nop_only.data(), nop_only.size()),
+                     ErrorCode::InvalidBlockTerminator);
+
+        // A terminator followed by another instruction is still invalid when
+        // the block does not end in a terminator (RET then NOP).
+        IrModule ret_then_nop = nop_module;
+        Instruction return_instruction;
+        return_instruction.opcode = static_cast<std::uint16_t>(Opcode::Ret);
+        ret_then_nop.functions[0].blocks[0].instructions.insert(
+            ret_then_nop.functions[0].blocks[0].instructions.begin(),
+            return_instruction);
+        EXPECT_ERROR(encode_ir(ret_then_nop),
+                     ErrorCode::InvalidBlockTerminator);
+
+        // Empty block: rejected by writer and reader.
+        IrModule empty_block_module = nop_module;
+        empty_block_module.functions[0].blocks[0].instructions.clear();
+        EXPECT_ERROR(encode_ir(empty_block_module), ErrorCode::EmptyBlock);
+
+        Bytes empty_block{
+            0x01, 0x00, 0x00, 0x00, // function_count
+            0x01,                   // func_id
+            0x01,                   // symbol_id
+            0x00, 0x00,             // target_id
+            0x00, 0x00, 0x00, 0x00, // unit_id
+            0x00, 0x00,             // flags
+            0x00,                   // local_count
+            0x01,                   // block_count
+            0x00,                   // exception_count
+            0x01,                   // block_id
+            0x00                    // inst_count
+        };
+        EXPECT_ERROR(decode_ir(empty_block.data(), empty_block.size()),
+                     ErrorCode::EmptyBlock);
+
+        // A function with no blocks at all stays structurally valid.
+        IrModule no_blocks;
+        Function no_blocks_function;
+        no_blocks_function.func_id = 1;
+        no_blocks_function.symbol_id = 1;
+        no_blocks.functions.push_back(no_blocks_function);
+        CHECK(decode_ir(encode_ir(no_blocks)).functions.size() == 1);
+    }
+
     // Rich roundtrip: all operand kinds, multi-byte varuints, flags,
     // template fields and an exception table with valid block references.
     IrModule rich;
@@ -698,6 +810,10 @@ void test_ir() {
         Operand::field_id(2),          Operand::immediate(0xFFFFFFFFFFFFFFFFull),
         Operand::import_id(9)};
     first_block.instructions.push_back(call_instruction);
+    // Every block must end in a terminator, so the CALL is followed by BR.
+    Instruction trailing_branch;
+    trailing_branch.opcode = static_cast<std::uint16_t>(Opcode::Br);
+    first_block.instructions.push_back(trailing_branch);
     first.blocks.push_back(first_block);
     Block second_block;
     second_block.block_id = 200;
@@ -734,7 +850,7 @@ void test_ir() {
     CHECK(rich_first.member_index == 88);
     CHECK(rich_first.blocks.size() == 2);
     CHECK(rich_first.blocks[0].block_id == 100);
-    CHECK(rich_first.blocks[0].instructions.size() == 1);
+    CHECK(rich_first.blocks[0].instructions.size() == 2);
     CHECK(rich_first.blocks[0].instructions[0].opcode == 0x24);
     CHECK(rich_first.blocks[0].instructions[0].flags == 0x5A);
     CHECK(rich_first.blocks[0].instructions[0].type_ref == 300);
@@ -772,6 +888,450 @@ void test_ir() {
     CHECK(rich_decoded.functions[1].symbol_id == 7);
     CHECK(rich_decoded.functions[1].target_id == 0);
     CHECK_BYTES(encode_ir(rich_decoded), rich_bytes);
+}
+
+// ---------------------------------------------------------------------------
+// SYMBOLS / IMPORTS / DEPENDS / GLOBALS
+// ---------------------------------------------------------------------------
+
+void test_symbols() {
+    SymbolTable table;
+    CHECK(table.empty());
+    CHECK(table.size() == 0);
+    CHECK(table.find(1) == nullptr);
+
+    Symbol first;
+    first.symbol_id = 1;
+    first.name_ref = 2;
+    first.kind = SymbolKind::Type;
+    first.flags = 0x0007;
+    first.signature_ref = 3;
+    first.definition_ref = 4;
+    table.add(first);
+
+    Symbol all_flags;
+    all_flags.symbol_id = 300;
+    all_flags.name_ref = 400;
+    all_flags.kind = SymbolKind::TemplateMember;
+    all_flags.flags = kSymbolFlagsMask;
+    all_flags.signature_ref = 500;
+    all_flags.definition_ref = 70000;
+    table.add(all_flags);
+
+    CHECK(table.size() == 2);
+    CHECK(!table.empty());
+    const Symbol* found = table.find(300);
+    CHECK(found != nullptr);
+    if (found != nullptr) {
+        CHECK(found->name_ref == 400);
+        CHECK(found->kind == SymbolKind::TemplateMember);
+        CHECK(found->flags == kSymbolFlagsMask);
+        CHECK(found->signature_ref == 500);
+        CHECK(found->definition_ref == 70000);
+    }
+    CHECK(table.find(301) == nullptr);
+
+    // Golden single-symbol bytes.
+    SymbolTable golden;
+    golden.add(first);
+    Bytes expected{
+        0x01, 0x00, 0x00, 0x00, // symbol_count
+        0x01,                   // symbol_id
+        0x02,                   // name_ref
+        0x01,                   // kind = type
+        0x07, 0x00,             // flags
+        0x03,                   // signature_ref
+        0x04                    // definition_ref
+    };
+    CHECK_BYTES(encode_symbols(golden), expected);
+
+    SymbolTable golden_decoded = decode_symbols(expected);
+    CHECK(golden_decoded.size() == 1);
+    CHECK(golden_decoded.symbols[0].symbol_id == 1);
+    CHECK(golden_decoded.symbols[0].name_ref == 2);
+    CHECK(golden_decoded.symbols[0].kind == SymbolKind::Type);
+    CHECK(golden_decoded.symbols[0].flags == 0x0007);
+    CHECK(golden_decoded.symbols[0].signature_ref == 3);
+    CHECK(golden_decoded.symbols[0].definition_ref == 4);
+
+    // Multi-byte varuints roundtrip.
+    Bytes encoded = encode_symbols(table);
+    SymbolTable decoded = decode_symbols(encoded);
+    CHECK(decoded.size() == 2);
+    CHECK(decoded.symbols[0].symbol_id == 1);
+    CHECK(decoded.symbols[1].symbol_id == 300);
+    CHECK(decoded.symbols[1].definition_ref == 70000);
+    CHECK_BYTES(encode_symbols(decoded), encoded);
+
+    // Every symbol kind 0..5 is accepted.
+    SymbolTable kinds;
+    for (std::uint8_t kind = 0; kind <= kSymbolKindMax; ++kind) {
+        Symbol symbol;
+        symbol.symbol_id = kind;
+        symbol.kind = static_cast<SymbolKind>(kind);
+        kinds.add(symbol);
+    }
+    CHECK(decode_symbols(encode_symbols(kinds)).size() == 6);
+
+    // Empty table.
+    CHECK_BYTES(encode_symbols(SymbolTable{}), (Bytes{0x00, 0x00, 0x00, 0x00}));
+
+    // Truncation and trailing bytes.
+    for (std::size_t cut = 0; cut < encoded.size(); ++cut) {
+        EXPECT_ERROR(decode_symbols(encoded.data(), cut), ErrorCode::Truncated);
+    }
+    Bytes trailing = encoded;
+    trailing.push_back(0);
+    EXPECT_ERROR(decode_symbols(trailing.data(), trailing.size()),
+                 ErrorCode::TrailingBytes);
+    Bytes huge_count{0xFF, 0xFF, 0xFF, 0xFF};
+    EXPECT_ERROR(decode_symbols(huge_count.data(), huge_count.size()),
+                 ErrorCode::Truncated);
+
+    // Invalid kind (writer and reader).
+    SymbolTable bad_kind;
+    Symbol bad = first;
+    bad.kind = static_cast<SymbolKind>(6);
+    bad_kind.add(bad);
+    EXPECT_ERROR(encode_symbols(bad_kind), ErrorCode::InvalidSymbolKind);
+    Bytes bad_kind_bytes = expected;
+    bad_kind_bytes[6] = 6;
+    EXPECT_ERROR(decode_symbols(bad_kind_bytes.data(), bad_kind_bytes.size()),
+                 ErrorCode::InvalidSymbolKind);
+
+    // Reserved flag bits (writer and reader); all documented bits are legal.
+    SymbolTable bad_flags;
+    bad = first;
+    bad.flags = 0x0100;
+    bad_flags.add(bad);
+    EXPECT_ERROR(encode_symbols(bad_flags), ErrorCode::InvalidSymbolFlags);
+    Bytes bad_flag_bytes = expected;
+    bad_flag_bytes[8] = 0x01;
+    EXPECT_ERROR(decode_symbols(bad_flag_bytes.data(), bad_flag_bytes.size()),
+                 ErrorCode::InvalidSymbolFlags);
+    SymbolTable known_flags;
+    bad = first;
+    bad.flags = kSymbolFlagsMask;
+    known_flags.add(bad);
+    CHECK(decode_symbols(encode_symbols(known_flags)).symbols[0].flags ==
+          kSymbolFlagsMask);
+
+    // Duplicate symbol_id (writer and reader).
+    SymbolTable duplicate;
+    duplicate.add(first);
+    Symbol second = first;
+    second.name_ref = 9;
+    duplicate.add(second);
+    EXPECT_ERROR(encode_symbols(duplicate), ErrorCode::DuplicateSymbolId);
+    Bytes duplicate_bytes{
+        0x02, 0x00, 0x00, 0x00,
+        0x01, 0x02, 0x01, 0x07, 0x00, 0x03, 0x04,
+        0x01, 0x02, 0x01, 0x07, 0x00, 0x03, 0x04
+    };
+    EXPECT_ERROR(decode_symbols(duplicate_bytes.data(), duplicate_bytes.size()),
+                 ErrorCode::DuplicateSymbolId);
+}
+
+void test_imports() {
+    ImportTable table;
+    CHECK(table.empty());
+    CHECK(table.size() == 0);
+    CHECK(table.find(5) == nullptr);
+
+    Import first;
+    first.import_id = 5;
+    first.name_ref = 6;
+    first.provider_ref = 7;
+    first.kind = 9;
+    first.signature_ref = 8;
+    first.flags = 0x1234;
+    table.add(first);
+
+    // D17 defines no kind/flags semantics: extreme values must survive.
+    Import wild;
+    wild.import_id = 9;
+    wild.name_ref = 600;
+    wild.provider_ref = 70000;
+    wild.kind = 0xFF;
+    wild.signature_ref = 80000;
+    wild.flags = 0xFFFF;
+    table.add(wild);
+    CHECK(table.size() == 2);
+    CHECK(!table.empty());
+    const Import* found = table.find(9);
+    CHECK(found != nullptr);
+    if (found != nullptr) {
+        CHECK(found->provider_ref == 70000);
+        CHECK(found->kind == 0xFF);
+        CHECK(found->flags == 0xFFFF);
+    }
+    CHECK(table.find(6) == nullptr);
+
+    ImportTable golden;
+    golden.add(first);
+    Bytes expected{
+        0x01, 0x00, 0x00, 0x00, // import_count
+        0x05,                   // import_id
+        0x06,                   // name_ref
+        0x07,                   // provider_ref
+        0x09,                   // kind
+        0x08,                   // signature_ref
+        0x34, 0x12              // flags 0x1234
+    };
+    CHECK_BYTES(encode_imports(golden), expected);
+
+    ImportTable decoded_golden = decode_imports(expected);
+    CHECK(decoded_golden.size() == 1);
+    CHECK(decoded_golden.imports[0].import_id == 5);
+    CHECK(decoded_golden.imports[0].name_ref == 6);
+    CHECK(decoded_golden.imports[0].provider_ref == 7);
+    CHECK(decoded_golden.imports[0].kind == 9);
+    CHECK(decoded_golden.imports[0].signature_ref == 8);
+    CHECK(decoded_golden.imports[0].flags == 0x1234);
+
+    Bytes encoded = encode_imports(table);
+    ImportTable decoded = decode_imports(encoded);
+    CHECK(decoded.size() == 2);
+    CHECK(decoded.imports[0].import_id == 5);
+    CHECK(decoded.imports[0].kind == 9);
+    CHECK(decoded.imports[0].flags == 0x1234);
+    CHECK(decoded.imports[1].kind == 0xFF);
+    CHECK(decoded.imports[1].flags == 0xFFFF);
+    CHECK(decoded.imports[1].signature_ref == 80000);
+    CHECK_BYTES(encode_imports(decoded), encoded);
+
+    CHECK_BYTES(encode_imports(ImportTable{}), (Bytes{0x00, 0x00, 0x00, 0x00}));
+
+    for (std::size_t cut = 0; cut < encoded.size(); ++cut) {
+        EXPECT_ERROR(decode_imports(encoded.data(), cut), ErrorCode::Truncated);
+    }
+    Bytes trailing = encoded;
+    trailing.push_back(0);
+    EXPECT_ERROR(decode_imports(trailing.data(), trailing.size()),
+                 ErrorCode::TrailingBytes);
+    Bytes huge_count{0xFF, 0xFF, 0xFF, 0xFF};
+    EXPECT_ERROR(decode_imports(huge_count.data(), huge_count.size()),
+                 ErrorCode::Truncated);
+
+    // Duplicate import_id (structural rule; writer and reader).
+    ImportTable duplicate;
+    duplicate.add(first);
+    Import second = first;
+    second.name_ref = 10;
+    duplicate.add(second);
+    EXPECT_ERROR(encode_imports(duplicate), ErrorCode::DuplicateImportId);
+    Bytes duplicate_bytes{
+        0x02, 0x00, 0x00, 0x00,
+        0x05, 0x06, 0x07, 0x09, 0x08, 0x34, 0x12,
+        0x05, 0x06, 0x07, 0x09, 0x08, 0x34, 0x12
+    };
+    EXPECT_ERROR(decode_imports(duplicate_bytes.data(), duplicate_bytes.size()),
+                 ErrorCode::DuplicateImportId);
+}
+
+void test_depends() {
+    DependTable table;
+    CHECK(table.empty());
+    CHECK(table.size() == 0);
+    CHECK(table.find(3) == nullptr);
+
+    // D17 defines no Depend flag bits: extreme values must survive.
+    table.add(Depend{3, 0xABCD});
+    table.add(Depend{70000, 0xFFFF});
+    CHECK(table.size() == 2);
+    CHECK(!table.empty());
+    const Depend* found = table.find(70000);
+    CHECK(found != nullptr);
+    if (found != nullptr) {
+        CHECK(found->flags == 0xFFFF);
+    }
+    CHECK(table.find(4) == nullptr);
+
+    DependTable golden;
+    golden.add(Depend{3, 0xABCD});
+    Bytes expected{
+        0x01, 0x00, 0x00, 0x00, // depend_count
+        0x03,                   // name_ref
+        0xCD, 0xAB              // flags 0xABCD
+    };
+    CHECK_BYTES(encode_depends(golden), expected);
+
+    DependTable decoded_golden = decode_depends(expected);
+    CHECK(decoded_golden.size() == 1);
+    CHECK(decoded_golden.depends[0].name_ref == 3);
+    CHECK(decoded_golden.depends[0].flags == 0xABCD);
+
+    Bytes encoded = encode_depends(table);
+    DependTable decoded = decode_depends(encoded);
+    CHECK(decoded.size() == 2);
+    CHECK(decoded.depends[0].name_ref == 3);
+    CHECK(decoded.depends[0].flags == 0xABCD);
+    CHECK(decoded.depends[1].name_ref == 70000);
+    CHECK(decoded.depends[1].flags == 0xFFFF);
+    CHECK_BYTES(encode_depends(decoded), encoded);
+
+    // Duplicate name_ref entries are not rejected: D17 defines no rule, and
+    // find() returns the first match.
+    DependTable repeated;
+    repeated.add(Depend{3, 1});
+    repeated.add(Depend{3, 2});
+    CHECK(decode_depends(encode_depends(repeated)).size() == 2);
+    const Depend* first_match = repeated.find(3);
+    CHECK(first_match != nullptr);
+    if (first_match != nullptr) CHECK(first_match->flags == 1);
+
+    CHECK_BYTES(encode_depends(DependTable{}), (Bytes{0x00, 0x00, 0x00, 0x00}));
+
+    for (std::size_t cut = 0; cut < encoded.size(); ++cut) {
+        EXPECT_ERROR(decode_depends(encoded.data(), cut), ErrorCode::Truncated);
+    }
+    Bytes trailing = encoded;
+    trailing.push_back(0);
+    EXPECT_ERROR(decode_depends(trailing.data(), trailing.size()),
+                 ErrorCode::TrailingBytes);
+    Bytes huge_count{0xFF, 0xFF, 0xFF, 0xFF};
+    EXPECT_ERROR(decode_depends(huge_count.data(), huge_count.size()),
+                 ErrorCode::Truncated);
+}
+
+void test_globals() {
+    GlobalTable table;
+    CHECK(table.empty());
+    CHECK(table.size() == 0);
+    CHECK(table.find(1) == nullptr);
+
+    Global first;
+    first.global_id = 1;
+    first.symbol_id = 2;
+    first.type_id = 3;
+    first.init_kind = GlobalInitKind::Function;
+    first.init_ref = 4;
+    first.flags = 0x0005;
+    table.add(first);
+
+    Global all_flags;
+    all_flags.global_id = 300;
+    all_flags.symbol_id = 400;
+    all_flags.type_id = 500;
+    all_flags.init_kind = GlobalInitKind::Const;
+    all_flags.init_ref = 70000;
+    all_flags.flags = kGlobalFlagsMask;
+    table.add(all_flags);
+
+    Global zero_init;
+    zero_init.global_id = 7;
+    zero_init.init_kind = GlobalInitKind::Zero;
+    table.add(zero_init);
+
+    CHECK(table.size() == 3);
+    CHECK(!table.empty());
+    const Global* found = table.find(300);
+    CHECK(found != nullptr);
+    if (found != nullptr) {
+        CHECK(found->symbol_id == 400);
+        CHECK(found->type_id == 500);
+        CHECK(found->init_kind == GlobalInitKind::Const);
+        CHECK(found->init_ref == 70000);
+        CHECK(found->flags == kGlobalFlagsMask);
+    }
+    CHECK(table.find(301) == nullptr);
+
+    GlobalTable golden;
+    golden.add(first);
+    Bytes expected{
+        0x01, 0x00, 0x00, 0x00, // global_count
+        0x01,                   // global_id
+        0x02,                   // symbol_id
+        0x03,                   // type_id
+        0x02,                   // init_kind = function
+        0x04,                   // init_ref
+        0x05, 0x00              // flags 0x0005
+    };
+    CHECK_BYTES(encode_globals(golden), expected);
+
+    GlobalTable decoded_golden = decode_globals(expected);
+    CHECK(decoded_golden.size() == 1);
+    CHECK(decoded_golden.globals[0].global_id == 1);
+    CHECK(decoded_golden.globals[0].symbol_id == 2);
+    CHECK(decoded_golden.globals[0].type_id == 3);
+    CHECK(decoded_golden.globals[0].init_kind == GlobalInitKind::Function);
+    CHECK(decoded_golden.globals[0].init_ref == 4);
+    CHECK(decoded_golden.globals[0].flags == 0x0005);
+
+    Bytes encoded = encode_globals(table);
+    GlobalTable decoded = decode_globals(encoded);
+    CHECK(decoded.size() == 3);
+    CHECK(decoded.globals[1].global_id == 300);
+    CHECK(decoded.globals[1].init_ref == 70000);
+    CHECK(decoded.globals[1].flags == kGlobalFlagsMask);
+    CHECK(decoded.globals[2].init_kind == GlobalInitKind::Zero);
+    CHECK_BYTES(encode_globals(decoded), encoded);
+
+    // Every init_kind 0..2 is accepted.
+    GlobalTable kinds;
+    for (std::uint8_t kind = 0; kind <= kGlobalInitKindMax; ++kind) {
+        Global global;
+        global.global_id = kind;
+        global.init_kind = static_cast<GlobalInitKind>(kind);
+        kinds.add(global);
+    }
+    CHECK(decode_globals(encode_globals(kinds)).size() == 3);
+
+    CHECK_BYTES(encode_globals(GlobalTable{}), (Bytes{0x00, 0x00, 0x00, 0x00}));
+
+    for (std::size_t cut = 0; cut < encoded.size(); ++cut) {
+        EXPECT_ERROR(decode_globals(encoded.data(), cut), ErrorCode::Truncated);
+    }
+    Bytes trailing = encoded;
+    trailing.push_back(0);
+    EXPECT_ERROR(decode_globals(trailing.data(), trailing.size()),
+                 ErrorCode::TrailingBytes);
+    Bytes huge_count{0xFF, 0xFF, 0xFF, 0xFF};
+    EXPECT_ERROR(decode_globals(huge_count.data(), huge_count.size()),
+                 ErrorCode::Truncated);
+
+    // Invalid init_kind (writer and reader).
+    GlobalTable bad_init;
+    Global bad = first;
+    bad.init_kind = static_cast<GlobalInitKind>(3);
+    bad_init.add(bad);
+    EXPECT_ERROR(encode_globals(bad_init), ErrorCode::InvalidGlobalInitKind);
+    Bytes bad_init_bytes = expected;
+    bad_init_bytes[7] = 3;
+    EXPECT_ERROR(decode_globals(bad_init_bytes.data(), bad_init_bytes.size()),
+                 ErrorCode::InvalidGlobalInitKind);
+
+    // Reserved flag bits (writer and reader); bits 0..2 are legal.
+    GlobalTable bad_flags;
+    bad = first;
+    bad.flags = 0x0008;
+    bad_flags.add(bad);
+    EXPECT_ERROR(encode_globals(bad_flags), ErrorCode::InvalidGlobalFlags);
+    Bytes bad_flag_bytes = expected;
+    bad_flag_bytes[10] = 0x01;
+    EXPECT_ERROR(decode_globals(bad_flag_bytes.data(), bad_flag_bytes.size()),
+                 ErrorCode::InvalidGlobalFlags);
+    GlobalTable known_flags;
+    bad = first;
+    bad.flags = kGlobalFlagsMask;
+    known_flags.add(bad);
+    CHECK(decode_globals(encode_globals(known_flags)).globals[0].flags ==
+          kGlobalFlagsMask);
+
+    // Duplicate global_id (writer and reader).
+    GlobalTable duplicate;
+    duplicate.add(first);
+    Global second = first;
+    second.symbol_id = 9;
+    duplicate.add(second);
+    EXPECT_ERROR(encode_globals(duplicate), ErrorCode::DuplicateGlobalId);
+    Bytes duplicate_bytes{
+        0x02, 0x00, 0x00, 0x00,
+        0x01, 0x02, 0x03, 0x02, 0x04, 0x05, 0x00,
+        0x01, 0x02, 0x03, 0x02, 0x04, 0x05, 0x00
+    };
+    EXPECT_ERROR(decode_globals(duplicate_bytes.data(), duplicate_bytes.size()),
+                 ErrorCode::DuplicateGlobalId);
 }
 
 // ---------------------------------------------------------------------------
@@ -1399,6 +1959,10 @@ void test_container() {
     CHECK(parsed.strings().entries.empty());
     CHECK(parsed.constants().constants.empty());
     CHECK(parsed.types().empty());
+    CHECK(parsed.symbols().empty());
+    CHECK(parsed.imports().empty());
+    CHECK(parsed.depends().empty());
+    CHECK(parsed.globals().empty());
     const Segment* types = parsed.find(SegmentId::Types);
     CHECK(types != nullptr);
     if (types != nullptr) {
@@ -1430,6 +1994,41 @@ void test_container() {
     all.set_ir(module);
     all.set_constants(constants);
     all.set_types(make_all_roles_types());
+
+    SymbolTable symbols;
+    Symbol symbol;
+    symbol.symbol_id = 11;
+    symbol.name_ref = 1;
+    symbol.kind = SymbolKind::Function;
+    symbol.flags = kSymbolFlagExported;
+    symbol.signature_ref = 2;
+    symbol.definition_ref = 3;
+    symbols.add(symbol);
+    ImportTable imports;
+    Import import;
+    import.import_id = 21;
+    import.name_ref = 1;
+    import.provider_ref = 2;
+    import.kind = 0x7F; // D17 gives kind no semantics; any u8 roundtrips
+    import.signature_ref = 3;
+    import.flags = 0xFFFF; // likewise for flags
+    imports.add(import);
+    DependTable depends;
+    depends.add(Depend{1, 0xFFFF}); // D17 gives Depend.flags no semantics
+    GlobalTable globals;
+    Global global;
+    global.global_id = 31;
+    global.symbol_id = 11;
+    global.type_id = 4;
+    global.init_kind = GlobalInitKind::Function;
+    global.init_ref = 5;
+    global.flags = kGlobalFlagInitGuard | kGlobalFlagThreadLocal;
+    globals.add(global);
+    all.set_symbols(symbols);
+    all.set_imports(imports);
+    all.set_depends(depends);
+    all.set_globals(globals);
+
     all.set_segment(SegmentId::Aliases, Bytes{0x00, 0x01, 0x02},
                     kSegmentFlagOptional);
     all.set_segment(SegmentId::Debug, Bytes{0x42}, kSegmentFlagOptional);
@@ -1461,6 +2060,38 @@ void test_container() {
                   record->items[6].slot == 0xFFFF);
             CHECK(record->items.size() == 11 &&
                   record->items[3].value_bits == 0xFEDCBA9876543210ull);
+        }
+    }
+    {
+        SymbolTable parsed_symbols = all_back.symbols();
+        CHECK(parsed_symbols.size() == 1);
+        CHECK(parsed_symbols.find(11) != nullptr);
+        if (parsed_symbols.find(11) != nullptr) {
+            CHECK(parsed_symbols.find(11)->kind == SymbolKind::Function);
+            CHECK(parsed_symbols.find(11)->flags == kSymbolFlagExported);
+            CHECK(parsed_symbols.find(11)->definition_ref == 3);
+        }
+        ImportTable parsed_imports = all_back.imports();
+        CHECK(parsed_imports.size() == 1);
+        CHECK(parsed_imports.find(21) != nullptr);
+        if (parsed_imports.find(21) != nullptr) {
+            CHECK(parsed_imports.find(21)->kind == 0x7F);
+            CHECK(parsed_imports.find(21)->flags == 0xFFFF);
+        }
+        DependTable parsed_depends = all_back.depends();
+        CHECK(parsed_depends.size() == 1);
+        CHECK(parsed_depends.find(1) != nullptr);
+        if (parsed_depends.find(1) != nullptr) {
+            CHECK(parsed_depends.find(1)->flags == 0xFFFF);
+        }
+        GlobalTable parsed_globals = all_back.globals();
+        CHECK(parsed_globals.size() == 1);
+        CHECK(parsed_globals.find(31) != nullptr);
+        if (parsed_globals.find(31) != nullptr) {
+            CHECK(parsed_globals.find(31)->init_kind ==
+                  GlobalInitKind::Function);
+            CHECK(parsed_globals.find(31)->flags ==
+                  (kGlobalFlagInitGuard | kGlobalFlagThreadLocal));
         }
     }
     std::uint16_t previous_id = 0;
@@ -1511,6 +2142,123 @@ void test_container_errors() {
         bad = typed_image;
         bad[types_entry.offset + 7] = 0x01; // reserved flag bit 8
         EXPECT_ERROR(RcifFile::parse(bad), ErrorCode::InvalidTypeFlags);
+    }
+    // SYMBOLS/IMPORTS/DEPENDS/GLOBALS are structured tables now: the writer
+    // validates their payloads and the reader rejects malformed ones.
+    {
+        RcifFile bad_symbols = make_base_file();
+        bad_symbols.set_segment(
+            SegmentId::Symbols,
+            Bytes{0x01, 0x00, 0x00, 0x00, 0x01, 0x02, 0x06,
+                  0x00, 0x00, 0x03, 0x04},
+            kSegmentFlagRequired);
+        EXPECT_ERROR(bad_symbols.serialize(), ErrorCode::InvalidSymbolKind);
+
+        RcifFile bad_imports = make_base_file();
+        bad_imports.set_segment(
+            SegmentId::Imports,
+            Bytes{0x02, 0x00, 0x00, 0x00, 0x05, 0x06, 0x07, 0x09, 0x08,
+                  0x34, 0x12, 0x05, 0x06, 0x07, 0x09, 0x08, 0x34, 0x12},
+            kSegmentFlagRequired);
+        EXPECT_ERROR(bad_imports.serialize(), ErrorCode::DuplicateImportId);
+
+        RcifFile short_depends = make_base_file();
+        short_depends.set_segment(SegmentId::Depends,
+                                  Bytes{0x01, 0x00, 0x00, 0x00, 0x01},
+                                  kSegmentFlagRequired);
+        EXPECT_ERROR(short_depends.serialize(), ErrorCode::Truncated);
+
+        RcifFile bad_globals = make_base_file();
+        bad_globals.set_segment(
+            SegmentId::Globals,
+            Bytes{0x01, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x03, 0x04,
+                  0x00, 0x00},
+            kSegmentFlagRequired);
+        EXPECT_ERROR(bad_globals.serialize(),
+                     ErrorCode::InvalidGlobalInitKind);
+
+        // Reader: invalid symbol kind.
+        SymbolTable good_symbols;
+        Symbol good_symbol;
+        good_symbol.symbol_id = 1;
+        good_symbol.name_ref = 2;
+        good_symbol.kind = SymbolKind::Function;
+        good_symbol.signature_ref = 3;
+        good_symbol.definition_ref = 4;
+        good_symbols.add(good_symbol);
+        RcifFile symbol_file = make_base_file();
+        symbol_file.set_symbols(good_symbols);
+        Bytes symbol_image = symbol_file.serialize();
+        const std::size_t symbol_off =
+            segment_payload_offset(symbol_image, SegmentId::Symbols);
+        CHECK(symbol_off < symbol_image.size());
+        if (symbol_off + 4 + 2 < symbol_image.size()) {
+            Bytes bad_symbol_image = symbol_image;
+            bad_symbol_image[symbol_off + 4 + 2] = 6; // kind
+            EXPECT_ERROR(RcifFile::parse(bad_symbol_image),
+                         ErrorCode::InvalidSymbolKind);
+        }
+
+        // Reader: duplicate import_id in the second import.
+        ImportTable good_imports;
+        Import import_a;
+        import_a.import_id = 1;
+        import_a.name_ref = 1;
+        import_a.provider_ref = 2;
+        import_a.kind = 3;
+        import_a.signature_ref = 4;
+        import_a.flags = 5;
+        Import import_b = import_a;
+        import_b.import_id = 2;
+        good_imports.add(import_a);
+        good_imports.add(import_b);
+        RcifFile import_file = make_base_file();
+        import_file.set_imports(good_imports);
+        Bytes import_image = import_file.serialize();
+        const std::size_t import_off =
+            segment_payload_offset(import_image, SegmentId::Imports);
+        CHECK(import_off < import_image.size());
+        if (import_off + 4 + 7 < import_image.size()) {
+            Bytes bad_import_image = import_image;
+            // count(4) + first import(7) = start of the second import_id.
+            bad_import_image[import_off + 4 + 7] = 1;
+            EXPECT_ERROR(RcifFile::parse(bad_import_image),
+                         ErrorCode::DuplicateImportId);
+        }
+
+        // Reader: DEPENDS count claims one entry but the payload is empty.
+        Bytes bad_depends_image = image;
+        const std::size_t depends_off =
+            segment_payload_offset(bad_depends_image, SegmentId::Depends);
+        CHECK(depends_off < bad_depends_image.size());
+        if (depends_off < bad_depends_image.size()) {
+            bad_depends_image[depends_off] = 1;
+            EXPECT_ERROR(RcifFile::parse(bad_depends_image),
+                         ErrorCode::Truncated);
+        }
+
+        // Reader: invalid global init_kind.
+        GlobalTable good_globals;
+        Global good_global;
+        good_global.global_id = 1;
+        good_global.symbol_id = 2;
+        good_global.type_id = 3;
+        good_global.init_kind = GlobalInitKind::Const;
+        good_global.init_ref = 4;
+        good_global.flags = kGlobalFlagInitGuard;
+        good_globals.add(good_global);
+        RcifFile global_file = make_base_file();
+        global_file.set_globals(good_globals);
+        Bytes global_image = global_file.serialize();
+        const std::size_t global_off =
+            segment_payload_offset(global_image, SegmentId::Globals);
+        CHECK(global_off < global_image.size());
+        if (global_off + 4 + 3 < global_image.size()) {
+            Bytes bad_global_image = global_image;
+            bad_global_image[global_off + 4 + 3] = 3; // init_kind
+            EXPECT_ERROR(RcifFile::parse(bad_global_image),
+                         ErrorCode::InvalidGlobalInitKind);
+        }
     }
     // Header/file size and segment table bounds.
     {
@@ -1661,6 +2409,10 @@ int main() {
     test_segment_entries();
     test_strings();
     test_ir();
+    test_symbols();
+    test_imports();
+    test_depends();
+    test_globals();
     test_consts();
     test_types();
     test_container();

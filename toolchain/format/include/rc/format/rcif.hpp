@@ -17,17 +17,19 @@
 //   * segment IDs, segment flags, ordering / overlap / alignment / range rules;
 //   * file-size, feature, target-id and required-segment rules for .rci;
 //   * STRINGS (D17 section 7) encode/decode;
-//   * IR (D17 section 8) structures, a builder, and encode/decode;
+//   * IR (D17 section 8) structures, a builder, encode/decode, and the
+//     approved block-terminator rule described below;
 //   * CONST (D17 section 10) encode/decode for kinds 0..6;
 //   * TYPES (D17 section 11) TypeTable/TypeRecord/TypeItem encode/decode and
 //     structural validation under the corrected kind, flag and item-role
 //     schema described below;
+//   * SYMBOLS (D17 section 12), IMPORTS (section 14), DEPENDS (section 15) and
+//     GLOBALS (section 16) table encode/decode and structural validation;
 //   * opaque payload storage for every other .rci-allowed D17 segment ID.
 //
 // Deliberately NOT implemented in this pass (payloads stay opaque):
-//   SYMBOLS, IMPORTS, DEPENDS, GLOBALS, TEMPLATES, EMBED, EXTINFO, TARGETS,
-//   ALIASES, DEBUG. The writer validates only the container rules for those
-//   segments, never their payload bytes.
+//   TEMPLATES, EMBED, EXTINFO, TARGETS, ALIASES, DEBUG. The writer validates
+//   only the container rules for those segments, never their payload bytes.
 //
 // Approved corrections to the D17 type schema (section 11) implemented here:
 //   * Type kinds are 0..20 in contiguous categories:
@@ -74,14 +76,27 @@
 //     natural encoding: i64/u64 = 8-byte little-endian, f64 = 8-byte IEEE-754
 //     little-endian, string = varuint length + bytes, bytes = varuint length +
 //     bytes, type_ref = varuint reference, null = no payload.
-//   * IR "last instruction must be a terminator" cannot be checked because
-//     D17 never enumerates which opcodes terminate (it explicitly says there
-//     is no terminator_kind). That rule is not enforced.
+//   * The D17 section 8 rule "the last instruction of a block must be a
+//     terminator" is enforced with an approved correction: D17 never lists
+//     which opcodes terminate (it explicitly says there is no
+//     terminator_kind), so this implementation uses the fixed set RET (0x28),
+//     BR (0x29), COND_BR (0x2A), SWITCH (0x2B), UNREACHABLE (0x2C) and
+//     THROW (0x36). Every Block must contain at least one instruction and its
+//     last instruction must be in that set. The COND_BR operand/target layout
+//     is not validated: D17 defines no operand layout for it.
 //   * Function target_id membership in TARGETS, variant signature equality,
-//     and TRY_* opcode/exception-table agreement need SYMBOLS/TARGETS (still
-//     opaque here) or semantic opcode knowledge; only the numeric target range
-//     (0..4), uniqueness of (symbol_id, target_id) and exception block
-//     references are checked in IR.
+//     and TRY_* opcode/exception-table agreement need TARGETS (still opaque
+//     here) or semantic opcode knowledge; only the numeric target range
+//     (0..4), uniqueness of (symbol_id, target_id), block terminators and
+//     exception block references are checked in IR.
+//   * SYMBOLS/IMPORTS/DEPENDS/GLOBALS tables are validated structurally only:
+//     name_ref, provider_ref, signature_ref, definition_ref, init_ref,
+//     type_id and symbol_id are never resolved against STRINGS, TYPES,
+//     SYMBOLS, CONST or IR. Undefined reference resolution and ID derivation
+//     are not implemented in this pass.
+//   * D17 does not define a closed set of Import.kind (u8) or Import.flags
+//     (u16) values, nor any meaning for Depend.flags (u16). Those fields are
+//     preserved verbatim; no value is rejected and none is interpreted.
 //   * Segment payload consistency for feature bits (for example has_debug vs
 //     a DEBUG segment) is not cross-checked: D17 does not state such a rule.
 //
@@ -182,7 +197,16 @@ enum class ErrorCode : std::uint32_t {
     InvalidTypeKind = 26,
     InvalidTypeFlags = 27,
     InvalidTypeItemRole = 28,
-    DuplicateTypeId = 29
+    DuplicateTypeId = 29,
+    InvalidSymbolKind = 30,
+    InvalidSymbolFlags = 31,
+    DuplicateSymbolId = 32,
+    DuplicateImportId = 33,
+    InvalidGlobalInitKind = 34,
+    InvalidGlobalFlags = 35,
+    DuplicateGlobalId = 36,
+    EmptyBlock = 37,
+    InvalidBlockTerminator = 38
 };
 
 const char* error_code_name(ErrorCode code) noexcept;
@@ -478,6 +502,215 @@ inline TypeTable decode_types(const Bytes& data) {
 }
 
 // ---------------------------------------------------------------------------
+// SYMBOLS (D17 section 12)
+// ---------------------------------------------------------------------------
+
+enum class SymbolKind : std::uint8_t {
+    Function = 0,
+    Type = 1,
+    Global = 2,
+    Constant = 3,
+    TemplateGroup = 4,
+    TemplateMember = 5
+};
+
+inline constexpr std::uint8_t kSymbolKindMax = 5;
+
+inline constexpr std::uint16_t kSymbolFlagExported = 0x0001u;
+inline constexpr std::uint16_t kSymbolFlagConst = 0x0002u;
+inline constexpr std::uint16_t kSymbolFlagThreadLocal = 0x0004u;
+inline constexpr std::uint16_t kSymbolFlagStdOrigin = 0x0008u;
+inline constexpr std::uint16_t kSymbolFlagTemplateMember = 0x0010u;
+inline constexpr std::uint16_t kSymbolFlagStaticLocal = 0x0020u;
+inline constexpr std::uint16_t kSymbolFlagOperator = 0x0040u;
+inline constexpr std::uint16_t kSymbolFlagMethodConst = 0x0080u;
+inline constexpr std::uint16_t kSymbolFlagsMask = 0x00FFu;
+
+// D17 gives no widths for the variable fields, but "id -> varuint" and the
+// header/count words fix the rest: kind is u8, flags is u16, and every ID or
+// reference field (symbol_id, name_ref, signature_ref, definition_ref) is a
+// varuint.
+struct Symbol {
+    std::uint64_t symbol_id = 0;
+    std::uint64_t name_ref = 0;
+    SymbolKind kind = SymbolKind::Function;
+    std::uint16_t flags = 0;
+    std::uint64_t signature_ref = 0;
+    std::uint64_t definition_ref = 0;
+};
+
+struct SymbolTable {
+    std::vector<Symbol> symbols;
+
+    // Appends a symbol and returns its table index (not its symbol_id).
+    std::size_t add(Symbol value);
+
+    // Linear lookup by symbol_id; nullptr when absent.
+    const Symbol* find(std::uint64_t symbol_id) const noexcept;
+
+    std::size_t size() const noexcept {
+        return symbols.size();
+    }
+
+    bool empty() const noexcept {
+        return symbols.empty();
+    }
+};
+
+// Structural validation: kind in 0..5, only bits 0..7 in flags, symbol_id
+// values unique, symbol_count fits u32.
+// References are not resolved and the flags are not interpreted beyond the
+// bit mask.
+void validate_symbols(const SymbolTable& table);
+
+Bytes encode_symbols(const SymbolTable& table);
+SymbolTable decode_symbols(const std::uint8_t* data, std::size_t size);
+inline SymbolTable decode_symbols(const Bytes& data) {
+    return decode_symbols(data.data(), data.size());
+}
+
+// ---------------------------------------------------------------------------
+// IMPORTS (D17 section 14)
+// ---------------------------------------------------------------------------
+
+// D17 does not define the semantics or a closed value set for Import.kind
+// (u8) or Import.flags (u16). Both fields are preserved verbatim and are never
+// rejected or interpreted by this implementation. import_id uniqueness is a
+// structural rule of this implementation, not a D17 semantic constraint.
+struct Import {
+    std::uint64_t import_id = 0;
+    std::uint64_t name_ref = 0;
+    std::uint64_t provider_ref = 0;
+    std::uint8_t kind = 0;
+    std::uint64_t signature_ref = 0;
+    std::uint16_t flags = 0;
+};
+
+struct ImportTable {
+    std::vector<Import> imports;
+
+    // Appends an import and returns its table index (not its import_id).
+    std::size_t add(Import value);
+
+    // Linear lookup by import_id; nullptr when absent.
+    const Import* find(std::uint64_t import_id) const noexcept;
+
+    std::size_t size() const noexcept {
+        return imports.size();
+    }
+
+    bool empty() const noexcept {
+        return imports.empty();
+    }
+};
+
+// Structural validation: import_id values unique and import_count fits u32.
+// kind and flags are deliberately unconstrained (see the comment above).
+void validate_imports(const ImportTable& table);
+
+Bytes encode_imports(const ImportTable& table);
+ImportTable decode_imports(const std::uint8_t* data, std::size_t size);
+inline ImportTable decode_imports(const Bytes& data) {
+    return decode_imports(data.data(), data.size());
+}
+
+// ---------------------------------------------------------------------------
+// DEPENDS (D17 section 15)
+// ---------------------------------------------------------------------------
+
+// D17 defines no Depend.flags bits, so flags is preserved verbatim and never
+// interpreted. A Depend has no ID; DependTable::find matches the name_ref.
+struct Depend {
+    std::uint64_t name_ref = 0;
+    std::uint16_t flags = 0;
+};
+
+struct DependTable {
+    std::vector<Depend> depends;
+
+    // Appends a depend and returns its table index.
+    std::size_t add(Depend value);
+
+    // Linear lookup by name_ref (first match); nullptr when absent.
+    const Depend* find(std::uint64_t name_ref) const noexcept;
+
+    std::size_t size() const noexcept {
+        return depends.size();
+    }
+
+    bool empty() const noexcept {
+        return depends.empty();
+    }
+};
+
+// Structural validation: depend_count fits u32. name_ref and flags are not
+// constrained or resolved.
+void validate_depends(const DependTable& table);
+
+Bytes encode_depends(const DependTable& table);
+DependTable decode_depends(const std::uint8_t* data, std::size_t size);
+inline DependTable decode_depends(const Bytes& data) {
+    return decode_depends(data.data(), data.size());
+}
+
+// ---------------------------------------------------------------------------
+// GLOBALS (D17 section 16)
+// ---------------------------------------------------------------------------
+
+enum class GlobalInitKind : std::uint8_t {
+    Zero = 0,
+    Const = 1,
+    Function = 2
+};
+
+inline constexpr std::uint8_t kGlobalInitKindMax = 2;
+
+inline constexpr std::uint16_t kGlobalFlagStaticLocal = 0x0001u;
+inline constexpr std::uint16_t kGlobalFlagThreadLocal = 0x0002u;
+inline constexpr std::uint16_t kGlobalFlagInitGuard = 0x0004u;
+inline constexpr std::uint16_t kGlobalFlagsMask = 0x0007u;
+
+// D17 gives no widths for the variable fields: global_id, symbol_id, type_id
+// and init_ref are varuints, init_kind is u8, flags is u16.
+struct Global {
+    std::uint64_t global_id = 0;
+    std::uint64_t symbol_id = 0;
+    std::uint64_t type_id = 0;
+    GlobalInitKind init_kind = GlobalInitKind::Zero;
+    std::uint64_t init_ref = 0;
+    std::uint16_t flags = 0;
+};
+
+struct GlobalTable {
+    std::vector<Global> globals;
+
+    // Appends a global and returns its table index (not its global_id).
+    std::size_t add(Global value);
+
+    // Linear lookup by global_id; nullptr when absent.
+    const Global* find(std::uint64_t global_id) const noexcept;
+
+    std::size_t size() const noexcept {
+        return globals.size();
+    }
+
+    bool empty() const noexcept {
+        return globals.empty();
+    }
+};
+
+// Structural validation: init_kind in 0..2, only bits 0..2 in flags,
+// global_id values unique, global_count fits u32. type_id/symbol_id/init_ref
+// are not resolved.
+void validate_globals(const GlobalTable& table);
+
+Bytes encode_globals(const GlobalTable& table);
+GlobalTable decode_globals(const std::uint8_t* data, std::size_t size);
+inline GlobalTable decode_globals(const Bytes& data) {
+    return decode_globals(data.data(), data.size());
+}
+
+// ---------------------------------------------------------------------------
 // IR (D17 section 8)
 // ---------------------------------------------------------------------------
 
@@ -615,14 +848,22 @@ struct IrModule {
     std::vector<Function> functions;
 };
 
+// The block-terminator set used by this implementation (an approved correction;
+// D17 section 8 states the rule but never enumerates the opcodes): RET (0x28),
+// BR (0x29), COND_BR (0x2A), SWITCH (0x2B), UNREACHABLE (0x2C), THROW (0x36).
+bool is_terminator_opcode(std::uint16_t opcode) noexcept;
+
 // Structural validation shared by the IR encoder and decoder:
 //   * function target_id is in 0..4 (membership in the opaque TARGETS segment
 //     is not checked in this pass);
+//   * each Block has at least one instruction and its last instruction is a
+//     terminator from is_terminator_opcode();
 //   * operand kinds are 0..6;
 //   * exception block references are 0 or name a block of the same function;
 //   * (symbol_id, target_id) pairs are unique across the module.
-// It does not enforce terminator opcodes, signature equality of variants,
-// TARGETS membership, or TRY_*/CATCH opcode/table agreement (see file header).
+// It does not validate COND_BR operand/target layout (D17 defines none), does
+// not enforce signature equality of variants, TARGETS membership, or
+// TRY_*/CATCH opcode/table agreement (see file header).
 void validate_ir(const IrModule& module);
 
 Bytes encode_ir(const IrModule& module);
@@ -702,13 +943,15 @@ struct Segment {
 
 // .rci container. Every D17 segment ID allowed in .rci is stored (the segment
 // table codec itself covers all 16 IDs); payloads other than
-// IR/STRINGS/CONST/TYPES are opaque and never interpreted or validated.
+// IR/STRINGS/CONST/TYPES/SYMBOLS/IMPORTS/DEPENDS/GLOBALS are opaque and never
+// interpreted or validated.
 //
 // Writer rules (serialize): known IDs only, no duplicate IDs, valid segment
 // flags, EXPORTS and DOCS forbidden, all mandatory .rci segments present
 // (IR/STRINGS/CONST/TYPES/SYMBOLS/IMPORTS/DEPENDS/GLOBALS), DEBUG (if present)
 // last, segments emitted in ascending ID order, 8-byte aligned offsets,
-// IR/STRINGS/CONST/TYPES payloads structurally validated.
+// IR/STRINGS/CONST/TYPES/SYMBOLS/IMPORTS/DEPENDS/GLOBALS payloads structurally
+// validated.
 //
 // Reader rules (parse): the same rules plus magic/version/kind/endian,
 // header_size/file_size, reserved bytes, headers flags, required features,
@@ -735,6 +978,10 @@ public:
     void set_ir(const IrModule& module);
     void set_constants(const ConstPool& pool);
     void set_types(const TypeTable& table);
+    void set_symbols(const SymbolTable& table);
+    void set_imports(const ImportTable& table);
+    void set_depends(const DependTable& table);
+    void set_globals(const GlobalTable& table);
 
     // Typed accessors; throw MissingSegment when the segment is absent and the
     // section decoding error when the payload is malformed.
@@ -742,6 +989,10 @@ public:
     IrModule ir() const;
     ConstPool constants() const;
     TypeTable types() const;
+    SymbolTable symbols() const;
+    ImportTable imports() const;
+    DependTable depends() const;
+    GlobalTable globals() const;
 
     // Serializes the whole file. The segment vector may be in any order; it is
     // emitted sorted by ID. Returns the complete byte image.
