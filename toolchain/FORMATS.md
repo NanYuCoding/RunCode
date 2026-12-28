@@ -328,13 +328,22 @@ D37 ISA：
 ```text
 D17 RCIF1：
   已实现 64B header、segments、STRINGS、IR（Function/Block/Instruction/Operand）、
-  CONST（kind 0..6）以及非核心段的 opaque 往返
-  TYPES / SYMBOLS / IMPORTS / DEPENDS / GLOBALS / TEMPLATES / EMBED /
-  EXTINFO / TARGETS / ALIASES / DEBUG 的 payload 语义仍未实现
-  D17 类型 kind 0..15 缺 short/long/double/signed/unsigned/引用；
-  type_ref/signature_ref 当前保持 opaque varuint，未发明新 kind
+  CONST（kind 0..6）、TYPES（TypeRecord/TypeItem）以及非核心段的 opaque 往返
+  TypeKind 0..20：Void..Pack 保持 D17 编号；kind 5 = Struct（D17 旧称 record，
+  不是语言关键字）；新增 Short=16 / Long=17 / Double=18 / Reference=19 /
+  RvalueReference=20
+  Type.flags bit7 = unsigned（仅 Char/Short/Int/Long）；TypeId semantic_flags
+  bit5 = unsigned（常量已定义，canonical TypeId 字节仍未计算）
+  const 作用于其直接修饰的类型节点：const int* = Pointer(base=const int)；
+  const (int*) = const Pointer；const int& = Reference(base=const int)
+  IR/CONST/TYPES 中的 type_ref/signature_ref 仍是本地 varuint；tagged TypeRef
+  只属于 canonical TypeId 语义，不混入线格式
+  TypeItem 保留 D17 公共头 role+flags；visibility/default_kind/param_kind 为
+  u8，value_bits 为 u64，slot 为 u16（D17 未给宽度，已记录为当前实现口径）
+  尚未实现：canonical TypeId 字节；TYPES 引用解析；SYMBOLS/IMPORTS/DEPENDS/
+  GLOBALS/TEMPLATES/EMBED/EXTINFO/TARGETS/ALIASES/DEBUG 的 payload 语义
   CONST payload 采用：i64/u64/f64 8B LE；string/bytes varuint+bytes；
-  type_ref 单 varuint；null 无 payload（需在真实常量发射前确认）
+  type_ref 单 varuint；null 无 payload
 ```
 
 ```text

@@ -265,25 +265,29 @@ M0 前端、类型检查与 AST 解释器已实现并冻结（见 MVP.md、M0-FR
 RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Builder/Debugger 仍待完成
 ```
 
-## 12. RCIF1 类型/IR 设计缺口
+## 12. RCIF1 类型/IR 剩余缺口
 
 ```text
-进入 M0 → RCIF1 lowering 前必须裁决：
-  D17 TYPES kind 0..15 缺 short / long / double、
-  signed/unsigned 变体、引用 (&) 与右值引用 (&&)
-  D17 的 type_ref / signature_ref 仍是 opaque varuint
-  D17 CONST kind 5 的 payload 未定义
-  D17 没有定义 IR terminator opcode 集合
+已裁决并实现：
+  TypeKind 0..20，kind 5 = Struct（D17 旧称 record）
+  Short=16 / Long=17 / Double=18 / Reference=19 / RvalueReference=20
+  Type.flags bit7 unsigned（仅 Char/Short/Int/Long）
+  TypeId semantic_flags bit5 unsigned（常量；canonical 字节尚未计算）
+  const 语义：const int* / const (int*) / const int& 的 base 与 flags 规则
+  TYPES 的 TypeRecord/TypeItem 结构化编解码（D17 公共头保留）
 ```
 
 ```text
-当前实现：
-  不发明类型 kind
-  TYPES / SYMBOLS / IMPORTS / DEPENDS / GLOBALS 等保持 opaque
-  仅完成容器、STRINGS、IR 指令结构、CONST 编码（含上述 payload 选择）
+进入 lowering 前仍需裁决/实现：
+  canonical TypeId 字节与 TypeRef 规则
+  TYPES 引用的解析/校验
+  IR terminator opcode 集合（D17 尚未定义，当前不强制）
+  CONST kind 5 payload 与 type_ref 的最终确认
+  TypeItem flags/visibility/default_kind/param_kind 的语义
+  SYMBOLS / IMPORTS / DEPENDS / GLOBALS 等 payload
 ```
 
 ```text
-这些是 RCIF1 设计缺口，不是语言语义缺口；
+这些是 RCIF1 设计/实现缺口，不是语言语义缺口；
 不得用类型名字符串或指针类型悄悄替代引用/位宽语义。
 ```

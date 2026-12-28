@@ -94,8 +94,7 @@ RcifFile make_base_file() {
     file.set_ir(IrModule{});
     file.set_strings(StringTable{});
     file.set_constants(ConstPool{});
-    file.set_segment(SegmentId::Types, Bytes{0x11, 0x22, 0x33, 0x44},
-                     kSegmentFlagRequired);
+    file.set_types(TypeTable{});
     file.set_segment(SegmentId::Symbols, Bytes{0x55, 0x66, 0x77, 0x88},
                      kSegmentFlagRequired);
     file.set_segment(SegmentId::Imports, Bytes{0x99, 0xAA, 0xBB, 0xCC},
@@ -105,6 +104,100 @@ RcifFile make_base_file() {
     file.set_segment(SegmentId::Globals, Bytes{0x02, 0x03, 0x04, 0x05},
                      kSegmentFlagRequired);
     return file;
+}
+
+// One class record that carries an item for every D17 TypeItem role, with
+// distinct values so a roundtrip that swaps fields cannot go unnoticed.
+TypeTable make_all_roles_types() {
+    TypeTable table;
+    TypeRecord record;
+    record.type_id = 40;
+    record.kind = TypeKind::Class;
+    record.flags = static_cast<std::uint16_t>(
+        kTypeFlagConst | kTypeFlagVtable | kTypeFlagFinal);
+    record.name_ref = 7;
+    record.base_type_id = 3;
+
+    TypeItem field;
+    field.role = TypeItemRole::Field;
+    field.name_ref = 101;
+    field.type_id = 102;
+    field.visibility = 3;
+    record.items.push_back(field);
+
+    TypeItem parameter;
+    parameter.role = TypeItemRole::Parameter;
+    parameter.flags = 0x1234;
+    parameter.name_ref = 103;
+    parameter.type_id = 104;
+    parameter.default_kind = 5;
+    parameter.default_ref = 105;
+    record.items.push_back(parameter);
+
+    TypeItem return_item;
+    return_item.role = TypeItemRole::Return;
+    return_item.flags = 0x0001;
+    return_item.type_id = 106;
+    record.items.push_back(return_item);
+
+    TypeItem enum_value;
+    enum_value.role = TypeItemRole::EnumValue;
+    enum_value.name_ref = 107;
+    enum_value.value_bits = 0xFEDCBA9876543210ull;
+    record.items.push_back(enum_value);
+
+    TypeItem type_param;
+    type_param.role = TypeItemRole::TypeParam;
+    type_param.name_ref = 108;
+    type_param.param_kind = 9;
+    record.items.push_back(type_param);
+
+    TypeItem capture;
+    capture.role = TypeItemRole::Capture;
+    capture.name_ref = 109;
+    capture.type_id = 110;
+    record.items.push_back(capture);
+
+    TypeItem method;
+    method.role = TypeItemRole::Method;
+    method.flags = 0xFFFF;
+    method.name_ref = 111;
+    method.symbol_id = 112;
+    method.signature_ref = 113;
+    method.visibility = 114;
+    method.slot = kTypeItemNoSlot;
+    record.items.push_back(method);
+
+    TypeItem constructor_item;
+    constructor_item.role = TypeItemRole::Constructor;
+    constructor_item.symbol_id = 115;
+    constructor_item.signature_ref = 116;
+    constructor_item.visibility = 117;
+    record.items.push_back(constructor_item);
+
+    TypeItem destructor_item;
+    destructor_item.role = TypeItemRole::Destructor;
+    destructor_item.symbol_id = 118;
+    destructor_item.signature_ref = 119;
+    destructor_item.visibility = 120;
+    record.items.push_back(destructor_item);
+
+    TypeItem operator_item;
+    operator_item.role = TypeItemRole::Operator;
+    operator_item.symbol_id = 121;
+    operator_item.signature_ref = 122;
+    operator_item.visibility = 123;
+    record.items.push_back(operator_item);
+
+    TypeItem nested_type;
+    nested_type.role = TypeItemRole::NestedType;
+    nested_type.name_ref = 124;
+    nested_type.type_id = 125;
+    nested_type.visibility = 126;
+    record.items.push_back(nested_type);
+
+    table.add(record);
+    return table;
 }
 
 // ---------------------------------------------------------------------------
@@ -762,6 +855,487 @@ void test_consts() {
 }
 
 // ---------------------------------------------------------------------------
+// TYPES
+// ---------------------------------------------------------------------------
+
+void test_types() {
+    // Corrected kind table: Struct is 5; Short/Long/Double and the two
+    // reference kinds occupy 16..20. There is no Record kind.
+    CHECK(static_cast<unsigned>(TypeKind::Void) == 0);
+    CHECK(static_cast<unsigned>(TypeKind::Bool) == 1);
+    CHECK(static_cast<unsigned>(TypeKind::Char) == 2);
+    CHECK(static_cast<unsigned>(TypeKind::Int) == 3);
+    CHECK(static_cast<unsigned>(TypeKind::Float) == 4);
+    CHECK(static_cast<unsigned>(TypeKind::Struct) == 5);
+    CHECK(static_cast<unsigned>(TypeKind::Class) == 6);
+    CHECK(static_cast<unsigned>(TypeKind::Enum) == 7);
+    CHECK(static_cast<unsigned>(TypeKind::Pointer) == 8);
+    CHECK(static_cast<unsigned>(TypeKind::Array) == 9);
+    CHECK(static_cast<unsigned>(TypeKind::Function) == 10);
+    CHECK(static_cast<unsigned>(TypeKind::Method) == 11);
+    CHECK(static_cast<unsigned>(TypeKind::TypeParam) == 12);
+    CHECK(static_cast<unsigned>(TypeKind::Nominal) == 13);
+    CHECK(static_cast<unsigned>(TypeKind::Group) == 14);
+    CHECK(static_cast<unsigned>(TypeKind::Pack) == 15);
+    CHECK(static_cast<unsigned>(TypeKind::Short) == 16);
+    CHECK(static_cast<unsigned>(TypeKind::Long) == 17);
+    CHECK(static_cast<unsigned>(TypeKind::Double) == 18);
+    CHECK(static_cast<unsigned>(TypeKind::Reference) == 19);
+    CHECK(static_cast<unsigned>(TypeKind::RvalueReference) == 20);
+    CHECK(kTypeKindMax == 20);
+
+    // Flags and documented-only TypeId semantic flag values.
+    CHECK(kTypeFlagStdOrigin == 0x0001u);
+    CHECK(kTypeFlagConst == 0x0002u);
+    CHECK(kTypeFlagVirtual == 0x0004u);
+    CHECK(kTypeFlagOverride == 0x0008u);
+    CHECK(kTypeFlagFinal == 0x0010u);
+    CHECK(kTypeFlagThreadLocal == 0x0020u);
+    CHECK(kTypeFlagVtable == 0x0040u);
+    CHECK(kTypeFlagUnsigned == 0x0080u);
+    CHECK(kTypeFlagsMask == 0x00FFu);
+    CHECK(kTypeSemanticFlagConst == 0x0001u);
+    CHECK(kTypeSemanticFlagVirtual == 0x0002u);
+    CHECK(kTypeSemanticFlagOverride == 0x0004u);
+    CHECK(kTypeSemanticFlagFinal == 0x0008u);
+    CHECK(kTypeSemanticFlagVtable == 0x0010u);
+    CHECK(kTypeSemanticFlagUnsigned == 0x0020u);
+    CHECK(kTypeSemanticFlagsMask == 0x003Fu);
+    CHECK(static_cast<unsigned>(TypeItemRole::Field) == 0);
+    CHECK(static_cast<unsigned>(TypeItemRole::Parameter) == 1);
+    CHECK(static_cast<unsigned>(TypeItemRole::Return) == 2);
+    CHECK(static_cast<unsigned>(TypeItemRole::EnumValue) == 3);
+    CHECK(static_cast<unsigned>(TypeItemRole::TypeParam) == 4);
+    CHECK(static_cast<unsigned>(TypeItemRole::Capture) == 5);
+    CHECK(static_cast<unsigned>(TypeItemRole::Method) == 6);
+    CHECK(static_cast<unsigned>(TypeItemRole::Constructor) == 7);
+    CHECK(static_cast<unsigned>(TypeItemRole::Destructor) == 8);
+    CHECK(static_cast<unsigned>(TypeItemRole::Operator) == 9);
+    CHECK(static_cast<unsigned>(TypeItemRole::NestedType) == 10);
+    CHECK(kTypeItemRoleMax == 10);
+
+    // Golden TYPES payload: one Struct record with one field item.
+    TypeTable golden;
+    TypeRecord golden_record;
+    golden_record.type_id = 1;
+    golden_record.kind = TypeKind::Struct;
+    golden_record.flags = 0;
+    golden_record.name_ref = 2;
+    golden_record.base_type_id = 0;
+    TypeItem golden_field;
+    golden_field.role = TypeItemRole::Field;
+    golden_field.name_ref = 3;
+    golden_field.type_id = 4;
+    golden_field.visibility = 1;
+    golden_record.items.push_back(golden_field);
+    CHECK(golden.add(golden_record) == 0);
+    CHECK(golden.size() == 1);
+    CHECK(!golden.empty());
+    CHECK(golden.find(1) != nullptr);
+    CHECK(golden.find(1)->kind == TypeKind::Struct);
+    CHECK(golden.find(2) == nullptr);
+
+    Bytes golden_bytes{
+        0x01, 0x00, 0x00, 0x00,             // type_count
+        0x01,                               // type_id
+        0x05,                               // kind Struct
+        0x00, 0x00,                         // flags
+        0x02,                               // name_ref
+        0x00,                               // base_type_id
+        0x01,                               // item_count
+        0x00, 0x00, 0x00,                   // role field, item flags
+        0x03, 0x04, 0x01                    // name_ref, type_id, visibility
+    };
+    CHECK_BYTES(encode_types(golden), golden_bytes);
+
+    TypeTable golden_back = decode_types(golden_bytes);
+    CHECK(golden_back.size() == 1);
+    if (golden_back.size() == 1) {
+        const TypeRecord& record = golden_back.types[0];
+        CHECK(record.type_id == 1);
+        CHECK(record.kind == TypeKind::Struct);
+        CHECK(record.flags == 0);
+        CHECK(record.name_ref == 2);
+        CHECK(record.base_type_id == 0);
+        CHECK(record.items.size() == 1);
+        if (record.items.size() == 1) {
+            const TypeItem& item = record.items[0];
+            CHECK(item.role == TypeItemRole::Field);
+            CHECK(item.flags == 0);
+            CHECK(item.name_ref == 3);
+            CHECK(item.type_id == 4);
+            CHECK(item.visibility == 1);
+        }
+    }
+
+    for (std::size_t cut = 0; cut < golden_bytes.size(); ++cut) {
+        EXPECT_ERROR(decode_types(golden_bytes.data(), cut), ErrorCode::Truncated);
+    }
+    Bytes trailing = golden_bytes;
+    trailing.push_back(0x00);
+    EXPECT_ERROR(decode_types(trailing.data(), trailing.size()),
+                 ErrorCode::TrailingBytes);
+    EXPECT_ERROR(decode_types(nullptr, 0), ErrorCode::Truncated);
+
+    // Every kind 0..20 round-trips.
+    for (unsigned kind = 0; kind <= kTypeKindMax; ++kind) {
+        TypeTable table;
+        TypeRecord record;
+        record.type_id = 100 + kind;
+        record.kind = static_cast<TypeKind>(kind);
+        table.add(record);
+        TypeTable back = decode_types(encode_types(table));
+        CHECK(back.size() == 1);
+        CHECK(back.types[0].kind == static_cast<TypeKind>(kind));
+    }
+
+    // Empty table is a 4-byte zero count.
+    CHECK_BYTES(encode_types(TypeTable{}), (Bytes{0x00, 0x00, 0x00, 0x00}));
+    TypeTable empty_back = decode_types(Bytes{0x00, 0x00, 0x00, 0x00});
+    CHECK(empty_back.empty());
+    EXPECT_ERROR(decode_types(Bytes{0x00, 0x00, 0x00}), ErrorCode::Truncated);
+
+    // Reserved flag bits are rejected; all eight documented bits pass through.
+    {
+        TypeTable reserved;
+        TypeRecord record;
+        record.type_id = 1;
+        record.kind = TypeKind::Int;
+        record.flags = 0x0100;
+        reserved.add(record);
+        EXPECT_ERROR(encode_types(reserved), ErrorCode::InvalidTypeFlags);
+        record.flags = 0x8000;
+        reserved.types[0].flags = record.flags;
+        EXPECT_ERROR(encode_types(reserved), ErrorCode::InvalidTypeFlags);
+
+        TypeTable all_flags;
+        record.flags = kTypeFlagsMask;
+        all_flags.add(record);
+        TypeTable back = decode_types(encode_types(all_flags));
+        CHECK(back.types[0].flags == kTypeFlagsMask);
+    }
+
+    // The unsigned flag is legal only on char/short/int/long. Loop every kind
+    // so a future kind added to the table cannot silently bypass this rule.
+    for (unsigned kind = 0; kind <= kTypeKindMax; ++kind) {
+        TypeTable table;
+        TypeRecord record;
+        record.type_id = 1;
+        record.kind = static_cast<TypeKind>(kind);
+        record.flags = kTypeFlagUnsigned;
+        table.add(record);
+        const bool unsigned_allowed = kind == 2 || kind == 3 || kind == 16 || kind == 17;
+        if (unsigned_allowed) {
+            TypeTable back = decode_types(encode_types(table));
+            CHECK(back.types[0].flags == kTypeFlagUnsigned);
+        } else {
+            EXPECT_ERROR(encode_types(table), ErrorCode::InvalidTypeFlags);
+        }
+    }
+
+    // A record with an invalid kind, and malformed kind/flags bytes in the
+    // stream, are all rejected.
+    {
+        TypeTable bad_kind;
+        TypeRecord record;
+        record.type_id = 1;
+        record.kind = static_cast<TypeKind>(21);
+        bad_kind.add(record);
+        EXPECT_ERROR(encode_types(bad_kind), ErrorCode::InvalidTypeKind);
+
+        TypeTable int_table;
+        TypeRecord int_record;
+        int_record.type_id = 1;
+        int_record.kind = TypeKind::Int;
+        int_table.add(int_record);
+        Bytes int_bytes = encode_types(int_table);
+        CHECK_BYTES(int_bytes, (Bytes{0x01, 0x00, 0x00, 0x00,
+                                       0x01, 0x03, 0x00, 0x00,
+                                       0x00, 0x00, 0x00}));
+        Bytes bad_kind_bytes = int_bytes;
+        bad_kind_bytes[5] = 21;
+        EXPECT_ERROR(decode_types(bad_kind_bytes.data(), bad_kind_bytes.size()),
+                     ErrorCode::InvalidTypeKind);
+        Bytes bad_flags_bytes = int_bytes;
+        bad_flags_bytes[7] = 0x01; // reserved bit 8
+        EXPECT_ERROR(decode_types(bad_flags_bytes.data(), bad_flags_bytes.size()),
+                     ErrorCode::InvalidTypeFlags);
+        Bytes bad_unsigned_bytes = int_bytes;
+        bad_unsigned_bytes[5] = 1;    // bool
+        bad_unsigned_bytes[6] = 0x80; // unsigned
+        EXPECT_ERROR(
+            decode_types(bad_unsigned_bytes.data(), bad_unsigned_bytes.size()),
+            ErrorCode::InvalidTypeFlags);
+    }
+
+    // The unsigned flag round-trips on each allowed kind.
+    for (TypeKind kind : {TypeKind::Char, TypeKind::Short, TypeKind::Int,
+                          TypeKind::Long}) {
+        TypeTable table;
+        TypeRecord record;
+        record.type_id = 9;
+        record.kind = kind;
+        record.flags = static_cast<std::uint16_t>(kTypeFlagUnsigned | kTypeFlagConst);
+        table.add(record);
+        TypeTable back = decode_types(encode_types(table));
+        CHECK(back.types[0].kind == kind);
+        CHECK(back.types[0].flags ==
+              (kTypeFlagUnsigned | kTypeFlagConst));
+    }
+
+    // Duplicate type_ids.
+    {
+        TypeTable duplicate;
+        TypeRecord first;
+        first.type_id = 1;
+        first.kind = TypeKind::Int;
+        TypeRecord second;
+        second.type_id = 1;
+        second.kind = TypeKind::Float;
+        duplicate.add(first);
+        duplicate.add(second);
+        EXPECT_ERROR(encode_types(duplicate), ErrorCode::DuplicateTypeId);
+
+        Bytes duplicate_bytes{
+            0x02, 0x00, 0x00, 0x00,
+            0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, // type_id 1, int
+            0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00  // type_id 1, float
+        };
+        EXPECT_ERROR(decode_types(duplicate_bytes.data(), duplicate_bytes.size()),
+                     ErrorCode::DuplicateTypeId);
+    }
+
+    // Const applies to the node it directly prefixes:
+    //   const int*        -> Pointer(base = const Int), pointer flags clear
+    //   const (int*)      -> Pointer with the const flag, base = Int
+    //   const int&        -> Reference(base = const Int), reference clear
+    //   const int&&       -> RvalueReference(base = const Int), reference clear
+    {
+        TypeTable table;
+        TypeRecord int_type;
+        int_type.type_id = 1;
+        int_type.kind = TypeKind::Int;
+        table.add(int_type);
+
+        TypeRecord const_int;
+        const_int.type_id = 2;
+        const_int.kind = TypeKind::Int;
+        const_int.flags = kTypeFlagConst;
+        table.add(const_int);
+
+        TypeRecord pointer_to_const;
+        pointer_to_const.type_id = 3;
+        pointer_to_const.kind = TypeKind::Pointer;
+        pointer_to_const.base_type_id = 2;
+        table.add(pointer_to_const);
+
+        TypeRecord const_pointer;
+        const_pointer.type_id = 4;
+        const_pointer.kind = TypeKind::Pointer;
+        const_pointer.flags = kTypeFlagConst;
+        const_pointer.base_type_id = 1;
+        table.add(const_pointer);
+
+        TypeRecord reference_to_const;
+        reference_to_const.type_id = 5;
+        reference_to_const.kind = TypeKind::Reference;
+        reference_to_const.base_type_id = 2;
+        table.add(reference_to_const);
+
+        TypeRecord rvalue_reference_to_const;
+        rvalue_reference_to_const.type_id = 6;
+        rvalue_reference_to_const.kind = TypeKind::RvalueReference;
+        rvalue_reference_to_const.base_type_id = 2;
+        table.add(rvalue_reference_to_const);
+
+        TypeRecord reference_to_int;
+        reference_to_int.type_id = 7;
+        reference_to_int.kind = TypeKind::Reference;
+        reference_to_int.base_type_id = 1;
+        table.add(reference_to_int);
+
+        TypeTable back = decode_types(encode_types(table));
+        const TypeRecord* pointer = back.find(3);
+        const TypeRecord* const_pointer_back = back.find(4);
+        const TypeRecord* reference = back.find(5);
+        const TypeRecord* rvalue_reference = back.find(6);
+        const TypeRecord* plain_reference = back.find(7);
+        const TypeRecord* const_int_back = back.find(2);
+        const TypeRecord* int_back = back.find(1);
+        CHECK(pointer != nullptr);
+        CHECK(const_pointer_back != nullptr);
+        CHECK(reference != nullptr);
+        CHECK(rvalue_reference != nullptr);
+        CHECK(plain_reference != nullptr);
+        CHECK(const_int_back != nullptr);
+        CHECK(int_back != nullptr);
+        if (pointer != nullptr && const_pointer_back != nullptr &&
+            reference != nullptr && rvalue_reference != nullptr &&
+            plain_reference != nullptr && const_int_back != nullptr &&
+            int_back != nullptr) {
+            CHECK(pointer->kind == TypeKind::Pointer);
+            CHECK(pointer->flags == 0);
+            CHECK(pointer->base_type_id == 2);
+            CHECK((const_int_back->flags & kTypeFlagConst) != 0);
+
+            CHECK(const_pointer_back->kind == TypeKind::Pointer);
+            CHECK((const_pointer_back->flags & kTypeFlagConst) != 0);
+            CHECK(const_pointer_back->base_type_id == 1);
+            CHECK((int_back->flags & kTypeFlagConst) == 0);
+
+            CHECK(reference->kind == TypeKind::Reference);
+            CHECK(reference->flags == 0);
+            CHECK(reference->base_type_id == 2);
+            CHECK(rvalue_reference->kind == TypeKind::RvalueReference);
+            CHECK(rvalue_reference->flags == 0);
+            CHECK(rvalue_reference->base_type_id == 2);
+
+            CHECK(plain_reference->kind == TypeKind::Reference);
+            CHECK(plain_reference->flags == 0);
+            CHECK(plain_reference->base_type_id == 1);
+        }
+    }
+
+    // All TypeItem roles round-trip with their role-specific fields, item
+    // flags preserved verbatim, and non-role fields left at their defaults.
+    {
+        TypeTable all_roles = make_all_roles_types();
+        Bytes all_roles_bytes = encode_types(all_roles);
+        TypeTable back = decode_types(all_roles_bytes);
+        CHECK(back.size() == 1);
+        const TypeRecord* record = back.find(40);
+        CHECK(record != nullptr);
+        if (record != nullptr) {
+            CHECK(record->type_id == 40);
+            CHECK(record->kind == TypeKind::Class);
+            CHECK(record->flags ==
+                  static_cast<std::uint16_t>(kTypeFlagConst | kTypeFlagVtable |
+                                             kTypeFlagFinal));
+            CHECK(record->name_ref == 7);
+            CHECK(record->base_type_id == 3);
+            CHECK(record->items.size() == 11);
+            if (record->items.size() == 11) {
+                const TypeItem& field = record->items[0];
+                CHECK(field.role == TypeItemRole::Field);
+                CHECK(field.flags == 0);
+                CHECK(field.name_ref == 101);
+                CHECK(field.type_id == 102);
+                CHECK(field.visibility == 3);
+                CHECK(field.symbol_id == 0 && field.slot == 0);
+
+                const TypeItem& parameter = record->items[1];
+                CHECK(parameter.role == TypeItemRole::Parameter);
+                CHECK(parameter.flags == 0x1234);
+                CHECK(parameter.name_ref == 103);
+                CHECK(parameter.type_id == 104);
+                CHECK(parameter.default_kind == 5);
+                CHECK(parameter.default_ref == 105);
+                CHECK(parameter.value_bits == 0);
+
+                const TypeItem& return_item = record->items[2];
+                CHECK(return_item.role == TypeItemRole::Return);
+                CHECK(return_item.flags == 0x0001);
+                CHECK(return_item.type_id == 106);
+                CHECK(return_item.name_ref == 0);
+                CHECK(return_item.visibility == 0);
+
+                const TypeItem& enum_value = record->items[3];
+                CHECK(enum_value.role == TypeItemRole::EnumValue);
+                CHECK(enum_value.name_ref == 107);
+                CHECK(enum_value.value_bits == 0xFEDCBA9876543210ull);
+
+                const TypeItem& type_param = record->items[4];
+                CHECK(type_param.role == TypeItemRole::TypeParam);
+                CHECK(type_param.name_ref == 108);
+                CHECK(type_param.param_kind == 9);
+
+                const TypeItem& capture = record->items[5];
+                CHECK(capture.role == TypeItemRole::Capture);
+                CHECK(capture.name_ref == 109);
+                CHECK(capture.type_id == 110);
+
+                const TypeItem& method = record->items[6];
+                CHECK(method.role == TypeItemRole::Method);
+                CHECK(method.flags == 0xFFFF);
+                CHECK(method.name_ref == 111);
+                CHECK(method.symbol_id == 112);
+                CHECK(method.signature_ref == 113);
+                CHECK(method.visibility == 114);
+                CHECK(method.slot == 0xFFFF);
+
+                const TypeItem& constructor_item = record->items[7];
+                CHECK(constructor_item.role == TypeItemRole::Constructor);
+                CHECK(constructor_item.symbol_id == 115);
+                CHECK(constructor_item.signature_ref == 116);
+                CHECK(constructor_item.visibility == 117);
+                CHECK(constructor_item.name_ref == 0);
+
+                const TypeItem& destructor_item = record->items[8];
+                CHECK(destructor_item.role == TypeItemRole::Destructor);
+                CHECK(destructor_item.symbol_id == 118);
+                CHECK(destructor_item.signature_ref == 119);
+                CHECK(destructor_item.visibility == 120);
+
+                const TypeItem& operator_item = record->items[9];
+                CHECK(operator_item.role == TypeItemRole::Operator);
+                CHECK(operator_item.symbol_id == 121);
+                CHECK(operator_item.signature_ref == 122);
+                CHECK(operator_item.visibility == 123);
+
+                const TypeItem& nested_type = record->items[10];
+                CHECK(nested_type.role == TypeItemRole::NestedType);
+                CHECK(nested_type.name_ref == 124);
+                CHECK(nested_type.type_id == 125);
+                CHECK(nested_type.visibility == 126);
+            }
+        }
+        CHECK_BYTES(encode_types(back), all_roles_bytes);
+    }
+
+    // Invalid TypeItem role is rejected by both the writer and the reader.
+    {
+        TypeTable bad_role;
+        TypeRecord record;
+        record.type_id = 1;
+        record.kind = TypeKind::Pointer;
+        TypeItem item;
+        item.role = static_cast<TypeItemRole>(11);
+        record.items.push_back(item);
+        bad_role.add(record);
+        EXPECT_ERROR(encode_types(bad_role), ErrorCode::InvalidTypeItemRole);
+
+        Bytes bad_role_bytes{
+            0x01, 0x00, 0x00, 0x00,
+            0x01, 0x08, 0x00, 0x00, 0x00, 0x00, 0x01,
+            0x0B, 0x00, 0x00, 0x00 // role 11, flags, one payload byte
+        };
+        EXPECT_ERROR(decode_types(bad_role_bytes.data(), bad_role_bytes.size()),
+                     ErrorCode::InvalidTypeItemRole);
+    }
+
+    // Counts that cannot fit the remaining bytes are rejected before any
+    // allocation, both at table and item level.
+    {
+        EXPECT_ERROR(decode_types(Bytes{0xFF, 0xFF, 0xFF, 0xFF}),
+                     ErrorCode::Truncated);
+        Bytes count_two = encode_types(golden);
+        count_two[0] = 0x02;
+        EXPECT_ERROR(decode_types(count_two.data(), count_two.size()),
+                     ErrorCode::Truncated);
+        Bytes item_count_two = golden_bytes;
+        item_count_two[10] = 0x02; // one record, claims two field items
+        EXPECT_ERROR(decode_types(item_count_two.data(), item_count_two.size()),
+                     ErrorCode::Truncated);
+    }
+
+    // A missing TYPES segment is reported as such by the container accessor.
+    {
+        RcifFile missing;
+        EXPECT_ERROR(missing.types(), ErrorCode::MissingSegment);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Container
 // ---------------------------------------------------------------------------
 
@@ -805,11 +1379,11 @@ void test_container() {
         CHECK(entry.offset == 256u + static_cast<std::uint64_t>(i) * 8u);
         CHECK(entry.size == 4);
     }
-    // Empty IR/STRINGS/CONST payloads at their offsets, TYPES payload, padding.
+    // Empty IR/STRINGS/CONST/TYPES payloads at their offsets, padding at 284.
     CHECK(image[256] == 0 && image[257] == 0 && image[258] == 0 &&
           image[259] == 0);
-    CHECK(image[280] == 0x11 && image[281] == 0x22 && image[282] == 0x33 &&
-          image[283] == 0x44);
+    CHECK(image[280] == 0 && image[281] == 0 && image[282] == 0 &&
+          image[283] == 0);
     CHECK(image[284] == 0 && image[285] == 0 && image[286] == 0 &&
           image[287] == 0);
 
@@ -823,10 +1397,11 @@ void test_container() {
     CHECK(parsed.ir().functions.empty());
     CHECK(parsed.strings().entries.empty());
     CHECK(parsed.constants().constants.empty());
+    CHECK(parsed.types().empty());
     const Segment* types = parsed.find(SegmentId::Types);
     CHECK(types != nullptr);
     if (types != nullptr) {
-        CHECK(types->payload == Bytes({0x11, 0x22, 0x33, 0x44}));
+        CHECK(types->payload == Bytes({0x00, 0x00, 0x00, 0x00}));
     }
     CHECK(parsed.find(SegmentId::Debug) == nullptr);
     CHECK_BYTES(parsed.serialize(), image);
@@ -853,6 +1428,7 @@ void test_container() {
     all.set_strings(names);
     all.set_ir(module);
     all.set_constants(constants);
+    all.set_types(make_all_roles_types());
     all.set_segment(SegmentId::Aliases, Bytes{0x00, 0x01, 0x02},
                     kSegmentFlagOptional);
     all.set_segment(SegmentId::Debug, Bytes{0x42}, kSegmentFlagOptional);
@@ -871,6 +1447,21 @@ void test_container() {
     CHECK(all_back.strings().entries == names.entries);
     CHECK(all_back.ir().functions.size() == 1);
     CHECK(all_back.constants().constants.size() == 2);
+    {
+        TypeTable all_types = all_back.types();
+        CHECK(all_types.size() == 1);
+        const TypeRecord* record = all_types.find(40);
+        CHECK(record != nullptr);
+        if (record != nullptr) {
+            CHECK(record->kind == TypeKind::Class);
+            CHECK(record->items.size() == 11);
+            CHECK(record->items.size() == 11 &&
+                  record->items[6].role == TypeItemRole::Method &&
+                  record->items[6].slot == 0xFFFF);
+            CHECK(record->items.size() == 11 &&
+                  record->items[3].value_bits == 0xFEDCBA9876543210ull);
+        }
+    }
     std::uint16_t previous_id = 0;
     for (const Segment& segment : all_back.segments) {
         CHECK(static_cast<std::uint16_t>(segment.id) > previous_id);
@@ -897,19 +1488,28 @@ void test_container_errors() {
     RcifFile base = make_base_file();
     Bytes image = base.serialize();
 
-    // TYPES payload is opaque in this pass: arbitrary bytes are preserved.
+    // TYPES is structured now: arbitrary bytes are rejected, and a malformed
+    // kind / flag in an otherwise valid table fails the parse.
     {
         Bytes mutated = image;
         mutated[280] = 0xFF;
         mutated[281] = 0xFF;
         mutated[282] = 0xFF;
         mutated[283] = 0xFF;
-        RcifFile parsed = RcifFile::parse(mutated);
-        const Segment* types = parsed.find(SegmentId::Types);
-        CHECK(types != nullptr);
-        if (types != nullptr) {
-            CHECK(types->payload == Bytes({0xFF, 0xFF, 0xFF, 0xFF}));
-        }
+        EXPECT_ERROR(RcifFile::parse(mutated), ErrorCode::Truncated);
+
+        RcifFile typed = make_base_file();
+        typed.set_types(make_all_roles_types());
+        Bytes typed_image = typed.serialize();
+        SegmentEntry types_entry =
+            decode_segment_entry(typed_image.data() + 64 + 3 * 24, 24);
+        CHECK(types_entry.id == SegmentId::Types);
+        Bytes bad = typed_image;
+        bad[types_entry.offset + 5] = 21; // type record kind
+        EXPECT_ERROR(RcifFile::parse(bad), ErrorCode::InvalidTypeKind);
+        bad = typed_image;
+        bad[types_entry.offset + 7] = 0x01; // reserved flag bit 8
+        EXPECT_ERROR(RcifFile::parse(bad), ErrorCode::InvalidTypeFlags);
     }
     // Header/file size and segment table bounds.
     {
@@ -1033,6 +1633,23 @@ void test_container_errors() {
         CHECK(ir_segment != nullptr);
         if (ir_segment != nullptr) ir_segment->payload = Bytes{0x01};
         EXPECT_ERROR(bad_ir.serialize(), ErrorCode::Truncated);
+
+        RcifFile bad_types = make_base_file();
+        bad_types.set_segment(
+            SegmentId::Types,
+            Bytes{0x01, 0x00, 0x00, 0x00,
+                  0x01, 0x15, 0x00, 0x00, 0x00, 0x00, 0x00},
+            kSegmentFlagRequired);
+        EXPECT_ERROR(bad_types.serialize(), ErrorCode::InvalidTypeKind);
+
+        RcifFile duplicate_types = make_base_file();
+        duplicate_types.set_segment(
+            SegmentId::Types,
+            Bytes{0x02, 0x00, 0x00, 0x00,
+                  0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+                  0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00},
+            kSegmentFlagRequired);
+        EXPECT_ERROR(duplicate_types.serialize(), ErrorCode::DuplicateTypeId);
     }
 }
 
@@ -1044,6 +1661,7 @@ int main() {
     test_strings();
     test_ir();
     test_consts();
+    test_types();
     test_container();
     test_container_errors();
 

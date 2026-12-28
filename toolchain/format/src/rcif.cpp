@@ -131,6 +131,15 @@ constexpr std::size_t kMinInstructionBytes = 5;
 constexpr std::size_t kMinOperandBytes = 2;
 constexpr std::size_t kMinExceptionBytes = 6;
 constexpr std::size_t kMinConstantBytes = 3;
+// type_id, kind, flags, name_ref, base_type_id and item_count.
+constexpr std::size_t kMinTypeRecordBytes = 7;
+// role, flags and at least one payload byte (return has only type_id).
+constexpr std::size_t kMinTypeItemBytes = 4;
+
+bool type_kind_allows_unsigned(TypeKind kind) {
+    return kind == TypeKind::Char || kind == TypeKind::Short ||
+           kind == TypeKind::Int || kind == TypeKind::Long;
+}
 
 } // namespace
 
@@ -183,6 +192,10 @@ const char* error_code_name(ErrorCode code) noexcept {
     case ErrorCode::DuplicateFunctionVariant: return "duplicate-function-variant";
     case ErrorCode::CountOverflow: return "count-overflow";
     case ErrorCode::BuilderMisuse: return "builder-misuse";
+    case ErrorCode::InvalidTypeKind: return "invalid-type-kind";
+    case ErrorCode::InvalidTypeFlags: return "invalid-type-flags";
+    case ErrorCode::InvalidTypeItemRole: return "invalid-type-item-role";
+    case ErrorCode::DuplicateTypeId: return "duplicate-type-id";
     }
     return "unknown";
 }
@@ -591,6 +604,266 @@ ConstPool decode_consts(const std::uint8_t* data, std::size_t size) {
 }
 
 // ---------------------------------------------------------------------------
+// TYPES
+// ---------------------------------------------------------------------------
+
+std::size_t TypeTable::add(TypeRecord value) {
+    const std::uint64_t max_count = std::numeric_limits<std::uint32_t>::max();
+    if (static_cast<std::uint64_t>(types.size()) >= max_count) {
+        fail(ErrorCode::CountOverflow, "TYPES type_count exceeds u32");
+    }
+    types.push_back(std::move(value));
+    return types.size() - 1;
+}
+
+const TypeRecord* TypeTable::find(std::uint64_t type_id) const noexcept {
+    for (const TypeRecord& record : types) {
+        if (record.type_id == type_id) return &record;
+    }
+    return nullptr;
+}
+
+void validate_types(const TypeTable& table) {
+    if (static_cast<std::uint64_t>(table.types.size()) >
+        std::numeric_limits<std::uint32_t>::max()) {
+        fail(ErrorCode::CountOverflow, "TYPES type_count exceeds u32");
+    }
+    std::set<std::uint64_t> ids;
+    for (const TypeRecord& record : table.types) {
+        const unsigned kind = static_cast<unsigned>(record.kind);
+        if (kind > kTypeKindMax) {
+            fail(ErrorCode::InvalidTypeKind,
+                 "TYPES type " + number_text(record.type_id) +
+                     " has invalid kind " + number_text(kind) + " (valid 0..20)");
+        }
+        if ((record.flags &
+             static_cast<std::uint16_t>(~kTypeFlagsMask)) != 0) {
+            fail(ErrorCode::InvalidTypeFlags,
+                 "TYPES type " + number_text(record.type_id) +
+                     " has reserved type flag bits set: " +
+                     id_text(record.flags));
+        }
+        if ((record.flags & kTypeFlagUnsigned) != 0 &&
+            !type_kind_allows_unsigned(record.kind)) {
+            fail(ErrorCode::InvalidTypeFlags,
+                 "TYPES type " + number_text(record.type_id) +
+                     " sets the unsigned flag on kind " + number_text(kind) +
+                     " (only char/short/int/long may be unsigned)");
+        }
+        if (!ids.insert(record.type_id).second) {
+            fail(ErrorCode::DuplicateTypeId,
+                 "TYPES has more than one type with type_id " +
+                     number_text(record.type_id));
+        }
+        for (const TypeItem& item : record.items) {
+            const unsigned role = static_cast<unsigned>(item.role);
+            if (role > kTypeItemRoleMax) {
+                fail(ErrorCode::InvalidTypeItemRole,
+                     "TYPES type " + number_text(record.type_id) +
+                         " has invalid TypeItem role " + number_text(role) +
+                         " (valid 0..10)");
+            }
+        }
+    }
+}
+
+Bytes encode_types(const TypeTable& table) {
+    validate_types(table);
+    Bytes out;
+    append_u32(out, static_cast<std::uint32_t>(table.types.size()));
+    for (const TypeRecord& record : table.types) {
+        append_varuint(out, record.type_id);
+        append_u8(out, static_cast<std::uint8_t>(record.kind));
+        append_u16(out, record.flags);
+        append_varuint(out, record.name_ref);
+        append_varuint(out, record.base_type_id);
+        append_varuint(out, static_cast<std::uint64_t>(record.items.size()));
+        for (const TypeItem& item : record.items) {
+            append_u8(out, static_cast<std::uint8_t>(item.role));
+            append_u16(out, item.flags);
+            switch (item.role) {
+            case TypeItemRole::Field:
+                append_varuint(out, item.name_ref);
+                append_varuint(out, item.type_id);
+                append_u8(out, item.visibility);
+                break;
+            case TypeItemRole::Parameter:
+                append_varuint(out, item.name_ref);
+                append_varuint(out, item.type_id);
+                append_u8(out, item.default_kind);
+                append_varuint(out, item.default_ref);
+                break;
+            case TypeItemRole::Return:
+                append_varuint(out, item.type_id);
+                break;
+            case TypeItemRole::EnumValue:
+                append_varuint(out, item.name_ref);
+                append_u64(out, item.value_bits);
+                break;
+            case TypeItemRole::TypeParam:
+                append_varuint(out, item.name_ref);
+                append_u8(out, item.param_kind);
+                break;
+            case TypeItemRole::Capture:
+                append_varuint(out, item.name_ref);
+                append_varuint(out, item.type_id);
+                break;
+            case TypeItemRole::Method:
+                append_varuint(out, item.name_ref);
+                append_varuint(out, item.symbol_id);
+                append_varuint(out, item.signature_ref);
+                append_u8(out, item.visibility);
+                append_u16(out, item.slot);
+                break;
+            case TypeItemRole::Constructor:
+            case TypeItemRole::Destructor:
+            case TypeItemRole::Operator:
+                append_varuint(out, item.symbol_id);
+                append_varuint(out, item.signature_ref);
+                append_u8(out, item.visibility);
+                break;
+            case TypeItemRole::NestedType:
+                append_varuint(out, item.name_ref);
+                append_varuint(out, item.type_id);
+                append_u8(out, item.visibility);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+TypeTable decode_types(const std::uint8_t* data, std::size_t size) {
+    Reader reader(data, size);
+    const std::uint32_t type_count = reader.u32();
+    require_reader(reader, "TYPES", "type_count");
+
+    TypeTable table;
+    check_count_fits(type_count, reader.remaining(), kMinTypeRecordBytes,
+                     "TYPES type_count");
+    table.types.reserve(type_count);
+    for (std::uint32_t type_index = 0; type_index < type_count; ++type_index) {
+        TypeRecord record;
+        record.type_id = reader.varuint();
+        require_reader(reader, "TYPES", "type_id");
+        const std::uint8_t kind = reader.u8();
+        require_reader(reader, "TYPES", "kind");
+        if (kind > kTypeKindMax) {
+            fail(ErrorCode::InvalidTypeKind,
+                 "invalid TYPES kind " + number_text(kind) + " for type " +
+                     number_text(record.type_id) + " (valid 0..20)");
+        }
+        record.kind = static_cast<TypeKind>(kind);
+        record.flags = reader.u16();
+        require_reader(reader, "TYPES", "type flags");
+        record.name_ref = reader.varuint();
+        require_reader(reader, "TYPES", "name_ref");
+        record.base_type_id = reader.varuint();
+        require_reader(reader, "TYPES", "base_type_id");
+        const std::uint64_t item_count = reader.varuint();
+        require_reader(reader, "TYPES", "item_count");
+        check_count_fits(item_count, reader.remaining(), kMinTypeItemBytes,
+                         "TYPES item_count");
+        record.items.reserve(static_cast<std::size_t>(item_count));
+        for (std::uint64_t item_index = 0; item_index < item_count; ++item_index) {
+            TypeItem item;
+            const std::uint8_t role = reader.u8();
+            require_reader(reader, "TYPES", "TypeItem role");
+            if (role > kTypeItemRoleMax) {
+                fail(ErrorCode::InvalidTypeItemRole,
+                     "invalid TYPES TypeItem role " + number_text(role) +
+                         " for type " + number_text(record.type_id) +
+                         " (valid 0..10)");
+            }
+            item.role = static_cast<TypeItemRole>(role);
+            item.flags = reader.u16();
+            require_reader(reader, "TYPES", "TypeItem flags");
+            switch (item.role) {
+            case TypeItemRole::Field:
+                item.name_ref = reader.varuint();
+                require_reader(reader, "TYPES", "field name_ref");
+                item.type_id = reader.varuint();
+                require_reader(reader, "TYPES", "field type_id");
+                item.visibility = reader.u8();
+                require_reader(reader, "TYPES", "field visibility");
+                break;
+            case TypeItemRole::Parameter:
+                item.name_ref = reader.varuint();
+                require_reader(reader, "TYPES", "parameter name_ref");
+                item.type_id = reader.varuint();
+                require_reader(reader, "TYPES", "parameter type_id");
+                item.default_kind = reader.u8();
+                require_reader(reader, "TYPES", "parameter default_kind");
+                item.default_ref = reader.varuint();
+                require_reader(reader, "TYPES", "parameter default_ref");
+                break;
+            case TypeItemRole::Return:
+                item.type_id = reader.varuint();
+                require_reader(reader, "TYPES", "return type_id");
+                break;
+            case TypeItemRole::EnumValue:
+                item.name_ref = reader.varuint();
+                require_reader(reader, "TYPES", "enum_value name_ref");
+                item.value_bits = reader.u64();
+                require_reader(reader, "TYPES", "enum_value value_bits");
+                break;
+            case TypeItemRole::TypeParam:
+                item.name_ref = reader.varuint();
+                require_reader(reader, "TYPES", "type_param name_ref");
+                item.param_kind = reader.u8();
+                require_reader(reader, "TYPES", "type_param param_kind");
+                break;
+            case TypeItemRole::Capture:
+                item.name_ref = reader.varuint();
+                require_reader(reader, "TYPES", "capture name_ref");
+                item.type_id = reader.varuint();
+                require_reader(reader, "TYPES", "capture type_id");
+                break;
+            case TypeItemRole::Method:
+                item.name_ref = reader.varuint();
+                require_reader(reader, "TYPES", "method name_ref");
+                item.symbol_id = reader.varuint();
+                require_reader(reader, "TYPES", "method symbol_id");
+                item.signature_ref = reader.varuint();
+                require_reader(reader, "TYPES", "method signature_ref");
+                item.visibility = reader.u8();
+                require_reader(reader, "TYPES", "method visibility");
+                item.slot = reader.u16();
+                require_reader(reader, "TYPES", "method slot");
+                break;
+            case TypeItemRole::Constructor:
+            case TypeItemRole::Destructor:
+            case TypeItemRole::Operator:
+                item.symbol_id = reader.varuint();
+                require_reader(reader, "TYPES", "method-like symbol_id");
+                item.signature_ref = reader.varuint();
+                require_reader(reader, "TYPES", "method-like signature_ref");
+                item.visibility = reader.u8();
+                require_reader(reader, "TYPES", "method-like visibility");
+                break;
+            case TypeItemRole::NestedType:
+                item.name_ref = reader.varuint();
+                require_reader(reader, "TYPES", "nested_type name_ref");
+                item.type_id = reader.varuint();
+                require_reader(reader, "TYPES", "nested_type type_id");
+                item.visibility = reader.u8();
+                require_reader(reader, "TYPES", "nested_type visibility");
+                break;
+            }
+            record.items.push_back(item);
+        }
+        table.types.push_back(std::move(record));
+    }
+    if (reader.remaining() != 0) {
+        fail(ErrorCode::TrailingBytes,
+             "TYPES has " + number_text(reader.remaining()) +
+                 " trailing bytes after type_count types");
+    }
+    validate_types(table);
+    return table;
+}
+
+// ---------------------------------------------------------------------------
 // IR
 // ---------------------------------------------------------------------------
 
@@ -980,6 +1253,16 @@ void RcifFile::set_constants(const ConstPool& pool) {
     set_segment(SegmentId::Const, std::move(payload), kSegmentFlagRequired);
 }
 
+void RcifFile::set_types(const TypeTable& table) {
+    Bytes payload = encode_types(table);
+    Segment* existing = find(SegmentId::Types);
+    if (existing != nullptr) {
+        existing->payload = std::move(payload);
+        return;
+    }
+    set_segment(SegmentId::Types, std::move(payload), kSegmentFlagRequired);
+}
+
 StringTable RcifFile::strings() const {
     const Segment* segment = find(SegmentId::Strings);
     if (segment == nullptr) {
@@ -1002,6 +1285,14 @@ ConstPool RcifFile::constants() const {
         fail(ErrorCode::MissingSegment, "CONST segment is absent");
     }
     return decode_consts(segment->payload.data(), segment->payload.size());
+}
+
+TypeTable RcifFile::types() const {
+    const Segment* segment = find(SegmentId::Types);
+    if (segment == nullptr) {
+        fail(ErrorCode::MissingSegment, "TYPES segment is absent");
+    }
+    return decode_types(segment->payload.data(), segment->payload.size());
 }
 
 Bytes RcifFile::serialize() const {
@@ -1055,6 +1346,8 @@ Bytes RcifFile::serialize() const {
             (void)decode_strings(segment.payload.data(), segment.payload.size());
         } else if (segment.id == SegmentId::Const) {
             (void)decode_consts(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Types) {
+            (void)decode_types(segment.payload.data(), segment.payload.size());
         }
     }
 
@@ -1230,6 +1523,8 @@ RcifFile RcifFile::parse(const Bytes& data) {
             (void)decode_strings(segment.payload.data(), segment.payload.size());
         } else if (segment.id == SegmentId::Const) {
             (void)decode_consts(segment.payload.data(), segment.payload.size());
+        } else if (segment.id == SegmentId::Types) {
+            (void)decode_types(segment.payload.data(), segment.payload.size());
         }
     }
     return file;

@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-// D17 RCIF1 (.rci) -- container plus the IR / CONST / STRINGS core.
+// D17 RCIF1 (.rci) -- container plus the IR / CONST / STRINGS / TYPES core.
 //
 // This pass implements:
 //   * the exact 64-byte D17 header and the 24-byte segment table entries;
@@ -19,29 +19,55 @@
 //   * STRINGS (D17 section 7) encode/decode;
 //   * IR (D17 section 8) structures, a builder, and encode/decode;
 //   * CONST (D17 section 10) encode/decode for kinds 0..6;
+//   * TYPES (D17 section 11) TypeTable/TypeRecord/TypeItem encode/decode and
+//     structural validation under the corrected kind, flag and item-role
+//     schema described below;
 //   * opaque payload storage for every other .rci-allowed D17 segment ID.
 //
 // Deliberately NOT implemented in this pass (payloads stay opaque):
-//   TYPES, SYMBOLS, IMPORTS, DEPENDS, GLOBALS, TEMPLATES, EMBED, EXTINFO,
-//   TARGETS, ALIASES, DEBUG. The writer validates only the container rules
-//   for those segments, never their payload bytes.
+//   SYMBOLS, IMPORTS, DEPENDS, GLOBALS, TEMPLATES, EMBED, EXTINFO, TARGETS,
+//   ALIASES, DEBUG. The writer validates only the container rules for those
+//   segments, never their payload bytes.
 //
-// D17 ambiguities that this implementation does not silently resolve:
+// Approved corrections to the D17 type schema (section 11) implemented here:
+//   * Type kinds are 0..20: Void, Bool, Char, Int, Float, Struct, Class, Enum,
+//     Pointer, Array, Function, Method, TypeParam, Nominal, Group, Pack,
+//     Short, Long, Double, Reference (T&), RvalueReference (T&&). D17's
+//     "record" is named Struct (kind 5); there is no Record kind. Short/Long/
+//     Double and the two reference kinds extend D17's 0..15 table.
+//   * Type flags use bits 0..7 (std_origin, const, virtual, override, final,
+//     thread_local, vtable, unsigned); unsigned (bit7) is valid only on
+//     Char/Short/Int/Long. TypeId semantic flags (documentation only) use
+//     bits 0..5 (const, virtual, override, final, vtable, unsigned).
+//   * const applies to the type node it directly prefixes: `const int*` is a
+//     Pointer node whose base_type_id names a const Int node and whose own
+//     flags are clear; `const (int*)` is a Pointer node carrying the const
+//     flag; `const int&` is a Reference node with no const flag whose base
+//     names the const Int node.
+//   * TYPES and every IR/CONST type reference remain local varuint type IDs,
+//     as D17 writes them. The tagged TypeRef canonical encoding (tag + payload)
+//     is not mixed into the on-disk form.
+//   * D17 gives no widths for the TypeItem role fields: default_kind,
+//     param_kind and visibility are u8, value_bits is u64, slot is u16, and
+//     every ID/ref is varuint. TypeItem keeps D17's common header (role u8 +
+//     flags u16); D17 defines no TypeItem flag bits, so those flags are
+//     preserved verbatim and not interpreted. visibility, default_kind and
+//     param_kind values are carried without interpretation too.
+//
+// Remaining limitations and D17 ambiguities that this implementation does not
+// silently resolve:
+//   * Canonical TypeId bytes (D17 "RCIF-TYPE-v1") are NOT computed in this
+//     pass. TypeRecord.type_id is a table-local id, the semantic flag
+//     constants are documentation only, and no API derives, compares or
+//     persists TypeIds. This is the remaining type-model gap.
 //   * Magic text: the offset table gives four magic bytes at offset 0 but
 //     labels them "RCIF1" (five characters), while D00/D33/FORMATS call the
 //     magic RCIF1. Because format_major sits at offset 4, this pass stores the
 //     4-byte magic "RCIF" at [0..3] and requires format_major=1 at [4..5]; the
 //     "1" suffix is carried by format_major, not by a fifth magic byte.
-//   * D17 type-kind gap for language references: section 11 enumerates type
-//     kinds 0..15 (void/bool/char/int/float/record/class/enum/pointer/array/
-//     function/method/type_param/nominal/group/pack). That table has no
-//     short, long, double, signed/unsigned or reference (&, &&) kinds, while
-//     D02 makes those first-class RC types. `type_ref` fields are therefore
-//     carried as opaque varuint IDs here; no type-kind encoding is invented
-//     to reference them.
 //   * Section 11 defines TypeRef as `tag u8 + payload`, but every binary
 //     field named type_ref/signature_ref is a varuint. This pass treats every
-//     such field as an opaque numeric reference.
+//     such field as a local numeric type ID (see above).
 //   * CONST payload layouts are not spelled out by D17. This pass uses the
 //     natural encoding: i64/u64 = 8-byte little-endian, f64 = 8-byte IEEE-754
 //     little-endian, string = varuint length + bytes, bytes = varuint length +
@@ -50,8 +76,8 @@
 //     D17 never enumerates which opcodes terminate (it explicitly says there
 //     is no terminator_kind). That rule is not enforced.
 //   * Function target_id membership in TARGETS, variant signature equality,
-//     and TRY_* opcode/exception-table agreement need TYPES/SYMBOLS (opaque
-//     here) or semantic opcode knowledge; only the numeric target range
+//     and TRY_* opcode/exception-table agreement need SYMBOLS/TARGETS (still
+//     opaque here) or semantic opcode knowledge; only the numeric target range
 //     (0..4), uniqueness of (symbol_id, target_id) and exception block
 //     references are checked in IR.
 //   * Segment payload consistency for feature bits (for example has_debug vs
@@ -150,7 +176,11 @@ enum class ErrorCode : std::uint32_t {
     InvalidExceptionReference = 22,
     DuplicateFunctionVariant = 23,
     CountOverflow = 24,
-    BuilderMisuse = 25
+    BuilderMisuse = 25,
+    InvalidTypeKind = 26,
+    InvalidTypeFlags = 27,
+    InvalidTypeItemRole = 28,
+    DuplicateTypeId = 29
 };
 
 const char* error_code_name(ErrorCode code) noexcept;
@@ -302,6 +332,143 @@ Bytes encode_consts(const ConstPool& pool);
 ConstPool decode_consts(const std::uint8_t* data, std::size_t size);
 inline ConstPool decode_consts(const Bytes& data) {
     return decode_consts(data.data(), data.size());
+}
+
+// ---------------------------------------------------------------------------
+// TYPES (D17 section 11, corrected schema)
+// ---------------------------------------------------------------------------
+
+// Kind values 0..20. Kind 5 is Struct; D17's "record" is not a separate kind.
+// Short/Long/Double/Reference/RvalueReference (16..20) extend D17's table so
+// every RC type from D02 can be represented without inventing strings.
+enum class TypeKind : std::uint8_t {
+    Void = 0,
+    Bool = 1,
+    Char = 2,
+    Int = 3,
+    Float = 4,
+    Struct = 5,
+    Class = 6,
+    Enum = 7,
+    Pointer = 8,
+    Array = 9,
+    Function = 10,
+    Method = 11,
+    TypeParam = 12,
+    Nominal = 13,
+    Group = 14,
+    Pack = 15,
+    Short = 16,
+    Long = 17,
+    Double = 18,
+    Reference = 19,
+    RvalueReference = 20
+};
+
+inline constexpr std::uint8_t kTypeKindMax = 20;
+
+inline constexpr std::uint16_t kTypeFlagStdOrigin = 0x0001u;
+inline constexpr std::uint16_t kTypeFlagConst = 0x0002u;
+inline constexpr std::uint16_t kTypeFlagVirtual = 0x0004u;
+inline constexpr std::uint16_t kTypeFlagOverride = 0x0008u;
+inline constexpr std::uint16_t kTypeFlagFinal = 0x0010u;
+inline constexpr std::uint16_t kTypeFlagThreadLocal = 0x0020u;
+inline constexpr std::uint16_t kTypeFlagVtable = 0x0040u;
+inline constexpr std::uint16_t kTypeFlagUnsigned = 0x0080u;
+inline constexpr std::uint16_t kTypeFlagsMask = 0x00FFu;
+
+// TypeId semantic flags from D17 section 11. They are documented here (and
+// their bit values are fixed) but this pass does not compute canonical TypeId
+// bytes, so no codec or validator consumes them yet.
+inline constexpr std::uint16_t kTypeSemanticFlagConst = 0x0001u;
+inline constexpr std::uint16_t kTypeSemanticFlagVirtual = 0x0002u;
+inline constexpr std::uint16_t kTypeSemanticFlagOverride = 0x0004u;
+inline constexpr std::uint16_t kTypeSemanticFlagFinal = 0x0008u;
+inline constexpr std::uint16_t kTypeSemanticFlagVtable = 0x0010u;
+inline constexpr std::uint16_t kTypeSemanticFlagUnsigned = 0x0020u;
+inline constexpr std::uint16_t kTypeSemanticFlagsMask = 0x003Fu;
+
+enum class TypeItemRole : std::uint8_t {
+    Field = 0,
+    Parameter = 1,
+    Return = 2,
+    EnumValue = 3,
+    TypeParam = 4,
+    Capture = 5,
+    Method = 6,
+    Constructor = 7,
+    Destructor = 8,
+    Operator = 9,
+    NestedType = 10
+};
+
+inline constexpr std::uint8_t kTypeItemRoleMax = 10;
+inline constexpr std::uint16_t kTypeItemNoSlot = 0xFFFFu;
+
+// One TypeItem. Only the fields of the selected role are encoded; the rest
+// keep their defaults and are zero on decode. All u8/u16/u64 fields below are
+// written little endian; every ID/ref is a varuint local to the TYPES table.
+struct TypeItem {
+    TypeItemRole role = TypeItemRole::Field;
+
+    // D17 TypeItem common header flags. D17 defines no bits here, so values
+    // are preserved verbatim and never interpreted.
+    std::uint16_t flags = 0;
+
+    std::uint64_t name_ref = 0;        // field/parameter/enum_value/type_param/capture/method/nested_type
+    std::uint64_t type_id = 0;         // field/parameter/return/capture/nested_type
+    std::uint8_t visibility = 0;       // field/method/constructor/destructor/operator/nested_type
+    std::uint8_t default_kind = 0;     // parameter
+    std::uint64_t default_ref = 0;     // parameter
+    std::uint64_t value_bits = 0;      // enum_value
+    std::uint8_t param_kind = 0;       // type_param
+    std::uint64_t symbol_id = 0;       // method/constructor/destructor/operator
+    std::uint64_t signature_ref = 0;   // method/constructor/destructor/operator
+    std::uint16_t slot = 0;            // method (0xFFFF = non-virtual/no slot)
+};
+
+struct TypeRecord {
+    std::uint64_t type_id = 0;
+    TypeKind kind = TypeKind::Void;
+    std::uint16_t flags = 0;
+    std::uint64_t name_ref = 0;
+    std::uint64_t base_type_id = 0;
+    std::vector<TypeItem> items;
+};
+
+struct TypeTable {
+    std::vector<TypeRecord> types;
+
+    // Appends a record and returns its table index (not its type_id).
+    std::size_t add(TypeRecord value);
+
+    // Linear lookup by type_id; nullptr when absent.
+    const TypeRecord* find(std::uint64_t type_id) const noexcept;
+
+    std::size_t size() const noexcept {
+        return types.size();
+    }
+
+    bool empty() const noexcept {
+        return types.empty();
+    }
+};
+
+// Structural validation shared by the TYPES encoder and decoder:
+//   * kind is in 0..20;
+//   * type flags use only bits 0..7, and bit7 (unsigned) is set only on
+//     Char/Short/Int/Long;
+//   * type IDs are unique;
+//   * every item role is in 0..10.
+// It does not resolve base_type_id/item type_id references (local IDs may be
+// forward references), does not interpret visibility/default_kind/param_kind
+// or TypeItem flags, and does not compute canonical TypeId bytes.
+void validate_types(const TypeTable& table);
+
+Bytes encode_types(const TypeTable& table);
+TypeTable decode_types(const std::uint8_t* data, std::size_t size);
+inline TypeTable decode_types(const Bytes& data) {
+    return decode_types(data.data(), data.size());
 }
 
 // ---------------------------------------------------------------------------
@@ -528,14 +695,14 @@ struct Segment {
 };
 
 // .rci container. Every D17 segment ID allowed in .rci is stored (the segment
-// table codec itself covers all 16 IDs); payloads other than IR/STRINGS/CONST
-// are opaque and never interpreted or validated.
+// table codec itself covers all 16 IDs); payloads other than
+// IR/STRINGS/CONST/TYPES are opaque and never interpreted or validated.
 //
 // Writer rules (serialize): known IDs only, no duplicate IDs, valid segment
 // flags, EXPORTS and DOCS forbidden, all mandatory .rci segments present
 // (IR/STRINGS/CONST/TYPES/SYMBOLS/IMPORTS/DEPENDS/GLOBALS), DEBUG (if present)
 // last, segments emitted in ascending ID order, 8-byte aligned offsets,
-// IR/STRINGS/CONST payloads structurally validated.
+// IR/STRINGS/CONST/TYPES payloads structurally validated.
 //
 // Reader rules (parse): the same rules plus magic/version/kind/endian,
 // header_size/file_size, reserved bytes, headers flags, required features,
@@ -561,12 +728,14 @@ public:
     void set_strings(const StringTable& table);
     void set_ir(const IrModule& module);
     void set_constants(const ConstPool& pool);
+    void set_types(const TypeTable& table);
 
     // Typed accessors; throw MissingSegment when the segment is absent and the
     // section decoding error when the payload is malformed.
     StringTable strings() const;
     IrModule ir() const;
     ConstPool constants() const;
+    TypeTable types() const;
 
     // Serializes the whole file. The segment vector may be in any order; it is
     // emitted sorted by ID. Returns the complete byte image.
