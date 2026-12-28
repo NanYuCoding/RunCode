@@ -274,22 +274,23 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
   RvalueReference；15..17 Array/Function/Method；18..20 TypeParam/Group/Pack
   kind 8 = Struct（D17 旧称 record）
   Type.flags bit7 unsigned（仅 Char/Short/Int/Long）
-  TypeId semantic_flags bit5 unsigned（常量；canonical 字节尚未计算）
+  TypeId semantic_flags bit5 unsigned
   const 语义：const int* / const (int*) / const int& 的 base 与 flags 规则
   TYPES 的 TypeRecord/TypeItem 结构化编解码（D17 公共头保留）
   SYMBOLS / IMPORTS / DEPENDS / GLOBALS 编解码与结构校验
   IR 块必须非空且以 RET/BR/COND_BR/SWITCH/UNREACHABLE/THROW 结尾
+  TypeRef canonical（0x00 none / 0x01 nominal / 0x02 structural）
+  canonical TypeId（domain/kind/semantic_flags + 各 kind payload）
+  GroupItem=11 / PackItem=12；TypeItem canonical 与命名聚合排序
+  Array 维度、TypeParam index、命名类型全限定名 owner/name 拆分
 ```
 
 ```text
 进入 lowering 前仍需裁决/实现：
-  canonical TypeId 字节与 TypeRef 规则
-  TypeRecord 已有 Array rank/bounds、TypeParam index；
-  命名类型 name_ref 已规定为全限定名（后续 TypeId 按最后 :: 拆 owner/name）
-  但 Group/Pack 的成员列表和 TypeItem canonical 编码仍需明确
   TYPES/跨表引用的解析/校验
-  CONST kind 5 payload 与 type_ref 的最终确认
-  TypeItem flags/visibility/default_kind/param_kind 的语义
+  CONST kind 5 payload 与 type_ref 的确认
+  TypeItem flags/visibility/default_kind/param_kind 的最终语义
+  名称以 "::" 开头/模板括号不配对的诊断边界
   TEMPLATES / EMBED / EXTINFO / TARGETS / ALIASES / DEBUG payload
 ```
 

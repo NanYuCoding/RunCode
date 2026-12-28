@@ -336,18 +336,31 @@ D17 RCIF1：
   RvalueReference；15..17 Array/Function/Method；18..20 TypeParam/Group/Pack
   kind 8 = Struct（D17 旧称 record，不是语言关键字）
   Type.flags bit7 = unsigned（仅 Char/Short/Int/Long）；TypeId semantic_flags
-  bit5 = unsigned（常量已定义，canonical TypeId 字节仍未计算）
+  bit5 = unsigned
   const 作用于其直接修饰的类型节点：const int* = Pointer(base=const int)；
   const (int*) = const Pointer；const int& = Reference(base=const int)
+  TypeRef 标签：0x00 none / 0x01 nominal(owner,string) / 0x02 structural(len+TypeId)
+  命名类型（Struct/Class/Enum/Nominal）在嵌套引用中写 nominal；其他类型写 structural
+  TypeId 头：domain "RCIF-TYPE-v1\0" + kind u8 + semantic_flags u16；未落盘
+  semantic flags：const/virtual/override/final/vtable/unsigned；不含 std_origin、
+  thread_local、局部 type_id
+  TypeId payload：scalar 空；pointer/reference/rvalue=目标 TypeRef；array=元素
+  TypeRef+rank+bounds；named aggregate=owner+name+base TypeRef+canonical items；
+  group/pack=count+成员 TypeRef；type_param=index+name；function/method=返回
+  TypeRef+参数 TypeRef[]（参数名/默认值不入 TypeId；method const 使用 semantic flag）
+  TypeItem canonical：role+flags+role 字段；GroupItem=11/PackItem=12；命名聚合
+  items 按 role 稳定排序，method 按 slot/name，constructor/destructor/operator
+  按 signature TypeRef，nested_type 按 name；不写 symbol_id/默认值/局部 id
   IR/CONST/TYPES 中的 type_ref/signature_ref 仍是本地 varuint；tagged TypeRef
   只属于 canonical TypeId 语义，不混入线格式
   TypeItem 保留 D17 公共头 role+flags；visibility/default_kind/param_kind 为
   u8，value_bits 为 u64，slot 为 u16（D17 未给宽度，已记录为当前实现口径）
   Array 记录：base_type_id=元素类型，array_bounds 按外→内保存维度；TypeParam
   记录保存 type_param_index；非对应 kind 必须为空/0
-  命名聚合 name_ref 存全限定名；canonical TypeId 按最后一个 :: 拆 owner/name
-  当前实现仍未做：canonical TypeId 字节、TYPES/跨表引用解析；
-  TEMPLATES/EMBED/EXTINFO/TARGETS/ALIASES/DEBUG payload 语义
+  命名聚合 name_ref 存全限定名；canonical TypeId 按最后一个（模板参数之外）
+  :: 拆 owner/name
+  当前实现仍未做：TYPES/跨表引用解析；TEMPLATES/EMBED/EXTINFO/TARGETS/ALIASES/
+  DEBUG payload 语义
   CONST payload 采用：i64/u64/f64 8B LE；string/bytes varuint+bytes；
   type_ref 单 varuint；null 无 payload
 ```

@@ -87,6 +87,25 @@ void put_u64(Bytes& data, std::size_t offset, std::uint64_t value) {
     }
 }
 
+// Canonical TypeId header shared by the recommended-design tests: the domain
+// literal "RCIF-TYPE-v1\0", kind u8 and semantic_flags u16.
+Bytes type_id_header(unsigned kind, std::uint16_t semantic_flags) {
+    Bytes out;
+    append_bytes(out, reinterpret_cast<const std::uint8_t*>("RCIF-TYPE-v1"), 12);
+    out.push_back(0x00);
+    append_u8(out, static_cast<std::uint8_t>(kind));
+    append_u16(out, semantic_flags);
+    return out;
+}
+
+// Structural TypeRef: tag 0x02 + varuint byte length + TypeId bytes.
+Bytes structural_type_ref(const Bytes& type_id) {
+    Bytes out{0x02};
+    append_varuint(out, static_cast<std::uint64_t>(type_id.size()));
+    append_bytes(out, type_id);
+    return out;
+}
+
 // Finds the payload offset of segment `id` in a serialized image.
 std::size_t segment_payload_offset(const Bytes& image, SegmentId id) {
     const Header header = decode_header(image.data(), image.size());
@@ -1473,7 +1492,9 @@ void test_types() {
     CHECK(static_cast<unsigned>(TypeItemRole::Destructor) == 8);
     CHECK(static_cast<unsigned>(TypeItemRole::Operator) == 9);
     CHECK(static_cast<unsigned>(TypeItemRole::NestedType) == 10);
-    CHECK(kTypeItemRoleMax == 10);
+    CHECK(static_cast<unsigned>(TypeItemRole::GroupItem) == 11);
+    CHECK(static_cast<unsigned>(TypeItemRole::PackItem) == 12);
+    CHECK(kTypeItemRoleMax == 12);
 
     // Golden TYPES payload: one Struct record with one field item.
     TypeTable golden;
@@ -1961,6 +1982,1005 @@ void test_types() {
     {
         RcifFile missing;
         EXPECT_ERROR(missing.types(), ErrorCode::MissingSegment);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Canonical TypeId / TypeRef (recommended design)
+// ---------------------------------------------------------------------------
+
+void test_type_ids_basic() {
+    // type_id 0 is reserved as no-type/none and may not be a recorded type.
+    {
+        TypeTable table;
+        TypeRecord zero;
+        zero.type_id = 0;
+        zero.kind = TypeKind::Int;
+        table.add(zero);
+        EXPECT_ERROR(validate_types(table), ErrorCode::InvalidTypeMetadata);
+        EXPECT_ERROR(encode_types(table), ErrorCode::InvalidTypeMetadata);
+        StringTable strings;
+        EXPECT_ERROR(encode_type_id(table, strings, 1),
+                     ErrorCode::InvalidTypeMetadata);
+
+        TypeTable empty;
+        EXPECT_ERROR(encode_type_id(empty, strings, 0),
+                     ErrorCode::InvalidTypeMetadata);
+        EXPECT_ERROR(encode_type_id(empty, strings, 9),
+                     ErrorCode::InvalidTypeMetadata);
+        EXPECT_ERROR(encode_type_ref(empty, strings, 9),
+                     ErrorCode::InvalidTypeMetadata);
+    }
+
+    // encode_type_ref(..., 0) is the 0x00 none tag.
+    CHECK_BYTES(encode_type_ref(TypeTable{}, StringTable{}, 0), (Bytes{0x00}));
+
+    // Scalar/void TypeIds: header only. semantic flags exclude std_origin and
+    // thread_local and map const/virtual/override/final/vtable/unsigned.
+    {
+        TypeTable table;
+        TypeRecord void_record;
+        void_record.type_id = 1;
+        void_record.kind = TypeKind::Void;
+        table.add(void_record);
+
+        TypeRecord int_record;
+        int_record.type_id = 2;
+        int_record.kind = TypeKind::Int;
+        int_record.flags = static_cast<std::uint16_t>(
+            kTypeFlagStdOrigin | kTypeFlagConst | kTypeFlagVirtual |
+            kTypeFlagOverride | kTypeFlagFinal | kTypeFlagThreadLocal |
+            kTypeFlagVtable | kTypeFlagUnsigned);
+        table.add(int_record);
+
+        TypeRecord local_record;
+        local_record.type_id = 3;
+        local_record.kind = TypeKind::Int;
+        local_record.flags = static_cast<std::uint16_t>(
+            kTypeFlagStdOrigin | kTypeFlagThreadLocal);
+        table.add(local_record);
+
+        TypeRecord unsigned_long;
+        unsigned_long.type_id = 4;
+        unsigned_long.kind = TypeKind::Long;
+        unsigned_long.flags = kTypeFlagUnsigned;
+        table.add(unsigned_long);
+
+        StringTable strings;
+        CHECK_BYTES(encode_type_id(table, strings, 1),
+                    (Bytes{'R', 'C', 'I', 'F', '-', 'T', 'Y', 'P', 'E', '-',
+                           'v', '1', 0x00, 0x00, 0x00, 0x00}));
+        CHECK_BYTES(encode_type_id(table, strings, 2),
+                    (Bytes{'R', 'C', 'I', 'F', '-', 'T', 'Y', 'P', 'E', '-',
+                           'v', '1', 0x00, 0x04, 0x3F, 0x00}));
+        CHECK_BYTES(encode_type_id(table, strings, 3), type_id_header(4, 0));
+        CHECK_BYTES(encode_type_id(table, strings, 4), type_id_header(5, 0x20));
+    }
+
+    // Pointer / Reference / RvalueReference carry one target TypeRef; Array
+    // carries element TypeRef, rank and bounds outer-to-inner.
+    {
+        TypeTable table;
+        TypeRecord int_record;
+        int_record.type_id = 1;
+        int_record.kind = TypeKind::Int;
+        table.add(int_record);
+
+        TypeRecord const_int;
+        const_int.type_id = 2;
+        const_int.kind = TypeKind::Int;
+        const_int.flags = kTypeFlagConst;
+        table.add(const_int);
+
+        TypeRecord pointer;
+        pointer.type_id = 3;
+        pointer.kind = TypeKind::Pointer;
+        pointer.base_type_id = 1;
+        table.add(pointer);
+
+        TypeRecord reference;
+        reference.type_id = 4;
+        reference.kind = TypeKind::Reference;
+        reference.base_type_id = 1;
+        table.add(reference);
+
+        TypeRecord rvalue_reference;
+        rvalue_reference.type_id = 5;
+        rvalue_reference.kind = TypeKind::RvalueReference;
+        rvalue_reference.base_type_id = 1;
+        table.add(rvalue_reference);
+
+        TypeRecord pointer_to_const;
+        pointer_to_const.type_id = 6;
+        pointer_to_const.kind = TypeKind::Pointer;
+        pointer_to_const.base_type_id = 2;
+        table.add(pointer_to_const);
+
+        TypeRecord pointer_none;
+        pointer_none.type_id = 7;
+        pointer_none.kind = TypeKind::Pointer;
+        pointer_none.base_type_id = 0;
+        table.add(pointer_none);
+
+        TypeRecord array;
+        array.type_id = 8;
+        array.kind = TypeKind::Array;
+        array.base_type_id = 1;
+        array.array_bounds = {3, 4};
+        table.add(array);
+
+        StringTable strings;
+        const Bytes int_ref = structural_type_ref(type_id_header(4, 0));
+        const Bytes const_int_ref = structural_type_ref(type_id_header(4, 0x01));
+
+        Bytes expected = type_id_header(12, 0);
+        append_bytes(expected, int_ref);
+        CHECK_BYTES(encode_type_id(table, strings, 3), expected);
+
+        expected = type_id_header(13, 0);
+        append_bytes(expected, int_ref);
+        CHECK_BYTES(encode_type_id(table, strings, 4), expected);
+
+        expected = type_id_header(14, 0);
+        append_bytes(expected, int_ref);
+        CHECK_BYTES(encode_type_id(table, strings, 5), expected);
+
+        expected = type_id_header(12, 0);
+        append_bytes(expected, const_int_ref);
+        CHECK_BYTES(encode_type_id(table, strings, 6), expected);
+
+        expected = type_id_header(12, 0);
+        expected.push_back(0x00);
+        CHECK_BYTES(encode_type_id(table, strings, 7), expected);
+
+        expected = type_id_header(15, 0);
+        append_bytes(expected, int_ref);
+        append_varuint(expected, 2); // rank
+        append_varuint(expected, 3); // outer bound
+        append_varuint(expected, 4); // inner bound
+        CHECK_BYTES(encode_type_id(table, strings, 8), expected);
+    }
+
+    // TypeParam: index + name string.
+    {
+        StringTable strings;
+        strings.add("T");
+        TypeTable table;
+        TypeRecord param;
+        param.type_id = 1;
+        param.kind = TypeKind::TypeParam;
+        param.type_param_index = 2;
+        param.name_ref = 0;
+        table.add(param);
+
+        Bytes expected = type_id_header(18, 0);
+        append_varuint(expected, 2);
+        append_string(expected, "T");
+        CHECK_BYTES(encode_type_id(table, strings, 1), expected);
+    }
+
+    // TypeRef tag 0x01 for every named kind, splitting the last "::" that is
+    // outside template angle brackets.
+    {
+        StringTable strings;
+        strings.add("ns::Box<A::B>");
+        TypeTable table;
+        TypeRecord box;
+        box.type_id = 1;
+        box.kind = TypeKind::Struct;
+        box.name_ref = 0;
+        table.add(box);
+
+        const Bytes nominal_ref{
+            0x01, 0x02, 'n', 's',
+            0x09, 'B', 'o', 'x', '<', 'A', ':', ':', 'B', '>'};
+        for (unsigned kind = 8; kind <= 11; ++kind) {
+            table.types[0].kind = static_cast<TypeKind>(kind);
+            CHECK_BYTES(encode_type_ref(table, strings, 1), nominal_ref);
+        }
+
+        table.types[0].kind = TypeKind::Struct;
+        Bytes expected = type_id_header(8, 0);
+        append_string(expected, "ns");
+        append_string(expected, "Box<A::B>");
+        expected.push_back(0x00); // no base
+        append_varuint(expected, 0);
+        CHECK_BYTES(encode_type_id(table, strings, 1), expected);
+
+        // Structural TypeRef: tag 0x02 + byte length + TypeId bytes.
+        TypeTable int_table;
+        TypeRecord int_record;
+        int_record.type_id = 1;
+        int_record.kind = TypeKind::Int;
+        int_table.add(int_record);
+        Bytes expected_ref{0x02};
+        const Bytes int_type_id = type_id_header(4, 0);
+        append_varuint(expected_ref,
+                       static_cast<std::uint64_t>(int_type_id.size()));
+        append_bytes(expected_ref, int_type_id);
+        CHECK_BYTES(encode_type_ref(int_table, StringTable{}, 1), expected_ref);
+    }
+
+    // Owner/name splitting: no "::" means empty owner; multiple "::" split at
+    // the last one; malformed names and out-of-range refs throw.
+    {
+        StringTable strings;
+        const std::uint32_t plain_ref = strings.add("Plain");
+        const std::uint32_t qualified_ref = strings.add("A::B::C");
+        const std::uint32_t trailing_ref = strings.add("ns::");
+        const std::uint32_t empty_ref = strings.add("");
+        const std::uint32_t leading_ref = strings.add("::Name");
+
+        TypeTable table;
+        TypeRecord plain;
+        plain.type_id = 1;
+        plain.kind = TypeKind::Struct;
+        plain.name_ref = plain_ref;
+        table.add(plain);
+
+        TypeRecord qualified;
+        qualified.type_id = 2;
+        qualified.kind = TypeKind::Struct;
+        qualified.name_ref = qualified_ref;
+        table.add(qualified);
+
+        TypeRecord trailing;
+        trailing.type_id = 3;
+        trailing.kind = TypeKind::Struct;
+        trailing.name_ref = trailing_ref;
+        table.add(trailing);
+
+        TypeRecord empty;
+        empty.type_id = 4;
+        empty.kind = TypeKind::Struct;
+        empty.name_ref = empty_ref;
+        table.add(empty);
+
+        TypeRecord leading;
+        leading.type_id = 5;
+        leading.kind = TypeKind::Struct;
+        leading.name_ref = leading_ref;
+        table.add(leading);
+
+        TypeRecord missing;
+        missing.type_id = 6;
+        missing.kind = TypeKind::Struct;
+        missing.name_ref = 99;
+        table.add(missing);
+
+        Bytes expected = type_id_header(8, 0);
+        append_string(expected, "");
+        append_string(expected, "Plain");
+        expected.push_back(0x00);
+        append_varuint(expected, 0);
+        CHECK_BYTES(encode_type_id(table, strings, 1), expected);
+
+        expected = type_id_header(8, 0);
+        append_string(expected, "A::B");
+        append_string(expected, "C");
+        expected.push_back(0x00);
+        append_varuint(expected, 0);
+        CHECK_BYTES(encode_type_id(table, strings, 2), expected);
+
+        EXPECT_ERROR(encode_type_id(table, strings, 3),
+                     ErrorCode::InvalidTypeMetadata);
+        EXPECT_ERROR(encode_type_id(table, strings, 4),
+                     ErrorCode::InvalidTypeMetadata);
+        EXPECT_ERROR(encode_type_id(table, strings, 5),
+                     ErrorCode::InvalidTypeMetadata);
+        EXPECT_ERROR(encode_type_id(table, strings, 6),
+                     ErrorCode::InvalidTypeMetadata);
+        EXPECT_ERROR(encode_type_ref(table, strings, 3),
+                     ErrorCode::InvalidTypeMetadata);
+
+        // TypeItem names come from the same StringTable and must be valid.
+        TypeTable bad_item;
+        TypeRecord cls;
+        cls.type_id = 1;
+        cls.kind = TypeKind::Class;
+        cls.name_ref = plain_ref;
+        TypeItem field;
+        field.role = TypeItemRole::Field;
+        field.name_ref = 99;
+        field.type_id = 2;
+        cls.items.push_back(field);
+        bad_item.add(cls);
+        EXPECT_ERROR(encode_type_id(bad_item, strings, 1),
+                     ErrorCode::InvalidTypeMetadata);
+    }
+
+    // A named aggregate base is a TypeRef and uses the nominal tag.
+    {
+        StringTable strings;
+        strings.add("ns::Base");
+        strings.add("ns::Derived");
+        TypeTable table;
+        TypeRecord base;
+        base.type_id = 1;
+        base.kind = TypeKind::Struct;
+        base.name_ref = 0;
+        table.add(base);
+        TypeRecord derived;
+        derived.type_id = 2;
+        derived.kind = TypeKind::Class;
+        derived.name_ref = 1;
+        derived.base_type_id = 1;
+        table.add(derived);
+
+        Bytes expected = type_id_header(9, 0);
+        append_string(expected, "ns");
+        append_string(expected, "Derived");
+        expected.push_back(0x01);
+        append_string(expected, "ns");
+        append_string(expected, "Base");
+        append_varuint(expected, 0);
+        CHECK_BYTES(encode_type_id(table, strings, 2), expected);
+    }
+}
+
+void test_type_ids_structural() {
+    // Function/Method: return + parameters only; defaults, parameter names and
+    // symbol ids do not appear. Method const is semantic_flags.bit0 only.
+    {
+        TypeTable table;
+        TypeRecord int_record;
+        int_record.type_id = 1;
+        int_record.kind = TypeKind::Int;
+        table.add(int_record);
+        TypeRecord long_record;
+        long_record.type_id = 2;
+        long_record.kind = TypeKind::Long;
+        table.add(long_record);
+
+        TypeRecord function;
+        function.type_id = 3;
+        function.kind = TypeKind::Function;
+        TypeItem parameter_int;
+        parameter_int.role = TypeItemRole::Parameter;
+        parameter_int.name_ref = 0;
+        parameter_int.type_id = 1;
+        parameter_int.default_kind = 5;
+        parameter_int.default_ref = 7;
+        function.items.push_back(parameter_int);
+        TypeItem ignored_field;
+        ignored_field.role = TypeItemRole::Field;
+        ignored_field.name_ref = 0;
+        ignored_field.type_id = 2;
+        function.items.push_back(ignored_field);
+        TypeItem function_return;
+        function_return.role = TypeItemRole::Return;
+        function_return.type_id = 1;
+        function.items.push_back(function_return);
+        TypeItem parameter_long;
+        parameter_long.role = TypeItemRole::Parameter;
+        parameter_long.name_ref = 0;
+        parameter_long.type_id = 2;
+        function.items.push_back(parameter_long);
+        table.add(function);
+
+        TypeRecord method;
+        method.type_id = 4;
+        method.kind = TypeKind::Method;
+        method.flags = kTypeFlagConst;
+        TypeItem method_return;
+        method_return.role = TypeItemRole::Return;
+        method_return.type_id = 1;
+        method.items.push_back(method_return);
+        TypeItem method_parameter;
+        method_parameter.role = TypeItemRole::Parameter;
+        method_parameter.name_ref = 0;
+        method_parameter.type_id = 2;
+        method.items.push_back(method_parameter);
+        table.add(method);
+
+        TypeRecord missing_return;
+        missing_return.type_id = 5;
+        missing_return.kind = TypeKind::Function;
+        TypeItem only_parameter;
+        only_parameter.role = TypeItemRole::Parameter;
+        only_parameter.type_id = 1;
+        missing_return.items.push_back(only_parameter);
+        table.add(missing_return);
+
+        TypeRecord multiple_returns;
+        multiple_returns.type_id = 6;
+        multiple_returns.kind = TypeKind::Function;
+        TypeItem return_one;
+        return_one.role = TypeItemRole::Return;
+        return_one.type_id = 1;
+        multiple_returns.items.push_back(return_one);
+        TypeItem return_two;
+        return_two.role = TypeItemRole::Return;
+        return_two.type_id = 2;
+        multiple_returns.items.push_back(return_two);
+        table.add(multiple_returns);
+
+        TypeRecord method_missing_return;
+        method_missing_return.type_id = 7;
+        method_missing_return.kind = TypeKind::Method;
+        method_missing_return.items.push_back(only_parameter);
+        table.add(method_missing_return);
+
+        StringTable strings;
+        const Bytes int_ref = structural_type_ref(type_id_header(4, 0));
+        const Bytes long_ref = structural_type_ref(type_id_header(5, 0));
+
+        Bytes expected = type_id_header(16, 0);
+        append_bytes(expected, int_ref);
+        append_varuint(expected, 2);
+        append_bytes(expected, int_ref);
+        append_bytes(expected, long_ref);
+        CHECK_BYTES(encode_type_id(table, strings, 3), expected);
+
+        expected = type_id_header(17, kTypeSemanticFlagConst);
+        append_bytes(expected, int_ref);
+        append_varuint(expected, 1);
+        append_bytes(expected, long_ref);
+        CHECK_BYTES(encode_type_id(table, strings, 4), expected);
+
+        EXPECT_ERROR(encode_type_id(table, strings, 5),
+                     ErrorCode::InvalidTypeMetadata);
+        EXPECT_ERROR(encode_type_id(table, strings, 6),
+                     ErrorCode::InvalidTypeMetadata);
+        EXPECT_ERROR(encode_type_id(table, strings, 7),
+                     ErrorCode::InvalidTypeMetadata);
+    }
+
+    // Group/Pack: member TypeRefs in stored order; no item flags or names.
+    {
+        TypeTable table;
+        TypeRecord int_record;
+        int_record.type_id = 1;
+        int_record.kind = TypeKind::Int;
+        table.add(int_record);
+        TypeRecord long_record;
+        long_record.type_id = 2;
+        long_record.kind = TypeKind::Long;
+        table.add(long_record);
+
+        TypeRecord group;
+        group.type_id = 3;
+        group.kind = TypeKind::Group;
+        TypeItem group_int;
+        group_int.role = TypeItemRole::GroupItem;
+        group_int.type_id = 1;
+        group.items.push_back(group_int);
+        TypeItem group_long;
+        group_long.role = TypeItemRole::GroupItem;
+        group_long.type_id = 2;
+        group.items.push_back(group_long);
+        table.add(group);
+
+        TypeRecord pack;
+        pack.type_id = 4;
+        pack.kind = TypeKind::Pack;
+        TypeItem pack_long;
+        pack_long.role = TypeItemRole::PackItem;
+        pack_long.type_id = 2;
+        pack.items.push_back(pack_long);
+        TypeItem pack_int;
+        pack_int.role = TypeItemRole::PackItem;
+        pack_int.type_id = 1;
+        pack.items.push_back(pack_int);
+        table.add(pack);
+
+        StringTable strings;
+        const Bytes int_ref = structural_type_ref(type_id_header(4, 0));
+        const Bytes long_ref = structural_type_ref(type_id_header(5, 0));
+
+        Bytes expected = type_id_header(19, 0);
+        append_varuint(expected, 2);
+        append_bytes(expected, int_ref);
+        append_bytes(expected, long_ref);
+        CHECK_BYTES(encode_type_id(table, strings, 3), expected);
+
+        expected = type_id_header(20, 0);
+        append_varuint(expected, 2);
+        append_bytes(expected, long_ref);
+        append_bytes(expected, int_ref);
+        CHECK_BYTES(encode_type_id(table, strings, 4), expected);
+    }
+
+    // On-disk GroupItem/PackItem carry only type_id: role u8, flags u16,
+    // type_id. Flags must be zero and are validated.
+    {
+        TypeTable wire;
+        TypeRecord group;
+        group.type_id = 1;
+        group.kind = TypeKind::Group;
+        TypeItem group_one;
+        group_one.role = TypeItemRole::GroupItem;
+        group_one.type_id = 1;
+        group.items.push_back(group_one);
+        TypeItem group_two;
+        group_two.role = TypeItemRole::GroupItem;
+        group_two.type_id = 2;
+        group.items.push_back(group_two);
+        wire.add(group);
+
+        const Bytes group_bytes{
+            0x01, 0x00, 0x00, 0x00,             // type_count
+            0x01, 0x13,                         // type_id, kind Group
+            0x00, 0x00,                         // flags
+            0x00, 0x00,                         // name_ref, base_type_id
+            0x02,                               // item_count
+            0x0B, 0x00, 0x00, 0x01,             // GroupItem type_id 1
+            0x0B, 0x00, 0x00, 0x02              // GroupItem type_id 2
+        };
+        CHECK_BYTES(encode_types(wire), group_bytes);
+
+        TypeTable back = decode_types(group_bytes);
+        CHECK(back.size() == 1);
+        if (back.size() == 1) {
+            CHECK(back.types[0].kind == TypeKind::Group);
+            CHECK(back.types[0].items.size() == 2);
+            if (back.types[0].items.size() == 2) {
+                CHECK(back.types[0].items[0].role == TypeItemRole::GroupItem);
+                CHECK(back.types[0].items[0].type_id == 1);
+                CHECK(back.types[0].items[0].flags == 0);
+                CHECK(back.types[0].items[1].role == TypeItemRole::GroupItem);
+                CHECK(back.types[0].items[1].type_id == 2);
+            }
+        }
+
+        Bytes bad_flags = group_bytes;
+        bad_flags[12] = 0x01; // first item flags low byte
+        EXPECT_ERROR(decode_types(bad_flags.data(), bad_flags.size()),
+                     ErrorCode::InvalidTypeMetadata);
+    }
+
+    // Group/Pack role and field validation.
+    {
+        const auto expect_types_error = [](const TypeRecord& record, ErrorCode code) {
+            TypeTable table;
+            table.add(record);
+            EXPECT_ERROR(encode_types(table), code);
+        };
+
+        TypeItem field;
+        field.role = TypeItemRole::Field;
+
+        TypeItem group_item;
+        group_item.role = TypeItemRole::GroupItem;
+        group_item.type_id = 1;
+
+        TypeItem pack_item;
+        pack_item.role = TypeItemRole::PackItem;
+        pack_item.type_id = 1;
+
+        // A Group may not carry base_type_id, a mixed/other role, or PackItem.
+        TypeRecord group_base;
+        group_base.type_id = 1;
+        group_base.kind = TypeKind::Group;
+        group_base.base_type_id = 1;
+        group_base.items.push_back(group_item);
+        expect_types_error(group_base, ErrorCode::InvalidTypeMetadata);
+
+        TypeRecord group_mixed;
+        group_mixed.type_id = 1;
+        group_mixed.kind = TypeKind::Group;
+        group_mixed.items.push_back(group_item);
+        group_mixed.items.push_back(field);
+        expect_types_error(group_mixed, ErrorCode::InvalidTypeMetadata);
+
+        TypeRecord group_pack_item;
+        group_pack_item.type_id = 1;
+        group_pack_item.kind = TypeKind::Group;
+        group_pack_item.items.push_back(pack_item);
+        expect_types_error(group_pack_item, ErrorCode::InvalidTypeMetadata);
+
+        TypeRecord pack_group_item;
+        pack_group_item.type_id = 1;
+        pack_group_item.kind = TypeKind::Pack;
+        pack_group_item.items.push_back(group_item);
+        expect_types_error(pack_group_item, ErrorCode::InvalidTypeMetadata);
+
+        // A group/pack item may carry nothing besides type_id.
+        TypeRecord group_item_flags;
+        group_item_flags.type_id = 1;
+        group_item_flags.kind = TypeKind::Group;
+        TypeItem flagged = group_item;
+        flagged.flags = 1;
+        group_item_flags.items.push_back(flagged);
+        expect_types_error(group_item_flags, ErrorCode::InvalidTypeMetadata);
+
+        TypeRecord group_item_name;
+        group_item_name.type_id = 1;
+        group_item_name.kind = TypeKind::Group;
+        TypeItem named = group_item;
+        named.name_ref = 1;
+        group_item_name.items.push_back(named);
+        expect_types_error(group_item_name, ErrorCode::InvalidTypeMetadata);
+
+        TypeRecord group_item_visibility;
+        group_item_visibility.type_id = 1;
+        group_item_visibility.kind = TypeKind::Group;
+        TypeItem visible = group_item;
+        visible.visibility = 1;
+        group_item_visibility.items.push_back(visible);
+        expect_types_error(group_item_visibility, ErrorCode::InvalidTypeMetadata);
+
+        TypeRecord group_item_slot;
+        group_item_slot.type_id = 1;
+        group_item_slot.kind = TypeKind::Group;
+        TypeItem slotted = group_item;
+        slotted.slot = kTypeItemNoSlot;
+        group_item_slot.items.push_back(slotted);
+        expect_types_error(group_item_slot, ErrorCode::InvalidTypeMetadata);
+
+        // Group/pack items outside Group/Pack are invalid roles, not metadata.
+        TypeRecord group_item_in_int;
+        group_item_in_int.type_id = 1;
+        group_item_in_int.kind = TypeKind::Int;
+        group_item_in_int.items.push_back(group_item);
+        expect_types_error(group_item_in_int, ErrorCode::InvalidTypeItemRole);
+
+        TypeRecord pack_item_in_int;
+        pack_item_in_int.type_id = 1;
+        pack_item_in_int.kind = TypeKind::Int;
+        pack_item_in_int.items.push_back(pack_item);
+        expect_types_error(pack_item_in_int, ErrorCode::InvalidTypeItemRole);
+    }
+
+    // Structural recursion cycles are rejected; nominal references stop.
+    {
+        StringTable strings;
+
+        TypeTable pointer_cycle;
+        TypeRecord pointer;
+        pointer.type_id = 1;
+        pointer.kind = TypeKind::Pointer;
+        pointer.base_type_id = 1;
+        pointer_cycle.add(pointer);
+        EXPECT_ERROR(encode_type_id(pointer_cycle, strings, 1),
+                     ErrorCode::InvalidTypeMetadata);
+        EXPECT_ERROR(encode_type_ref(pointer_cycle, strings, 1),
+                     ErrorCode::InvalidTypeMetadata);
+
+        TypeTable indirect_cycle;
+        TypeRecord indirect_pointer;
+        indirect_pointer.type_id = 1;
+        indirect_pointer.kind = TypeKind::Pointer;
+        indirect_pointer.base_type_id = 2;
+        indirect_cycle.add(indirect_pointer);
+        TypeRecord indirect_reference;
+        indirect_reference.type_id = 2;
+        indirect_reference.kind = TypeKind::Reference;
+        indirect_reference.base_type_id = 1;
+        indirect_cycle.add(indirect_reference);
+        EXPECT_ERROR(encode_type_id(indirect_cycle, strings, 1),
+                     ErrorCode::InvalidTypeMetadata);
+        EXPECT_ERROR(encode_type_id(indirect_cycle, strings, 2),
+                     ErrorCode::InvalidTypeMetadata);
+
+        TypeTable array_cycle;
+        TypeRecord array;
+        array.type_id = 1;
+        array.kind = TypeKind::Array;
+        array.base_type_id = 1;
+        array.array_bounds = {1};
+        array_cycle.add(array);
+        EXPECT_ERROR(encode_type_id(array_cycle, strings, 1),
+                     ErrorCode::InvalidTypeMetadata);
+
+        TypeTable dangling;
+        TypeRecord dangling_pointer;
+        dangling_pointer.type_id = 1;
+        dangling_pointer.kind = TypeKind::Pointer;
+        dangling_pointer.base_type_id = 9;
+        dangling.add(dangling_pointer);
+        EXPECT_ERROR(encode_type_id(dangling, strings, 1),
+                     ErrorCode::InvalidTypeMetadata);
+        EXPECT_ERROR(encode_type_ref(dangling, strings, 1),
+                     ErrorCode::InvalidTypeMetadata);
+
+        // Node -> Node* -> NominalRef(Node) terminates.
+        StringTable node_strings;
+        const std::uint32_t node_name = node_strings.add("Node");
+        const std::uint32_t next_name = node_strings.add("next");
+        TypeTable node_table;
+        TypeRecord node;
+        node.type_id = 1;
+        node.kind = TypeKind::Struct;
+        node.name_ref = node_name;
+        TypeItem node_field;
+        node_field.role = TypeItemRole::Field;
+        node_field.name_ref = next_name;
+        node_field.type_id = 2;
+        node.items.push_back(node_field);
+        node_table.add(node);
+        TypeRecord node_pointer;
+        node_pointer.type_id = 2;
+        node_pointer.kind = TypeKind::Pointer;
+        node_pointer.base_type_id = 1;
+        node_table.add(node_pointer);
+
+        const Bytes node_type_id = encode_type_id(node_table, node_strings, 1);
+        CHECK(!node_type_id.empty());
+        CHECK(node_type_id == encode_type_id(node_table, node_strings, 1));
+        const Bytes nominal_node{0x01, 0x00, 0x04, 'N', 'o', 'd', 'e'};
+        CHECK(std::search(node_type_id.begin(), node_type_id.end(),
+                          nominal_node.begin(), nominal_node.end()) !=
+              node_type_id.end());
+    }
+}
+
+void test_type_ids_canonical_items() {
+    // Golden named aggregate: owner/name, base TypeRef 0x00, item count and a
+    // canonical Field item (role, flags, name, TypeRef, visibility).
+    {
+        StringTable strings;
+        const std::uint32_t class_name = strings.add("ns::Point");
+        const std::uint32_t field_name = strings.add("x");
+        TypeTable table;
+        TypeRecord int_record;
+        int_record.type_id = 1;
+        int_record.kind = TypeKind::Int;
+        table.add(int_record);
+        TypeRecord point;
+        point.type_id = 2;
+        point.kind = TypeKind::Class;
+        point.name_ref = class_name;
+        TypeItem field;
+        field.role = TypeItemRole::Field;
+        field.name_ref = field_name;
+        field.type_id = 1;
+        field.visibility = 0;
+        point.items.push_back(field);
+        table.add(point);
+
+        Bytes expected = type_id_header(9, 0);
+        append_string(expected, "ns");
+        append_string(expected, "Point");
+        expected.push_back(0x00); // no base
+        append_varuint(expected, 1);
+        expected.push_back(0x00); // role field
+        append_u16(expected, 0);  // item flags
+        append_string(expected, "x");
+        append_bytes(expected, structural_type_ref(type_id_header(4, 0)));
+        expected.push_back(0x00); // visibility
+        CHECK_BYTES(encode_type_id(table, strings, 2), expected);
+
+        // The TypeTable is not mutated by canonicalization.
+        CHECK(table.types[1].items.size() == 1);
+        CHECK(table.types[1].items[0].role == TypeItemRole::Field);
+        CHECK(table.types[1].items[0].name_ref == field_name);
+        CHECK(encode_type_id(table, strings, 2) ==
+              encode_type_id(table, strings, 2));
+    }
+
+    // Methods are sorted by slot ascending (0xFFFF last), then name; the
+    // stored order does not affect the TypeId.
+    {
+        StringTable strings;
+        const std::uint32_t class_name = strings.add("ns::T");
+        const std::uint32_t m0 = strings.add("m0");
+        const std::uint32_t m1 = strings.add("m1");
+        const std::uint32_t m2 = strings.add("m2");
+        const std::uint32_t m3 = strings.add("m3");
+
+        const auto make_method = [](std::uint32_t name, std::uint16_t slot,
+                                    std::uint64_t signature) {
+            TypeItem item;
+            item.role = TypeItemRole::Method;
+            item.name_ref = name;
+            item.signature_ref = signature;
+            item.slot = slot;
+            return item;
+        };
+
+        TypeTable shuffled;
+        TypeRecord int_record;
+        int_record.type_id = 1;
+        int_record.kind = TypeKind::Int;
+        shuffled.add(int_record);
+        TypeRecord long_record;
+        long_record.type_id = 2;
+        long_record.kind = TypeKind::Long;
+        shuffled.add(long_record);
+        TypeRecord cls;
+        cls.type_id = 3;
+        cls.kind = TypeKind::Class;
+        cls.name_ref = class_name;
+        cls.items.push_back(make_method(m2, kTypeItemNoSlot, 1));
+        cls.items.push_back(make_method(m1, 0, 1));
+        cls.items.push_back(make_method(m3, 2, 1));
+        cls.items.push_back(make_method(m0, 2, 1));
+        shuffled.add(cls);
+
+        TypeTable canonical = shuffled;
+        canonical.types[2].items.clear();
+        canonical.types[2].items.push_back(make_method(m1, 0, 1));
+        canonical.types[2].items.push_back(make_method(m0, 2, 1));
+        canonical.types[2].items.push_back(make_method(m3, 2, 1));
+        canonical.types[2].items.push_back(make_method(m2, kTypeItemNoSlot, 1));
+
+        CHECK(encode_type_id(shuffled, strings, 3) ==
+              encode_type_id(canonical, strings, 3));
+        CHECK(encode_type_id(shuffled, strings, 3) ==
+              encode_type_id(shuffled, strings, 3));
+    }
+
+    // Fields keep their stored order (they are not sorted by name).
+    {
+        StringTable strings;
+        const std::uint32_t class_name = strings.add("ns::T");
+        const std::uint32_t a = strings.add("a");
+        const std::uint32_t b = strings.add("b");
+        const auto make = [&](std::uint32_t first, std::uint32_t second) {
+            TypeTable table;
+            TypeRecord int_record;
+            int_record.type_id = 1;
+            int_record.kind = TypeKind::Int;
+            table.add(int_record);
+            TypeRecord cls;
+            cls.type_id = 2;
+            cls.kind = TypeKind::Class;
+            cls.name_ref = class_name;
+            TypeItem field_a;
+            field_a.role = TypeItemRole::Field;
+            field_a.name_ref = first;
+            field_a.type_id = 1;
+            TypeItem field_b;
+            field_b.role = TypeItemRole::Field;
+            field_b.name_ref = second;
+            field_b.type_id = 1;
+            cls.items.push_back(field_a);
+            cls.items.push_back(field_b);
+            table.add(cls);
+            return table;
+        };
+        const TypeTable ab = make(a, b);
+        const TypeTable ba = make(b, a);
+        CHECK(encode_type_id(ab, strings, 2) != encode_type_id(ba, strings, 2));
+        CHECK(encode_type_id(ab, strings, 2) == encode_type_id(ab, strings, 2));
+    }
+
+    // Parameters keep stored order, ignore default values, and are not sorted.
+    {
+        StringTable strings;
+        const std::uint32_t class_name = strings.add("ns::T");
+        const std::uint32_t p = strings.add("p");
+        const std::uint32_t q = strings.add("q");
+        const auto make = [&](bool defaults, bool swapped) {
+            TypeTable table;
+            TypeRecord int_record;
+            int_record.type_id = 1;
+            int_record.kind = TypeKind::Int;
+            table.add(int_record);
+            TypeRecord cls;
+            cls.type_id = 2;
+            cls.kind = TypeKind::Class;
+            cls.name_ref = class_name;
+            TypeItem parameter_p;
+            parameter_p.role = TypeItemRole::Parameter;
+            parameter_p.name_ref = p;
+            parameter_p.type_id = 1;
+            TypeItem parameter_q;
+            parameter_q.role = TypeItemRole::Parameter;
+            parameter_q.name_ref = q;
+            parameter_q.type_id = 1;
+            if (defaults) {
+                parameter_p.default_kind = 1;
+                parameter_p.default_ref = 7;
+            }
+            if (swapped) {
+                cls.items.push_back(parameter_q);
+                cls.items.push_back(parameter_p);
+            } else {
+                cls.items.push_back(parameter_p);
+                cls.items.push_back(parameter_q);
+            }
+            table.add(cls);
+            return table;
+        };
+        const TypeTable plain = make(false, false);
+        const TypeTable with_default = make(true, false);
+        const TypeTable swapped = make(false, true);
+        CHECK(encode_type_id(plain, strings, 2) ==
+              encode_type_id(with_default, strings, 2));
+        CHECK(encode_type_id(plain, strings, 2) !=
+              encode_type_id(swapped, strings, 2));
+    }
+
+    // Symbol ids are excluded; item flags are part of the canonical bytes.
+    {
+        StringTable strings;
+        const std::uint32_t class_name = strings.add("ns::T");
+        const std::uint32_t method_name = strings.add("m");
+        const auto make = [&](std::uint64_t symbol, std::uint16_t flags) {
+            TypeTable table;
+            TypeRecord int_record;
+            int_record.type_id = 1;
+            int_record.kind = TypeKind::Int;
+            table.add(int_record);
+            TypeRecord cls;
+            cls.type_id = 2;
+            cls.kind = TypeKind::Class;
+            cls.name_ref = class_name;
+            TypeItem method;
+            method.role = TypeItemRole::Method;
+            method.name_ref = method_name;
+            method.signature_ref = 1;
+            method.symbol_id = symbol;
+            method.flags = flags;
+            method.slot = 0;
+            cls.items.push_back(method);
+            table.add(cls);
+            return table;
+        };
+        CHECK(encode_type_id(make(1, 0), strings, 2) ==
+              encode_type_id(make(999, 0), strings, 2));
+        CHECK(encode_type_id(make(1, 0), strings, 2) !=
+              encode_type_id(make(1, 1), strings, 2));
+    }
+
+    // Constructors/operators sort by canonical signature TypeRef bytes and by
+    // role value first; nested types sort by name.
+    {
+        StringTable strings;
+        const std::uint32_t class_name = strings.add("ns::T");
+        const std::uint32_t nested_a = strings.add("a");
+        const std::uint32_t nested_z = strings.add("z");
+
+        const auto make = [&](bool reversed) {
+            TypeTable table;
+            TypeRecord int_record;
+            int_record.type_id = 1;
+            int_record.kind = TypeKind::Int;
+            table.add(int_record);
+            TypeRecord long_record;
+            long_record.type_id = 2;
+            long_record.kind = TypeKind::Long;
+            table.add(long_record);
+            TypeRecord cls;
+            cls.type_id = 3;
+            cls.kind = TypeKind::Class;
+            cls.name_ref = class_name;
+
+            TypeItem constructor_int;
+            constructor_int.role = TypeItemRole::Constructor;
+            constructor_int.signature_ref = 1;
+            TypeItem constructor_long;
+            constructor_long.role = TypeItemRole::Constructor;
+            constructor_long.signature_ref = 2;
+            TypeItem operator_int;
+            operator_int.role = TypeItemRole::Operator;
+            operator_int.signature_ref = 1;
+            TypeItem operator_long;
+            operator_long.role = TypeItemRole::Operator;
+            operator_long.signature_ref = 2;
+            TypeItem nested_z_item;
+            nested_z_item.role = TypeItemRole::NestedType;
+            nested_z_item.name_ref = nested_z;
+            nested_z_item.type_id = 1;
+            TypeItem nested_a_item;
+            nested_a_item.role = TypeItemRole::NestedType;
+            nested_a_item.name_ref = nested_a;
+            nested_a_item.type_id = 1;
+
+            if (reversed) {
+                cls.items.push_back(nested_z_item);
+                cls.items.push_back(nested_a_item);
+                cls.items.push_back(operator_long);
+                cls.items.push_back(constructor_long);
+                cls.items.push_back(operator_int);
+                cls.items.push_back(constructor_int);
+            } else {
+                cls.items.push_back(constructor_int);
+                cls.items.push_back(constructor_long);
+                cls.items.push_back(operator_int);
+                cls.items.push_back(operator_long);
+                cls.items.push_back(nested_a_item);
+                cls.items.push_back(nested_z_item);
+            }
+            table.add(cls);
+            return table;
+        };
+        const TypeTable canonical = make(false);
+        const TypeTable reversed = make(true);
+        CHECK(encode_type_id(canonical, strings, 3) ==
+              encode_type_id(reversed, strings, 3));
     }
 }
 
@@ -2483,6 +3503,9 @@ int main() {
     test_globals();
     test_consts();
     test_types();
+    test_type_ids_basic();
+    test_type_ids_structural();
+    test_type_ids_canonical_items();
     test_container();
     test_container_errors();
 

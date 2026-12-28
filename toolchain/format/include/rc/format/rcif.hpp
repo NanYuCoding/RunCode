@@ -41,7 +41,7 @@
 //     D17's "record" is named Struct (kind 8); there is no Record kind.
 //   * Type flags use bits 0..7 (std_origin, const, virtual, override, final,
 //     thread_local, vtable, unsigned); unsigned (bit7) is valid only on
-//     Char/Short/Int/Long. TypeId semantic flags (documentation only) use
+//     Char/Short/Int/Long. TypeId semantic flags (used by encode_type_id) use
 //     bits 0..5 (const, virtual, override, final, vtable, unsigned).
 //   * const applies to the type node it directly prefixes: `const int*` is a
 //     Pointer node whose base_type_id names a const Int node and whose own
@@ -52,10 +52,38 @@
 //     Array records store dimensions outer-to-inner in array_bounds (+ the
 //     element base_type_id); TypeParam records store type_param_index.
 //     Named aggregate name_ref holds the fully qualified name; canonical
-//     TypeId splits its final `::` into owner and name.
+//     TypeId splits its final `::` outside template angle brackets into
+//     owner and name.
 //   * TYPES and every IR/CONST type reference remain local varuint type IDs,
 //     as D17 writes them. The tagged TypeRef canonical encoding (tag + payload)
 //     is not mixed into the on-disk form.
+//   * Canonical TypeId / TypeRef bytes are produced only by encode_type_id and
+//     encode_type_ref (see below). They are never persisted into .rci.
+//   * TypeItem roles GroupItem (11) and PackItem (12) carry only type_id; their
+//     flags and all other role fields must be zero. Group/Pack records must use
+//     exactly the matching role for every item.
+//   * TypeRecord.type_id 0 is reserved as no-type/none: a recorded type may
+//     never use it, and encode_type_ref(..., 0) emits the 0x00 "none" tag.
+//   * Canonical TypeRef tags: 0x00 none; 0x01 nominal (owner string + name
+//     string); 0x02 structural (varuint length + TypeId bytes). Named kinds
+//     (Struct/Class/Enum/Nominal) always use nominal; every other kind uses
+//     structural.
+//   * TypeItem names: field / parameter / return / enum_value / type_param /
+//     capture / method / constructor / destructor / operator / nested_type /
+//     group_item / pack_item are encoded canonically as role u8 + flags u16
+//     followed by the role fields. Parameters drop defaults, method-like items
+//     drop symbol_id, and methods carry a TypeRef to their signature type.
+//     The canonical list of a named aggregate is a stable sort: role first,
+//     then role-specific keys (methods by slot then name, constructors /
+//     destructors / operators by signature TypeRef bytes, nested types by
+//     name); all other roles keep their stored order. The TypeTable is never
+//     mutated for this.
+//   * A function or method TypeId is structural: return TypeRef + parameter
+//     count + parameter TypeRefs, extracted from exactly one Return item and
+//     any Parameter items. Missing or multiple Return items are rejected.
+//   * Structural TypeRefs recurse with a cycle guard; a cycle through
+//     structural references is rejected. Nominal references never recurse, so
+//     Node -> Node* -> NominalRef(Node) terminates.
 //   * D17 gives no widths for the TypeItem role fields: default_kind,
 //     param_kind and visibility are u8, value_bits is u64, slot is u16, and
 //     every ID/ref is varuint. TypeItem keeps D17's common header (role u8 +
@@ -65,10 +93,14 @@
 //
 // Remaining limitations and D17 ambiguities that this implementation does not
 // silently resolve:
-//   * Canonical TypeId bytes (D17 "RCIF-TYPE-v1") are NOT computed in this
-//     pass. TypeRecord.type_id is a table-local id, the semantic flag
-//     constants are documentation only, and no API derives, compares or
-//     persists TypeIds. This is the remaining type-model gap.
+//   * Canonical TypeId bytes are computed here but not persisted. A TypeId is
+//     domain ("RCIF-TYPE-v1\0") + kind u8 + semantic_flags u16 + kind payload.
+//     semantic_flags map TypeRecord.flags as const->bit0, virtual->bit1,
+//     override->bit2, final->bit3, vtable->bit4, unsigned->bit5; std_origin,
+//     thread_local and the local type_id are excluded.
+//   * D17's TypeId header lists five semantic flag bits while the recommended
+//     schema also includes unsigned; this implementation appends unsigned as
+//     bit5 (kTypeSemanticFlagUnsigned) without changing its documented value.
 //   * Magic text: the offset table gives four magic bytes at offset 0 but
 //     labels them "RCIF1" (five characters), while D00/D33/FORMATS call the
 //     magic RCIF1. Because format_major sits at offset 4, this pass stores the
@@ -413,9 +445,8 @@ inline constexpr std::uint16_t kTypeFlagVtable = 0x0040u;
 inline constexpr std::uint16_t kTypeFlagUnsigned = 0x0080u;
 inline constexpr std::uint16_t kTypeFlagsMask = 0x00FFu;
 
-// TypeId semantic flags from D17 section 11. They are documented here (and
-// their bit values are fixed) but this pass does not compute canonical TypeId
-// bytes, so no codec or validator consumes them yet.
+// TypeId semantic flags from D17 section 11 (plus unsigned as bit5 in the
+// recommended design). encode_type_id maps TypeRecord.flags onto these bits.
 inline constexpr std::uint16_t kTypeSemanticFlagConst = 0x0001u;
 inline constexpr std::uint16_t kTypeSemanticFlagVirtual = 0x0002u;
 inline constexpr std::uint16_t kTypeSemanticFlagOverride = 0x0004u;
@@ -435,15 +466,22 @@ enum class TypeItemRole : std::uint8_t {
     Constructor = 7,
     Destructor = 8,
     Operator = 9,
-    NestedType = 10
+    NestedType = 10,
+    GroupItem = 11,
+    PackItem = 12
 };
 
-inline constexpr std::uint8_t kTypeItemRoleMax = 10;
+inline constexpr std::uint8_t kTypeItemRoleMax = 12;
 inline constexpr std::uint16_t kTypeItemNoSlot = 0xFFFFu;
 
 // One TypeItem. Only the fields of the selected role are encoded; the rest
 // keep their defaults and are zero on decode. All u8/u16/u64 fields below are
 // written little endian; every ID/ref is a varuint local to the TYPES table.
+//
+// GroupItem (11) and PackItem (12) carry only type_id on disk. For these two
+// roles flags must be 0 and every field other than role/type_id must be zero;
+// validate_types rejects any other value. They are legal only inside a Group
+// (GroupItem) or Pack (PackItem) TypeRecord, where every item must match.
 struct TypeItem {
     TypeItemRole role = TypeItemRole::Field;
 
@@ -464,15 +502,17 @@ struct TypeItem {
 };
 
 struct TypeRecord {
+    // 0 is reserved as no-type/none and is rejected for a recorded type.
     std::uint64_t type_id = 0;
     TypeKind kind = TypeKind::Void;
     std::uint16_t flags = 0;
 
     // For named aggregate kinds this points at the fully qualified canonical
-    // name (for example "ns::Name") in STRINGS. The canonical TypeId later
-    // splits the final "::" into owner + unqualified name; there is no
-    // separate owner_ref field. 0 remains a valid STRINGS index; consumers
-    // must only read this for named kinds.
+    // name (for example "ns::Name") in STRINGS. The canonical TypeId splits
+    // the last "::" outside template angle brackets into owner + unqualified
+    // name; there is no separate owner_ref field. 0 remains a valid STRINGS
+    // index; consumers must only read this for named kinds. For TypeParam
+    // records it names the type parameter.
     std::uint64_t name_ref = 0;
     std::uint64_t base_type_id = 0;
 
@@ -510,12 +550,51 @@ struct TypeTable {
 //   * kind is in 0..20;
 //   * type flags use only bits 0..7, and bit7 (unsigned) is set only on
 //     Char/Short/Int/Long;
+//   * no type record uses type_id 0 (reserved as no-type/none);
 //   * type IDs are unique;
-//   * every item role is in 0..10.
-// It does not resolve base_type_id/item type_id references (local IDs may be
-// forward references), does not interpret visibility/default_kind/param_kind
-// or TypeItem flags, and does not compute canonical TypeId bytes.
+//   * every item role is in 0..12;
+//   * Group/Pack records have base_type_id 0, no array bounds and
+//     type_param_index 0, and all their items use the matching role
+//     (GroupItem for Group, PackItem for Pack); a mixed or other role is
+//     InvalidTypeMetadata;
+//   * GroupItem/PackItem items carry only type_id: flags and every other role
+//     field must be zero (InvalidTypeMetadata otherwise), and they may only
+//     appear in the matching Group/Pack record. A GroupItem/PackItem in a
+//     non-Group/Pack record is InvalidTypeItemRole.
+// It does not resolve base_type_id/item type_id references against STRINGS
+// (local IDs may be forward references, and no StringTable is available), does
+// not interpret visibility/default_kind/param_kind, and does not compute
+// canonical TypeId bytes. References to unknown IDs and invalid name
+// references are rejected by encode_type_id/encode_type_ref.
 void validate_types(const TypeTable& table);
+
+// Canonical TypeId bytes for `type_id` (D17 section 11, recommended design):
+// domain "RCIF-TYPE-v1\0" + kind u8 + semantic_flags u16 + kind payload.
+//   * semantic_flags: const->bit0, virtual->bit1, override->bit2, final->bit3,
+//     vtable->bit4, unsigned->bit5; std_origin, thread_local and local type
+//     IDs are excluded;
+//   * scalar/void: no payload;
+//   * pointer/reference/rvalue_reference: target TypeRef (base_type_id);
+//   * array: element TypeRef + rank + bounds outer-to-inner;
+//   * named Struct/Class/Enum/Nominal: owner string + name string + base
+//     TypeRef + canonical item count + canonical items (see below);
+//   * Group/Pack: member count + member TypeRefs in stored item order;
+//   * TypeParam: type_param_index + name string;
+//   * Function/Method: return TypeRef + parameter count + parameter TypeRefs,
+//     extracted from Return/Parameter items (exactly one Return is required;
+//     parameter names and defaults are not part of the identity).
+// `type_id` 0 (none) is rejected; use encode_type_ref(..., 0) for the 0x00
+// TypeRef. Unknown type IDs, invalid name references, and structural
+// reference cycles throw Error(InvalidTypeMetadata).
+Bytes encode_type_id(const TypeTable& table, const StringTable& strings,
+                     std::uint64_t type_id);
+
+// Canonical TypeRef bytes: 0x00 for type_id 0 (none); 0x01 + owner string +
+// name string for named kinds; 0x02 + varuint byte length + TypeId bytes for
+// every other kind (which recursively encodes that TypeId). Structural cycles
+// throw Error(InvalidTypeMetadata); nominal references never recurse.
+Bytes encode_type_ref(const TypeTable& table, const StringTable& strings,
+                      std::uint64_t type_id);
 
 Bytes encode_types(const TypeTable& table);
 TypeTable decode_types(const std::uint8_t* data, std::size_t size);

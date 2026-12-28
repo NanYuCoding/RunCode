@@ -648,6 +648,10 @@ void validate_types(const TypeTable& table) {
     }
     std::set<std::uint64_t> ids;
     for (const TypeRecord& record : table.types) {
+        if (record.type_id == 0) {
+            fail(ErrorCode::InvalidTypeMetadata,
+                 "TYPES type_id 0 is reserved as no-type/none");
+        }
         const unsigned kind = static_cast<unsigned>(record.kind);
         if (kind > kTypeKindMax) {
             fail(ErrorCode::InvalidTypeKind,
@@ -697,16 +701,463 @@ void validate_types(const TypeTable& table) {
                          " sets type_param_index");
             }
         }
+        const bool is_group = record.kind == TypeKind::Group;
+        const bool is_pack = record.kind == TypeKind::Pack;
+        if ((is_group || is_pack) && record.base_type_id != 0) {
+            fail(ErrorCode::InvalidTypeMetadata,
+                 "TYPES group/pack type " + number_text(record.type_id) +
+                     " sets base_type_id " + number_text(record.base_type_id) +
+                     " (must be 0)");
+        }
         for (const TypeItem& item : record.items) {
             const unsigned role = static_cast<unsigned>(item.role);
             if (role > kTypeItemRoleMax) {
                 fail(ErrorCode::InvalidTypeItemRole,
                      "TYPES type " + number_text(record.type_id) +
                          " has invalid TypeItem role " + number_text(role) +
-                         " (valid 0..10)");
+                         " (valid 0..12)");
+            }
+            const bool group_item = role ==
+                                    static_cast<unsigned>(TypeItemRole::GroupItem);
+            const bool pack_item = role ==
+                                   static_cast<unsigned>(TypeItemRole::PackItem);
+            if (is_group || is_pack) {
+                const unsigned expected = static_cast<unsigned>(
+                    is_group ? TypeItemRole::GroupItem : TypeItemRole::PackItem);
+                if (role != expected) {
+                    fail(ErrorCode::InvalidTypeMetadata,
+                         "TYPES group/pack type " + number_text(record.type_id) +
+                             " has item role " + number_text(role) +
+                             " (every item must use " +
+                             (is_group ? "GroupItem 11" : "PackItem 12") + ")");
+                }
+            } else if (group_item || pack_item) {
+                fail(ErrorCode::InvalidTypeItemRole,
+                     "TYPES type " + number_text(record.type_id) +
+                         " has group/pack item role " + number_text(role) +
+                         " but kind " + number_text(kind) +
+                         " is not Group/Pack");
+            }
+            if (group_item || pack_item) {
+                if (item.flags != 0 || item.name_ref != 0 ||
+                    item.visibility != 0 || item.default_kind != 0 ||
+                    item.default_ref != 0 || item.value_bits != 0 ||
+                    item.param_kind != 0 || item.symbol_id != 0 ||
+                    item.signature_ref != 0 || item.slot != 0) {
+                    fail(ErrorCode::InvalidTypeMetadata,
+                         "TYPES type " + number_text(record.type_id) +
+                             " has a group/pack item with fields other than "
+                             "type_id set (must all be zero)");
+                }
             }
         }
     }
+}
+
+namespace {
+
+// "RCIF-TYPE-v1" plus the terminating NUL required by the TypeId domain.
+constexpr char kTypeIdDomain[] = "RCIF-TYPE-v1";
+
+bool type_kind_is_named(TypeKind kind) {
+    return kind == TypeKind::Struct || kind == TypeKind::Class ||
+           kind == TypeKind::Enum || kind == TypeKind::Nominal;
+}
+
+std::uint16_t type_semantic_flags(std::uint16_t flags) {
+    std::uint16_t semantic = 0;
+    if ((flags & kTypeFlagConst) != 0) {
+        semantic = static_cast<std::uint16_t>(semantic | kTypeSemanticFlagConst);
+    }
+    if ((flags & kTypeFlagVirtual) != 0) {
+        semantic = static_cast<std::uint16_t>(semantic | kTypeSemanticFlagVirtual);
+    }
+    if ((flags & kTypeFlagOverride) != 0) {
+        semantic = static_cast<std::uint16_t>(semantic | kTypeSemanticFlagOverride);
+    }
+    if ((flags & kTypeFlagFinal) != 0) {
+        semantic = static_cast<std::uint16_t>(semantic | kTypeSemanticFlagFinal);
+    }
+    if ((flags & kTypeFlagVtable) != 0) {
+        semantic = static_cast<std::uint16_t>(semantic | kTypeSemanticFlagVtable);
+    }
+    if ((flags & kTypeFlagUnsigned) != 0) {
+        semantic = static_cast<std::uint16_t>(semantic | kTypeSemanticFlagUnsigned);
+    }
+    return semantic;
+}
+
+const std::string& type_string_ref(const StringTable& strings,
+                                   std::uint64_t ref, std::uint64_t type_id,
+                                   const char* what) {
+    if (ref >= static_cast<std::uint64_t>(strings.entries.size())) {
+        fail(ErrorCode::InvalidTypeMetadata,
+             "TYPES type " + number_text(type_id) + ": " + what +
+                 " references STRINGS index " + number_text(ref) +
+                 " but STRINGS has " +
+                 number_text(static_cast<std::uint64_t>(strings.entries.size())) +
+                 " entries");
+    }
+    return strings.entries[static_cast<std::size_t>(ref)];
+}
+
+// Named aggregate names are fully qualified, e.g. "ns::Box<A::B>". The owner
+// is the part before the last "::" that sits outside template angle brackets;
+// the unqualified name is the rest. With no such "::" the owner is empty.
+void split_named_type_name(const TypeRecord& record, const StringTable& strings,
+                           std::string& owner, std::string& name) {
+    const std::string& qualified =
+        type_string_ref(strings, record.name_ref, record.type_id, "name_ref");
+    if (qualified.empty()) {
+        fail(ErrorCode::InvalidTypeMetadata,
+             "TYPES named type " + number_text(record.type_id) +
+                 " has an empty qualified name");
+    }
+    int depth = 0;
+    std::size_t split = std::string::npos;
+    for (std::size_t i = 0; i + 1 < qualified.size(); ++i) {
+        const char c = qualified[i];
+        if (c == '<') {
+            ++depth;
+        } else if (c == '>') {
+            if (depth > 0) --depth;
+        } else if (c == ':' && qualified[i + 1] == ':' && depth == 0) {
+            split = i;
+        }
+    }
+    if (split == std::string::npos) {
+        owner.clear();
+        name = qualified;
+    } else {
+        owner = qualified.substr(0, split);
+        name = qualified.substr(split + 2);
+    }
+    if (name.empty()) {
+        fail(ErrorCode::InvalidTypeMetadata,
+             "TYPES named type " + number_text(record.type_id) +
+                 " has an empty unqualified name in \"" + qualified + "\"");
+    }
+    if (split != std::string::npos && owner.empty()) {
+        fail(ErrorCode::InvalidTypeMetadata,
+             "TYPES named type " + number_text(record.type_id) +
+                 " has an empty owner in \"" + qualified + "\"");
+    }
+}
+
+class TypeIdEncoder {
+public:
+    TypeIdEncoder(const TypeTable& table, const StringTable& strings)
+        : table_(table), strings_(strings) {}
+
+    Bytes type_ref(std::uint64_t type_id);
+    Bytes type_id(std::uint64_t type_id);
+
+private:
+    struct ActiveGuard {
+        std::set<std::uint64_t>& active;
+        std::uint64_t id;
+        ActiveGuard(std::set<std::uint64_t>& set, std::uint64_t value)
+            : active(set), id(value) {}
+        ~ActiveGuard() {
+            active.erase(id);
+        }
+        ActiveGuard(const ActiveGuard&) = delete;
+        ActiveGuard& operator=(const ActiveGuard&) = delete;
+    };
+
+    struct CanonicalItem {
+        const TypeItem* item = nullptr;
+        std::string name;
+        Bytes signature;
+    };
+
+    const TypeRecord& require_record(std::uint64_t type_id) const;
+    void encode_named_payload(Bytes& out, const TypeRecord& record);
+    void encode_canonical_item(Bytes& out, const CanonicalItem& entry);
+    static bool canonical_item_less(const CanonicalItem& a,
+                                    const CanonicalItem& b);
+
+    const TypeTable& table_;
+    const StringTable& strings_;
+    std::set<std::uint64_t> active_;
+};
+
+const TypeRecord& TypeIdEncoder::require_record(std::uint64_t type_id) const {
+    const TypeRecord* record = table_.find(type_id);
+    if (record == nullptr) {
+        fail(ErrorCode::InvalidTypeMetadata,
+             "canonical TypeId/TypeRef references unknown type_id " +
+                 number_text(type_id));
+    }
+    return *record;
+}
+
+Bytes TypeIdEncoder::type_ref(std::uint64_t type_id) {
+    if (type_id == 0) return Bytes{0x00};
+    const TypeRecord& record = require_record(type_id);
+    if (type_kind_is_named(record.kind)) {
+        std::string owner;
+        std::string name;
+        split_named_type_name(record, strings_, owner, name);
+        Bytes out{0x01};
+        append_string(out, owner);
+        append_string(out, name);
+        return out;
+    }
+    const Bytes inner = this->type_id(type_id);
+    Bytes out{0x02};
+    append_varuint(out, static_cast<std::uint64_t>(inner.size()));
+    append_bytes(out, inner);
+    return out;
+}
+
+Bytes TypeIdEncoder::type_id(std::uint64_t type_id) {
+    if (type_id == 0) {
+        fail(ErrorCode::InvalidTypeMetadata,
+             "cannot compute a TypeId for reserved type_id 0 (no-type/none)");
+    }
+    const TypeRecord& record = require_record(type_id);
+    if (!active_.insert(type_id).second) {
+        fail(ErrorCode::InvalidTypeMetadata,
+             "structural TypeId recursion cycle at type_id " +
+                 number_text(type_id));
+    }
+    ActiveGuard guard(active_, type_id);
+
+    Bytes out;
+    append_bytes(out, reinterpret_cast<const std::uint8_t*>(kTypeIdDomain),
+                 sizeof(kTypeIdDomain));
+    append_u8(out, static_cast<std::uint8_t>(record.kind));
+    append_u16(out, type_semantic_flags(record.flags));
+
+    switch (record.kind) {
+    case TypeKind::Void:
+    case TypeKind::Bool:
+    case TypeKind::Char:
+    case TypeKind::Short:
+    case TypeKind::Int:
+    case TypeKind::Long:
+    case TypeKind::Float:
+    case TypeKind::Double:
+        break;
+    case TypeKind::Struct:
+    case TypeKind::Class:
+    case TypeKind::Enum:
+    case TypeKind::Nominal:
+        encode_named_payload(out, record);
+        break;
+    case TypeKind::Pointer:
+    case TypeKind::Reference:
+    case TypeKind::RvalueReference:
+        append_bytes(out, type_ref(record.base_type_id));
+        break;
+    case TypeKind::Array:
+        append_bytes(out, type_ref(record.base_type_id));
+        append_varuint(out,
+                       static_cast<std::uint64_t>(record.array_bounds.size()));
+        for (std::uint64_t bound : record.array_bounds) {
+            append_varuint(out, bound);
+        }
+        break;
+    case TypeKind::Function:
+    case TypeKind::Method: {
+        const TypeItem* return_item = nullptr;
+        std::vector<const TypeItem*> parameters;
+        for (const TypeItem& item : record.items) {
+            if (item.role == TypeItemRole::Return) {
+                if (return_item != nullptr) {
+                    fail(ErrorCode::InvalidTypeMetadata,
+                         "TYPES function/method type " +
+                             number_text(record.type_id) +
+                             " has more than one Return item");
+                }
+                return_item = &item;
+            } else if (item.role == TypeItemRole::Parameter) {
+                parameters.push_back(&item);
+            }
+        }
+        if (return_item == nullptr) {
+            fail(ErrorCode::InvalidTypeMetadata,
+                 "TYPES function/method type " + number_text(record.type_id) +
+                     " has no Return item");
+        }
+        append_bytes(out, type_ref(return_item->type_id));
+        append_varuint(out, static_cast<std::uint64_t>(parameters.size()));
+        for (const TypeItem* parameter : parameters) {
+            append_bytes(out, type_ref(parameter->type_id));
+        }
+        break;
+    }
+    case TypeKind::TypeParam:
+        append_varuint(out, record.type_param_index);
+        append_string(out, type_string_ref(strings_, record.name_ref,
+                                           record.type_id,
+                                           "type_param name_ref"));
+        break;
+    case TypeKind::Group:
+    case TypeKind::Pack: {
+        const TypeItemRole expected = record.kind == TypeKind::Group
+                                          ? TypeItemRole::GroupItem
+                                          : TypeItemRole::PackItem;
+        append_varuint(out,
+                       static_cast<std::uint64_t>(record.items.size()));
+        for (const TypeItem& item : record.items) {
+            if (item.role != expected) {
+                fail(ErrorCode::InvalidTypeMetadata,
+                     "TYPES group/pack type " + number_text(record.type_id) +
+                         " has an item with a non-matching role");
+            }
+            append_bytes(out, type_ref(item.type_id));
+        }
+        break;
+    }
+    }
+    return out;
+}
+
+bool TypeIdEncoder::canonical_item_less(const CanonicalItem& a,
+                                        const CanonicalItem& b) {
+    const unsigned role_a = static_cast<unsigned>(a.item->role);
+    const unsigned role_b = static_cast<unsigned>(b.item->role);
+    if (role_a != role_b) return role_a < role_b;
+    switch (a.item->role) {
+    case TypeItemRole::Method:
+        if (a.item->slot != b.item->slot) {
+            // 0xFFFF is the largest u16 value, so numeric ascending order also
+            // places the no-slot marker last.
+            return a.item->slot < b.item->slot;
+        }
+        return a.name < b.name;
+    case TypeItemRole::Constructor:
+    case TypeItemRole::Destructor:
+    case TypeItemRole::Operator:
+        return a.signature < b.signature;
+    case TypeItemRole::NestedType:
+        return a.name < b.name;
+    default:
+        // Fields, parameters, returns, enum values, type params, captures and
+        // group/pack items keep their stable stored order.
+        return false;
+    }
+}
+
+void TypeIdEncoder::encode_canonical_item(Bytes& out,
+                                          const CanonicalItem& entry) {
+    const TypeItem& item = *entry.item;
+    append_u8(out, static_cast<std::uint8_t>(item.role));
+    append_u16(out, item.flags);
+    switch (item.role) {
+    case TypeItemRole::Field:
+        append_string(out, entry.name);
+        append_bytes(out, type_ref(item.type_id));
+        append_u8(out, item.visibility);
+        break;
+    case TypeItemRole::Parameter:
+        // Defaults (default_kind/default_ref) are not part of the identity.
+        append_string(out, entry.name);
+        append_bytes(out, type_ref(item.type_id));
+        break;
+    case TypeItemRole::Return:
+        append_bytes(out, type_ref(item.type_id));
+        break;
+    case TypeItemRole::EnumValue:
+        append_string(out, entry.name);
+        append_u64(out, item.value_bits);
+        break;
+    case TypeItemRole::TypeParam:
+        append_string(out, entry.name);
+        append_u8(out, item.param_kind);
+        break;
+    case TypeItemRole::Capture:
+        append_string(out, entry.name);
+        append_bytes(out, type_ref(item.type_id));
+        break;
+    case TypeItemRole::Method:
+        append_string(out, entry.name);
+        append_bytes(out, entry.signature);
+        append_u8(out, item.visibility);
+        append_u16(out, item.slot);
+        break;
+    case TypeItemRole::Constructor:
+    case TypeItemRole::Destructor:
+    case TypeItemRole::Operator:
+        append_bytes(out, entry.signature);
+        append_u8(out, item.visibility);
+        break;
+    case TypeItemRole::NestedType:
+        append_string(out, entry.name);
+        append_bytes(out, type_ref(item.type_id));
+        append_u8(out, item.visibility);
+        break;
+    case TypeItemRole::GroupItem:
+    case TypeItemRole::PackItem:
+        append_bytes(out, type_ref(item.type_id));
+        break;
+    }
+}
+
+void TypeIdEncoder::encode_named_payload(Bytes& out, const TypeRecord& record) {
+    std::string owner;
+    std::string name;
+    split_named_type_name(record, strings_, owner, name);
+    append_string(out, owner);
+    append_string(out, name);
+    append_bytes(out, type_ref(record.base_type_id));
+
+    std::vector<CanonicalItem> entries;
+    entries.reserve(record.items.size());
+    for (const TypeItem& item : record.items) {
+        CanonicalItem entry;
+        entry.item = &item;
+        switch (item.role) {
+        case TypeItemRole::Field:
+        case TypeItemRole::Parameter:
+        case TypeItemRole::EnumValue:
+        case TypeItemRole::TypeParam:
+        case TypeItemRole::Capture:
+        case TypeItemRole::Method:
+        case TypeItemRole::NestedType:
+            entry.name = type_string_ref(strings_, item.name_ref,
+                                         record.type_id, "TypeItem name_ref");
+            break;
+        default:
+            break;
+        }
+        switch (item.role) {
+        case TypeItemRole::Method:
+        case TypeItemRole::Constructor:
+        case TypeItemRole::Destructor:
+        case TypeItemRole::Operator:
+            entry.signature = type_ref(item.signature_ref);
+            break;
+        default:
+            break;
+        }
+        entries.push_back(std::move(entry));
+    }
+    std::stable_sort(entries.begin(), entries.end(), canonical_item_less);
+    append_varuint(out, static_cast<std::uint64_t>(entries.size()));
+    for (const CanonicalItem& entry : entries) {
+        encode_canonical_item(out, entry);
+    }
+}
+
+} // namespace
+
+Bytes encode_type_id(const TypeTable& table, const StringTable& strings,
+                     std::uint64_t type_id) {
+    validate_types(table);
+    TypeIdEncoder encoder(table, strings);
+    return encoder.type_id(type_id);
+}
+
+Bytes encode_type_ref(const TypeTable& table, const StringTable& strings,
+                      std::uint64_t type_id) {
+    // The none TypeRef is defined for the reserved id 0 and needs no table.
+    if (type_id == 0) return Bytes{0x00};
+    validate_types(table);
+    TypeIdEncoder encoder(table, strings);
+    return encoder.type_ref(type_id);
 }
 
 Bytes encode_types(const TypeTable& table) {
@@ -777,6 +1228,10 @@ Bytes encode_types(const TypeTable& table) {
                 append_varuint(out, item.type_id);
                 append_u8(out, item.visibility);
                 break;
+            case TypeItemRole::GroupItem:
+            case TypeItemRole::PackItem:
+                append_varuint(out, item.type_id);
+                break;
             }
         }
     }
@@ -836,7 +1291,7 @@ TypeTable decode_types(const std::uint8_t* data, std::size_t size) {
                 fail(ErrorCode::InvalidTypeItemRole,
                      "invalid TYPES TypeItem role " + number_text(role) +
                          " for type " + number_text(record.type_id) +
-                         " (valid 0..10)");
+                         " (valid 0..12)");
             }
             item.role = static_cast<TypeItemRole>(role);
             item.flags = reader.u16();
@@ -911,6 +1366,11 @@ TypeTable decode_types(const std::uint8_t* data, std::size_t size) {
                 require_reader(reader, "TYPES", "nested_type type_id");
                 item.visibility = reader.u8();
                 require_reader(reader, "TYPES", "nested_type visibility");
+                break;
+            case TypeItemRole::GroupItem:
+            case TypeItemRole::PackItem:
+                item.type_id = reader.varuint();
+                require_reader(reader, "TYPES", "group/pack item type_id");
                 break;
             }
             record.items.push_back(item);
