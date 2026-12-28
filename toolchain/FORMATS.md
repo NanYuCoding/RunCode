@@ -329,9 +329,10 @@ D37 ISA：
 D17 RCIF1：
   已实现 64B header、segments、STRINGS、IR（Function/Block/Instruction/Operand）、
   CONST（kind 0..6）、TYPES（TypeRecord/TypeItem）以及非核心段的 opaque 往返
-  TypeKind 0..20：Void..Pack 保持 D17 编号；kind 5 = Struct（D17 旧称 record，
-  不是语言关键字）；新增 Short=16 / Long=17 / Double=18 / Reference=19 /
-  RvalueReference=20
+  TypeKind 0..20，按类别连续：0..7 Void/Bool/Char/Short/Int/Long/Float/Double
+  （标量块）；8..11 Struct/Class/Enum/Nominal；12..14 Pointer/Reference/
+  RvalueReference；15..17 Array/Function/Method；18..20 TypeParam/Group/Pack
+  kind 8 = Struct（D17 旧称 record，不是语言关键字）
   Type.flags bit7 = unsigned（仅 Char/Short/Int/Long）；TypeId semantic_flags
   bit5 = unsigned（常量已定义，canonical TypeId 字节仍未计算）
   const 作用于其直接修饰的类型节点：const int* = Pointer(base=const int)；

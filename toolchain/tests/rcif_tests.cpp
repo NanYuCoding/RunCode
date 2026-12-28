@@ -859,29 +859,30 @@ void test_consts() {
 // ---------------------------------------------------------------------------
 
 void test_types() {
-    // Corrected kind table: Struct is 5; Short/Long/Double and the two
-    // reference kinds occupy 16..20. There is no Record kind.
+    // Corrected kind table: scalar block is contiguous 0..7; Struct is 8
+    // (D17's old "record"), followed by named aggregates, indirection,
+    // compounds, and generic/pack kinds. There is no Record kind.
     CHECK(static_cast<unsigned>(TypeKind::Void) == 0);
     CHECK(static_cast<unsigned>(TypeKind::Bool) == 1);
     CHECK(static_cast<unsigned>(TypeKind::Char) == 2);
-    CHECK(static_cast<unsigned>(TypeKind::Int) == 3);
-    CHECK(static_cast<unsigned>(TypeKind::Float) == 4);
-    CHECK(static_cast<unsigned>(TypeKind::Struct) == 5);
-    CHECK(static_cast<unsigned>(TypeKind::Class) == 6);
-    CHECK(static_cast<unsigned>(TypeKind::Enum) == 7);
-    CHECK(static_cast<unsigned>(TypeKind::Pointer) == 8);
-    CHECK(static_cast<unsigned>(TypeKind::Array) == 9);
-    CHECK(static_cast<unsigned>(TypeKind::Function) == 10);
-    CHECK(static_cast<unsigned>(TypeKind::Method) == 11);
-    CHECK(static_cast<unsigned>(TypeKind::TypeParam) == 12);
-    CHECK(static_cast<unsigned>(TypeKind::Nominal) == 13);
-    CHECK(static_cast<unsigned>(TypeKind::Group) == 14);
-    CHECK(static_cast<unsigned>(TypeKind::Pack) == 15);
-    CHECK(static_cast<unsigned>(TypeKind::Short) == 16);
-    CHECK(static_cast<unsigned>(TypeKind::Long) == 17);
-    CHECK(static_cast<unsigned>(TypeKind::Double) == 18);
-    CHECK(static_cast<unsigned>(TypeKind::Reference) == 19);
-    CHECK(static_cast<unsigned>(TypeKind::RvalueReference) == 20);
+    CHECK(static_cast<unsigned>(TypeKind::Short) == 3);
+    CHECK(static_cast<unsigned>(TypeKind::Int) == 4);
+    CHECK(static_cast<unsigned>(TypeKind::Long) == 5);
+    CHECK(static_cast<unsigned>(TypeKind::Float) == 6);
+    CHECK(static_cast<unsigned>(TypeKind::Double) == 7);
+    CHECK(static_cast<unsigned>(TypeKind::Struct) == 8);
+    CHECK(static_cast<unsigned>(TypeKind::Class) == 9);
+    CHECK(static_cast<unsigned>(TypeKind::Enum) == 10);
+    CHECK(static_cast<unsigned>(TypeKind::Nominal) == 11);
+    CHECK(static_cast<unsigned>(TypeKind::Pointer) == 12);
+    CHECK(static_cast<unsigned>(TypeKind::Reference) == 13);
+    CHECK(static_cast<unsigned>(TypeKind::RvalueReference) == 14);
+    CHECK(static_cast<unsigned>(TypeKind::Array) == 15);
+    CHECK(static_cast<unsigned>(TypeKind::Function) == 16);
+    CHECK(static_cast<unsigned>(TypeKind::Method) == 17);
+    CHECK(static_cast<unsigned>(TypeKind::TypeParam) == 18);
+    CHECK(static_cast<unsigned>(TypeKind::Group) == 19);
+    CHECK(static_cast<unsigned>(TypeKind::Pack) == 20);
     CHECK(kTypeKindMax == 20);
 
     // Flags and documented-only TypeId semantic flag values.
@@ -938,7 +939,7 @@ void test_types() {
     Bytes golden_bytes{
         0x01, 0x00, 0x00, 0x00,             // type_count
         0x01,                               // type_id
-        0x05,                               // kind Struct
+        0x08,                               // kind Struct
         0x00, 0x00,                         // flags
         0x02,                               // name_ref
         0x00,                               // base_type_id
@@ -1024,7 +1025,7 @@ void test_types() {
         record.kind = static_cast<TypeKind>(kind);
         record.flags = kTypeFlagUnsigned;
         table.add(record);
-        const bool unsigned_allowed = kind == 2 || kind == 3 || kind == 16 || kind == 17;
+        const bool unsigned_allowed = kind == 2 || kind == 3 || kind == 4 || kind == 5;
         if (unsigned_allowed) {
             TypeTable back = decode_types(encode_types(table));
             CHECK(back.types[0].flags == kTypeFlagUnsigned);
@@ -1050,7 +1051,7 @@ void test_types() {
         int_table.add(int_record);
         Bytes int_bytes = encode_types(int_table);
         CHECK_BYTES(int_bytes, (Bytes{0x01, 0x00, 0x00, 0x00,
-                                       0x01, 0x03, 0x00, 0x00,
+                                       0x01, 0x04, 0x00, 0x00,
                                        0x00, 0x00, 0x00}));
         Bytes bad_kind_bytes = int_bytes;
         bad_kind_bytes[5] = 21;

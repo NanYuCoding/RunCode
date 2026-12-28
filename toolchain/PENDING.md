@@ -269,8 +269,10 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
 
 ```text
 已裁决并实现：
-  TypeKind 0..20，kind 5 = Struct（D17 旧称 record）
-  Short=16 / Long=17 / Double=18 / Reference=19 / RvalueReference=20
+  TypeKind 0..20：标量块 0..7 连续（Void/Bool/Char/Short/Int/Long/Float/
+  Double）；8..11 Struct/Class/Enum/Nominal；12..14 Pointer/Reference/
+  RvalueReference；15..17 Array/Function/Method；18..20 TypeParam/Group/Pack
+  kind 8 = Struct（D17 旧称 record）
   Type.flags bit7 unsigned（仅 Char/Short/Int/Long）
   TypeId semantic_flags bit5 unsigned（常量；canonical 字节尚未计算）
   const 语义：const int* / const (int*) / const int& 的 base 与 flags 规则

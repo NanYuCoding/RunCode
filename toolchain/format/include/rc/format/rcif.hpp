@@ -30,11 +30,13 @@
 //   segments, never their payload bytes.
 //
 // Approved corrections to the D17 type schema (section 11) implemented here:
-//   * Type kinds are 0..20: Void, Bool, Char, Int, Float, Struct, Class, Enum,
-//     Pointer, Array, Function, Method, TypeParam, Nominal, Group, Pack,
-//     Short, Long, Double, Reference (T&), RvalueReference (T&&). D17's
-//     "record" is named Struct (kind 5); there is no Record kind. Short/Long/
-//     Double and the two reference kinds extend D17's 0..15 table.
+//   * Type kinds are 0..20 in contiguous categories:
+//     scalars 0 Void, 1 Bool, 2 Char, 3 Short, 4 Int, 5 Long, 6 Float,
+//     7 Double; named aggregates 8 Struct, 9 Class, 10 Enum, 11 Nominal;
+//     indirection 12 Pointer, 13 Reference (T&), 14 RvalueReference (T&&);
+//     compounds 15 Array, 16 Function, 17 Method; generic/packs
+//     18 TypeParam, 19 Group, 20 Pack.
+//     D17's "record" is named Struct (kind 8); there is no Record kind.
 //   * Type flags use bits 0..7 (std_origin, const, virtual, override, final,
 //     thread_local, vtable, unsigned); unsigned (bit7) is valid only on
 //     Char/Short/Int/Long. TypeId semantic flags (documentation only) use
@@ -338,31 +340,35 @@ inline ConstPool decode_consts(const Bytes& data) {
 // TYPES (D17 section 11, corrected schema)
 // ---------------------------------------------------------------------------
 
-// Kind values 0..20. Kind 5 is Struct; D17's "record" is not a separate kind.
-// Short/Long/Double/Reference/RvalueReference (16..20) extend D17's table so
-// every RC type from D02 can be represented without inventing strings.
+// Kind values 0..20, grouped by category:
+//   0..7   Void/Bool/Char/Short/Int/Long/Float/Double (scalar block)
+//   8..11  Struct/Class/Enum/Nominal (named aggregate block)
+//   12..14 Pointer/Reference/RvalueReference (indirection block)
+//   15..17 Array/Function/Method (compound block)
+//   18..20 TypeParam/Group/Pack (generic/pack block)
+// Kind 8 is Struct; D17's old "record" is not a separate kind.
 enum class TypeKind : std::uint8_t {
     Void = 0,
     Bool = 1,
     Char = 2,
-    Int = 3,
-    Float = 4,
-    Struct = 5,
-    Class = 6,
-    Enum = 7,
-    Pointer = 8,
-    Array = 9,
-    Function = 10,
-    Method = 11,
-    TypeParam = 12,
-    Nominal = 13,
-    Group = 14,
-    Pack = 15,
-    Short = 16,
-    Long = 17,
-    Double = 18,
-    Reference = 19,
-    RvalueReference = 20
+    Short = 3,
+    Int = 4,
+    Long = 5,
+    Float = 6,
+    Double = 7,
+    Struct = 8,
+    Class = 9,
+    Enum = 10,
+    Nominal = 11,
+    Pointer = 12,
+    Reference = 13,
+    RvalueReference = 14,
+    Array = 15,
+    Function = 16,
+    Method = 17,
+    TypeParam = 18,
+    Group = 19,
+    Pack = 20
 };
 
 inline constexpr std::uint8_t kTypeKindMax = 20;
