@@ -54,7 +54,7 @@ toolchain/
   runner/       M0 AST 解释器（RunCodeRunner 库）
   format/       D37 ISA / D17 RCIF1 / D39 RCS1 格式库（产物/装载 stage 1 已接入）
   backend/      D17→D37 stage 1 + RCS1 stage 1 + loader/linker stage 1
-  runner/       AST 解释器 + D37 VM stage 2（完整 M0 正例集）+ D37 JIT stage 1（整数标量）
+  runner/       AST 解释器 + D37 VM stage 2（完整 M0 正例集）+ D37 JIT stage 2A（整数/浮点标量）
   builder/      RunCodeBuilder 占位
   debugger/     RunCodeDebugger 占位库
   cli/          RunCodeCLI check/run/load-rcs
@@ -72,7 +72,7 @@ M0 范围、命令和限制见 MVP.md
   RunCodeCompiler emit-rcs（D17→D37→RCS1 stage 1 -> .rcs）
   RunCodeCLI load-rcs（RCS1 loader/linker stage 1；目标选择/符号/imports/init 顺序）
   RunCodeCLI run-rcs（RCS1 loader + D37 VM stage 2；完整 M0 正例集可执行）
-  RunCodeCLI run-jit-rcs（RCS1 loader + D37 JIT stage 1；整数标量/控制/直接调用）
+  RunCodeCLI run-jit-rcs（RCS1 loader + D37 JIT stage 2A；整数/浮点标量/控制/直接调用）
   RunCodeCLI check / run / load-rcs
   M0 类型检查与 AST 解释执行
   M0 测试（264 回归 / 202 conformance）
@@ -82,12 +82,12 @@ M0 范围、命令和限制见 MVP.md
   RCS1 发射测试（1345 项断言；D37Function/D37Module → RCSM1 模块/RCS1 容器）
   RCS1 loader/linker 测试（654 项断言；目标选择/符号/imports/init 顺序）
   D37 VM 测试（1516 项断言；M0 正例 110 run + 1 check 全通过）
-  D37 JIT 测试（1138 项断言；x86-64 整数标量；36/110 M0 run 正例无差异）
+  D37 JIT 测试（1826 项断言；x86-64 整数/浮点标量；42/110 M0 run 正例无差异）
 
 尚未实现：
-  其余 M0 执行后端（JIT stage 2：float/aggregate/指针/函数值；AOT）；完整 D37 verifier/预校验；真实 RELOCS/跨模块代码改写；数组边界等运行时语义已在 VM 中处理
-  真实 RELOCS/跨模块代码改写；JIT stage 2
-  Runner 的 verifier/JIT stage 2/AOT
+  其余 M0 执行后端（JIT stage 2B：aggregate/指针/函数值/完整 ABI；AOT）；完整 D37 verifier/预校验；真实 RELOCS/跨模块代码改写；数组边界等运行时语义已在 VM 中处理
+  真实 RELOCS/跨模块代码改写；JIT stage 2B
+  Runner 的 verifier/JIT stage 2B/AOT
   Builder / Debugger 的实际功能
   C ABI / #cmd / 标准库
 ```

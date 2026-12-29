@@ -1,7 +1,7 @@
 #ifndef RC_RUNNER_D37_JIT_HPP
 #define RC_RUNNER_D37_JIT_HPP
 
-// D37 stage-1 JIT (self-developed x86-64 backend).
+// D37 JIT stage 1 + stage 2A (self-developed x86-64 backend).
 //
 // D37JIT compiles the D37 instruction streams of a LoadedProgram (produced by
 // rc::backend::load_and_link_rcs, or a hand-built LoadedProgram) to x86-64
@@ -11,25 +11,39 @@
 // outside the supported subset is rejected and no code runs.
 //
 // ---------------------------------------------------------------------------
-// Supported subset (stage 1)
+// Supported subset (stage 1 integer/bool + stage 2A floating-point scalars)
 // ---------------------------------------------------------------------------
-// Functions: scalar integer/bool parameters and returns (signed/unsigned
-// char/short/int/long, bool, and Enum/Nominal records that resolve to one of
-// those), local and global storage, module-hidden global init functions, and
-// internal local/global addresses used by the D17 scalar lowering
-// (LOCAL_ADDR/GLOBAL_ADDR followed by LOAD_IND/STORE_IND).
+// Functions: scalar integer/bool/float/double parameters and returns
+// (signed/unsigned char/short/int/long, bool, float, double, and
+// Enum/Nominal records that resolve to one of those), local and global
+// storage, module-hidden global init functions, and internal local/global
+// addresses used by the D17 scalar lowering (LOCAL_ADDR/GLOBAL_ADDR followed
+// by LOAD_IND/STORE_IND).
+//
+// Floating-point scalar values use the D37 VM's canonical 8-byte slot form:
+// the IEEE-754 double bit pattern.  A float value is rounded to F32
+// (cvtss2sd(cvtsd2ss(...))) and stored as the double representation of that
+// rounded value, exactly like the VM's make_float_value().  F64 constants are
+// accepted when the instruction's result type is float or double; an F64
+// constant for another result type is rejected (the D37 lowering never emits
+// that hand-built combination).
 //
 // Instructions: NOP, PUSH_NULL (scalar types only; the null value is the
-// scalar zero, as in the D37 VM), PUSH_CONST (I64/U64/Null scalar constants),
-// LOAD_LOCAL, STORE_LOCAL, LOAD_GLOBAL, STORE_GLOBAL, DUP, POP, SWAP,
-// LOCAL_ADDR, GLOBAL_ADDR, LOAD_IND, STORE_IND, ADD, SUB, MUL, DIV, MOD, NEG,
-// BAND, BOR, BXOR, BNOT, SHL, SHR, USHR, EQ, NE, LT, GT, LE, GE, NOT, CONVERT
-// (scalar integer/bool), JMP, JZ, JNZ, RET, RET_VOID, EXIT, CALL (direct
+// scalar zero, as in the D37 VM), PUSH_CONST (I64/U64/Null scalar constants,
+// and F64 for float/double result types), LOAD_LOCAL, STORE_LOCAL,
+// LOAD_GLOBAL, STORE_GLOBAL, DUP, POP, SWAP, LOCAL_ADDR, GLOBAL_ADDR,
+// LOAD_IND, STORE_IND, ADD, SUB, MUL, DIV, MOD, NEG, BAND, BOR, BXOR, BNOT,
+// SHL, SHR, USHR, EQ, NE, LT, GT, LE, GE, NOT, CONVERT (scalar
+// integer/bool/float/double), JMP, JZ, JNZ, RET, RET_VOID, EXIT, CALL (direct
 // same-module function id), CALL_EXT of the unresolved host import
-// "host::print".
+// "host::print".  Floating ADD/SUB/MUL/DIV/NEG and comparisons are emitted as
+// SSE2 double-precision operations; F32 results are rounded after every
+// operation and comparisons follow IEEE NaN/signed-zero rules.  Floating MOD
+// is rejected (the VM reports E_RUNTIME_TYPE for it).
 //
 // Rejected with a compile error (never miscompiled, never VM-fallback):
-//   * any float/double value, constant, global, local, parameter or return;
+//   * floating-point aggregates/arrays/pointers/references/function values,
+//     floating MOD, and F64 constants with a non-float/double result type;
 //   * aggregates: structs/classes, arrays, pointer/reference/function values
 //     stored in locals, globals, parameters, returns or stack locations, and
 //     pointer arithmetic / FIELD/ELEM addresses;
@@ -38,9 +52,11 @@
 //     STORE_ELEM, NEW_*/TEMP_ADDR/static/COPY/MOVE/DESTROY/CHECK_NULL/DELETE/
 //     SIZE_OF, CALL_METHOD/CALL_VIRTUAL, and every other opcode;
 //   * imports other than an unresolved "host::print"; resolved cross-module
-//     imports are stage 2; host::print must be called with one argument;
-//   * global initializers other than Zero, a scalar I64/U64/Null Const, or a
-//     Function initializer whose hidden init function is compiled and run;
+//     imports are stage 2B; host::print must be called with one
+//     integer/bool argument (float/double arguments are rejected);
+//   * global initializers other than Zero, a scalar I64/U64/Null Const, an
+//     F64 Const for a float/double global, or a Function initializer whose
+//     hidden init function is compiled and run;
 //   * locals/parameters whose accesses disagree on the scalar type;
 //   * non-scalar function signatures, RET/RET_VOID type mismatches, branch
 //     merges whose stacks disagree, stack underflow/overflow, jumps outside the
@@ -59,15 +75,16 @@
 //     LOAD_LOCAL, LOAD_GLOBAL, LOCAL_ADDR/GLOBAL_ADDR, LOAD_IND/STORE_IND,
 //     CONVERT, RET, function signatures);
 //   * ADD/SUB/MUL/DIV/MOD/BAND/BOR/BXOR/SHL/SHR/USHR/compare operands are
-//     converted to the VM's common numeric type before the operation
-//     (char/short integer operands are widened to a 32-bit integer, then the
-//     wider type wins and an unsigned type wins at equal width).  The JIT uses
-//     the same rule, including the VM's signed-flag (0x01) semantics for
-//     DIV/MOD, signed/unsigned comparisons and shift direction; the checked
-//     flag, reserved flag bits and any non-zero aux operand are rejected;
-//   * EQ/NE require both operands to be bool or both to be integers;
-//     relational comparisons require integers; NOT and branch conditions
-//     require bool (branches also accept integers, as the VM does);
+//     converted to the VM's common numeric type before the operation (double
+//     wins, then float, then char/short integer operands are widened to a
+//     32-bit integer, then the wider integer type wins and an unsigned type
+//     wins at equal width).  The JIT uses the same rule, including the VM's
+//     signed-flag (0x01) semantics for DIV/MOD, signed/unsigned comparisons
+//     and shift direction; the checked flag, reserved flag bits and any
+//     non-zero aux operand are rejected;
+//   * EQ/NE require both operands to be bool or both to be numeric;
+//     relational comparisons require numeric operands; NOT and branch
+//     conditions require bool (branches also accept integers, as the VM does);
 //   * a forward dataflow over the instruction graph assigns each reachable
 //     instruction its incoming value-stack types.  Every jump target and
 //     fall-through must be an instruction boundary; a merge whose stack depth
@@ -85,19 +102,25 @@
 //     return type.  The VM's integer normalization (truncate to the type
 //     width, then sign-extend for signed types, zero-extend for unsigned
 //     types, bool values as 0/1) is reproduced after every operation, store,
-//     load, conversion and return.
+//     load, conversion and return.  Floating values are kept in the VM's
+//     double-bit slot form; float results and conversions to float are rounded
+//     to F32, integer/float conversions follow the VM's truncation and range
+//     rules (signed 64-bit integer bit pattern for integer-to-float, finite
+//     and -2^63 <= x < 2^63 for float-to-integer, otherwise
+//     E_RUNTIME_FLOAT_TO_INT), and comparisons follow IEEE rules.
 //
 // Runtime failures reuse the M0/D37 VM arithmetic codes: E_RUNTIME_DIV_ZERO,
 // E_RUNTIME_OVERFLOW (signed INT_MIN / -1), E_RUNTIME_SHIFT, E_RUNTIME_TYPE,
-// E_RUNTIME_STEP_LIMIT, E_RUNTIME_RECURSION, E_RUNTIME_MAIN_RETURN and
-// E_RUNTIME_INTERNAL.
+// E_RUNTIME_FLOAT_TO_INT, E_RUNTIME_STEP_LIMIT, E_RUNTIME_RECURSION,
+// E_RUNTIME_MAIN_RETURN and E_RUNTIME_INTERNAL.
 //
 // ---------------------------------------------------------------------------
 // Compile errors (stable E_D37_JIT_* codes)
 // ---------------------------------------------------------------------------
 // Compilation happens in the constructor.  If it fails, every run() call
 // returns ok=false with the stored compile error and executes nothing.
-//   E_D37_JIT_UNSUPPORTED     program uses a construct outside stage 1
+//   E_D37_JIT_UNSUPPORTED     program uses a construct outside the supported
+//                             stage-1 integer/bool + stage-2A float subset
 //   E_D37_JIT_BAD_TYPE        malformed/conflicting type information
 //   E_D37_JIT_BAD_STATE       malformed instruction stream/control flow/stack
 //   E_D37_JIT_BAD_CONSTANT    bad constant index
@@ -134,12 +157,14 @@
 // RBP and RBX, keeps the frame pointer in RBP, uses RBX for the runtime, and
 // allocates a 16-byte-aligned frame with the 32-byte Windows x64 shadow space
 // available at every call site.  Only RBP/RBX are used as callee-saved
-// registers and both are restored; the generated code never touches XMM or
-// the other callee-saved registers, so all helper/callee calls see the
-// standard ABI.  Arguments are passed in a contiguous array of canonical
-// 8-byte values (argv[0] = first parameter); the callee copies them into its
-// typed local cells.  Both the prologue and the caller-side patches use the
-// same convention for every function, including recursion.
+// registers and both are restored.  XMM0-XMM3 are used as scratch by the SSE2
+// floating-point sequences and are never live across a helper or compiled-
+// function call; every XMM register is caller-saved under both ABIs, so all
+// helper/callee calls still see the standard ABI.  Arguments are passed in a
+// contiguous array of canonical 8-byte values (argv[0] = first parameter,
+// float/double as their 8-byte double bit patterns); the callee copies them
+// into its typed local cells.  Both the prologue and the caller-side patches
+// use the same convention for every function, including recursion.
 //
 // The JIT runtime is private to this translation unit.  Calls from generated
 // code to the print callback and to JIT-internal trap helpers obey the host
@@ -161,8 +186,9 @@
 //      no parameters;
 //   4. call the entry function.  EXIT terminates the run successfully with the
 //      low 8-bit exit code.  A normal entry return is accepted only when the
-//      entry's declared return type is an integer (bool and void are rejected
-//      with E_RUNTIME_MAIN_RETURN); the value's low 8 bits are the exit code.
+//      entry's declared return type is an integer (bool, void, float and
+//      double are rejected with E_RUNTIME_MAIN_RETURN, matching the VM; M0
+//      main is an integer function); the value's low 8 bits are the exit code.
 // Globals are reset and init functions are re-run on every call; the compiled
 // code is reused.  A run is not re-entrant and D37JIT is not thread-safe.
 //
@@ -246,6 +272,7 @@ public:
     static constexpr const char* kErrDivZero = "E_RUNTIME_DIV_ZERO";
     static constexpr const char* kErrOverflow = "E_RUNTIME_OVERFLOW";
     static constexpr const char* kErrShift = "E_RUNTIME_SHIFT";
+    static constexpr const char* kErrFloatToInt = "E_RUNTIME_FLOAT_TO_INT";
     static constexpr const char* kErrRuntimeType = "E_RUNTIME_TYPE";
     static constexpr const char* kErrStepLimit = "E_RUNTIME_STEP_LIMIT";
     static constexpr const char* kErrRecursion = "E_RUNTIME_RECURSION";

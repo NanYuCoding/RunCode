@@ -1,14 +1,16 @@
-// D37 stage-1 JIT tests.
+// D37 JIT tests (stage 1 integer/bool + stage 2A float/double scalars).
 //
 // Self-contained: no test framework.  Real compiler chains (RC source -> D17
 // RCIF1 -> D37 -> RCS1 -> loader/linker -> rc::D37JIT) are compared with the
 // D37 VM and the M0 AST interpreter; hand-built LoadedProgram values cover
 // instructions the current D37 lowering does not emit (STORE_LOCAL, SWAP,
 // JNZ, USHR, PUSH_NULL/PUSH_CONST Null, hand-built globals/init functions),
-// native stack/step/recursion limits, malformed/unsupported programs and the
-// rejection surface (float/double, aggregates, pointers, function values,
-// unsupported opcodes/imports, broken control flow, type conflicts, ...).
-// A CLI smoke test runs the real RunCodeCLI executable for `run-jit-rcs`.
+// the floating-point constant/conversion boundary cases, native
+// stack/step/recursion limits, malformed/unsupported programs and the
+// rejection surface (floating aggregates/pointers, aggregates, pointers,
+// function values, unsupported opcodes/imports, broken control flow, type
+// conflicts, ...).  A CLI smoke test runs the real RunCodeCLI executable for
+// `run-jit-rcs`.
 
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/rcs_emitter.hpp"
@@ -30,6 +32,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -268,16 +271,34 @@ void expect_source_value(const std::string& source, int expected_exit,
         return;
     }
     CHECK(jit.result.exit_code == expected_exit);
+    if (jit.result.exit_code != expected_exit) {
+        std::cerr << label << ": JIT exit " << jit.result.exit_code
+                  << ", expected " << expected_exit << '\n';
+    }
     CHECK(jit.prints == expected_prints);
     CHECK(vm.result.ok);
     if (vm.result.ok) {
         CHECK(vm.result.exit_code == expected_exit);
+        if (vm.result.exit_code != expected_exit) {
+            std::cerr << label << ": VM exit " << vm.result.exit_code
+                      << ", expected " << expected_exit << '\n';
+        }
         CHECK(vm.prints == expected_prints);
+    } else {
+        std::cerr << label << ": VM error[" << vm.result.error_code << "]: "
+                  << vm.result.error_message << '\n';
     }
     CHECK(m0.result.ok);
     if (m0.result.ok) {
         CHECK(m0.result.exit_code == expected_exit);
+        if (m0.result.exit_code != expected_exit) {
+            std::cerr << label << ": M0 exit " << m0.result.exit_code
+                      << ", expected " << expected_exit << '\n';
+        }
         CHECK(m0.prints == expected_prints);
+    } else {
+        std::cerr << label << ": M0 error[" << m0.result.error_code << "]: "
+                  << m0.result.error_message << '\n';
     }
 }
 
@@ -421,6 +442,8 @@ public:
         return add_type(rcif::TypeKind::Long,
                         is_unsigned ? rcif::kTypeFlagUnsigned : 0);
     }
+    std::uint32_t add_float_type() { return add_type(rcif::TypeKind::Float); }
+    std::uint32_t add_double_type() { return add_type(rcif::TypeKind::Double); }
     std::uint32_t add_pointer_type(std::uint64_t pointee_type_id) {
         rcif::TypeRecord record;
         record.type_id = static_cast<std::uint64_t>(module_.types.types.size()) + 1;
@@ -741,6 +764,186 @@ void test_widths_and_casts() {
         "    return (int)(ux % 97);\n"
         "}\n",
         "unsigned comparisons");
+}
+
+void test_floating_point() {
+    // F64/F32 arithmetic and F32 rounding (the VM stores the double
+    // representation of the F32-rounded value).
+    expect_source_value(
+        "int main() { double d = 1.5 + 2.25; return (d == 3.75) ? 1 : 0; }",
+        1, {}, "double arithmetic");
+    expect_source_value(
+        "int main() { float a = 0.1; float b = 0.2; float f = a + b; "
+        "float c = 0.3; return (f == c) ? 1 : 0; }",
+        1, {}, "float F32 rounding");
+    expect_source_value(
+        "int main() { double d = 0.1 + 0.2; return (d == 0.3) ? 1 : 0; }",
+        0, {}, "double rounding");
+    expect_source_value(
+        "int main() { double a = 5.0; double b = 2.0; "
+        "return (a / b > 2.4) ? 1 : 0; }",
+        1, {}, "double division");
+    expect_source_value(
+        "int main() { double a = 1.5; double b = -a; "
+        "return (b == -1.5) ? 1 : 0; }",
+        1, {}, "double negation");
+    expect_source_value(
+        "int main() { float a = 1.5; float b = -a; return (b == -1.5) ? 1 : 0; }",
+        1, {}, "float negation");
+    expect_source_value(
+        "int main() { double a = 1.5; double b = 2.0; int n = 0; "
+        "if (a < b) { n = n + 1; } if (a <= b) { n = n + 2; } "
+        "if (b > a) { n = n + 4; } if (b >= a) { n = n + 8; } "
+        "if (a != b) { n = n + 16; } if (!(a == b)) { n = n + 32; } return n; }",
+        63, {}, "double comparisons");
+    expect_source_value(
+        "int main() { float a = 1.5; float b = 2.0; int n = 0; "
+        "if (a < b) { n = n + 1; } if (a <= b) { n = n + 2; } "
+        "if (b > a) { n = n + 4; } if (b >= a) { n = n + 8; } "
+        "if (a != b) { n = n + 16; } if (!(a == b)) { n = n + 32; } return n; }",
+        63, {}, "float comparisons");
+    // NaN and signed zero.
+    expect_source_value(
+        "int main() { double z = 0.0; double n = z / z; "
+        "return (n != n && !(n == n) && !(n < 0.0) && !(n > 0.0) && "
+        "!(n <= 0.0) && !(n >= 0.0)) ? 1 : 0; }",
+        1, {}, "NaN comparisons");
+    expect_source_value(
+        "int main() { double z = 0.0; double n = z / z; "
+        "int i = (n == 0.0) ? 1 : 0; int j = (n != 0.0) ? 1 : 0; "
+        "return i * 2 + j; }",
+        1, {}, "NaN equality");
+    expect_source_value(
+        "int main() { double a = -0.0; double b = 0.0; "
+        "return (a == b && !(a < b) && !(b < a)) ? 1 : 0; }",
+        1, {}, "signed zero comparison");
+    expect_source_value(
+        "int main() { double z = 0.0; double d = 1.0 / z; "
+        "return (d > 0.0 && d == d) ? 1 : 0; }",
+        1, {}, "positive infinity");
+    expect_source_value(
+        "int main() { double z = 0.0; double d = -1.0 / z; "
+        "return (d < 0.0) ? 1 : 0; }",
+        1, {}, "negative infinity");
+    // Integer <-> floating conversions.
+    expect_source_value(
+        "int main() { double d = 3.9; int i = (int)d; return i; }", 3, {},
+        "double to int truncation");
+    expect_source_value(
+        "int main() { double d = -2.7; int i = (int)d; return i + 5; }", 3, {},
+        "negative double to int truncation");
+    expect_source_value(
+        "int main() { int i = -2; double d = (double)i + 1.5; "
+        "return (d < -0.4) ? 1 : 0; }",
+        1, {}, "int to double");
+    expect_source_value(
+        "int main() { float f = 0.1; double d = (double)f; "
+        "return (d != 0.1) ? 1 : 0; }",
+        1, {}, "float to double");
+    expect_source_value(
+        "int main() { double d = 0.1; float f = (float)d; double e = (double)f; "
+        "return (e != d) ? 1 : 0; }",
+        1, {}, "double to float rounding");
+    expect_source_value(
+        "int main() { int i = 7; double d = (double)i; float f = (float)d; "
+        "return (int)f + (int)d - 7; }",
+        7, {}, "int to float/double");
+    expect_source_value(
+        "int main() { double d = 300.9; char c = (char)d; short s = (short)d; "
+        "return (int)c + (int)s; }",
+        88, {}, "double to char/short");
+    expect_source_value(
+        "int main() { unsigned int u = 4000000000; double d = (double)u; "
+        "return (d > 3999999999.0) ? 1 : 0; }",
+        1, {}, "unsigned int to double");
+    expect_source_value(
+        "int main() { double d = 4000000000.0; "
+        "unsigned int u = (unsigned int)d; "
+        "return ((u / 1000000000) == 4) ? 1 : 0; }",
+        1, {}, "double to unsigned int");
+    expect_source_value(
+        "int main() { double d = -1.5; unsigned int u = (unsigned int)d; "
+        "return (int)(u >> 31); }",
+        1, {}, "negative double to unsigned int");
+    expect_source_value(
+        "int main() { unsigned long u = 9223372036854775808; "
+        "double d = (double)u; return (d < 0.0) ? 1 : 0; }",
+        1, {}, "unsigned long to double uses the signed bit pattern");
+    expect_source_value(
+        "int main() { long l = -1234567890123; double d = (double)l; "
+        "return (d < -1234567890000.0) ? 1 : 0; }",
+        1, {}, "long to double");
+    // Mixed arithmetic.
+    expect_source_value(
+        "int main() { int i = 2; double d = i + 2.5; return (int)d; }", 4, {},
+        "mixed int/double arithmetic");
+    expect_source_value(
+        "int main() { float f = 0.5; double d = f + 0.25; "
+        "return (d == 0.75) ? 1 : 0; }",
+        1, {}, "mixed float/double arithmetic");
+    // Globals.
+    expect_source_value(
+        "double gd = 1.5; float gf = 0.1; int main() { "
+        "return ((gd == 1.5) && ((double)gf != 0.1)) ? 1 : 0; }",
+        1, {}, "float/double globals");
+    expect_source_value(
+        "double g; float f; int main() { "
+        "return (g == 0.0 && f == 0.0) ? 1 : 0; }",
+        1, {}, "zero-initialized float/double globals");
+    expect_source_value(
+        "double gz = -0.0; int main() { double d = 1.0 / gz; "
+        "return (d < 0.0) ? 1 : 0; }",
+        1, {}, "negative zero global");
+    expect_source_value(
+        "double side() { return 2.5; } double g = side(); "
+        "int main() { return (int)g; }",
+        2, {}, "runtime float global init");
+    // Uninitialized float/double locals are zero-valued like the VM's cells.
+    expect_source_value(
+        "int main() { double d; float f; return (int)d + (int)f; }", 0, {},
+        "zero-initialized float/double locals");
+    // Functions: parameters, returns, calls, recursion.
+    expect_source_value(
+        "double half(double x) { return x / 2.0; } "
+        "int main() { return (int)half(5.0); }",
+        2, {}, "double parameter/return");
+    expect_source_value(
+        "float addf(float a, float b) { return a + b; } "
+        "int main() { return (int)addf(1.5, 2.5); }",
+        4, {}, "float parameter/return");
+    expect_source_value(
+        "double mix(int i, double d, float f) { return i + d + (double)f; } "
+        "int main() { return (int)mix(1, 2.5, 0.5); }",
+        4, {}, "mixed parameter types");
+    expect_source_value(
+        "double sum(double x, int n) { if (n == 0) { return x; } "
+        "return sum(x + 0.5, n - 1); } "
+        "int main() { return (int)sum(0.0, 4); }",
+        2, {}, "recursion with double args/return");
+    expect_source_value(
+        "float sumf(float x, int n) { if (n == 0) { return x; } "
+        "return sumf((float)(x + 0.25), n - 1); } "
+        "int main() { return (int)sumf((float)0.0, 4); }",
+        1, {}, "recursion with float args/return");
+    // Control-flow merges with floating stack values.
+    expect_source_value(
+        "int main() { int c = 1; double d = 0.0; "
+        "if (c == 1) { d = 1.5; } else { d = 2.5; } return (int)d; }",
+        1, {}, "double CFG merge");
+
+    // A float-to-integer conversion outside the VM's int64 range is the
+    // stable E_RUNTIME_FLOAT_TO_INT failure (JIT, VM and M0 agree).
+    expect_source_runtime_error(
+        "int main() { double z = 0.0; double d = 1.0 / z; "
+        "int i = (int)d; return i; }",
+        "E_RUNTIME_FLOAT_TO_INT", "infinity to int");
+    expect_source_runtime_error(
+        "int main() { double z = 0.0; double n = z / z; "
+        "int i = (int)n; return i; }",
+        "E_RUNTIME_FLOAT_TO_INT", "NaN to int");
+    expect_source_runtime_error(
+        "int main() { double d = 1e30; int i = (int)d; return i; }",
+        "E_RUNTIME_FLOAT_TO_INT", "out-of-range to int");
 }
 
 void test_bool_and_logic() {
@@ -1134,15 +1337,18 @@ void test_program_lifetime() {
 // ---------------------------------------------------------------------------
 
 void test_source_rejections() {
+    // Floating-point scalars are supported in stage 2A, but float/double
+    // aggregates and pointers are still rejected like their integer versions.
     expect_source_rejected(
-        "int main() { double d = 1.5; int i = (int)d; return i; }",
-        rc::D37JIT::kErrUnsupported, "float/double local");
+        "int main() { float[2] a = {1.5, 2.5}; return (int)a[0]; }",
+        rc::D37JIT::kErrUnsupported, "float array value");
     expect_source_rejected(
-        "double g = 2.5;\nint main() { return (int)g; }",
-        rc::D37JIT::kErrUnsupported, "float/double global");
+        "int main() { double x = 1.5; double* p = &x; return (int)*p; }",
+        rc::D37JIT::kErrUnsupported, "double pointer local");
     expect_source_rejected(
-        "double f(double x) { return x + 1.0; }\nint main() { return 0; }",
-        rc::D37JIT::kErrUnsupported, "float/double function");
+        "struct F { double d; }\n"
+        "int main() { F f = {1.5}; return (int)f.d; }",
+        rc::D37JIT::kErrUnsupported, "float struct value");
     expect_source_rejected(
         "struct Pair { int a; int b; }\n"
         "int main() { Pair p = {3, 4}; p.a = p.a + p.b; return p.a; }",
@@ -1380,6 +1586,402 @@ void test_hand_built_locals_stack() {
             int_type, 0, 0, 1, "main");
         expect_loaded_matches(builder.build_program(), 0, {1, 5},
                               "host::print conversions");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Hand-built: floating-point scalar support
+// ---------------------------------------------------------------------------
+
+void test_hand_built_float() {
+    auto reject_float_program = [](ModuleBuilder& builder,
+                                   const std::string& expected_code,
+                                   const char* label) {
+        const Outcome jit = run_jit_program(builder.build_program());
+        CHECK(!jit.result.ok);
+        CHECK(jit.result.error_code == expected_code);
+        if (!jit.result.ok && jit.result.error_code != expected_code) {
+            std::cerr << label << ": expected " << expected_code << ", got "
+                      << jit.result.error_code << ": " << jit.result.error_message
+                      << '\n';
+        }
+    };
+
+    {
+        // An F64 constant typed float is rounded to F32 (and stored as the
+        // double representation of that rounded value), so 0.1f != 0.1.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t bool_type = builder.add_bool_type();
+        const std::uint32_t float_type = builder.add_float_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        const std::uint32_t float_const = builder.add_const_f64(float_type, 0.1);
+        const std::uint32_t double_const = builder.add_const_f64(double_type, 0.1);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, float_const, float_type),
+             instr(RCSOpcode::PUSH_CONST, double_const, double_type),
+             instr(RCSOpcode::EQ),
+             instr(RCSOpcode::CONVERT, int_type, bool_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 2, "main");
+        expect_loaded_matches(builder.build_program(), 0, {},
+                              "hand-built F64 float constant rounds");
+    }
+    {
+        // Two float constants with the same literal bits compare equal.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t bool_type = builder.add_bool_type();
+        const std::uint32_t float_type = builder.add_float_type();
+        const std::uint32_t first = builder.add_const_f64(float_type, 0.1);
+        const std::uint32_t second = builder.add_const_f64(float_type, 0.1);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, first, float_type),
+             instr(RCSOpcode::PUSH_CONST, second, float_type),
+             instr(RCSOpcode::EQ),
+             instr(RCSOpcode::CONVERT, int_type, bool_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 2, "main");
+        expect_loaded_matches(builder.build_program(), 1, {},
+                              "hand-built equal float constants");
+    }
+    {
+        // bool -> double (VM conversion; the M0 front end forbids the cast).
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t bool_type = builder.add_bool_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        const std::uint32_t truth = builder.add_const_i64(bool_type, 1);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, truth, bool_type),
+             instr(RCSOpcode::CONVERT, double_type, bool_type),
+             instr(RCSOpcode::CONVERT, int_type, double_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_matches(builder.build_program(), 1, {},
+                              "hand-built bool to double");
+    }
+    {
+        // double -> bool: nonzero values are true.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t bool_type = builder.add_bool_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        const std::uint32_t half = builder.add_const_f64(double_type, 0.5);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, half, double_type),
+             instr(RCSOpcode::CONVERT, bool_type, double_type),
+             instr(RCSOpcode::CONVERT, int_type, bool_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_matches(builder.build_program(), 1, {},
+                              "hand-built double to bool");
+    }
+    {
+        // -0.0 converts to false.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t bool_type = builder.add_bool_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        const std::uint32_t negative_zero =
+            builder.add_const_f64(double_type, -0.0);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, negative_zero, double_type),
+             instr(RCSOpcode::CONVERT, bool_type, double_type),
+             instr(RCSOpcode::CONVERT, int_type, bool_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_matches(builder.build_program(), 0, {},
+                              "hand-built negative zero to bool");
+    }
+    {
+        // NaN converts to true (NaN != 0.0).
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t bool_type = builder.add_bool_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        const std::uint32_t nan =
+            builder.add_const_f64(double_type,
+                                  std::numeric_limits<double>::quiet_NaN());
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, nan, double_type),
+             instr(RCSOpcode::CONVERT, bool_type, double_type),
+             instr(RCSOpcode::CONVERT, int_type, bool_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_matches(builder.build_program(), 1, {},
+                              "hand-built NaN to bool");
+    }
+    {
+        // Infinity cannot convert to an integer.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        const std::uint32_t infinity =
+            builder.add_const_f64(double_type,
+                                  std::numeric_limits<double>::infinity());
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, infinity, double_type),
+             instr(RCSOpcode::CONVERT, int_type, double_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_error(builder.build_program(), rc::D37JIT::kErrFloatToInt,
+                            "E_RUNTIME_FLOAT_TO_INT",
+                            "hand-built infinity to int");
+    }
+    {
+        // 2^63 is the exclusive upper bound for the VM's float-to-int
+        // conversion.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        const std::uint32_t high = builder.add_const_f64(
+            double_type, 9223372036854775808.0);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, high, double_type),
+             instr(RCSOpcode::CONVERT, int_type, double_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_error(builder.build_program(), rc::D37JIT::kErrFloatToInt,
+                            "E_RUNTIME_FLOAT_TO_INT",
+                            "hand-built 2^63 to int");
+    }
+    {
+        // -2^63 is in range and truncates to INT64_MIN.
+        ModuleBuilder builder(0);
+        const std::uint32_t long_type = builder.add_long_type(false);
+        const std::uint32_t double_type = builder.add_double_type();
+        const std::uint32_t low = builder.add_const_f64(
+            double_type, -9223372036854775808.0);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, low, double_type),
+             instr(RCSOpcode::CONVERT, long_type, double_type),
+             instr(RCSOpcode::RET, long_type, 0)},
+            long_type, 0, 0, 1, "main");
+        expect_loaded_matches(builder.build_program(), 0, {},
+                              "hand-built -2^63 to long");
+    }
+    {
+        // A long constant with a float result type converts through the
+        // VM's declared-source-type rule.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t float_type = builder.add_float_type();
+        const std::uint32_t seven = builder.add_const_i64(float_type, 7);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, seven, float_type),
+             instr(RCSOpcode::CONVERT, int_type, float_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_matches(builder.build_program(), 7, {},
+                              "hand-built integer constant to float");
+    }
+    {
+        // F64 constant initializer for a double global.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        builder.add_global(double_type, rcif::GlobalInitKind::Const,
+                           builder.add_const_f64(double_type, 2.5));
+        builder.add_function(
+            {instr(RCSOpcode::LOAD_GLOBAL, 0, double_type),
+             instr(RCSOpcode::CONVERT, int_type, double_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_matches(builder.build_program(), 2, {},
+                              "hand-built double global initializer");
+    }
+    {
+        // A float global initializer is rounded to F32.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t bool_type = builder.add_bool_type();
+        const std::uint32_t float_type = builder.add_float_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        builder.add_global(float_type, rcif::GlobalInitKind::Const,
+                           builder.add_const_f64(float_type, 0.1));
+        builder.add_function(
+            {instr(RCSOpcode::LOAD_GLOBAL, 0, float_type),
+             instr(RCSOpcode::PUSH_CONST,
+                   builder.add_const_f64(double_type, 0.1), double_type),
+             instr(RCSOpcode::EQ),
+             instr(RCSOpcode::CONVERT, int_type, bool_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 2, "main");
+        expect_loaded_matches(builder.build_program(), 0, {},
+                              "hand-built float global rounds");
+    }
+    {
+        // A zero-initialized float global is 0.0.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t float_type = builder.add_float_type();
+        builder.add_global(float_type);
+        builder.add_function(
+            {instr(RCSOpcode::LOAD_GLOBAL, 0, float_type),
+             instr(RCSOpcode::CONVERT, int_type, float_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_matches(builder.build_program(), 0, {},
+                              "hand-built zero float global");
+    }
+    {
+        // STORE_IND/LOAD_IND through an internal double address.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        const std::uint32_t pointer_type = builder.add_pointer_type(double_type);
+        const std::uint32_t three_point_five =
+            builder.add_const_f64(double_type, 3.5);
+        const std::uint32_t two_point_five =
+            builder.add_const_f64(double_type, 2.5);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, three_point_five, double_type),
+             instr(RCSOpcode::STORE_LOCAL, 0, double_type),
+             instr(RCSOpcode::PUSH_CONST, two_point_five, double_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, pointer_type),
+             instr(RCSOpcode::STORE_IND, 0, double_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, pointer_type),
+             instr(RCSOpcode::LOAD_IND, 0, double_type),
+             instr(RCSOpcode::CONVERT, int_type, double_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 2, "main");
+        expect_loaded_matches(builder.build_program(), 2, {},
+                              "hand-built double indirect store/load");
+    }
+    {
+        // STORE_IND into a float local rounds to F32.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t bool_type = builder.add_bool_type();
+        const std::uint32_t float_type = builder.add_float_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        const std::uint32_t pointer_type = builder.add_pointer_type(float_type);
+        const std::uint32_t tenth = builder.add_const_f64(double_type, 0.1);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, tenth, double_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, pointer_type),
+             instr(RCSOpcode::STORE_IND, 0, float_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, pointer_type),
+             instr(RCSOpcode::LOAD_IND, 0, float_type),
+             instr(RCSOpcode::PUSH_CONST, tenth, double_type),
+             instr(RCSOpcode::EQ),
+             instr(RCSOpcode::CONVERT, int_type, bool_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 2, "main");
+        expect_loaded_matches(builder.build_program(), 0, {},
+                              "hand-built float indirect store rounds");
+    }
+    {
+        // F64 constant -0.0 equals 0.0 but keeps its sign bit for division.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        const std::uint32_t negative_zero =
+            builder.add_const_f64(double_type, -0.0);
+        const std::uint32_t positive_zero =
+            builder.add_const_f64(double_type, 0.0);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, negative_zero, double_type),
+             instr(RCSOpcode::PUSH_CONST, positive_zero, double_type),
+             instr(RCSOpcode::EQ),
+             instr(RCSOpcode::CONVERT, int_type, builder.add_bool_type()),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 2, "main");
+        expect_loaded_matches(builder.build_program(), 1, {},
+                              "hand-built negative zero constant");
+    }
+    {
+        // A double-returning entry is rejected as E_RUNTIME_MAIN_RETURN.
+        ModuleBuilder builder(0);
+        const std::uint32_t double_type = builder.add_double_type();
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST,
+                   builder.add_const_f64(double_type, 1.5), double_type),
+             instr(RCSOpcode::RET, double_type, 0)},
+            double_type, 0, 0, 1, "main");
+        expect_loaded_error(builder.build_program(), rc::D37JIT::kErrMainReturn,
+                            "E_RUNTIME_MAIN_RETURN", "double entry");
+    }
+    {
+        // host::print remains integer-only: a float argument is rejected by
+        // the JIT (the VM would convert it).
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        builder.add_import("host::print",
+                           backend::LoadedImportResolution::UnresolvedHost);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST,
+                   builder.add_const_f64(double_type, 1.5), double_type),
+             instr(RCSOpcode::CALL_EXT, 0, 1),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 2, "main");
+        reject_float_program(builder, rc::D37JIT::kErrUnsupported,
+                             "hand-built host::print float argument");
+    }
+    {
+        // Floating-point remainder is not implemented (the VM raises
+        // E_RUNTIME_TYPE); the whole program is rejected, never miscompiled.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST,
+                   builder.add_const_f64(double_type, 5.5), double_type),
+             instr(RCSOpcode::PUSH_CONST,
+                   builder.add_const_f64(double_type, 2.0), double_type),
+             instr(RCSOpcode::MOD),
+             instr(RCSOpcode::CONVERT, int_type, double_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 2, "main");
+        reject_float_program(builder, rc::D37JIT::kErrUnsupported,
+                             "hand-built floating MOD");
+    }
+    {
+        // A local slot accessed as both float and double is a type conflict.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t float_type = builder.add_float_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST,
+                   builder.add_const_f64(float_type, 1.5), float_type),
+             instr(RCSOpcode::STORE_LOCAL, 0, float_type),
+             instr(RCSOpcode::PUSH_CONST,
+                   builder.add_const_f64(double_type, 2.5), double_type),
+             instr(RCSOpcode::STORE_LOCAL, 0, double_type),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 2, "main");
+        reject_float_program(builder, rc::D37JIT::kErrBadType,
+                             "hand-built float/double local conflict");
+    }
+    {
+        // A CFG merge of a double and a float stack slot is a type error.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t float_type = builder.add_float_type();
+        const std::uint32_t double_type = builder.add_double_type();
+        const std::uint32_t zero = builder.add_const_i64(int_type, 0);
+        const std::uint32_t dvalue = builder.add_const_f64(double_type, 1.5);
+        const std::uint32_t fvalue = builder.add_const_f64(float_type, 1.5);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, zero, int_type),
+             instr(RCSOpcode::JZ, 4, 0),
+             instr(RCSOpcode::PUSH_CONST, dvalue, double_type),
+             instr(RCSOpcode::JMP, 5, 0),
+             instr(RCSOpcode::PUSH_CONST, fvalue, float_type),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::PUSH_CONST, zero, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        reject_float_program(builder, rc::D37JIT::kErrBadType,
+                             "hand-built float/double CFG merge");
     }
 }
 
@@ -2354,6 +2956,8 @@ void test_cli(const std::string& cli_path) {
     const std::filesystem::path ok_path = directory / "ok.rcs";
     const std::filesystem::path seven_path = directory / "seven.rcs";
     const std::filesystem::path runtime_path = directory / "runtime.rcs";
+    const std::filesystem::path double_path = directory / "double.rcs";
+    const std::filesystem::path float_error_path = directory / "float_error.rcs";
     const std::filesystem::path reject_path = directory / "reject.rcs";
     const std::filesystem::path bad_path = directory / "bad.rcs";
     const std::filesystem::path missing_path = directory / "missing.rcs";
@@ -2362,15 +2966,29 @@ void test_cli(const std::string& cli_path) {
     Pipeline seven = build_pipeline("int main() { return 7; }");
     Pipeline runtime =
         build_pipeline("int main() { int z = 0; return 10 / z; }");
+    Pipeline floating = build_pipeline(
+        "int main() { double d = 3.9; return (int)d; }");
+    Pipeline float_error = build_pipeline(
+        "int main() { double z = 0.0; double d = 1.0 / z; "
+        "return (int)d; }");
     Pipeline reject = build_pipeline(
-        "int main() { double d = 1.5; return (int)d; }");
+        "int main() { int x = 1; int* p = &x; return *p; }");
     CHECK(pipeline_ready(ok, "int main() { return 0; }", "CLI ok"));
     CHECK(pipeline_ready(seven, "int main() { return 7; }", "CLI seven"));
     CHECK(pipeline_ready(runtime, "int main() { int z = 0; return 10 / z; }",
                          "CLI runtime"));
-    CHECK(pipeline_ready(reject, "int main() { double d = 1.5; return (int)d; }",
+    CHECK(pipeline_ready(floating,
+                         "int main() { double d = 3.9; return (int)d; }",
+                         "CLI double"));
+    CHECK(pipeline_ready(float_error,
+                         "int main() { double z = 0.0; double d = 1.0 / z; "
+                         "return (int)d; }",
+                         "CLI float error"));
+    CHECK(pipeline_ready(reject,
+                         "int main() { int x = 1; int* p = &x; return *p; }",
                          "CLI reject"));
-    if (!ok.emit_ok || !seven.emit_ok || !runtime.emit_ok || !reject.emit_ok) {
+    if (!ok.emit_ok || !seven.emit_ok || !runtime.emit_ok ||
+        !floating.emit_ok || !float_error.emit_ok || !reject.emit_ok) {
         std::filesystem::remove_all(directory, error);
         return;
     }
@@ -2378,16 +2996,20 @@ void test_cli(const std::string& cli_path) {
     CHECK(write_bytes(ok_path, ok.container));
     CHECK(write_bytes(seven_path, seven.container));
     CHECK(write_bytes(runtime_path, runtime.container));
+    CHECK(write_bytes(double_path, floating.container));
+    CHECK(write_bytes(float_error_path, float_error.container));
     CHECK(write_bytes(reject_path, reject.container));
     CHECK(write_bytes(bad_path, fmt::Bytes{'n', 'o', 't', ' ', 'r', 'c', 's'}));
 
     // Success returns the program's exit code.
     CHECK(run_process(cli_path, {"run-jit-rcs", ok_path.string()}) == 0);
     CHECK(run_process(cli_path, {"run-jit-rcs", seven_path.string()}) == 7);
+    CHECK(run_process(cli_path, {"run-jit-rcs", double_path.string()}) == 3);
     // Loader, JIT-compile and runtime failures are 1.
     CHECK(run_process(cli_path, {"run-jit-rcs", bad_path.string()}) == 1);
     CHECK(run_process(cli_path, {"run-jit-rcs", reject_path.string()}) == 1);
     CHECK(run_process(cli_path, {"run-jit-rcs", runtime_path.string()}) == 1);
+    CHECK(run_process(cli_path, {"run-jit-rcs", float_error_path.string()}) == 1);
     // Usage/I/O failures are 2.
     CHECK(run_process(cli_path, {"run-jit-rcs", missing_path.string()}) == 2);
     CHECK(run_process(cli_path, {"run-jit-rcs"}) == 2);
@@ -2405,6 +3027,7 @@ void test_cli(const std::string& cli_path) {
 int main(int argc, char** argv) {
     test_constants_arithmetic();
     test_widths_and_casts();
+    test_floating_point();
     test_bool_and_logic();
     test_control_flow();
     test_calls_and_recursion();
@@ -2415,6 +3038,7 @@ int main(int argc, char** argv) {
     test_program_lifetime();
     test_source_rejections();
     test_hand_built_locals_stack();
+    test_hand_built_float();
     test_hand_built_globals_init();
     test_hand_built_multimodule();
     test_runtime_errors();

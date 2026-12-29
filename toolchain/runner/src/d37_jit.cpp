@@ -153,10 +153,17 @@ extern "C" void rc_d37jit_print(JitRuntime* rt, std::int64_t value) {
 // language pointer value and is rejected everywhere a value could escape.
 
 struct SType {
-    enum class Kind : std::uint8_t { Unknown, Bool, Int, Address };
+    enum class Kind : std::uint8_t {
+        Unknown,
+        Bool,
+        Int,
+        Float,
+        Double,
+        Address
+    };
 
     Kind kind = Kind::Unknown;
-    std::uint8_t width = 0;  // Int: 8/16/32/64; Bool: 1
+    std::uint8_t width = 0;  // Int: 8/16/32/64; Bool: 1; Float: 32; Double: 64
     bool is_unsigned = false;
     // Address only: the pointed-to scalar.
     Kind pointee_kind = Kind::Unknown;
@@ -176,6 +183,18 @@ struct SType {
         t.is_unsigned = is_unsigned;
         return t;
     }
+    static SType make_float() {
+        SType t;
+        t.kind = Kind::Float;
+        t.width = 32;
+        return t;
+    }
+    static SType make_double() {
+        SType t;
+        t.kind = Kind::Double;
+        t.width = 64;
+        return t;
+    }
     static SType make_address(const SType& pointee) {
         SType t;
         t.kind = Kind::Address;
@@ -185,8 +204,15 @@ struct SType {
         return t;
     }
 
-    bool is_scalar() const { return kind == Kind::Bool || kind == Kind::Int; }
+    bool is_scalar() const {
+        return kind == Kind::Bool || kind == Kind::Int ||
+               kind == Kind::Float || kind == Kind::Double;
+    }
     bool is_int() const { return kind == Kind::Int; }
+    bool is_float() const {
+        return kind == Kind::Float || kind == Kind::Double;
+    }
+    bool is_numeric() const { return is_int() || is_float(); }
     bool is_address() const { return kind == Kind::Address; }
 };
 
@@ -199,6 +225,9 @@ bool same_type(const SType& a, const SType& b) {
         return true;
     case SType::Kind::Int:
         return a.width == b.width && a.is_unsigned == b.is_unsigned;
+    case SType::Kind::Float:
+    case SType::Kind::Double:
+        return true;
     case SType::Kind::Address:
         return a.pointee_kind == b.pointee_kind &&
                a.pointee_width == b.pointee_width &&
@@ -213,6 +242,10 @@ std::string describe_type(const SType& t) {
         return "<unknown>";
     case SType::Kind::Bool:
         return "bool";
+    case SType::Kind::Float:
+        return "float";
+    case SType::Kind::Double:
+        return "double";
     case SType::Kind::Int:
         return std::string(t.is_unsigned ? "unsigned int" : "int") +
                std::to_string(t.width);
@@ -252,7 +285,14 @@ SType promote_integral(SType type) {
 }
 
 SType common_numeric(const SType& left, const SType& right) {
-    if (!left.is_int() || !right.is_int()) return SType{};
+    if (!left.is_numeric() || !right.is_numeric()) return SType{};
+    if (left.kind == SType::Kind::Double ||
+        right.kind == SType::Kind::Double) {
+        return SType::make_double();
+    }
+    if (left.kind == SType::Kind::Float || right.kind == SType::Kind::Float) {
+        return SType::make_float();
+    }
     const SType a = promote_integral(left);
     const SType b = promote_integral(right);
     if (a.is_unsigned == b.is_unsigned) {
@@ -261,6 +301,78 @@ SType common_numeric(const SType& left, const SType& right) {
     const SType unsigned_type = a.is_unsigned ? a : b;
     const SType signed_type = a.is_unsigned ? b : a;
     return unsigned_type.width >= signed_type.width ? unsigned_type : signed_type;
+}
+
+// Floating-point values are stored in the same canonical 8-byte slot form as
+// the D37 VM: the IEEE-754 double bit pattern of the value.  An F32 (float)
+// value is first rounded to single precision and then widened again, exactly
+// like the VM's make_float_value().
+std::uint64_t double_to_bits(double value) {
+    std::uint64_t bits = 0;
+    static_assert(sizeof(bits) == sizeof(value), "double must be 64-bit");
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+double bits_to_double(std::uint64_t bits) {
+    double value = 0.0;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+// Compile-time mirror of the D37 VM's convert_scalar() for the scalar block.
+// Used for constant pools and global initializers.  `range_error` reports the
+// VM's E_RUNTIME_FLOAT_TO_INT condition instead of throwing.
+std::uint64_t convert_scalar_bits(const SType& source, std::uint64_t bits,
+                                  const SType& target, bool* range_error) {
+    if (range_error != nullptr) *range_error = false;
+    switch (target.kind) {
+    case SType::Kind::Bool:
+        if (source.kind == SType::Kind::Float ||
+            source.kind == SType::Kind::Double) {
+            return bits_to_double(bits) != 0.0 ? 1u : 0u;
+        }
+        return bits != 0 ? 1u : 0u;
+    case SType::Kind::Int:
+        if (source.kind == SType::Kind::Float ||
+            source.kind == SType::Kind::Double) {
+            const double number = bits_to_double(bits);
+            if (!std::isfinite(number) ||
+                number < static_cast<double>(
+                             std::numeric_limits<std::int64_t>::min()) ||
+                number >= 9223372036854775808.0) {
+                if (range_error != nullptr) *range_error = true;
+                return 0;
+            }
+            return canonical_bits(
+                target, static_cast<std::uint64_t>(
+                            static_cast<std::int64_t>(number)));
+        }
+        if (source.kind == SType::Kind::Bool) {
+            return canonical_bits(target, bits != 0 ? 1u : 0u);
+        }
+        return canonical_bits(target, bits);
+    case SType::Kind::Float:
+    case SType::Kind::Double: {
+        double value = 0.0;
+        if (source.kind == SType::Kind::Bool) {
+            value = bits != 0 ? 1.0 : 0.0;
+        } else if (source.kind == SType::Kind::Int) {
+            value = static_cast<double>(static_cast<std::int64_t>(bits));
+        } else if (source.kind == SType::Kind::Float ||
+                   source.kind == SType::Kind::Double) {
+            value = bits_to_double(bits);
+        } else {
+            return bits;
+        }
+        if (target.kind == SType::Kind::Float) {
+            value = static_cast<double>(static_cast<float>(value));
+        }
+        return double_to_bits(value);
+    }
+    default:
+        return bits;
+    }
 }
 
 std::int64_t signed_minimum(std::uint8_t width) {
@@ -305,6 +417,8 @@ enum Reg : int {
     R14 = 14,
     R15 = 15
 };
+
+enum Xmm : int { XMM0 = 0, XMM1 = 1, XMM2 = 2, XMM3 = 3 };
 
 // Generated-code ABI argument registers (see the header).
 #if defined(_WIN32)
@@ -633,10 +747,58 @@ public:
         modrm(3, dst, src);
     }
 
+    // ---- SSE2 scalar floating-point support ----
+    // Values stay in the canonical double-bit-pattern slot form; XMM
+    // registers are scratch only and are never live across a call.
+    void movq_xmm_r64(int xmm, int gpr) {
+        u8(0x66);
+        rex(true, xmm, gpr);
+        u8(0x0F);
+        u8(0x6E);
+        modrm(3, xmm, gpr);
+    }
+    void movq_r64_xmm(int gpr, int xmm) {
+        u8(0x66);
+        rex(true, xmm, gpr);
+        u8(0x0F);
+        u8(0x7E);
+        modrm(3, xmm, gpr);
+    }
+    void sse_rr(std::uint8_t prefix, std::uint8_t opcode, int dst, int src) {
+        u8(prefix);
+        rex(false, dst, src);
+        u8(0x0F);
+        u8(opcode);
+        modrm(3, dst, src);
+    }
+    void addsd(int dst, int src) { sse_rr(0xF2, 0x58, dst, src); }
+    void subsd(int dst, int src) { sse_rr(0xF2, 0x5C, dst, src); }
+    void mulsd(int dst, int src) { sse_rr(0xF2, 0x59, dst, src); }
+    void divsd(int dst, int src) { sse_rr(0xF2, 0x5E, dst, src); }
+    void cvtsd2ss(int dst, int src) { sse_rr(0xF2, 0x5A, dst, src); }
+    void cvtss2sd(int dst, int src) { sse_rr(0xF3, 0x5A, dst, src); }
+    void ucomisd(int dst, int src) { sse_rr(0x66, 0x2E, dst, src); }
+    void cvtsi2sd_r64(int xmm, int gpr) {
+        u8(0xF2);
+        rex(true, xmm, gpr);
+        u8(0x0F);
+        u8(0x2A);
+        modrm(3, xmm, gpr);
+    }
+    void cvttsd2si_r64(int gpr, int xmm) {
+        u8(0xF2);
+        rex(true, gpr, xmm);
+        u8(0x0F);
+        u8(0x2C);
+        modrm(3, gpr, xmm);
+    }
+
     // Normalize the canonical scalar value in `reg` (RAX or RCX) to `type`.
+    // Float/double values are already the VM's double bit pattern; no
+    // integer normalization applies to them.
     void normalize_reg(int reg, const SType& type) {
         if (type.kind == SType::Kind::Bool) {
-            test_r32_r32(reg);
+            test_r64_r64(reg, reg);
             setcc_r8(0x95, reg);  // setne
             movzx_r32_r8(reg, reg);
             return;
@@ -679,6 +841,14 @@ public:
             test_r32_r32(RAX);
             setcc_r8(0x95, RAX);
             movzx_r32_r8(RAX, RAX);
+            return;
+        }
+        if (type.kind == SType::Kind::Float ||
+            type.kind == SType::Kind::Double) {
+            // JIT local/global cells hold the VM's 8-byte double bit pattern.
+            rex(true, RAX, base);
+            u8(0x8B);
+            mem_modrm(RAX, base, disp);
             return;
         }
         if (type.kind != SType::Kind::Int) return;
@@ -1001,9 +1171,12 @@ private:
             break;
         }
         case rcif::TypeKind::Float:
+            result.kind = Resolved::Kind::Scalar;
+            result.scalar = SType::make_float();
+            break;
         case rcif::TypeKind::Double:
-            result.kind = Resolved::Kind::Unsupported;
-            result.reason = "float/double values are not part of the stage-1 JIT";
+            result.kind = Resolved::Kind::Scalar;
+            result.scalar = SType::make_double();
             break;
         case rcif::TypeKind::Pointer:
         case rcif::TypeKind::Reference:
@@ -1083,6 +1256,78 @@ private:
         }
         return scalar_type(module_index, record->base_type_id,
                            what + " pointee");
+    }
+
+    // The source type the VM derives for an integer constant: the constant's
+    // declared scalar integer/bool type when it has one, otherwise an unsigned
+    // 64-bit integer (D37 VM PUSH_CONST / initial_global_value).
+    SType constant_integer_source_type(std::uint32_t module_index,
+                                       std::uint64_t type_ref) {
+        SType source = SType::make_int(64, true);
+        if (type_ref == 0 || type_ref > 0xFFFFFFFFull) return source;
+        Resolved resolved = resolve_type(
+            module_index, type_ref);
+        if (resolved.kind == Resolved::Kind::Scalar &&
+            (resolved.scalar.kind == SType::Kind::Bool ||
+             resolved.scalar.kind == SType::Kind::Int)) {
+            return resolved.scalar;
+        }
+        return source;
+    }
+
+    // Value bits of a constant under the target type, matching the VM.  An F64
+    // constant remains restricted to a float/double result type in stage 2A
+    // (the D37 lowering only emits it for floating scalars); integer constants
+    // of a floating result type go through the VM's declared-source-type
+    // conversion, and F64 into float is rounded to F32.
+    std::uint64_t constant_bits_for(std::uint32_t module_index,
+                                    const rcif::Constant& constant,
+                                    const SType& target,
+                                    const std::string& what) {
+        switch (constant.kind) {
+        case rcif::ConstKind::Null:
+            return 0;
+        case rcif::ConstKind::I64:
+        case rcif::ConstKind::U64: {
+            const std::uint64_t raw =
+                constant.kind == rcif::ConstKind::I64
+                    ? static_cast<std::uint64_t>(constant.i64_value)
+                    : constant.u64_value;
+            if (target.kind == SType::Kind::Bool ||
+                target.kind == SType::Kind::Int) {
+                return canonical_bits(target, raw);
+            }
+            const SType source = constant_integer_source_type(
+                module_index, constant.type_ref);
+            if (source.kind == SType::Kind::Bool) {
+                return convert_scalar_bits(source, raw != 0 ? 1u : 0u, target,
+                                           nullptr);
+            }
+            return convert_scalar_bits(source, canonical_bits(source, raw),
+                                       target, nullptr);
+        }
+        case rcif::ConstKind::F64: {
+            if (!target.is_float()) {
+                raise(D37JIT::kErrUnsupported,
+                      what + ": float/double constants are only supported with "
+                             "a float/double result type in the stage-2A JIT");
+            }
+            bool range_error = false;
+            const std::uint64_t bits = convert_scalar_bits(
+                SType::make_double(), double_to_bits(constant.f64_value), target,
+                &range_error);
+            if (range_error) {
+                raise(D37JIT::kErrUnsupported,
+                      what + ": float constant cannot be converted to the "
+                             "target type");
+            }
+            return bits;
+        }
+        default:
+            raise(D37JIT::kErrUnsupported,
+                  what + ": string/bytes/typeref constant initializers are "
+                         "stage 2");
+        }
     }
 
     void setup_modules() {
@@ -1198,27 +1443,8 @@ private:
                     const rcif::Constant& constant =
                         mod.constants.constants[static_cast<std::size_t>(
                             global.init_ref)];
-                    std::uint64_t raw = 0;
-                    switch (constant.kind) {
-                    case rcif::ConstKind::Null:
-                        raw = 0;
-                        break;
-                    case rcif::ConstKind::I64:
-                        raw = static_cast<std::uint64_t>(constant.i64_value);
-                        break;
-                    case rcif::ConstKind::U64:
-                        raw = constant.u64_value;
-                        break;
-                    case rcif::ConstKind::F64:
-                        raise(D37JIT::kErrUnsupported,
-                              what + ": float/double constant initializers are "
-                                     "not part of the stage-1 JIT");
-                    default:
-                        raise(D37JIT::kErrUnsupported,
-                              what + ": string/bytes/typeref constant "
-                                     "initializers are stage 2");
-                    }
-                    value = canonical_bits(type, raw);
+                    value = constant_bits_for(static_cast<std::uint32_t>(m),
+                                              constant, type, what);
                     break;
                 }
                 default:
@@ -1607,9 +1833,13 @@ private:
             case rcif::ConstKind::U64:
                 break;
             case rcif::ConstKind::F64:
-                raise(D37JIT::kErrUnsupported,
-                      context + ": float/double constants are not part of the "
-                                "stage-1 JIT");
+                if (!type.is_float()) {
+                    raise(D37JIT::kErrUnsupported,
+                          context + ": float/double constants are only supported "
+                                    "with a float/double result type in the "
+                                    "stage-2A JIT");
+                }
+                break;
             default:
                 raise(D37JIT::kErrUnsupported,
                       context + ": string/bytes/typeref constants are stage 2");
@@ -1721,12 +1951,20 @@ private:
             require(2);
             const SType rhs = pop_value(stack, context + " arithmetic");
             const SType lhs = pop_value(stack, context + " arithmetic");
-            if (!lhs.is_int() || !rhs.is_int()) {
+            if (!lhs.is_numeric() || !rhs.is_numeric()) {
                 raise(D37JIT::kErrBadType,
-                      context + ": arithmetic requires integer operands, got " +
+                      context + ": arithmetic requires numeric operands, got " +
                           describe_type(lhs) + " and " + describe_type(rhs));
             }
-            push_value(stack, common_numeric(lhs, rhs));
+            {
+                const SType common = common_numeric(lhs, rhs);
+                if (common.is_float() && opcode == fmt::RCSOpcode::MOD) {
+                    raise(D37JIT::kErrUnsupported,
+                          context + ": floating-point remainder (MOD) is not "
+                                    "part of the stage-2A JIT");
+                }
+                push_value(stack, common);
+            }
             next_successor();
             return finish();
         }
@@ -1734,9 +1972,9 @@ private:
         case fmt::RCSOpcode::NEG: {
             require(1);
             const SType operand = pop_value(stack, context + " NEG");
-            if (!operand.is_int()) {
+            if (!operand.is_numeric()) {
                 raise(D37JIT::kErrBadType,
-                      context + ": unary '-' requires an integer operand, got " +
+                      context + ": unary '-' requires a numeric operand, got " +
                           describe_type(operand));
             }
             push_value(stack, operand);
@@ -1793,12 +2031,12 @@ private:
             const SType lhs = pop_value(stack, context + " comparison");
             if (lhs.kind == SType::Kind::Bool && rhs.kind == SType::Kind::Bool) {
                 push_value(stack, SType::make_bool());
-            } else if (lhs.is_int() && rhs.is_int()) {
+            } else if (lhs.is_numeric() && rhs.is_numeric()) {
                 push_value(stack, SType::make_bool());
             } else {
                 raise(D37JIT::kErrBadType,
-                      context + ": equality requires two bools or two integers, "
-                                "got " + describe_type(lhs) + " and " +
+                      context + ": equality requires two bools or two numeric "
+                                "operands, got " + describe_type(lhs) + " and " +
                           describe_type(rhs));
             }
             next_successor();
@@ -1812,9 +2050,9 @@ private:
             require(2);
             const SType rhs = pop_value(stack, context + " comparison");
             const SType lhs = pop_value(stack, context + " comparison");
-            if (!lhs.is_int() || !rhs.is_int()) {
+            if (!lhs.is_numeric() || !rhs.is_numeric()) {
                 raise(D37JIT::kErrBadType,
-                      context + ": relational comparison requires integer "
+                      context + ": relational comparison requires numeric "
                                 "operands, got " + describe_type(lhs) + " and " +
                           describe_type(rhs));
             }
@@ -2088,6 +2326,12 @@ private:
             }
             require(1);
             const SType value = pop_value(stack, context + " host::print");
+            if (value.is_float()) {
+                raise(D37JIT::kErrUnsupported,
+                      context + ": host::print accepts only integer/bool "
+                                "arguments in the JIT (float/double arguments "
+                                "are rejected)");
+            }
             if (!value.is_scalar()) {
                 raise(D37JIT::kErrUnsupported,
                       context + ": host::print of an internal address value is "
@@ -2307,6 +2551,7 @@ private:
         const int div_zero_stub = new_label();
         const int overflow_stub = new_label();
         const int shift_stub = new_label();
+        const int float_to_int_stub = new_label();
 
         const std::string context = function_context(f);
         const int arity_trap = add_trap(
@@ -2318,6 +2563,9 @@ private:
             add_trap(D37JIT::kErrOverflow, context + ": integer division overflow");
         const int shift_trap =
             add_trap(D37JIT::kErrShift, context + ": shift count out of range");
+        const int float_to_int_trap = add_trap(
+            D37JIT::kErrFloatToInt,
+            context + ": float-to-integer conversion is out of range");
 
         const std::int32_t steps_off =
             static_cast<std::int32_t>(offsetof(JitRuntime, steps));
@@ -2382,9 +2630,12 @@ private:
         jmp_label(arity_stub);
         bind(label_ok);
 
+        a.xor_r32_r32(RAX, RAX);
         for (std::uint32_t slot = 0; slot < max_locals; ++slot) {
             if (f.local_types[slot].kind != SType::Kind::Unknown) {
-                a.mov_mem_imm32(RBP, -local_disp(slot), 0);
+                // Zero the whole 8-byte cell: double/float locals (and long
+                // locals) are read as 64-bit values.
+                a.mov_mem_r64(RBP, -local_disp(slot), RAX);
             }
         }
         for (std::uint32_t i = 0; i < f.param_count; ++i) {
@@ -2409,6 +2660,63 @@ private:
         };
         auto store_slot_reg = [&](std::uint32_t slot, int reg) {
             a.mov_mem_r64(RBP, -stack_disp(slot), reg);
+        };
+
+        // Convert the canonical scalar value in RAX from `source` to `target`
+        // exactly as the D37 VM's convert_scalar() does.  RAX holds the
+        // canonical 8-byte slot form (double bits for float/double, normalized
+        // integer bits otherwise).  CRITICAL: the float-to-integer range check
+        // matches the VM (finite and -2^63 <= x < 2^63) and traps with
+        // E_RUNTIME_FLOAT_TO_INT instead of using undefined cvttsd2si output.
+        auto convert_rax = [&](const SType& source, const SType& target) {
+            const bool source_float = source.is_float();
+            switch (target.kind) {
+            case SType::Kind::Bool:
+                if (source_float) {
+                    // double != 0.0: clear the sign bit and test the rest, so
+                    // -0.0 is false and NaN is true like the VM.
+                    a.mov_r64_imm64(RDX, 0x7FFFFFFFFFFFFFFFull);
+                    a.and_r64_r64(RAX, RDX);
+                }
+                a.test_r64_r64(RAX, RAX);
+                a.setcc_r8(0x95, RAX);  // setne
+                a.movzx_r32_r8(RAX, RAX);
+                return;
+            case SType::Kind::Int:
+                if (source_float) {
+                    a.movq_xmm_r64(XMM0, RAX);
+                    a.mov_r64_imm64(RDX, 0x43E0000000000000ull);  // 2^63
+                    a.movq_xmm_r64(XMM1, RDX);
+                    a.ucomisd(XMM1, XMM0);  // 2^63 vs value
+                    jcc_label(0x86, float_to_int_stub);  // jbe: >= or NaN
+                    a.mov_r64_imm64(RDX, 0xC3E0000000000000ull);  // -2^63
+                    a.movq_xmm_r64(XMM3, RDX);
+                    a.ucomisd(XMM0, XMM3);  // value vs -2^63
+                    jcc_label(0x82, float_to_int_stub);  // jb: < or NaN
+                    a.cvttsd2si_r64(RAX, XMM0);
+                }
+                a.normalize_reg(RAX, target);
+                return;
+            case SType::Kind::Float:
+            case SType::Kind::Double: {
+                if (source.kind == SType::Kind::Bool ||
+                    source.kind == SType::Kind::Int) {
+                    // The VM converts the stored integer bit pattern as a
+                    // signed 64-bit integer (even for unsigned source types).
+                    a.cvtsi2sd_r64(XMM0, RAX);
+                } else {
+                    a.movq_xmm_r64(XMM0, RAX);
+                }
+                if (target.kind == SType::Kind::Float) {
+                    a.cvtsd2ss(XMM0, XMM0);
+                    a.cvtss2sd(XMM0, XMM0);
+                }
+                a.movq_r64_xmm(RAX, XMM0);
+                return;
+            }
+            default:
+                return;
+            }
         };
 
         for (std::size_t idx = 0; idx < n; ++idx) {
@@ -2452,13 +2760,11 @@ private:
                 SType type = scalar(ins.b, "PUSH_CONST");
                 const rcif::Constant& constant =
                     mod.constants.constants[static_cast<std::size_t>(ins.a)];
-                std::uint64_t raw = 0;
-                if (constant.kind == rcif::ConstKind::I64) {
-                    raw = static_cast<std::uint64_t>(constant.i64_value);
-                } else if (constant.kind == rcif::ConstKind::U64) {
-                    raw = constant.u64_value;
-                }
-                a.mov_r64_imm64(RAX, canonical_bits(type, raw));
+                const std::uint64_t bits = constant_bits_for(
+                    f.module, constant, type,
+                    context + " instruction " + std::to_string(idx) +
+                        " PUSH_CONST");
+                a.mov_r64_imm64(RAX, bits);
                 store_slot(depth);
                 break;
             }
@@ -2472,8 +2778,9 @@ private:
 
             case fmt::RCSOpcode::STORE_LOCAL: {
                 SType type = scalar(ins.b, "STORE_LOCAL");
+                const SType source = f.stack_before[idx].back();
                 load_slot(depth - 1);
-                a.normalize_reg(RAX, type);
+                convert_rax(source, type);
                 a.store_typed(RBP, -local_disp(ins.a), type);
                 break;
             }
@@ -2490,8 +2797,9 @@ private:
 
             case fmt::RCSOpcode::STORE_GLOBAL: {
                 SType type = scalar(ins.b, "STORE_GLOBAL");
+                const SType source = f.stack_before[idx].back();
                 load_slot(depth - 1);
-                a.normalize_reg(RAX, type);
+                convert_rax(source, type);
                 a.mov_r64_mem(RDX, RBX, globals_off);
                 a.store_typed(RDX,
                               static_cast<std::int32_t>((global_base + ins.a) * 8),
@@ -2519,7 +2827,38 @@ private:
             case fmt::RCSOpcode::MUL:
             case fmt::RCSOpcode::DIV:
             case fmt::RCSOpcode::MOD: {
-                const SType common = common_of_top();
+                const std::vector<SType>& in = f.stack_before[idx];
+                const SType lhs_type = in[in.size() - 2];
+                const SType rhs_type = in[in.size() - 1];
+                const SType common = common_numeric(lhs_type, rhs_type);
+                if (common.is_float()) {
+                    // Analysis rejects floating MOD.  Arithmetic is performed
+                    // in double precision like the VM (the VM widens both
+                    // operands to the common floating type, computes in
+                    // double, then rounds an F32 result back to a float).
+                    load_slot(depth - 2);
+                    convert_rax(lhs_type, common);
+                    a.movq_xmm_r64(XMM2, RAX);
+                    load_slot_reg(RAX, depth - 1);
+                    convert_rax(rhs_type, common);
+                    a.movq_xmm_r64(XMM1, RAX);
+                    if (opcode == fmt::RCSOpcode::ADD) {
+                        a.addsd(XMM2, XMM1);
+                    } else if (opcode == fmt::RCSOpcode::SUB) {
+                        a.subsd(XMM2, XMM1);
+                    } else if (opcode == fmt::RCSOpcode::MUL) {
+                        a.mulsd(XMM2, XMM1);
+                    } else {
+                        a.divsd(XMM2, XMM1);
+                    }
+                    if (common.kind == SType::Kind::Float) {
+                        a.cvtsd2ss(XMM2, XMM2);
+                        a.cvtss2sd(XMM2, XMM2);
+                    }
+                    a.movq_r64_xmm(RAX, XMM2);
+                    store_slot(depth - 2);
+                    break;
+                }
                 load_slot(depth - 2);
                 a.normalize_reg(RAX, common);
                 load_slot_reg(RCX, depth - 1);
@@ -2560,8 +2899,21 @@ private:
             case fmt::RCSOpcode::NEG: {
                 const SType type = f.stack_before[idx].back();
                 load_slot(depth - 1);
-                a.neg_r64(RAX);
-                a.normalize_reg(RAX, type);
+                if (type.is_float()) {
+                    // IEEE negation flips the sign bit (including NaN and
+                    // zero).  The VM then re-rounds an F32 result.
+                    a.mov_r64_imm64(RDX, 0x8000000000000000ull);
+                    a.xor_r64_r64(RAX, RDX);
+                    if (type.kind == SType::Kind::Float) {
+                        a.movq_xmm_r64(XMM0, RAX);
+                        a.cvtsd2ss(XMM0, XMM0);
+                        a.cvtss2sd(XMM0, XMM0);
+                        a.movq_r64_xmm(RAX, XMM0);
+                    }
+                } else {
+                    a.neg_r64(RAX);
+                    a.normalize_reg(RAX, type);
+                }
                 store_slot(depth - 1);
                 break;
             }
@@ -2649,6 +3001,46 @@ private:
                     lhs.kind == SType::Kind::Bool && rhs.kind == SType::Kind::Bool;
                 if (!both_bool) {
                     const SType common = common_numeric(lhs, rhs);
+                    if (common.is_float()) {
+                        load_slot(depth - 2);
+                        convert_rax(lhs, common);
+                        a.movq_xmm_r64(XMM2, RAX);
+                        load_slot_reg(RAX, depth - 1);
+                        convert_rax(rhs, common);
+                        a.movq_xmm_r64(XMM1, RAX);
+                        a.ucomisd(XMM2, XMM1);
+                        // IEEE comparisons: EQ/ordered relations are false
+                        // for NaN, NE is true.  ucomisd sets ZF=PF=CF=1 on
+                        // unordered, so pair the primary condition with setnp
+                        // (or setp, for NE) exactly like C++ operators.
+                        std::uint8_t primary = 0x94;
+                        std::uint8_t secondary = 0x9B;  // setnp
+                        bool combine_or = false;
+                        switch (opcode) {
+                        case fmt::RCSOpcode::EQ: primary = 0x94; break;  // sete
+                        case fmt::RCSOpcode::NE:
+                            primary = 0x95;  // setne
+                            secondary = 0x9A;  // setp
+                            combine_or = true;
+                            break;
+                        case fmt::RCSOpcode::LT: primary = 0x92; break;  // setb
+                        case fmt::RCSOpcode::GT: primary = 0x97; break;  // seta
+                        case fmt::RCSOpcode::LE: primary = 0x96; break;  // setbe
+                        case fmt::RCSOpcode::GE: primary = 0x93; break;  // setae
+                        default: break;
+                        }
+                        a.setcc_r8(primary, RAX);
+                        a.movzx_r32_r8(RAX, RAX);
+                        a.setcc_r8(secondary, RDX);
+                        a.movzx_r32_r8(RDX, RDX);
+                        if (combine_or) {
+                            a.or_r64_r64(RAX, RDX);
+                        } else {
+                            a.and_r64_r64(RAX, RDX);
+                        }
+                        store_slot(depth - 2);
+                        break;
+                    }
                     load_slot(depth - 2);
                     a.normalize_reg(RAX, common);
                     load_slot_reg(RCX, depth - 1);
@@ -2683,8 +3075,9 @@ private:
 
             case fmt::RCSOpcode::CONVERT: {
                 SType target = scalar(ins.a, "CONVERT target");
+                const SType source = f.stack_before[idx].back();
                 load_slot(depth - 1);
-                a.normalize_reg(RAX, target);
+                convert_rax(source, target);
                 store_slot(depth - 1);
                 break;
             }
@@ -2702,8 +3095,9 @@ private:
                 break;
 
             case fmt::RCSOpcode::RET: {
+                const SType source = f.stack_before[idx].back();
                 load_slot(0);
-                a.normalize_reg(RAX, f.return_type);
+                convert_rax(source, f.return_type);
                 jmp_label(epilogue_label);
                 break;
             }
@@ -2727,9 +3121,10 @@ private:
                 const std::uint32_t argc = ins.b;
                 const std::uint32_t base = depth - argc;
                 for (std::uint32_t arg = 0; arg < argc; ++arg) {
+                    const SType source = f.stack_before[idx][base + arg];
                     load_slot(base + arg);
                     if (callee.param_types[arg].kind != SType::Kind::Unknown) {
-                        a.normalize_reg(RAX, callee.param_types[arg]);
+                        convert_rax(source, callee.param_types[arg]);
                     }
                     store_slot(base + arg);
                 }
@@ -2790,11 +3185,13 @@ private:
 
             case fmt::RCSOpcode::STORE_IND: {
                 SType type = scalar(ins.b, "STORE_IND");
+                const std::vector<SType>& in = f.stack_before[idx];
+                const SType source = in[in.size() - 2];
                 load_slot(depth - 2);
                 // The VM converts the stored scalar to the addressed type
-                // (bool conversion is not just a truncation), so normalize
+                // (bool conversion is not just a truncation), so convert
                 // before writing the typed-width bytes.
-                a.normalize_reg(RAX, type);
+                convert_rax(source, type);
                 load_slot_reg(RDX, depth - 1);
                 a.store_typed(RDX, 0, type);
                 break;
@@ -2836,6 +3233,8 @@ private:
         emit_trap_stub(overflow_trap);
         bind(shift_stub);
         emit_trap_stub(shift_trap);
+        bind(float_to_int_stub);
+        emit_trap_stub(float_to_int_trap);
 
         // Resolve branch fixups.
         for (const Fixup& fixup : fixups) {
