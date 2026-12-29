@@ -1,6 +1,6 @@
 # RunCode Compiler MVP (M0)
 
-> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（96/96），含函数值/指针、struct 按值 ABI 与运行时全局初始化；RCS1、JIT/AOT 尚未实现。
+> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（96/96）；D37 后端 stage 1（D17→D37Function）已实现；RCS1 容器、JIT/AOT 尚未实现。
 > 本文件定义 M0 实现范围；不修改 `language/` 标准，也不定义 FFI/ABI。
 > 冻结规则见 `M0-FREEZE.md`。
 
@@ -126,6 +126,7 @@ ctest --test-dir toolchain/build --output-on-failure
   声明、名称解析、类型检查
   AST 解释执行
   RCIF1 lowering（全部 M0 正例 fixture 96/96；emit-rcif）
+  D37 后端 stage 1（D17→D37Function；604 项断言；无 RCS1 容器）
   宿主 print(int)
   264 个 M0 回归测试
   202 个 M0 conformance 条目（rule → fixture 映射）
@@ -135,7 +136,8 @@ M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 见 language/grammar/core.ebnf；M0 EBNF 只是其子集。
 
 尚未实现：
-  D37 后端（D17→D37）、RCS1 模块容器产出、loader/linker、Runner JIT/VM、AOT
+  RCS1 模块容器产出、loader/linker、Runner JIT/VM、AOT
+  D37→RCS1 的 CODE/函数头序列化、模块重定位与链接
   数组边界检查（运行时/JIT）；整数组 ABI 边界；rvalue array/struct targets；
   named pointee const；host reference returns/间接 host
   Builder、Debugger 的真实功能
@@ -165,7 +167,7 @@ M0 是标准核心的语言子集，不是完整语言版本 1：
   不支持方法值/方法指针、calling convention、C varargs、
   返回数组的函数类型、显式函数值转 void*、nominal 函数指针调用
   class / template / lambda / exception 未实现
-  RCIF1 仅覆盖直线标量子集已过时：当前 D17 lowering 覆盖 M0 全部正例 fixture；仍没有 RCS1 产物、ABI、模块、JIT、AOT
+  RCIF1 已覆盖 M0 全部正例 fixture；D37 stage 1 已可映射当前 D17 发射集；仍没有 RCS1 产物、ABI、模块、JIT、AOT
   print(int) 是宿主符号，不是标准库
 ```
 

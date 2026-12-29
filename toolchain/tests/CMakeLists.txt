@@ -27,3 +27,7 @@ add_test(NAME rc_rcs_format_tests COMMAND rc_rcs_format_tests)
 add_executable(rc_rcif_lowering_tests rcif_lowering_tests.cpp)
 target_link_libraries(rc_rcif_lowering_tests PRIVATE rc_compiler rc_format)
 add_test(NAME rc_rcif_lowering_tests COMMAND rc_rcif_lowering_tests)
+
+add_executable(rc_d37_backend_tests d37_backend_tests.cpp)
+target_link_libraries(rc_d37_backend_tests PRIVATE rc_backend rc_compiler)
+add_test(NAME rc_d37_backend_tests COMMAND rc_d37_backend_tests)

@@ -53,6 +53,7 @@ toolchain/
   compiler/     词法/语法/类型检查 + RunCodeCompiler（含标量 RCIF1 lowering）
   runner/       M0 AST 解释器（RunCodeRunner 库）
   format/       D37 ISA / D17 RCIF1 / D39 RCS1 格式库（尚无 RCS1 编译器产物集成）
+  backend/      D17→D37 backend stage 1（D37Function/D37Module，无 RCS1 容器）
   builder/      RunCodeBuilder 占位
   debugger/     RunCodeDebugger 占位库
   cli/          RunCodeCLI check/run
@@ -72,9 +73,10 @@ M0 范围、命令和限制见 MVP.md
   M0 测试（264 回归 / 202 conformance）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
   RCIF1 lowering 测试（3653 项断言；M0 唯一正例 fixture 96/96 可 emit-rcif）
+  D37 后端测试（604 项断言；D17 当前全部发射 opcode 已映射，无 RCS1 容器）
 
 尚未实现：
-  其余 M0 执行后端（D37 后端、RCS1 产物/loader/linker、Runner JIT/VM、AOT）；数组边界检查等运行时语义
+  其余 M0 执行后端（RCS1 产物/loader/linker、Runner JIT/VM、AOT）；数组边界检查等运行时语义
   RCS1 模块容器的编译器产出
   Runner 的 loader/linker/verifier/JIT/AOT
   Builder / Debugger 的实际功能

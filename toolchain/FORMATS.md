@@ -369,6 +369,9 @@ D17 RCIF1：
   struct 按值 ABI、nominal array/pointer base、空 struct size=align=1；
   剩余边界：整数组 ABI/边界检查、rvalue array/struct targets、named pointee const；
   运行时执行链 RCS1/D37 JIT 尚未实现
+  D37 backend stage 1：D17→D37Function 已实现（604 checks；JMP/JZ/JNZ target 放 a、
+  CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6）；尚不产出 RCS1 容器、函数头/CODE
+  字节布局、D39 模块/重定位/loader/linker/JIT
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
   UNREACHABLE；CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
   init Function symbol_id=0、函数 id=Nf+1）；CFG/stack 约定见 rcif_lowering.hpp
@@ -385,6 +388,6 @@ D39 RCS1/RCSM1：
 ```
 
 ```text
-这些实现只建立后端格式基础，不代表 RCIF1/RCS1 已进入编译器产物链。
+这些实现只建立后端格式基础；D37 stage 1 已能把当前 D17 发射集映射为 D37Function/D37Module，但尚无 D17→D37 的函数头/CODE 字节布局与 RCS1 容器产物；RCS1 仍未进入编译器产物链。
 M0 仍由 AST 解释器执行。
 ```

@@ -31,6 +31,15 @@ target_include_directories(rc_format PUBLIC
 
 target_link_libraries(rc_compiler PUBLIC rc_format)
 
+add_library(rc_backend STATIC
+    backend/src/d37_backend.cpp
+)
+target_include_directories(rc_backend PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/backend/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/include
+)
+target_link_libraries(rc_backend PUBLIC rc_format)
+
 add_library(RunCodeRunner STATIC
     runner/src/interpreter.cpp
 )

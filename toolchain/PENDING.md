@@ -298,6 +298,7 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
   M0 struct 按值 ABI（直接/间接调用、参数/返回、函数值签名、rvalue struct 成员）
   M0 nominal array/nominal pointer base；空 struct size=align=1
   D17 lowering 已覆盖 M0 唯一正例 fixture 96/96
+  D37 后端 stage 1：D17→D37Function（604 checks；无 RCS1 容器）
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E
 ```
 
@@ -307,8 +308,8 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
     struct/整数组 ABI 之外：数组 ABI/整数组值/拷贝（M0 数组不传参；仍无）、
     数组边界检查（运行时/JIT）；rvalue array/struct targets；named pointee const；
     host reference returns/间接 host；nominal array/整数组 ABI；
-    D37 后端（D17→D37）、RCS1 产出/loader/linker、Runner JIT/VM、AOT、
-    Builder/Debugger；
+    D37→RCS1 的 CODE/函数头/异常表/重定位序列化；RCS1 容器产出/loader/linker；
+    Runner JIT/VM；AOT、Builder/Debugger；
     named TypeRecord flags/const 与类型符号（TYPES 有记录，但未加 SymbolKind::Type）；
     未使用的不可表示命名类型会被跳过、使用时才拒绝
   TYPES/跨表引用的解析/校验
