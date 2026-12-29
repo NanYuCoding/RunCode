@@ -175,6 +175,52 @@ std::string function_key(const FunctionDecl& decl) {
     return key;
 }
 
+// Mirrors Checker::same_signature_type for function-value identity: scalar
+// const qualification is not part of a signature, while pointer/reference
+// target constness is. Function TypeRecords are compared by this signature
+// relation, never by local type id.
+bool same_signature_type(const TypePtr& a, const TypePtr& b) {
+    if (!a || !b || a->kind != b->kind) return false;
+    switch (a->kind) {
+    case TypeKind::Function:
+        if (!same_signature_type(a->element, b->element)) return false;
+        if (a->params.size() != b->params.size()) return false;
+        for (std::size_t i = 0; i < a->params.size(); ++i) {
+            if (!same_signature_type(a->params[i], b->params[i])) return false;
+        }
+        return true;
+    case TypeKind::Reference:
+        return a->is_rvalue == b->is_rvalue && a->element && b->element &&
+               a->element->is_const == b->element->is_const &&
+               same_signature_type(a->element, b->element);
+    case TypeKind::Pointer:
+        return a->element && b->element &&
+               a->element->is_const == b->element->is_const &&
+               same_signature_type(a->element, b->element);
+    case TypeKind::Array:
+        return a->array_size == b->array_size &&
+               same_signature_type(a->element, b->element);
+    case TypeKind::Struct:
+    case TypeKind::Enum:
+    case TypeKind::Named:
+    case TypeKind::Nominal:
+        return a->name == b->name;
+    case TypeKind::Bool:
+    case TypeKind::Void:
+    case TypeKind::Null:
+        return true;
+    case TypeKind::Char:
+    case TypeKind::Short:
+    case TypeKind::Int:
+    case TypeKind::Long:
+    case TypeKind::Float:
+    case TypeKind::Double:
+        return a->is_unsigned == b->is_unsigned;
+    default:
+        return false;
+    }
+}
+
 // Syntactic zero initializer check used for global arrays, which are stored as
 // GlobalInitKind::Zero and never evaluated at runtime. Only literal zeros
 // (and nested lists of them) are recognized; any other initializer is rejected
@@ -442,7 +488,13 @@ private:
         Pointer,
         Struct,
         NominalStruct,
-        Array
+        Array,
+        // 8-byte function value (a code/function address). It is a value type
+        // but never an array element type.
+        Function,
+        // A nominal whose underlying type is a pointer to function (the
+        // M0 `type Callback R(...)*` style). An 8-byte scalar-like value.
+        NominalPointer
     };
 
     struct NamedTypeEntry {
@@ -517,7 +569,9 @@ private:
     bool is_scalar_value_type(const TypePtr& type) {
         const TypeClass cls = classify_type(type);
         return cls == TypeClass::Scalar || cls == TypeClass::Enum ||
-               cls == TypeClass::NominalScalar || cls == TypeClass::Pointer;
+               cls == TypeClass::NominalScalar || cls == TypeClass::Pointer ||
+               cls == TypeClass::Function ||
+               cls == TypeClass::NominalPointer;
     }
     bool is_pointer_value_type(const TypePtr& type) {
         return classify_type(type) == TypeClass::Pointer;
@@ -542,6 +596,9 @@ private:
         return value_type_id(type);
     }
     TypePtr storage_scalar_type(const TypePtr& type);
+    // Follows a nominal base chain to its ultimate underlying type. Returns
+    // nullptr for an incomplete/unknown nominal or a malformed chain.
+    TypePtr nominal_underlying_type(const TypePtr& type) const;
     bool prepare_named_type_strings();
     bool intern_all_named_types();
     const StructDecl* struct_decl_for_type(const TypePtr& type) const;
@@ -572,6 +629,11 @@ private:
     bool fold_global_initializer(const ExprPtr& expression,
                                  const std::string& global_name,
                                  FoldedConstant& out);
+    // True when fold_global_initializer() can handle the expression without
+    // diagnostics. Mirrors its literal/enum/unary subset syntactically; any
+    // other global initializer is lowered at run time by the hidden init
+    // function instead of being rejected.
+    bool is_foldable_global_initializer(const ExprPtr& expression);
     bool emit_global_initializer_constant(const FoldedConstant& value,
                                           const TypePtr& target,
                                           const SourceLocation& location,
@@ -622,6 +684,13 @@ private:
 
     // ---- function lowering ----------------------------------------------
     bool lower_function(const FunctionEntry& entry);
+    // Lowers the hidden module global-init function (no Symbol, symbol_id 0,
+    // function id after all user functions) when build_tables marked at least
+    // one global as GlobalInitKind::Function. It zero-initializes every
+    // runtime-initialized global in source order and then evaluates the
+    // initializers in source order.
+    bool lower_global_init_function();
+    bool emit_runtime_global_initializer(const GlobalEntry& global);
     bool lower_statement(const StmtPtr& statement);
     bool lower_local(const VariableDeclPtr& var);
     bool lower_expression(const ExprPtr& expression);
@@ -636,7 +705,13 @@ private:
                                   bool is_equal);
     bool lower_assignment(const ExprPtr& expression, bool value_used = true);
     bool lower_call(const ExprPtr& expression);
+    bool lower_indirect_call(const ExprPtr& expression);
     bool lower_discarded_expression(const ExprPtr& expression);
+    // Emits LoadFunc for a function name used as a value (result_type is the
+    // Function record) or as an address (result_type is Pointer(Function)).
+    // Host functions and declarations without a body are rejected: only
+    // user-defined Program functions have code addresses here.
+    bool emit_function_value(const ExprPtr& name, const TypePtr& result_type);
 
     // ---- M0 expression/statement extensions -----------------------------
     bool lower_bool_value(const ExprPtr& expression, const char* context);
@@ -771,6 +846,11 @@ private:
     std::vector<GlobalEntry> globals_;
     std::unordered_map<std::string, std::size_t> global_index_by_name_;
     rcif::GlobalTable global_table_;
+    // Hidden module global-init function, emitted only when at least one
+    // global needs runtime initialization. Its function id is after every
+    // user function and it has no Symbol (symbol_id 0).
+    bool global_init_needed_ = false;
+    std::uint64_t global_init_func_id_ = 0;
 
     // Named type declarations in complete-definition order (fully qualified
     // names, as the parser/checker store them).
@@ -807,6 +887,9 @@ bool Lowerer::run() {
     if (!build_tables()) return false;
     for (std::size_t i = 0; i < entries_.size(); ++i) {
         if (!lower_function(entries_[i])) return false;
+    }
+    if (global_init_needed_) {
+        if (!lower_global_init_function()) return false;
     }
     return populate_file();
 }
@@ -926,6 +1009,11 @@ Lowerer::TypeClass Lowerer::named_type_class(const std::string& name,
                 named_type_class(base->name) == TypeClass::Enum) {
                 return TypeClass::NominalScalar;
             }
+            if (base->kind == TypeKind::Pointer && is_function_pointer_type(base)) {
+                // A nominal over a pointer to function (the M0 Callback
+                // style) is an 8-byte pointer value.
+                return TypeClass::NominalPointer;
+            }
             if (base->kind == TypeKind::Struct) {
                 auto it = named_types_.find(base->name);
                 if (it == named_types_.end() || !it->second.complete ||
@@ -956,7 +1044,9 @@ Lowerer::TypeClass Lowerer::named_type_class(const std::string& name,
                 field_class != TypeClass::NominalScalar &&
                 field_class != TypeClass::Pointer &&
                 field_class != TypeClass::Struct &&
-                field_class != TypeClass::Array) {
+                field_class != TypeClass::Array &&
+                field_class != TypeClass::Function &&
+                field_class != TypeClass::NominalPointer) {
                 result = TypeClass::Unsupported;
                 break;
             }
@@ -974,6 +1064,10 @@ Lowerer::TypeClass Lowerer::named_type_class(const std::string& name,
             result = TypeClass::NominalScalar;
         } else if (base_class == TypeClass::Struct) {
             result = TypeClass::NominalStruct;
+        } else if (base_class == TypeClass::NominalPointer ||
+                   (base_class == TypeClass::Pointer &&
+                    is_function_pointer_type(entry.type_decl->underlying))) {
+            result = TypeClass::NominalPointer;
         }
         // Pointer/reference/array/function bases and nominal-composite bases
         // (a nominal whose base is itself a nominal struct) stay unsupported.
@@ -992,14 +1086,18 @@ bool Lowerer::is_supported_array_type(const TypePtr& type,
     if (!type->element) return false;
     // M0 permits exactly one array dimension. Arrays of arrays are not
     // representable. Pointer elements are representable (an 8-byte value).
+    // Arrays of function values are rejected (the checker rejects them too;
+    // arrays of function pointers are pointer elements and are allowed).
     if (type->element->kind == TypeKind::Array) return false;
+    if (type->element->kind == TypeKind::Function) return false;
     const TypeClass element_class =
         classify_type(type->element, through_pointer);
     return element_class == TypeClass::Scalar ||
            element_class == TypeClass::Enum ||
            element_class == TypeClass::NominalScalar ||
            element_class == TypeClass::Pointer ||
-           element_class == TypeClass::Struct;
+           element_class == TypeClass::Struct ||
+           element_class == TypeClass::NominalPointer;
 }
 
 Lowerer::TypeClass Lowerer::classify_pointer_type(const TypePtr& type) {
@@ -1029,10 +1127,15 @@ Lowerer::TypeClass Lowerer::classify_pointer_type(const TypePtr& type) {
                    ? TypeClass::Pointer
                    : TypeClass::Unsupported;
     case TypeKind::Nominal:
-        return named_type_class(element->name, true) ==
-                       TypeClass::NominalScalar
+        return (named_type_class(element->name, true) ==
+                        TypeClass::NominalScalar ||
+                named_type_class(element->name, true) ==
+                        TypeClass::NominalPointer)
                    ? TypeClass::Pointer
                    : TypeClass::Unsupported;
+    case TypeKind::Function:
+        // Pointer to function: an 8-byte function pointer.
+        return TypeClass::Pointer;
     case TypeKind::Pointer:
         return classify_pointer_type(element) == TypeClass::Pointer
                    ? TypeClass::Pointer
@@ -1041,8 +1144,8 @@ Lowerer::TypeClass Lowerer::classify_pointer_type(const TypePtr& type) {
         return is_supported_array_type(element, true) ? TypeClass::Pointer
                                                       : TypeClass::Unsupported;
     default:
-        // Function types (function pointers), reference types and
-        // unrepresentable named/auto/null types are never pointer targets.
+        // Reference types and unrepresentable named/auto/null types are never
+        // pointer targets.
         return TypeClass::Unsupported;
     }
 }
@@ -1070,13 +1173,16 @@ Lowerer::TypeClass Lowerer::classify_type(const TypePtr& type,
         const TypeClass named =
             named_type_class(type->name, through_pointer);
         if (named == TypeClass::NominalScalar ||
-            named == TypeClass::NominalStruct) {
+            named == TypeClass::NominalStruct ||
+            named == TypeClass::NominalPointer) {
             return named;
         }
         return TypeClass::Unsupported;
     }
     case TypeKind::Pointer:
         return classify_pointer_type(type);
+    case TypeKind::Function:
+        return TypeClass::Function;
     default:
         return TypeClass::Unsupported;
     }
@@ -1286,7 +1392,8 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name) {
         break;
     }
     case TypeClass::NominalScalar:
-    case TypeClass::NominalStruct: {
+    case TypeClass::NominalStruct:
+    case TypeClass::NominalPointer: {
         record.kind = rcif::TypeKind::Nominal;
         record.name_ref = string_id(entry.name);
         record.flags = 0;
@@ -1360,6 +1467,29 @@ std::uint64_t Lowerer::value_type_id(const TypePtr& type) {
     }
     if (is_supported_scalar_type(type)) return intern_scalar_type(type);
     if (type->kind == TypeKind::Void) return intern_void_type();
+    if (type->kind == TypeKind::Function) {
+        // Function values are 8-byte code addresses, but their TypeTable
+        // record is a complete Function record (Return item followed by
+        // Parameter items) shared with function signatures. Intern the
+        // return/parameter types first.
+        if (!type->element) {
+            diagnostics_.error(kLowerUnsupportedCode, SourceLocation{},
+                               "internal lowering error: function type has no "
+                               "return type");
+            failed_ = true;
+            return 0;
+        }
+        const std::uint64_t return_type_id = value_type_id(type->element);
+        if (failed_) return 0;
+        std::vector<std::uint64_t> param_type_ids;
+        param_type_ids.reserve(type->params.size());
+        for (const TypePtr& param : type->params) {
+            const std::uint64_t param_type_id = value_type_id(param);
+            if (failed_) return 0;
+            param_type_ids.push_back(param_type_id);
+        }
+        return intern_function_type(return_type_id, param_type_ids);
+    }
     if (type->kind == TypeKind::Reference) {
         // Only function signatures (and any future reference metadata) need a
         // Reference record. A local reference binds through a Pointer(target)
@@ -1412,6 +1542,21 @@ TypePtr Lowerer::storage_scalar_type(const TypePtr& type) {
     }
     if (is_supported_scalar_type(current)) return current;
     return nullptr;
+}
+
+TypePtr Lowerer::nominal_underlying_type(const TypePtr& type) const {
+    TypePtr current = type;
+    int guard = 0;
+    while (current && current->kind == TypeKind::Nominal) {
+        if (++guard > 64) return nullptr;
+        auto found = named_types_.find(current->name);
+        if (found == named_types_.end() || !found->second.type_decl ||
+            !found->second.type_decl->complete) {
+            return nullptr;
+        }
+        current = found->second.type_decl->underlying;
+    }
+    return current;
 }
 
 const StructDecl* Lowerer::direct_struct_decl(const TypePtr& type) const {
@@ -1655,7 +1800,9 @@ bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
         }
         if (field_class == TypeClass::Scalar || field_class == TypeClass::Enum ||
             field_class == TypeClass::NominalScalar ||
-            field_class == TypeClass::Pointer) {
+            field_class == TypeClass::Pointer ||
+            field_class == TypeClass::Function ||
+            field_class == TypeClass::NominalPointer) {
             if (value) {
                 if (!lower_value_as(value, field_type, value->location)) {
                     return false;
@@ -1737,7 +1884,8 @@ bool Lowerer::emit_array_initializer_list(const AddressRoot& root,
         if (element_class == TypeClass::Scalar ||
             element_class == TypeClass::Enum ||
             element_class == TypeClass::NominalScalar ||
-            element_class == TypeClass::Pointer) {
+            element_class == TypeClass::Pointer ||
+            element_class == TypeClass::NominalPointer) {
             if (value->kind == ExprKind::InitList) {
                 return fail(value->location,
                             "scalar array element cannot be initialized by a nested "
@@ -1829,6 +1977,13 @@ bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
                         "dereference requires a representable pointer operand in "
                         "this pass");
         }
+        if (expression->lhs->type->element &&
+            expression->lhs->type->element->kind == TypeKind::Function) {
+            return fail(expression->location,
+                        "a function pointer dereference is a function value "
+                        "address, not an assignable memory object in the M0 RCIF "
+                        "lowering subset");
+        }
         if (expression->type && expression->type->kind == TypeKind::Void) {
             return fail(expression->location,
                         "dereference of a void pointer is not supported by the M0 "
@@ -1844,6 +1999,11 @@ bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
         }
         const TypePtr& base_type = expression->lhs->type;
         if (base_type->kind == TypeKind::Pointer) {
+            if (base_type->element && base_type->element->kind == TypeKind::Function) {
+                return fail(expression->location,
+                            "function pointers do not support indexing in the M0 "
+                            "RCIF lowering subset");
+            }
             if (classify_pointer_type(base_type) != TypeClass::Pointer) {
                 return fail(expression->location,
                             "pointer indexing on " + describe_type(base_type) +
@@ -2065,36 +2225,13 @@ bool Lowerer::collect_globals() {
                             ", but references are not supported by the M0 RCIF "
                             "lowering subset");
         }
-        if (is_function_pointer_type(decl.type)) {
-            return fail(decl.location,
-                        "global variable '" + decl.name + "' has type " +
-                            describe_type(decl.type) +
-                            ", but function pointers are not supported by the M0 "
-                            "RCIF lowering subset");
-        }
         if (!is_value_type(decl.type)) {
             return fail(decl.location,
                         "global variable '" + decl.name + "' has type " +
                             describe_type(decl.type) +
-                            ", which is not a supported scalar, pointer, struct or "
-                            "fixed array global type in the M0 RCIF lowering pass");
-        }
-        if (is_array_value_type(decl.type) && decl.init &&
-            !is_zero_initializer(decl.init)) {
-            return fail(decl.init->location,
-                        "array global '" + decl.name +
-                            "' has a non-zero initializer; this pass only supports "
-                            "an absent, null or all-zero initializer list for array "
-                            "globals (no runtime global initialization)");
-        }
-        if (is_aggregate_value_type(decl.type) && decl.init &&
-            !(decl.init->kind == ExprKind::NullLiteral &&
-              decl.init->null_value)) {
-            return fail(decl.init->location,
-                        "struct global '" + decl.name +
-                            "' has a non-zero initializer; this pass only supports "
-                            "an absent (zero) or null struct global initializer "
-                            "(no runtime global initialization)");
+                            ", which is not a supported scalar, pointer, struct, "
+                            "function or fixed array global type in the M0 RCIF "
+                            "lowering pass");
         }
         if (global_index_by_name_.find(decl.name) != global_index_by_name_.end()) {
             // The checker rejects conflicting names; keep the lowerer safe and
@@ -2142,19 +2279,13 @@ bool Lowerer::validate_signature(const FunctionDecl& decl) {
                 target)) {
             return false;
         }
-    } else if (is_function_pointer_type(decl.return_type)) {
-        return fail(decl.location,
-                    "return type " + describe_type(decl.return_type) +
-                        " of function '" + decl.name +
-                        "' is a function pointer, which is not supported by the M0 "
-                        "RCIF lowering subset");
     } else if (!is_scalar_value_type(decl.return_type)) {
         return fail(decl.location,
                     "return type " + describe_type(decl.return_type) +
                         " of function '" + decl.name +
-                        "' is not a supported scalar, enum, nominal-scalar or "
-                        "pointer type in the M0 RCIF lowering subset (structs have "
-                        "no ABI in this pass)");
+                        "' is not a supported scalar, enum, nominal-scalar, "
+                        "pointer or function type in the M0 RCIF lowering subset "
+                        "(structs have no ABI in this pass)");
     }
     for (std::size_t i = 0; i < decl.params.size(); ++i) {
         const Param& param = decl.params[i];
@@ -2177,21 +2308,15 @@ bool Lowerer::validate_signature(const FunctionDecl& decl) {
                                 "' is a reference parameter and cannot have a "
                                 "default argument in the M0 RCIF lowering subset");
             }
-        } else if (is_function_pointer_type(param.type)) {
-            return fail(param.location,
-                        "parameter " + std::to_string(i + 1) + " ('" + param.name +
-                            "') of function '" + decl.name + "' has type " +
-                            describe_type(param.type) +
-                            ", but function pointers are not supported by the M0 "
-                            "RCIF lowering subset");
         } else if (!is_scalar_value_type(param.type)) {
             return fail(param.location,
                         "parameter " + std::to_string(i + 1) + " ('" + param.name +
                             "') of function '" + decl.name + "' has type " +
                             describe_type(param.type) +
                             ", which is not a supported scalar, enum, "
-                            "nominal-scalar or pointer type in the M0 RCIF lowering "
-                            "pass (structs have no ABI in this pass)");
+                            "nominal-scalar, pointer or function type in the M0 "
+                            "RCIF lowering pass (structs have no ABI in this "
+                            "pass)");
         }
     }
     return true;
@@ -2414,7 +2539,19 @@ std::uint64_t Lowerer::intern_reference_type(const TypePtr& type) {
 
 bool Lowerer::is_reference_returning_call(const ExprPtr& expression) const {
     if (!expression || expression->kind != ExprKind::Call) return false;
-    if (expression->indirect_call) return false;
+    if (expression->indirect_call) {
+        TypePtr function_type =
+            expression->lhs ? expression->lhs->type : nullptr;
+        if (function_type && function_type->kind == TypeKind::Pointer &&
+            function_type->element &&
+            function_type->element->kind == TypeKind::Function) {
+            function_type = function_type->element;
+        }
+        return function_type && function_type->kind == TypeKind::Function &&
+               function_type->element &&
+               function_type->element->kind == TypeKind::Reference &&
+               !function_type->element->is_rvalue;
+    }
     return expression->callee && expression->callee->return_type &&
            expression->callee->return_type->kind == TypeKind::Reference &&
            !expression->callee->return_type->is_rvalue;
@@ -2536,6 +2673,30 @@ bool Lowerer::emit_zero_constant(const TypePtr& type, const SourceLocation& loca
         // pointer constant emitted with the pointer type (D17 Const of a
         // Constant::Null).
         return emit_null_pointer_constant(type, location);
+    }
+    if (type && type->kind == TypeKind::Function) {
+        // The empty function value (no selected callee). M0's interpreter
+        // default for a function-valued object has no callee; D17 has no
+        // dedicated function-null constant, so the empty function value is a
+        // Constant::Null typed as the Function record.
+        const std::uint64_t type_id = value_type_id(type);
+        if (failed_) return false;
+        const std::uint64_t constant_id = intern_null_constant(type);
+        if (failed_) return false;
+        emit(rcif::Opcode::Const, type_id,
+             {rcif::Operand::const_id(constant_id)});
+        return !failed_;
+    }
+    if (classify_type(type) == TypeClass::NominalPointer) {
+        // A nominal over pointer-to-function is an 8-byte pointer value; its
+        // zero is a null constant typed as the nominal record.
+        const std::uint64_t type_id = value_type_id(type);
+        if (failed_) return false;
+        const std::uint64_t constant_id = intern_null_constant(type);
+        if (failed_) return false;
+        emit(rcif::Opcode::Const, type_id,
+             {rcif::Operand::const_id(constant_id)});
+        return !failed_;
     }
     const TypePtr storage = storage_scalar_type(type);
     if (!storage) {
@@ -3005,6 +3166,48 @@ bool Lowerer::compute_sizeof_type_impl(const TypePtr& type,
                     " is not supported by the M0 RCIF lowering pass");
 }
 
+bool Lowerer::is_foldable_global_initializer(const ExprPtr& expression) {
+    if (!expression) return false;
+    switch (expression->kind) {
+    case ExprKind::IntLiteral:
+        return is_supported_scalar_type(expression->type) &&
+               expression->type->kind != TypeKind::Bool &&
+               expression->type->kind != TypeKind::Float &&
+               expression->type->kind != TypeKind::Double;
+    case ExprKind::CharLiteral:
+        return is_supported_scalar_type(expression->type) &&
+               expression->type->kind == TypeKind::Char;
+    case ExprKind::BoolLiteral:
+        return is_supported_scalar_type(expression->type) &&
+               expression->type->kind == TypeKind::Bool;
+    case ExprKind::FloatLiteral:
+        return is_supported_scalar_type(expression->type) &&
+               (expression->type->kind == TypeKind::Float ||
+                expression->type->kind == TypeKind::Double);
+    case ExprKind::Sizeof:
+        // fold_global_initializer() recomputes the M0 layout size and reports
+        // a genuinely unsupported sizeof operand.
+        return expression->target_type != nullptr ||
+               (expression->lhs && expression->lhs->type != nullptr);
+    case ExprKind::Name: {
+        const std::string& key = expression->resolved_name.empty()
+                                     ? expression->name
+                                     : expression->resolved_name;
+        return enum_constant_values_.count(key) != 0 &&
+               classify_type(expression->type) == TypeClass::Enum;
+    }
+    case ExprKind::Unary: {
+        if (expression->op != "+" && expression->op != "-" &&
+            expression->op != "!" && expression->op != "~") {
+            return false;
+        }
+        return is_foldable_global_initializer(expression->lhs);
+    }
+    default:
+        return false;
+    }
+}
+
 bool Lowerer::fold_global_initializer(const ExprPtr& expression,
                                       const std::string& global_name,
                                       FoldedConstant& out) {
@@ -3326,59 +3529,76 @@ bool Lowerer::build_tables() {
     }
     if (failed_) return false;
 
-    // Phase 4: global scalar/enum/nominal-scalar/struct/array types and
-    // initializer constants, in global declaration order. Global initializer
-    // constants are interned before any function-body constant. Array globals
-    // are always GlobalInitKind::Zero (no runtime global initialization).
+    // Phase 4: global types and initializer classification, in global
+    // declaration order. Zero/constant scalar globals keep the existing
+    // Zero/Const representation and intern their constants before any
+    // function-body constant. Any other initializer (nonzero function values
+    // and pointers, struct/array initializer lists, address-of globals,
+    // nonconstant scalar expressions, ...) becomes GlobalInitKind::Function and
+    // points at the hidden module global-init function, whose id is after all
+    // user functions. No hidden function is created when no global needs it.
     global_table_ = rcif::GlobalTable{};
+    global_init_func_id_ = static_cast<std::uint64_t>(entries_.size()) + 1;
     for (GlobalEntry& global : globals_) {
         global.type = global.decl->type;
         global.type_id = value_type_id(global.type);
         if (failed_) return false;
-
-        if (is_array_value_type(global.type)) {
+        const ExprPtr& init = global.decl->init;
+        if (!init) {
             global.init_kind = rcif::GlobalInitKind::Zero;
             global.init_ref = 0;
             continue;
         }
-        if (!global.decl->init) {
-            global.init_kind = rcif::GlobalInitKind::Zero;
-            global.init_ref = 0;
-            continue;
-        }
-        if (is_pointer_value_type(global.type)) {
-            // A pointer global needs no runtime initializer: absent, nullptr
-            // and a zero literal are all GlobalInitKind::Zero. Any nonzero
-            // pointer initializer (for example &global or &global.arr[i])
-            // would need a runtime init function, which this pass does not
-            // emit, so it is rejected.
-            if (!is_null_pointer_initializer(global.decl->init)) {
-                return fail(global.decl->init->location,
-                            "pointer global '" + global.name +
-                                "' has a nonzero initializer; this pass only "
-                                "supports an absent, nullptr or zero initializer "
-                                "for pointer globals (no runtime global "
-                                "initialization)");
+        const TypeClass cls = classify_type(global.type);
+        const auto mark_runtime = [&]() {
+            global.init_kind = rcif::GlobalInitKind::Function;
+            global.init_ref = global_init_func_id_;
+            global_init_needed_ = true;
+        };
+        if (cls == TypeClass::Array || cls == TypeClass::Struct ||
+            cls == TypeClass::NominalStruct) {
+            // An all-zero/null initializer list (or null) is the zero
+            // aggregate and stays Zero. Any other initializer list, and struct
+            // copies, run in the hidden init function.
+            if (is_zero_initializer(init)) {
+                global.init_kind = rcif::GlobalInitKind::Zero;
+                global.init_ref = 0;
+            } else {
+                mark_runtime();
             }
-            global.init_kind = rcif::GlobalInitKind::Zero;
-            global.init_ref = 0;
             continue;
         }
-        if (is_aggregate_value_type(global.type)) {
-            // collect_globals() only admits an absent or `null` initializer for
-            // an aggregate global; both are the zero aggregate.
-            global.init_kind = rcif::GlobalInitKind::Zero;
-            global.init_ref = 0;
+        if (cls == TypeClass::Pointer) {
+            // A pointer global with absent/nullptr/zero (including pointer casts
+            // of those) stays Zero. Any nonzero pointer initializer (for
+            // example &global or &global.arr[i]) is initialized at run time.
+            if (is_null_pointer_initializer(init)) {
+                global.init_kind = rcif::GlobalInitKind::Zero;
+                global.init_ref = 0;
+            } else {
+                mark_runtime();
+            }
             continue;
         }
-        if (global.decl->init->kind == ExprKind::NullLiteral &&
-            global.decl->init->null_value) {
+        if (cls == TypeClass::Function || cls == TypeClass::NominalPointer) {
+            // The empty function value / null function pointer is the zero
+            // representation. Function names, function-value copies and
+            // pointer-to-function expressions run in the hidden init function.
+            if (is_zero_initializer(init)) {
+                global.init_kind = rcif::GlobalInitKind::Zero;
+                global.init_ref = 0;
+            } else {
+                mark_runtime();
+            }
+            continue;
+        }
+        if (init->kind == ExprKind::NullLiteral && init->null_value) {
             // null is the ordinary zero value of the checker-resolved scalar,
             // enum or nominal-scalar target type; it is never a pointer (the
             // pointer branch above already rejected it).
             const TypePtr storage = storage_scalar_type(global.type);
             if (!storage) {
-                return fail(global.decl->init->location,
+                return fail(init->location,
                             "global '" + global.name +
                                 "' cannot be null-initialized because its type " +
                                 describe_type(global.type) +
@@ -3399,18 +3619,24 @@ bool Lowerer::build_tables() {
             global.init_ref = zero_id;
             continue;
         }
-        FoldedConstant folded;
-        if (!fold_global_initializer(global.decl->init, global.name, folded)) {
-            return false;
+        if (is_foldable_global_initializer(init)) {
+            FoldedConstant folded;
+            if (!fold_global_initializer(init, global.name, folded)) {
+                return false;
+            }
+            std::uint64_t initializer = 0;
+            if (!emit_global_initializer_constant(folded, global.type,
+                                                  init->location, initializer)) {
+                return false;
+            }
+            global.init_kind = rcif::GlobalInitKind::Const;
+            global.init_ref = initializer;
+            continue;
         }
-        std::uint64_t initializer = 0;
-        if (!emit_global_initializer_constant(folded, global.type,
-                                              global.decl->init->location,
-                                              initializer)) {
-            return false;
-        }
-        global.init_kind = rcif::GlobalInitKind::Const;
-        global.init_ref = initializer;
+        // Scalar/enum/nominal-scalar expressions outside the constant subset
+        // (binary operators, variable names, calls, casts, ...) run in the
+        // hidden init function.
+        mark_runtime();
     }
 
     for (const FunctionEntry& entry : entries_) {
@@ -3590,6 +3816,125 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
     builder_ = nullptr;
     module_.functions.push_back(builder.function());
     current_entry_ = nullptr;
+    scopes_.clear();
+    controls_.clear();
+    return true;
+}
+
+bool Lowerer::emit_runtime_global_initializer(const GlobalEntry& global) {
+    const ExprPtr& init = global.decl->init;
+    if (!init) {
+        return fail(global.decl->location,
+                    "internal lowering error: runtime global initializer is "
+                    "missing for '" + global.name + "'");
+    }
+    AddressRoot global_root;
+    global_root.is_global = true;
+    global_root.symbol_id = global.symbol_id;
+    global_root.type = global.type;
+    const TypeClass cls = classify_type(global.type);
+    if (cls == TypeClass::Array || cls == TypeClass::Struct ||
+        cls == TypeClass::NominalStruct) {
+        // Materialize the initializer in a hidden local temporary and then
+        // store the complete aggregate into the global. This matches the M0
+        // interpreter's init_value (a fresh default aggregate value is built
+        // and written once) rather than writing fields directly into the
+        // global while initializer expressions run.
+        const std::uint64_t temp_slot = local_count_;
+        ++local_count_;
+        AddressRoot temp_root;
+        temp_root.is_global = false;
+        temp_root.slot = temp_slot;
+        temp_root.type = global.type;
+        if (init->kind == ExprKind::InitList) {
+            if (cls == TypeClass::Array) {
+                if (!emit_array_initializer_list(temp_root, global.type, init,
+                                                 {})) {
+                    return false;
+                }
+            } else if (cls == TypeClass::Struct) {
+                if (!emit_struct_initializer_list(temp_root, global.type, init,
+                                                  {})) {
+                    return false;
+                }
+            } else {
+                return fail(init->location,
+                            "initializer list for nominal type " +
+                                describe_type(global.type) +
+                                " is not supported by the M0 RCIF lowering "
+                                "subset");
+            }
+        } else {
+            if (cls == TypeClass::Array) {
+                return fail(init->location,
+                            "array global '" + global.name +
+                                "' must be initialized by an initializer list or "
+                                "null; whole-array copies are not supported in "
+                                "this pass");
+            }
+            if (!lower_value_as(init, global.type, init->location)) return false;
+            if (!emit_temp_store(temp_slot, global.type)) return false;
+        }
+        if (!emit_temp_load(temp_slot, global.type)) return false;
+        if (!emit_root_address(global_root)) return false;
+        emit(rcif::Opcode::Store, 0);
+        return !failed_;
+    }
+    if (!lower_value_as(init, global.type, init->location)) return false;
+    if (!emit_root_address(global_root)) return false;
+    emit(rcif::Opcode::Store, 0);
+    return !failed_;
+}
+
+bool Lowerer::lower_global_init_function() {
+    current_entry_ = nullptr;
+    scopes_.clear();
+    scopes_.emplace_back();
+    local_count_ = 0;
+    controls_.clear();
+    next_block_id_ = 0;
+    current_block_id_ = 0;
+    terminated_ = false;
+
+    rcif::FunctionBuilder builder(global_init_func_id_, 0);
+    builder.target(static_cast<std::uint16_t>(rcif::TargetId::Portable))
+        .unit(0)
+        .flags(0);
+    builder.begin_block(current_block_id_);
+    next_block_id_ = 1;
+    builder_ = &builder;
+
+    // First pass: zero every runtime-initialized global in source order. This
+    // mirrors the interpreter's default-initialization pass, so a later
+    // global's initializer that reads an earlier/later runtime global sees
+    // zero until that global's own initializer runs.
+    for (const GlobalEntry& global : globals_) {
+        if (global.init_kind != rcif::GlobalInitKind::Function) continue;
+        AddressRoot root;
+        root.is_global = true;
+        root.symbol_id = global.symbol_id;
+        root.type = global.type;
+        if (!emit_zero_aggregate(root, global.type, {},
+                                 global.decl->location)) {
+            builder_ = nullptr;
+            return false;
+        }
+    }
+    // Second pass: evaluate initializers in source order.
+    for (const GlobalEntry& global : globals_) {
+        if (global.init_kind != rcif::GlobalInitKind::Function) continue;
+        if (!emit_runtime_global_initializer(global)) {
+            builder_ = nullptr;
+            return false;
+        }
+    }
+    if (!terminated_) {
+        emit(rcif::Opcode::Ret, 0);
+        terminated_ = true;
+    }
+    builder.locals(local_count_);
+    builder_ = nullptr;
+    module_.functions.push_back(builder.function());
     scopes_.clear();
     controls_.clear();
     return true;
@@ -4167,17 +4512,12 @@ bool Lowerer::lower_local(const VariableDeclPtr& var) {
         declare_local(var->name, local);
         return true;
     }
-    if (is_function_pointer_type(var->type)) {
-        return fail(var->location,
-                    "local variable '" + var->name + "' has type " +
-                        describe_type(var->type) +
-                        ", but function pointers are not supported by the M0 "
-                        "RCIF lowering subset");
-    }
     const TypeClass type_class = classify_type(var->type);
     if (type_class != TypeClass::Scalar && type_class != TypeClass::Enum &&
         type_class != TypeClass::NominalScalar &&
         type_class != TypeClass::Pointer &&
+        type_class != TypeClass::Function &&
+        type_class != TypeClass::NominalPointer &&
         type_class != TypeClass::Struct &&
         type_class != TypeClass::NominalStruct &&
         type_class != TypeClass::Array) {
@@ -4465,9 +4805,9 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
                             describe_type(slot.type));
         }
         if (expression->function_ref) {
-            return fail(expression->location,
-                        "function value '" + expression->name +
-                            "' is not supported by the M0 RCIF lowering subset");
+            // A function name used as a value: LoadFunc pushes the 8-byte
+            // function/code address with the Function record as type_ref.
+            return emit_function_value(expression, expression->type);
         }
         if (const GlobalEntry* global =
                 find_global(expression->resolved_name)) {
@@ -4579,6 +4919,12 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
                         "indexing requires a fixed array value or a pointer in "
                         "this pass");
         }
+        if (base_type->kind == TypeKind::Pointer && base_type->element &&
+            base_type->element->kind == TypeKind::Function) {
+            return fail(expression->location,
+                        "function pointers do not support indexing in the M0 "
+                        "RCIF lowering subset");
+        }
         if (base_type->kind == TypeKind::Pointer) {
             if (classify_pointer_type(base_type) != TypeClass::Pointer) {
                 return fail(expression->location,
@@ -4598,6 +4944,8 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
             element_class != TypeClass::Enum &&
             element_class != TypeClass::NominalScalar &&
             element_class != TypeClass::Pointer &&
+            element_class != TypeClass::Function &&
+            element_class != TypeClass::NominalPointer &&
             element_class != TypeClass::Struct &&
             element_class != TypeClass::NominalStruct) {
             return fail(expression->location,
@@ -4617,6 +4965,8 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
             member_class != TypeClass::Enum &&
             member_class != TypeClass::NominalScalar &&
             member_class != TypeClass::Pointer &&
+            member_class != TypeClass::Function &&
+            member_class != TypeClass::NominalPointer &&
             member_class != TypeClass::Struct &&
             member_class != TypeClass::NominalStruct) {
             return fail(expression->location,
@@ -4632,6 +4982,30 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
         const TypePtr& target_type = expression->type;
         const TypePtr& operand_type =
             expression->lhs ? expression->lhs->type : nullptr;
+        const TypeClass target_class = classify_type(target_type);
+        const TypeClass operand_class = classify_type(operand_type);
+        if (target_class == TypeClass::Function ||
+            operand_class == TypeClass::Function) {
+            // A function value cast is only valid between the same function
+            // type (the checker's same_type for Function is signature
+            // equality). It is an 8-byte no-op CAST that records the target
+            // Function record.
+            if (target_class != TypeClass::Function ||
+                operand_class != TypeClass::Function ||
+                !same_signature_type(target_type, operand_type)) {
+                return fail(expression->location,
+                            "explicit cast from " + describe_type(operand_type) +
+                                " to " + describe_type(target_type) +
+                                " is not supported by the M0 RCIF lowering subset "
+                                "(function values can only be cast to the same "
+                                "function type)");
+            }
+            if (!lower_expression(expression->lhs)) return false;
+            const std::uint64_t target_type_id = value_type_id(target_type);
+            if (failed_) return false;
+            emit(rcif::Opcode::Cast, target_type_id);
+            return !failed_;
+        }
         if (target_type && target_type->kind == TypeKind::Pointer) {
             if (classify_pointer_type(target_type) != TypeClass::Pointer) {
                 return fail(expression->location,
@@ -4647,26 +5021,70 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
                 return emit_null_pointer_constant(target_type,
                                                   expression->location);
             }
-            if (!operand_type || operand_type->kind != TypeKind::Pointer ||
-                classify_pointer_type(operand_type) != TypeClass::Pointer) {
+            if (operand_type && operand_type->kind == TypeKind::Pointer &&
+                classify_pointer_type(operand_type) == TypeClass::Pointer) {
+                // Pointer-to-pointer casts are no-op 8-byte value conversions.
+                // Emit the CAST so the result carries the target pointer type
+                // record.
+                if (!lower_expression(expression->lhs)) return false;
+                const std::uint64_t target_type_id = value_type_id(target_type);
+                if (failed_) return false;
+                emit(rcif::Opcode::Cast, target_type_id);
+                return !failed_;
+            }
+            if (operand_class == TypeClass::NominalPointer) {
+                // A nominal over pointer-to-function can be explicitly cast to
+                // exactly that pointer type (and not to void* or another
+                // signature).
+                const TypePtr underlying = nominal_underlying_type(operand_type);
+                if (!underlying || !same_value_type(underlying, target_type)) {
+                    return fail(expression->location,
+                                "explicit cast from " + describe_type(operand_type) +
+                                    " to pointer type " +
+                                    describe_type(target_type) +
+                                    " is not supported by the M0 RCIF lowering "
+                                    "subset");
+                }
+                if (!lower_expression(expression->lhs)) return false;
+                const std::uint64_t target_type_id = value_type_id(target_type);
+                if (failed_) return false;
+                emit(rcif::Opcode::Cast, target_type_id);
+                return !failed_;
+            }
+            return fail(expression->location,
+                        "explicit cast from " + describe_type(operand_type) +
+                            " to pointer type " + describe_type(target_type) +
+                            " is not supported by the M0 RCIF lowering subset");
+        }
+        if (target_class == TypeClass::NominalPointer) {
+            bool allowed = false;
+            if (operand_type && operand_type->kind == TypeKind::Pointer &&
+                classify_pointer_type(operand_type) == TypeClass::Pointer) {
+                // The pointer must be exactly the nominal's underlying
+                // pointer-to-function type.
+                const TypePtr underlying = nominal_underlying_type(target_type);
+                allowed = underlying && same_value_type(underlying, operand_type);
+            } else if (operand_class == TypeClass::NominalPointer) {
+                // Only the same nominal (same underlying, same name) converts.
+                allowed = same_value_type(operand_type, target_type);
+            }
+            if (!allowed) {
                 return fail(expression->location,
                             "explicit cast from " + describe_type(operand_type) +
-                                " to pointer type " + describe_type(target_type) +
+                                " to " + describe_type(target_type) +
                                 " is not supported by the M0 RCIF lowering "
                                 "subset");
             }
-            // Pointer-to-pointer casts are no-op 8-byte value conversions. Emit
-            // the CAST so the result carries the target pointer type record.
             if (!lower_expression(expression->lhs)) return false;
             const std::uint64_t target_type_id = value_type_id(target_type);
             if (failed_) return false;
             emit(rcif::Opcode::Cast, target_type_id);
             return !failed_;
         }
-        if (operand_type && operand_type->kind == TypeKind::Pointer) {
+        if ((operand_type && operand_type->kind == TypeKind::Pointer) ||
+            operand_class == TypeClass::NominalPointer) {
             return fail(expression->location,
-                        "explicit cast from pointer type " +
-                            describe_type(operand_type) + " to " +
+                        "explicit cast from " + describe_type(operand_type) + " to " +
                             describe_type(target_type) +
                             " is not supported by the M0 RCIF lowering subset");
         }
@@ -4711,10 +5129,8 @@ bool Lowerer::lower_unary(const ExprPtr& expression) {
         }
         if (expression->lhs->kind == ExprKind::Name &&
             expression->lhs->function_ref) {
-            return fail(expression->location,
-                        "address-of function '" + expression->lhs->name +
-                            "' yields a function pointer, which is not supported by "
-                            "the M0 RCIF lowering subset");
+            // `&f`: LoadFunc with the Pointer(Function) record as type_ref.
+            return emit_function_value(expression->lhs, expression->type);
         }
         if (expression->lhs->kind == ExprKind::Unary &&
             expression->lhs->op == "*") {
@@ -4747,6 +5163,21 @@ bool Lowerer::lower_unary(const ExprPtr& expression) {
                             ", which is not supported by the M0 RCIF lowering "
                             "subset");
         }
+        if (expression->lhs->type &&
+            expression->lhs->type->kind == TypeKind::Function) {
+            // A function-valued object already stores its 8-byte function/code
+            // address. Pointer(Function) values in this pass denote such an
+            // address, so `&g` for a function-typed lvalue is the object's
+            // stored function address with the Pointer(Function) record (a
+            // no-op CAST). It is deliberately not the slot address: the
+            // dereference rule for Pointer(Function) is the function-address
+            // path, not a memory LOAD.
+            if (!lower_expression(expression->lhs)) return false;
+            const std::uint64_t type_id = value_type_id(expression->type);
+            if (failed_) return false;
+            emit(rcif::Opcode::Cast, type_id);
+            return !failed_;
+        }
         // Emit the lvalue address chain. The chain's pointer type is derived
         // from the addressed object/field/element and matches the checker's
         // pointer-to-operand type.
@@ -4761,6 +5192,24 @@ bool Lowerer::lower_unary(const ExprPtr& expression) {
             return fail(expression->location,
                         "dereference requires a representable pointer operand in "
                         "this pass");
+        }
+        if (expression->lhs->type->element &&
+            expression->lhs->type->element->kind == TypeKind::Function) {
+            // *fp where fp is Pointer(Function): the pointer value itself is
+            // the function/code address, NOT an object address. No LOAD is
+            // emitted; the value is carried into the Function record with a
+            // no-op 8-byte CAST.
+            if (!lower_expression(expression->lhs)) return false;
+            if (!expression->type ||
+                expression->type->kind != TypeKind::Function) {
+                return fail(expression->location,
+                            "function pointer dereference has unsupported result "
+                            "type " + describe_type(expression->type));
+            }
+            const std::uint64_t type_id = value_type_id(expression->type);
+            if (failed_) return false;
+            emit(rcif::Opcode::Cast, type_id);
+            return !failed_;
         }
         if (expression->type && expression->type->kind == TypeKind::Void) {
             return fail(expression->location,
@@ -5079,6 +5528,8 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
             target_class != TypeClass::Enum &&
             target_class != TypeClass::NominalScalar &&
             target_class != TypeClass::Pointer &&
+            target_class != TypeClass::Function &&
+            target_class != TypeClass::NominalPointer &&
             target_class != TypeClass::Struct &&
             target_class != TypeClass::NominalStruct) {
             return fail(expression->lhs->location,
@@ -5103,6 +5554,8 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
             target_class != TypeClass::Enum &&
             target_class != TypeClass::NominalScalar &&
             target_class != TypeClass::Pointer &&
+            target_class != TypeClass::Function &&
+            target_class != TypeClass::NominalPointer &&
             target_class != TypeClass::Struct &&
             target_class != TypeClass::NominalStruct) {
             return fail(expression->lhs->location,
@@ -5147,6 +5600,8 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
                 target_class != TypeClass::Enum &&
                 target_class != TypeClass::NominalScalar &&
                 target_class != TypeClass::Pointer &&
+                target_class != TypeClass::Function &&
+                target_class != TypeClass::NominalPointer &&
                 target_class != TypeClass::Struct &&
                 target_class != TypeClass::NominalStruct) {
                 return fail(expression->lhs->location,
@@ -5172,6 +5627,8 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
             target_class != TypeClass::Enum &&
             target_class != TypeClass::NominalScalar &&
             target_class != TypeClass::Pointer &&
+            target_class != TypeClass::Function &&
+            target_class != TypeClass::NominalPointer &&
             target_class != TypeClass::Struct &&
             target_class != TypeClass::NominalStruct) {
             return fail(expression->lhs->location,
@@ -5228,6 +5685,8 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
         target_class != TypeClass::Enum &&
         target_class != TypeClass::NominalScalar &&
         target_class != TypeClass::Pointer &&
+        target_class != TypeClass::Function &&
+        target_class != TypeClass::NominalPointer &&
         target_class != TypeClass::Struct &&
         target_class != TypeClass::NominalStruct) {
         return fail(expression->lhs->location,
@@ -5289,6 +5748,8 @@ bool Lowerer::lower_ternary(const ExprPtr& expression) {
         result_class != TypeClass::Enum &&
         result_class != TypeClass::NominalScalar &&
         result_class != TypeClass::Pointer &&
+        result_class != TypeClass::Function &&
+        result_class != TypeClass::NominalPointer &&
         result_class != TypeClass::Struct &&
         result_class != TypeClass::NominalStruct) {
         return fail(expression->location,
@@ -5686,11 +6147,55 @@ bool Lowerer::lower_host_call(const ExprPtr& expression,
     return !failed_;
 }
 
+bool Lowerer::emit_function_value(const ExprPtr& name,
+                                  const TypePtr& result_type) {
+    if (!name || name->kind != ExprKind::Name || !name->function_ref) {
+        return fail(name ? name->location : SourceLocation{},
+                    "function value lowering requires a function name");
+    }
+    if (!name->callee || name->callee->is_host) {
+        return fail(name->location,
+                    "host function '" + name->name +
+                        "' cannot be used as a function value or function "
+                        "pointer in the M0 RCIF lowering subset; only a direct "
+                        "named host call is supported");
+    }
+    const std::string key = function_key(*name->callee);
+    auto found = entry_index_by_key_.find(key);
+    if (found == entry_index_by_key_.end()) {
+        return fail(name->location,
+                    "function '" + name->name +
+                        "' cannot be used as a value because it has no definition "
+                        "in this Program");
+    }
+    if (!result_type) {
+        return fail(name->location,
+                    "function value '" + name->name +
+                        "' has no resolved result type in the M0 RCIF lowering "
+                        "pass");
+    }
+    const bool function_value = result_type->kind == TypeKind::Function;
+    const bool function_pointer = is_function_pointer_type(result_type);
+    if (!function_value && !function_pointer) {
+        return fail(name->location,
+                    "function value '" + name->name + "' has unsupported result "
+                    "type " + describe_type(result_type));
+    }
+    const std::uint64_t type_id = value_type_id(result_type);
+    if (failed_) return false;
+    const FunctionEntry& entry = entries_[found->second];
+    // LoadFunc's operand is the function's SymbolId. Its type_ref is the
+    // function-value Function record for `f`, or the Pointer(Function) record
+    // for `&f`; the pushed 8-byte value is the function/code address in both
+    // cases.
+    emit(rcif::Opcode::LoadFunc, type_id,
+         {rcif::Operand::symbol_id(entry.symbol_id)});
+    return !failed_;
+}
+
 bool Lowerer::lower_call(const ExprPtr& expression) {
     if (expression->indirect_call) {
-        return fail(expression->location,
-                    "indirect calls through function values or pointers are not "
-                    "supported by the M0 RCIF lowering subset");
+        return lower_indirect_call(expression);
     }
     if (!expression->lhs || expression->lhs->kind != ExprKind::Name) {
         return fail(expression->location,
@@ -5850,6 +6355,151 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
     return !failed_;
 }
 
+bool Lowerer::lower_indirect_call(const ExprPtr& expression) {
+    if (!expression->lhs) {
+        return fail(expression->location,
+                    "indirect call has no function value/pointer operand");
+    }
+    TypePtr function_type = expression->lhs->type;
+    if (function_type && function_type->kind == TypeKind::Pointer &&
+        function_type->element &&
+        function_type->element->kind == TypeKind::Function) {
+        // Defensive: the checker rejects a direct call through a function
+        // pointer (`fp(...)`), but a hand-built Program may still mark the
+        // call indirect. The call then uses the pointee function type.
+        function_type = function_type->element;
+    }
+    if (!function_type || function_type->kind != TypeKind::Function) {
+        return fail(expression->location,
+                    "indirect call target has type " +
+                        describe_type(expression->lhs->type) +
+                        ", which is not a function value or function pointer in "
+                        "the M0 RCIF lowering subset");
+    }
+    const TypePtr& return_type = function_type->element;
+    if (!return_type) {
+        return fail(expression->location,
+                    "indirect call target function type has no return type");
+    }
+    if (is_aggregate_value_type(return_type) ||
+        classify_type(return_type) == TypeClass::Array) {
+        return fail(expression->location,
+                    "indirect call returning " + describe_type(return_type) +
+                        " is not supported by the M0 RCIF lowering subset (no "
+                        "struct/array ABI)");
+    }
+    const std::vector<TypePtr>& params = function_type->params;
+    if (expression->args.size() > params.size()) {
+        return fail(expression->location,
+                    "indirect call has more arguments than the function type "
+                    "parameters");
+    }
+
+    // D17 CALL_INDIRECT stack convention: the function value/pointer is
+    // evaluated first, then the arguments left to right, then CALL_INDIRECT
+    // with an Immediate argc operand. This mirrors the existing stack-IR
+    // convention (CALL carries a SymbolId and CALL_NATIVE an ImportId; argv
+    // count is already an operand of those forms, so the indirect form uses
+    // the same Immediate kind because it has no symbol id).
+    if (!lower_expression(expression->lhs)) return false;
+
+    for (std::size_t i = 0; i < params.size(); ++i) {
+        const bool present =
+            i < expression->args.size() && expression->args[i] != nullptr &&
+            !(i < expression->arg_present.size() &&
+              expression->arg_present[i] == 0);
+        if (!present) {
+            return fail(expression->location,
+                        "argument " + std::to_string(i + 1) +
+                            " is missing in a call through a function value or "
+                            "pointer (function values require the full "
+                            "argument list)");
+        }
+        const ExprPtr& argument = expression->args[i];
+        const TypePtr& param = params[i];
+        if (!param) {
+            return fail(argument->location,
+                        "indirect call parameter " + std::to_string(i + 1) +
+                            " has no resolved type");
+        }
+        if (param->kind == TypeKind::Reference) {
+            TypePtr target;
+            if (!validate_reference_type(
+                    param, argument->location,
+                    "parameter " + std::to_string(i + 1) +
+                        " of an indirect call",
+                    target)) {
+                return false;
+            }
+            if (param->is_rvalue) {
+                if (!target) {
+                    return fail(argument->location,
+                                "rvalue-reference argument " +
+                                    std::to_string(i + 1) +
+                                    " of an indirect call has no target type");
+                }
+                const std::uint64_t temp_slot = local_count_;
+                ++local_count_;
+                if (!lower_value_as(argument, target, argument->location)) {
+                    return false;
+                }
+                const std::uint64_t target_type_id = value_type_id(target);
+                if (failed_) return false;
+                const std::uint64_t pointer_type_id =
+                    intern_pointer_type(target_type_id);
+                if (failed_) return false;
+                emit(rcif::Opcode::AddrLocal, pointer_type_id,
+                     {rcif::Operand::immediate(temp_slot)});
+                emit(rcif::Opcode::Store, 0);
+                if (failed_) return false;
+                emit(rcif::Opcode::AddrLocal, pointer_type_id,
+                     {rcif::Operand::immediate(temp_slot)});
+                if (failed_) return false;
+                continue;
+            }
+            if (!emit_lvalue_address(argument)) return false;
+            continue;
+        }
+        if (is_aggregate_value_type(param) ||
+            classify_type(param) == TypeClass::Array) {
+            return fail(argument->location,
+                        "parameter " + std::to_string(i + 1) +
+                            " of an indirect call has type " +
+                            describe_type(param) +
+                            ", which has no ABI in the M0 RCIF lowering subset "
+                            "(no struct/array ABI)");
+        }
+        if (!lower_value_as(argument, param, argument->location)) return false;
+    }
+
+    std::uint64_t call_type_id = 0;
+    if (return_type->kind == TypeKind::Void) {
+        call_type_id = 0;
+    } else if (return_type->kind == TypeKind::Reference) {
+        if (return_type->is_rvalue) {
+            // Rvalue-reference values are returned by value in M0; the
+            // Function type still records the RvalueReference return.
+            const TypePtr& target = return_type->element;
+            if (!target) {
+                return fail(expression->location,
+                            "indirect call returning an rvalue reference has no "
+                            "target type");
+            }
+            call_type_id = value_type_id(target);
+        } else {
+            // An lvalue-reference return pushes the target address; type_ref
+            // is the Reference record, exactly like a direct CALL.
+            call_type_id = value_type_id(return_type);
+        }
+    } else {
+        call_type_id = value_type_id(return_type);
+    }
+    if (failed_) return false;
+    emit(rcif::Opcode::CallIndirect, call_type_id,
+         {rcif::Operand::immediate(static_cast<std::uint64_t>(params.size()))});
+    return !failed_;
+}
+
 bool Lowerer::same_value_type(const TypePtr& a, const TypePtr& b) const {
     if (!a || !b) return false;
     if (a->kind != b->kind) return false;
@@ -5868,6 +6518,10 @@ bool Lowerer::same_value_type(const TypePtr& a, const TypePtr& b) const {
     case TypeKind::Nominal:
     case TypeKind::Struct:
         return a->name == b->name;
+    case TypeKind::Function:
+        // Function values are identified by their signature (the same
+        // relation as the checker's same_type/same_signature_type).
+        return same_signature_type(a, b);
     case TypeKind::Pointer:
         // Const on the pointee is part of the pointer's value type; the
         // pointer node's own const flag is object constness, not a value type
@@ -5943,6 +6597,17 @@ bool Lowerer::convert_to(const TypePtr& from, const TypePtr& to,
         if (failed_) return false;
         emit(rcif::Opcode::Cast, target_type_id);
         return !failed_;
+    }
+
+    if (to_class == TypeClass::Function ||
+        to_class == TypeClass::NominalPointer) {
+        // Function values and nominal function-pointer types only convert to
+        // themselves (handled by same_value_type above); M0 has no implicit
+        // conversion into or out of them.
+        return fail(location,
+                    "conversion from " + describe_type(from) + " to " +
+                        describe_type(to) +
+                        " is not supported by the M0 RCIF lowering subset");
     }
 
     if (from_class == TypeClass::Array || to_class == TypeClass::Array) {

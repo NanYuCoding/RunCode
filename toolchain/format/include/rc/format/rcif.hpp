@@ -880,7 +880,8 @@ enum class Opcode : std::uint16_t {
     Cleanup = 0x3A,
     TypeId = 0x3B,
     Pop = 0x3C,
-    Exit = 0x3D
+    Exit = 0x3D,
+    LoadFunc = 0x3E
 };
 
 enum class OperandKind : std::uint8_t {

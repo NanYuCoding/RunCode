@@ -374,10 +374,14 @@ D17 RCIF1：
   的 lvalue 用法、const/auto&、引用链/重载）；rvalue 引用（T&& 参数临时物化/
   返回按值、函数签名保留 RvalueReference；无 rvalue 局部/字段/数组）、
   ternary/短接 &&||、compound/++--、sizeof、标量 null、exit、host CALL_NATIVE/
-  IMPORTS；函数值/函数指针、struct ABI（参数/返回/调用）、数组 ABI/整数组值/
-  拷贝/边界检查、全局数组/指针/struct 非零初始化尚未 lowering
-  D17 IR 伪指令 Pop=0x3C、Exit=0x3D（D05 允许；EXIT 后补 UNREACHABLE 以保持
-  终结集）；CFG/stack 约定见 rcif_lowering.hpp
+  IMPORTS；函数值与函数指针（LoadFunc、CALL_INDIRECT、局部/参数/返回/字段/数组/
+  全局、函数的函数指针与 void* 转换）；运行时全局初始化（隐藏 module init
+  Function，GlobalInitKind::Function/init_ref）；struct/数组 ABI（参数/返回/
+  调用/整数组拷贝）、数组 ABI/边界检查、nominal array/普通 nominal pointer base 等
+  尚未 lowering
+  D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
+  UNREACHABLE；CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
+  init Function symbol_id=0、函数 id=Nf+1）；CFG/stack 约定见 rcif_lowering.hpp
 ```
 
 ```text

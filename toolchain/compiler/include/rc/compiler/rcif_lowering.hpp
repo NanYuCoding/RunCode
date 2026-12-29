@@ -8,12 +8,14 @@
 // composite type layer (struct, enum and nominal scalar types), explicit
 // scalar/nominal/enum casts, fixed one-dimensional arrays of supported scalar,
 // enum, nominal-scalar, struct and pointer element types, pointer types/values
-// over supported scalar, enum, nominal-scalar, struct, pointer, void and
-// fixed-array pointee types, lvalue reference types (T&) over every
-// representable non-reference target type (scalar, enum, nominal-scalar,
-// struct, fixed array and pointer), and rvalue reference types (T&&) in
-// function parameters and returns over scalar, enum, nominal-scalar and
-// pointer targets.
+// over supported scalar, enum, nominal-scalar, struct, pointer, void,
+// function and fixed-array pointee types, 8-byte function values and function
+// pointers (including indirect calls and base-pointer-to-function nominals),
+// lvalue reference types (T&) over every representable non-reference target
+// type (scalar, enum, nominal-scalar, struct, fixed array and pointer),
+// rvalue reference types (T&&) in function parameters and returns over scalar,
+// enum, nominal-scalar and pointer targets, and one hidden module global-init
+// function for globals whose initializers cannot be represented as Zero/Const.
 //
 // Entry point:
 //   bool lower_to_rcif(const Program&, const HostTable&, RcifFile&, Diagnostics&);
@@ -44,16 +46,21 @@
 //     types, pointer types over representable pointees, lvalue references
 //     (T&) over those types plus structs, fixed arrays and pointers, and
 //     rvalue references (T&&) over scalar, enum, nominal-scalar and pointer
-//     targets. A pointer value is an 8-byte scalar-like value; an lvalue
-//     reference is part of the Function type and Symbol signature and is
-//     passed and returned as an 8-byte address; an rvalue-reference parameter
-//     is part of the function signature but is passed as the address of a
-//     caller-materialized temporary, and an rvalue-reference return is
-//     represented as a value return (see "Rvalue references" below).
-//     Function pointers stay unsupported;
-//   * scalar, enum, nominal-scalar and pointer local declarations, with an
-//     initializer or zero-initialized (a pointer with no initializer or a
-//     nullptr initializer becomes a null pointer constant);
+//     targets. A pointer value is an 8-byte scalar-like value; a function
+//     value is an 8-byte function/code address and a function pointer is an
+//     8-byte Pointer(Function) value; an lvalue reference is part of the
+//     Function type and Symbol signature and is passed and returned as an
+//     8-byte address; an rvalue-reference parameter is part of the function
+//     signature but is passed as the address of a caller-materialized
+//     temporary, and an rvalue-reference return is represented as a value
+//     return (see "Rvalue references" below). Structs and arrays still have no
+//     ABI; function values/pointers may be parameters, returns and arguments;
+//   * scalar, enum, nominal-scalar, pointer, function-value and base-pointer
+//     nominal local declarations, with an initializer or zero-initialized (a
+//     pointer with no initializer or a nullptr initializer becomes a null
+//     pointer constant; an uninitialized function value is the empty function
+//     value represented by Constant::Null typed as the Function record; a
+//     base-pointer nominal uses its underlying pointer's zero);
 //   * lvalue reference local declarations (`T& r = lvalue;`, including `auto&`
 //     and checker-folded spellings such as `int& &`). A reference local must be
 //     initialized and its initializer must be an lvalue; it never receives a
@@ -63,32 +70,37 @@
 //     local slot is a Pointer(target) binding. See "Lvalue references" below;
 //   * top-level struct/enum/type declarations, with:
 //       - struct fields that are supported scalars, enums, nominal-scalar
-//         types, other structs, pointers to representable pointees, or fixed
-//         one-dimensional arrays of those element types (now including pointer
-//         elements), in declaration order (reference, function, void,
-//         array-of-array, unsupported-pointer and nominal-struct fields are not
+//         types, other structs, pointers to representable pointees (including
+//         function pointers), function values, base-pointer nominals (the
+//         Callback case), or fixed one-dimensional arrays of those element
+//         types (now including pointer elements), in declaration order
+//         (reference, void, array-of-array, unsupported-pointer,
+//         array-of-function-value and nominal-struct fields are not
 //         representable);
 //       - complete enum definitions with all members and the underlying base
 //         int;
-//       - nominal `type Name Base` only when Base is a supported scalar, enum,
-//         nominal-scalar or struct; pointer/reference/array/function and
-//         nominal-composite bases (a nominal whose base is a nominal struct)
-//         are rejected when used. Consequently a nominal type with an array
-//         base is rejected;
+//       - nominal `type Name Base` when Base is a supported scalar, enum or
+//         nominal-scalar, a struct, or a pointer to function (the M0 Callback
+//         style). Pointer bases other than pointer-to-function, reference/
+//         array/function bases and nominal-composite bases (a nominal whose
+//         base is a nominal struct) are rejected when used. Consequently a
+//         nominal type with a pointer-to-int or array base is rejected;
 //       - forward declarations: the complete definition is used when present.
 //         An incomplete or unsupported named type is rejected only when it is
 //         used or when its table record is required; no base is invented;
 //   * fixed one-dimensional array locals of supported scalar, enum,
-//     nominal-scalar, struct or pointer element types: zero-initialized
-//     recursively (every element), initialized by an initializer list (zero all
-//     elements, then store the provided elements; missing elements stay zero),
-//     or zero-initialized from `null`. Pointer elements are zeroed with a null
-//     pointer constant. A whole-array copy from another array expression is
-//     rejected;
-//   * fixed one-dimensional array globals: always GlobalInitKind::Zero. Only an
-//     absent initializer, `null`, `nullptr`, or an initializer list consisting
-//     entirely of literal zeros / null pointer constants is accepted (no
-//     runtime global initialization is emitted);
+//     nominal-scalar, struct, pointer or base-pointer nominal element types
+//     (arrays of function pointers are pointer-element arrays; arrays of
+//     function values are rejected): zero-initialized recursively (every
+//     element), initialized by an initializer list (zero all elements, then
+//     store the provided elements; missing elements stay zero), or
+//     zero-initialized from `null`. Pointer elements (including function
+//     pointers) are zeroed with a null pointer constant. A whole-array copy
+//     from another array expression is rejected;
+//   * fixed one-dimensional array globals: absent, `null`, or an all-zero
+//     initializer list remains GlobalInitKind::Zero; any other initializer list
+//     or expression is evaluated by the hidden module global-init function
+//     (see "Global variables" below);
 //   * fixed one-dimensional array fields in structs: zeroed/initialized like
 //     any other field (a nested initializer list or `null` for the field), and
 //     read/written element by element. A whole-array field read/assignment is
@@ -97,11 +109,13 @@
 //     by nested initializer lists. A struct element may be read/copied as a
 //     struct value through the existing aggregate LOAD/STORE paths;
 //   * struct locals: zero-initialized (recursively over every field, including
-//     pointer and array fields; pointer leaves get a null pointer constant),
+//     pointer, function-value and array fields; pointer leaves get a null
+//     pointer constant and function-value leaves the empty function value),
 //     initialized by an initializer list (recursively; missing fields are
 //     zero), or copied from another struct expression;
-//   * struct globals: absent initialization only (GlobalInitKind::Zero);
-//     any struct global initializer is rejected;
+//   * struct globals: absent, `null`, or an all-zero initializer list stays
+//     GlobalInitKind::Zero; any other initializer list or struct copy is
+//     evaluated by the hidden module global-init function;
 //   * nominal structs (a nominal whose direct base is a struct) are
 //     representable type records; if a Program supplies one, it follows the
 //     aggregate zero/copy/assignment paths but has no field access and no ABI;
@@ -119,6 +133,23 @@
 //   * pointer values (8-byte scalar-like values) as locals, globals, parameters,
 //     returns, struct fields and array elements, carried by the existing
 //     ARG/CALL/RET/LOCAL/GLOBAL/CONST paths;
+//   * function values (8-byte Function-typed values) and function pointers
+//     (8-byte Pointer(Function) values) as locals, globals, parameters,
+//     returns, struct fields and pointer-array elements, copied through the
+//     existing scalar LOAD/STORE and ARG/CALL/RET/LOCAL/GLOBAL/CONST paths.
+//     A function name used as a value (`f`) lowers to LoadFunc with type_ref
+//     Function; `&f` lowers to LoadFunc with type_ref Pointer(Function). Both
+//     push the same 8-byte function/code address. `*fp` for a function pointer
+//     is that address/function-value path, never a memory LOAD, and yields a
+//     Function-typed value (a no-op CAST records the Function type). `&` of a
+//     function-typed lvalue object yields its stored function address with the
+//     Pointer(Function) record (also a no-op CAST), so the function-pointer
+//     dereference rule stays coherent. Calling through a function value uses
+//     CALL_INDIRECT, not CALL; a function pointer can only be called through
+//     `(*fp)(...)` because the checker rejects `fp(...)`. Function values are
+//     not array elements (the checker rejects them); arrays of function
+//     pointers are allowed. Functions from declarations without a body and
+//     host functions cannot be used as values/addresses;
 //   * `nullptr` (ExprKind::NullLiteral with null_value false) in pointer value
 //     contexts as a Constant::Null typed as the pointer (D17 CONST). `null`
 //     (null_value true) stays the ordinary zero/aggregate-zero value and is
@@ -128,7 +159,9 @@
 //   * address-of (&) of local/global names, struct fields, array elements,
 //     pointer dereferences (`&*p` is just `p`) and supported nested lvalue
 //     chains. The result is a Pointer type produced by the address-chain
-//     lowering;
+//     lowering. The exceptions are function names (`&f` uses LoadFunc) and
+//     function-typed lvalue objects (their stored function address is kept,
+//     with the Pointer(Function) record);
 //   * pointer dereference (`*p`) as an lvalue read/write, pointer member access
 //     (`p->field`), pointer indexing (`p[i]`) and nested paths such as
 //     `p->arr[i].field`, `(&s)->field`, `(*p).field` and `p[i].field`, all
@@ -143,9 +176,10 @@
 //   * implicit pointer conversions the checker permits: nullptr -> pointer,
 //     T* -> const T* and T* -> void*. They emit a no-op 8-byte CAST to the
 //     target pointer type whenever the source and target are not the same value
-//     type; no numeric conversion is involved. Explicit pointer casts
-//     permitted by the checker
-//     (pointer <-> pointer, nullptr -> pointer, void* <-> T*) lower to a no-op
+//     type; no numeric conversion is involved. Function pointers only convert
+//     to/from void* explicitly. Explicit pointer casts permitted by the checker
+//     (pointer <-> pointer, nullptr -> pointer, void* <-> T*, and explicit
+//     function-pointer <-> void*/function-pointer casts) lower to a no-op
 //     8-byte CAST to the target pointer type (nullptr casts emit a null pointer
 //     constant of the target type instead);
 //   * pointer zeroing inside aggregates: pointer struct fields and pointer array
@@ -154,11 +188,12 @@
 //     initializers);
 //   * `void*` values, parameters, returns, comparisons and casts. Dereference,
 //     member access and indexing through void* are rejected;
-//   * pointers to structs, pointers to pointers, pointers to arrays, and
-//     pointers to supported scalar, enum, nominal-scalar and array element
-//     types. Complete recursive struct types are supported when a pointer breaks
-//     every containment cycle (self-recursion, mutual pointers, or a by-value
-//     edge combined with a pointer back-edge). Pointer-to-array values support
+//   * pointers to structs, pointers to pointers, pointers to arrays, pointers
+//     to function types (function pointers) and pointers to supported scalar,
+//     enum, nominal-scalar, base-pointer nominal and array element types.
+//     Complete recursive struct types are supported when a pointer breaks every
+//     containment cycle (self-recursion, mutual pointers, or a by-value edge
+//     combined with a pointer back-edge). Pointer-to-array values support
 //     `&array`, copies, parameters/returns and dereference/indexing
 //     (`(*p)[i]`, `p[i][j]`) via address chains;
 //   * lvalue references (T&) over every representable scalar, enum,
@@ -178,21 +213,25 @@
 //   * enum constants in expressions (Color::Green, including namespace-
 //     qualified names) as typed constants; enum variables, fields, parameters
 //     and returns follow the scalar instruction paths;
-//   * explicit casts among scalar, enum, nominal-scalar and pointer types.
-//     Every explicit cast expression emits a D17 CAST (a pointer cast is a
-//     no-op 8-byte conversion that records the target pointer type); a
+//   * explicit casts among scalar, enum, nominal-scalar, pointer, function and
+//     base-pointer nominal types. Every explicit cast expression emits a D17
+//     CAST (a pointer cast is a no-op 8-byte conversion that records the target
+//     pointer type; a function value cast is valid only between the same
+//     function type and is also a no-op 8-byte CAST to the Function record); a
 //     nullptr -> pointer cast emits a null pointer constant of the target
 //     pointer type instead. Nominal-scalar types have no implicit conversion to
 //     or from their underlying type; enum-to-scalar implicit conversion mirrors
-//     the checker (int, long, float, double);
+//     the checker (int, long, float, double). A base-pointer nominal (Callback)
+//     converts explicitly to exactly its underlying pointer-to-function type
+//     and back (or to the same nominal), not to void* or another signature;
 //   * scalar and enum arithmetic/comparison where the checker permits it,
 //     using checker-resolved types and enum promotion to int;
-//   * top-level scalar/enum/nominal-scalar/pointer global variables,
-//     zero-initialized or with a supported constant initializer (see "Global
-//     variables"); a pointer global is zero-initialized when its initializer is
-//     absent, nullptr or a zero literal, and any nonzero pointer initializer is
-//     rejected. Fixed one-dimensional array globals (zero-init only, see
-//     above);
+//   * top-level scalar/enum/nominal-scalar/pointer/function-value/base-pointer
+//     nominal global variables: zero/Const for the existing constant subset,
+//     and a hidden module global-init function (GlobalInitKind::Function) for
+//     any initializer that needs run-time evaluation (see "Global variables"
+//     below). Fixed one-dimensional array and struct globals use the same
+//     Zero/Const/Function rules;
 //   * integer, char, bool and floating literals;
 //   * names of local and global variables;
 //   * unary +, -, ! and ~;
@@ -210,6 +249,16 @@
 //   * direct calls to functions defined in this Program (including recursion
 //     and overloads already selected by the checker), including missing
 //     arguments that have supported default expressions;
+//   * indirect calls through function values and function pointers
+//     (`(*fp)(...)`, `fv(...)`, `pick()(...)`, field/array/global function
+//     values and function-returned values). The callee value is evaluated
+//     first, then the arguments left to right, then CALL_INDIRECT with an
+//     Immediate argc operand (the callee type provides the parameter types and
+//     the return type). Function values require the full argument list (defaults
+//     are never applied through function values). Reference and rvalue-
+//     reference arguments use the same binding/materialization rules as direct
+//     calls. `fp(...)` for a function pointer is rejected by the checker (only
+//     `(*fp)(...)` is legal) and is never treated as a direct named call;
 //   * direct calls to host functions from the HostTable passed to
 //     lower_to_rcif (for example print). A direct host call lowers to D17
 //     CALL_NATIVE with an ImportId operand. Host arguments and the result use
@@ -223,10 +272,11 @@
 //     exactly one branch (short-circuit), each branch value is converted to
 //     the checker-resolved result type, and the selected value is carried
 //     through a hidden local temp across the CFG join. Scalar, enum,
-//     nominal-scalar, pointer, struct and nominal-struct result types are
-//     representable; a whole-array ternary result is rejected. The result value
-//     keeps the checker-resolved type (including array/pointer/struct identity
-//     where applicable; arrays are rejected as values);
+//     nominal-scalar, pointer, function-value, base-pointer nominal, struct and
+//     nominal-struct result types are representable; a whole-array ternary
+//     result is rejected. The result value keeps the checker-resolved type
+//     (including array/pointer/function/struct identity where applicable;
+//     arrays are rejected as values);
 //   * short-circuit `&&` and `||` on bool operands (including `null`, which
 //     the checker resolves to bool in these contexts). They lower to a
 //     COND_BR pair and a hidden bool temp: the rhs is executed only in the
@@ -266,12 +316,13 @@
 //     long/double/pointer/reference 8, array stride = element size, struct
 //     fields aligned to their own alignment with the total rounded up to the
 //     maximum field alignment, and empty struct size/alignment 1/1. Pointers
-//     to function types are 8 (function values themselves are rejected). A
+//     to function types are 8 and function values themselves are rejected. A
 //     nominal uses its underlying type (a nominal array/pointer base is sized
-//     as that underlying type). sizeof of void, function values, incomplete or
-//     unresolved types, unknown-length arrays and rvalue references is
-//     rejected with E_LOWER_UNSUPPORTED (the checker also rejects several of
-//     these before lowering);
+//     as that underlying type; a Callback-style nominal over pointer-to-
+//     function is 8). sizeof of void, function values, incomplete or unresolved
+//     types, unknown-length arrays and rvalue references is rejected with
+//     E_LOWER_UNSUPPORTED (the checker also rejects several of these before
+//     lowering);
 //   * `null` (null_value true) as the ordinary zero value: in
 //     scalar/enum/nominal-scalar/bool/numeric contexts it lowers to a zero
 //     constant of the checker-resolved target type, including initializer,
@@ -310,26 +361,27 @@
 //     defaults are rejected with explicit diagnostics. The checker also
 //     rejects most of these; the lowerer keeps its own guards for hand-built
 //     Programs;
-//   * function values and function pointers (including indirect calls,
-//     `&function`, function-pointer locals/parameters/returns and fields).
-//     Function-pointer rejections keep explicit diagnostics;
-//   * struct fields whose type is a reference, function, void, an unsupported
-//     pointer (pointer to function/reference/nominal-composite/unsupported
-//     array), an array of an unsupported element type, an array of arrays, or a
-//     nominal struct; an unrepresentable struct is skipped while unused and
-//     rejected at the point of use;
+//   * function values as array elements (the checker rejects them; arrays of
+//     function pointers are allowed), function values/addresses for
+//     declarations without a body, and host function values/pointers;
+//   * struct fields whose type is a reference, void, an unsupported pointer
+//     (pointer to reference/nominal-composite/unsupported array), an array of
+//     an unsupported element type, an array of arrays, an array of function
+//     values, or a nominal struct; an unrepresentable struct is skipped while
+//     unused and rejected at the point of use;
 //   * arrays with more than one dimension (the parser already rejects
 //     multi-dimensional array syntax; this lowerer additionally guards
 //     hand-built Programs), and arrays whose element type is a reference,
-//     function, void, unrepresentable named type, nominal struct or array;
-//     nominal types with a pointer, reference, array or function base (and
-//     nominal-composite bases) stay unsupported when the type is used;
+//     function value, void, unrepresentable named type, nominal struct or
+//     array; nominal types with a pointer base other than pointer-to-function,
+//     or a reference/array/function base (and nominal-composite bases) stay
+//     unsupported when the type is used;
 //   * arrays as function parameters, returns or arguments (no array ABI; the
 //     checker already rejects array parameters). Structs as function
 //     parameters, returns or arguments (no struct ABI); struct casts; structs
-//     in arithmetic or conditions; any attempt to initialize a struct global;
-//   * pointers to function, reference, nominal-composite, incomplete or
-//     otherwise unrepresentable types;
+//     in arithmetic or conditions;
+//   * pointers to reference, nominal-composite, incomplete or otherwise
+//     unrepresentable types;
 //   * pointer arithmetic and pointer ordering (`+`, `-`, `<`, `<=`, `>`, `>=`
 //     on pointers). `p[i]` indexing is supported and is not pointer
 //     arithmetic. A hand-built Program that supplies pointer arithmetic is
@@ -337,28 +389,25 @@
 //   * dereference, member access and indexing through void* (member access is
 //     rejected by the checker; the lowerer rejects dereference and indexing,
 //     which the checker currently permits);
-//   * pointer globals with a nonzero initializer (for example &global or
-//     &global.array[i]); no runtime global initializer is emitted;
 //   * whole-array value reads, whole-array copies/assignments and whole-array
 //     fields used as values. Array elements are read/written only through
 //     address chains and LOAD/STORE; array locals/fields may not be initialized
 //     from another array expression;
-//   * array globals with a non-zero initializer list (or any initializer that
-//     is not an all-zero literal list, `null`, `nullptr`, or absent);
 //   * assignments through an index, pointer dereference, pointer member or
 //     reference-returning call whose value is used (`*p = v`, `p[i] = v`,
 //     `p->field = v`, `get(x) = v` used as an expression); the address chain
 //     would have to be evaluated twice. The same assignments are supported as
 //     statements;
-//   * nominal types whose base is a pointer, reference, array or function, and
-//     nominal-composite bases, when the type is used;
+//   * nominal types whose base is a pointer other than pointer-to-function, a
+//     reference, an array or a function, and nominal-composite bases, when the
+//     type is used;
 //   * `null` used as a pointer value. `null` is the ordinary scalar/aggregate
 //     zero value; it is never a pointer and is rejected for pointer targets
 //     (hand-built Programs are guarded). `nullptr` is the pointer-only null
 //     literal;
 //   * indirect host usage: host function values, host function pointers,
 //     `&host`, passing/returning a host function as a value, and indirect
-//     calls through function values/pointers. Only direct named host calls
+//     calls through host function values/pointers. Only direct named host calls
 //     are lowered;
 //   * calls that do not resolve to a definition in this Program or to a host
 //     function in the supplied HostTable, and calls to declarations without a
@@ -369,55 +418,94 @@
 //     floating type for `%=`/bitwise/shift compound operators), and
 //     non-bool `&&`/`||` operands that the checker did not resolve through
 //     null-to-bool;
-//   * global initializers outside the supported constant subset, including
-//     explicit casts and nominal global initializers that would need a cast
-//     (the only pointer-cast exception is a null pointer initializer such as
-//     `(T*)nullptr`, which still lowers to GlobalInitKind::Zero).
+//   * global variables whose type needs an unsupported ABI (references,
+//     structs used other than by copy/initializer lists as described, arrays of
+//     unsupported elements, ...) and runtime initializers that lower to an
+//     unsupported expression/type. Simple nonconstant expressions, explicit
+//     casts, address-of globals, function values/pointers, and struct/array
+//     initializer lists are no longer rejected: they run in the hidden init
+//     function (see "Global variables" below).
 //
 // A function declared without a body is skipped. Calls to such a function fail
-// because CALL must name a function defined in this pass. The first top-level
-// declaration with a body for a given name+parameter-signature pair wins, so a
-// forward declaration followed by its definition produces one entry.
+// because CALL must name a function defined in this pass; using such a
+// function as a value or address also fails because it has no code address.
+// The first top-level declaration with a body for a given
+// name+parameter-signature pair wins, so a forward declaration followed by its
+// definition produces one entry.
 //
 // Global variables
 // ----------------
 // Top-level Program Variable declarations whose checked type is a supported
-// scalar, enum, nominal-scalar, pointer, struct or fixed one-dimensional array
-// become globals. The parser has already qualified a global name with its namespace,
-// and namespaces are flattened into the Program, so "all functions and
-// namespaces can see a global" means the checker resolved the name to that
-// fully qualified global; name resolution inside a function body is: local
-// scopes first (innermost to outermost), then the global resolved by the
-// checker (Expr::resolved_name). A local with the same name shadows the global.
-// Globals never denote functions or enum constants; an enum constant is
-// considered only after local and global lookup.
+// scalar, enum, nominal-scalar, pointer, function value, base-pointer nominal,
+// struct or fixed one-dimensional array become globals. The parser has already
+// qualified a global name with its namespace, and namespaces are flattened into
+// the Program, so "all functions and namespaces can see a global" means the
+// checker resolved the name to that fully qualified global; name resolution
+// inside a function body is: local scopes first (innermost to outermost), then
+// the global resolved by the checker (Expr::resolved_name). A local with the
+// same name shadows the global. Globals never denote functions or enum
+// constants; an enum constant is considered only after local and global lookup.
 //
 // Globals are processed in top-level declaration order (the Program order,
 // which is source order with namespace bodies flattened). Global ids start at
 // 1 in that order. Only supported value types are accepted; reference,
-// function-valued, unsupported array, unsupported pointer and unrepresentable
-// named globals are rejected with E_LOWER_UNSUPPORTED at the declaration
-// location. Struct globals are accepted only without an initializer. Array and
-// pointer globals are always GlobalInitKind::Zero; their type still appears in
-// TYPES and GLOBALS, and no runtime initialization is emitted. A pointer global
-// accepts only an absent, nullptr or zero-literal initializer: any nonzero
-// pointer initializer (for example &global or &global.array[i]) would need a
-// runtime initializer and is rejected. `null` is never a pointer initializer.
+// unsupported array/pointer and unrepresentable named globals are rejected
+// with E_LOWER_UNSUPPORTED at the declaration location. A global's initializer
+// is one of three forms:
+//   * GlobalInitKind::Zero (init_ref 0): no initializer, or an initializer
+//     representable as zero (see "Initializers" below);
+//   * GlobalInitKind::Const (init_ref = constant pool id): the existing
+//     compile-time scalar/enum/sizeof constant subset;
+//   * GlobalInitKind::Function (init_ref = hidden module init function id):
+//     any initializer that needs run-time evaluation, including nonzero
+//     function values and function pointers, struct/array initializer lists
+//     (and struct copies), address-of globals, and nonconstant scalar
+//     expressions. The global's type still appears in TYPES and GLOBALS.
+//
+// Hidden module global-init function convention:
+//   * at most one hidden Function is added, and only when at least one global
+//     has GlobalInitKind::Function. A Program whose globals are all Zero/Const
+//     gets no hidden function and its tables are unchanged;
+//   * its function id is Nf + 1, where Nf is the number of user function
+//     entries (the last user function id). It is emitted after every user
+//     function in IR. It has symbol_id 0 and no SYMBOLS entry, no name string
+//     and no user-visible symbol;
+//   * target_id is Portable, unit_id 0, flags 0. It takes no arguments and
+//     returns void. local_count counts its hidden temporaries only (aggregate
+//     initializer temps, expression temps), allocated deterministically from
+//     slot 0; the function has one or more blocks and ends with a void RET
+//     (type_ref 0);
+//   * Global.init_kind is Function and Global.init_ref is the hidden function
+//     id for every runtime-initialized global;
+//   * lowering has two passes in global declaration order: first every
+//     Function-initialized global is zeroed with the existing
+//     zero-initialization helpers (so all defaults exist before any initializer
+//     expression runs), then every initializer is evaluated in source order.
+//     Scalars/pointers/function values are evaluated and stored directly;
+//     arrays, structs and nominal structs first compute the complete
+//     initializer value in a hidden local temporary and then store the whole
+//     aggregate into the global, matching the M0 interpreter's fresh-default-
+//     value-then-write behavior. Zero/Const globals are not touched by the
+//     hidden function (their Global table entries are authoritative);
+//   * a runtime initializer that needs an unsupported ABI or type still fails
+//     with E_LOWER_UNSUPPORTED at that initializer's source location.
 //
 // Initializers:
-//   * an absent initializer is GlobalInitKind::Zero with init_ref 0 (this is
-//     also the accepted form for a pointer global); a struct global additionally
-//     accepts `null`, which is the zero aggregate and still has
-//     GlobalInitKind::Zero;
-//   * a pointer global may also use `nullptr`, a zero scalar literal, or one of
-//     those wrapped in pointer casts: it is still GlobalInitKind::Zero with
-//     init_ref 0 and no constant is emitted. `null` is never accepted for a
-//     pointer global;
-//   * an array global initializer must be `null`, `nullptr` or an initializer
-//     list made entirely of literal zeros (bool false, char/int 0, floating 0.0,
-//     and nested zero lists/`null`/`nullptr`); it is still GlobalInitKind::Zero
-//     with init_ref 0. Any other initializer list or expression is rejected with
-//     E_LOWER_UNSUPPORTED;
+//   * an absent initializer is GlobalInitKind::Zero with init_ref 0;
+//   * a pointer global with `nullptr`, a zero scalar literal or one of those
+//     wrapped in pointer casts is GlobalInitKind::Zero with init_ref 0 and no
+//     constant. `null` is never accepted for a pointer value;
+//   * a function-pointer global with absent/nullptr/zero stays Zero (its zero
+//     value is the null pointer constant); a function-value global with an
+//     absent initializer or an all-zero/null initializer representable as zero
+//     stays Zero (its default is the empty function value, Constant::Null typed
+//     as the Function record). A nonzero function-value/pointer initializer
+//     (a function name, `&f`, a function-value copy, a call, ...) runs in the
+//     hidden init function via LoadFunc/LOAD/STORE;
+//   * an array, struct or nominal-struct global with `null` or an initializer
+//     list made entirely of literal zeros / null pointer constants stays
+//     GlobalInitKind::Zero with init_ref 0. Any other initializer list, or a
+//     struct copy from another expression, runs in the hidden init function;
 //   * a scalar literal (integer, char, bool, float, double), an enum constant
 //     name (resolved by the checker) or a unary +, -, !, ~ applied to such a
 //     constant is folded at compile time and becomes GlobalInitKind::Const
@@ -431,17 +519,16 @@
 //     checker permits the implicit enum conversion (int, long, float, double);
 //     an enum global may be initialized only from an enum constant of the same
 //     enum;
-//   * a nominal-scalar global initializer that requires an explicit cast is
-//     rejected, and explicit casts are still not part of the constant folding
-//     subset;
-//   * anything else (binary operators, variable names, calls, casts,
-//     initializer lists, assignments, ...) is rejected with
-//     E_LOWER_UNSUPPORTED at that initializer's source location. No runtime
-//     initialization is emitted, and GlobalInitKind::Function is never
-//     produced.
-// The folded value is converted to the global's declared type with the same
-// conversions the checker already allowed (for example an integer literal to
-// an unsigned/char target, an integer literal to Float/Double, or an enum
+//   * a nominal-scalar global initializer requiring an explicit cast, binary
+//     operators, variable names, calls, explicit casts, address-of globals and
+//     all other nonconstant expressions now run in the hidden init function
+//     instead of being rejected;
+//   * a `null` scalar initializer still becomes GlobalInitKind::Const with a
+//     zero constant of the checker-resolved target type (or Zero for a struct
+//     or array target).
+// The folded scalar value is converted to the global's declared type with the
+// same conversions the checker already allowed (for example an integer literal
+// to an unsigned/char target, an integer literal to Float/Double, or an enum
 // constant to an integer/floating scalar).
 //
 // Symbols, strings, types and constants:
@@ -451,7 +538,8 @@
 //     the symbol id of the global with global id k is Nf + k. Global symbol
 //     flags are 0, or kSymbolFlagConst when the global's type is const;
 //     signature_ref is the global's type id and definition_ref is its
-//     global_id.
+//     global_id. The hidden global-init function has symbol_id 0 and no SYMBOL
+//     entry.
 //   * Named types do not add SYMBOLS entries: the existing format has no
 //     justification for a type symbol here, and function/global symbol id
 //     ordering is unchanged.
@@ -461,9 +549,13 @@
 //     definitions, the type's (fully qualified) name followed by its field
 //     names (struct) or enum member names (enum), deduplicated. Incomplete and
 //     unrepresentable named types contribute no strings. String index 0 may be
-//     a real name.
-//   * global initializer constants are interned in global declaration order
-//     before any function-body constant.
+//     a real name. The hidden init function contributes no string.
+//   * Zero/Const global initializer constants are interned in global
+//     declaration order before any function-body constant (unchanged).
+//     Constants first needed by the hidden init function (runtime initializer
+//     expressions, aggregate zeroing, function/pointer zero values) are interned
+//     when that hidden function is lowered, after the user function bodies, in
+//     deterministic lowering order.
 //   * the GLOBALS table holds one entry per global, in global id order.
 //
 // CFG / block conventions
@@ -625,14 +717,20 @@
 //                checker already allowed (including enum-to-int promotion and
 //                conversions used while building a switch dispatch comparison)
 //                and for every explicit cast expression over supported
-//                scalar/enum/nominal-scalar/pointer types. Pointer casts are
-//                no-op 8-byte value conversions: the bits are unchanged and
-//                only the target pointer type record differs. A null pointer
-//                constant does not need a CAST because it is already emitted
-//                with the target pointer type. Structs, arrays and function
-//                values cannot be cast, and no pointer <-> non-pointer cast is
-//                emitted (other than nullptr -> pointer, which is a null
-//                constant).
+//                scalar/enum/nominal-scalar/pointer/function/base-pointer
+//                nominal types. Pointer casts are no-op 8-byte value
+//                conversions: the bits are unchanged and only the target
+//                pointer type record differs. A function value cast is valid
+//                only between the same function type and is the same no-op
+//                8-byte conversion to the Function record. `*fp` for a
+//                function pointer also emits this no-op CAST (Pointer(Function)
+//                -> Function), and so do function-pointer <-> void* casts and
+//                base-pointer (Callback) <-> its underlying pointer-to-function
+//                casts. A null pointer constant does not need a CAST because it
+//                is already emitted with the target pointer type. Structs and
+//                arrays cannot be cast; no pointer <-> non-pointer cast is
+//                emitted other than nullptr -> pointer (a null constant) and
+//                the explicit pointer casts the checker permits.
 //   binary       pops rhs then lhs; type_ref is the result type (comparisons
 //                produce bool). Both operands are converted to the operation's
 //                common type first. Enum operands are promoted to int by the
@@ -648,6 +746,27 @@
 //                for a function returning an rvalue reference the type_ref is
 //                the target value type and the pushed value is the target
 //                value (the Function signature still records RvalueReference).
+//   CALL_INDIRECT
+//                stack form: the function value/pointer is evaluated first,
+//                then the arguments left to right, then CALL_INDIRECT is
+//                emitted with one Immediate operand = argc (the number of
+//                arguments/parameters). There is no SymbolId operand: this is
+//                the existing stack-IR convention (the callee is a stack
+//                value, not a function symbol). type_ref is the return type,
+//                or 0 for a void return; an lvalue-reference return uses the
+//                Reference record (the pushed value is the target address) and
+//                an rvalue-reference return uses the target value type, exactly
+//                like CALL. CALL_INDIRECT consumes the function value and the
+//                arguments and pushes the result. Function values require the
+//                full argument list; defaults are never applied.
+//   LOAD_FUNC    (D17 Opcode::LoadFunc = 0x3E) has one SymbolId operand naming
+//                the function symbol and pushes the 8-byte function/code
+//                address. type_ref is the Function record when the function
+//                name is used as a value (`f`), or the Pointer(Function) record
+//                for `&f`; the pushed bits are the same in both forms. Direct
+//                named calls still use CALL; LoadFunc is emitted only when a
+//                function name is used as a value or address. Host functions
+//                and declarations without a body never produce LoadFunc.
 //   RET          pops the return value when the function is non-void (no value
 //                for void); type_ref is the return type, or 0 for void. An
 //                rvalue-reference return uses the target value type, not the
@@ -669,16 +788,20 @@
 // are zeroed, nested initializer lists recurse, and a struct-typed field may
 // also be copied from a struct expression. A struct field of array type is
 // initialized from a nested initializer list or `null` (zero), never from a
-// whole array expression. Struct globals accept only the absent (Zero)
-// initializer, so no runtime initialization code is emitted for them.
+// whole array expression. Struct globals with a nonzero initializer or a
+// struct copy are initialized by the hidden module init function (the
+// initializer is materialized in a hidden temp and the whole aggregate is then
+// stored into the global); all-zero struct initializers stay Zero.
 //
 // Array locals are zeroed with one ADDR_ELEM + zero-constant + STORE sequence
 // per element (recursively for struct elements and nested array fields; a
-// pointer element gets a null pointer constant). An
-// array initializer list zeroes every element first and then stores the
-// provided elements in source order. Array globals are always zero-initialized
-// and emit no runtime initialization. To address element j of an array rooted
-// at an address chain, this pass pushes the base address, pushes the index
+// pointer element gets a null pointer constant and a function-value leaf the
+// empty function value). An array initializer list zeroes every element first
+// and then stores the provided elements in source order. Array globals use the
+// same hidden module init function for non-zero initializer lists (the list is
+// materialized in a hidden aggregate temp and then stored whole); all-zero
+// array initializers stay Zero. To address element j of an array rooted at an
+// address chain, this pass pushes the base address, pushes the index
 // expression, and emits ADDR_ELEM; the resulting element address feeds LOAD or
 // STORE.
 //
@@ -688,10 +811,17 @@
 // addresses are manipulated. Pointer values are 8-byte scalar-like ABI values:
 // they may be function parameters, returns and call arguments and use the
 // existing ARG/CALL/RET/LOCAL/GLOBAL paths (a pointer to an array is still a
-// pointer value, not an array ABI). Address-of pushes the address of the
-// addressed object; `ADDR_ELEM`/`ADDR_FIELD` consume pointer values as their
-// base for pointer indexing/member access as described above. Function values
-// remain unsupported.
+// pointer value, not an array ABI). Function values are also 8-byte scalar-like
+// ABI values: they may be locals, parameters, returns, struct fields and
+// arguments, use the existing scalar ARG/CALL/RET/LOCAL/GLOBAL/LOAD/STORE
+// paths, and are copied through LOAD/STORE (an uninitialized/zero function
+// value is Constant::Null typed as its Function record). A function pointer is
+// a pointer to a Function record with the same 8-byte ABI. A function name
+// used as a value/address uses LoadFunc; function-value calls use
+// CALL_INDIRECT. Address-of pushes the address of the addressed object (or the
+// stored function address for a function-typed lvalue); `ADDR_ELEM`/`ADDR_FIELD`
+// consume pointer values as their base for pointer indexing/member access as
+// described above.
 //
 // Lvalue references
 // -----------------
@@ -790,26 +920,35 @@
 // no-type/none). Type records are interned deterministically in this order:
 //   1. the scalar/void types used by function signatures, in function order
 //      (return type first, then parameters, in declaration order); enum,
-//      nominal-scalar, pointer and Reference signature types are filled in
-//      after step 2 because they can need named type records (a Reference
-//      type may target a named type or array);
+//      nominal-scalar, pointer, function and Reference signature types are
+//      filled in after step 2 because they can need named type records (a
+//      Reference type may target a named type or array, and a function type
+//      may mention named types);
 //   2. named type records, for complete definitions in Program order, with
-//      dependencies interned first (a struct's field types, including array and
-//      pointer types, and a nominal's base type precede the container record);
-//      scalar types first needed by those records are interned when needed.
-//      Forward declarations use the complete definition;
-//      incomplete/unrepresentable named types are skipped unless used. A
-//      complete named type may be reached recursively while its record is being
-//      built through a dependency cycle that is broken by a pointer somewhere
-//      in the cycle. In that case a placeholder record is inserted before its
-//      dependencies and filled in place when the record is complete (so the
-//      pointer can refer to it by local type id). This is the only ordering
-//      exception and is limited to cycles that a pointer breaks;
-//   3. one Function type per defined function, in function order. The Function
-//      record has a Return item followed by Parameter items in declaration
-//      order; all TypeItem flags and default metadata are zero. Parameter
-//      names are not recorded (name_ref is 0) in this pass;
-//   4. the types of global variables, in global declaration order;
+//      dependencies interned first (a struct's field types, including array,
+//      pointer and function-value types, and a nominal's base type precede the
+//      container record); scalar types first needed by those records are
+//      interned when needed. A Function record needed by a function-valued
+//      field is interned here (deduplicated by its signature); a Pointer(Function)
+//      function-pointer record is interned here as well. Forward declarations
+//      use the complete definition; incomplete/unrepresentable named types are
+//      skipped unless used. A complete named type may be reached recursively
+//      while its record is being built through a dependency cycle that is broken
+//      by a pointer somewhere in the cycle. In that case a placeholder record is
+//      inserted before its dependencies and filled in place when the record is
+//      complete (so the pointer can refer to it by local type id). This is the
+//      only ordering exception and is limited to cycles that a pointer or an
+//      8-byte function-value field breaks;
+//   3. one Function type per user function signature, in function order. The
+//      Function record has a Return item followed by Parameter items in
+//      declaration order; all TypeItem flags and default metadata are zero.
+//      Parameter names are not recorded (name_ref is 0) in this pass. A
+//      function-value type with the same signature reaches the same
+//      deduplicated Function record, and the record is also the Symbol's
+//      signature_ref;
+//   4. the types of global variables, in global declaration order (a
+//      function-value/function-pointer global may intern its Function and
+//      Pointer(Function) records here);
 //   5. during body lowering, any additional type first needed by a local,
 //      expression or control-flow comparison, Array types, and Pointer types
 //      for ADDR_LOCAL/ADDR_GLOBAL/ADDR_FIELD/ADDR_ELEM or for declared pointer
@@ -833,17 +972,26 @@
 //     EnumValue item has name_ref -> member name and value_bits = the member's
 //     value as a two's-complement u64.
 //   * Nominal: kind Nominal, name_ref -> fully qualified name, base_type_id ->
-//     the underlying scalar/enum/nominal-scalar/struct type, flags 0, no
-//     items.
+//     the underlying scalar/enum/nominal-scalar/struct type, or the underlying
+//     Pointer(Function) record for the Callback-style nominal over a function
+//     pointer; flags 0, no items.
+//   * Function: kind Function, name_ref 0, base_type_id 0, flags 0, a Return
+//     item followed by Parameter items in declaration order (the same item
+//     shape as a symbol signature). Function value TypeRecords are 8-byte value
+//     types; Pointer(Function) is the function-pointer type. Records are
+//     deduplicated by their return/parameter type ids and shared between
+//     signatures and function values.
 //   * Array: kind Array, base_type_id -> the element type, array_bounds ->
 //     {size} (one dimension outer-to-inner), name_ref 0, no items, flags
 //     kTypeFlagConst when the array type node itself is const. Const on the
 //     element type is carried by the element's own type record. Array elements
-//     may be pointers; arrays of arrays cannot occur in this pass.
+//     may be pointers, including function pointers, and base-pointer nominals;
+//     arrays of function values and arrays of arrays cannot occur in this pass.
 //   * Pointer: kind Pointer, base_type_id -> the pointee type (which may be a
-//     scalar, enum, nominal-scalar, struct, pointer, void or fixed array
-//     record), name_ref 0, no items, flags 0 or kTypeFlagConst when the pointer
-//     node itself is const. Const on the pointee is carried by the pointee's
+//     scalar, enum, nominal-scalar, struct, pointer, void, base-pointer
+//     nominal, function or fixed array record), name_ref 0, no items, flags 0 or
+//     kTypeFlagConst when the pointer node itself is const. A Pointer whose
+//     base is a Function record is a function pointer. Const on the pointee is carried by the pointee's
 //     own type record (for example `const int*` has a Pointer whose
 //     base_type_id names the const Int record). Const on a named pointee
 //     follows the existing named-record rule below (no separate const record
@@ -875,24 +1023,33 @@
 // unsigned flags of the resolved checker types; the Void record has no flags.
 // No canonical TypeId bytes are used for local IR references.
 //
-// CONST contains the global initializer constants first (in global
-// declaration order), then literals, enum constants and zero initializers from
-// function bodies, deduplicated and numbered from 0 in first-use order. Signed
-// integer/bool/char constants, including enum constants and integral
-// nominal-scalar zero values, are I64, unsigned integer constants are U64,
-// float/double constants are F64 and pointer zero values (nullptr and zeroed
-// pointer locals/fields/elements) are Null constants (Constant::Null) typed as
-// the pointer. No string, bytes or type-ref constants are produced. type_ref
-// points at the constant's type (an enum, nominal or pointer type where
-// applicable). A zero-initialized global uses GlobalInitKind::Zero and no
-// constant; an explicitly initialized global uses GlobalInitKind::Const with a
-// constant typed as the global. Zero initialization of a
-// scalar/enum/nominal-scalar local uses a zero constant of the local's type; a
-// pointer local uses a Constant::Null typed as the pointer; zeroing an array
-// local/field uses a zero constant per element of the element type (a null
-// pointer constant for pointer elements) and a CONST Integer index for each
-// element path. A switch case constant is produced in the case label's resolved
-// type and converted to the comparison type when needed.
+// CONST contains the Zero/Const global initializer constants first (in global
+// declaration order), then literals, enum constants, zero initializers and
+// function-value zero values from function bodies, then the constants first
+// needed by the hidden global-init function (runtime initializers, aggregate
+// zeroing, function/pointer zeros), deduplicated and numbered from 0 in
+// first-use order. Signed integer/bool/char constants, including enum constants
+// and integral nominal-scalar zero values, are I64, unsigned integer constants
+// are U64, float/double constants are F64 and pointer zero values (nullptr and
+// zeroed pointer locals/fields/elements), empty function values and
+// base-pointer nominal zeros are Null constants (Constant::Null) typed as the
+// pointer/Function/nominal. Function values are 8-byte code addresses in
+// LoadFunc-generated values; their zero/default value is Constant::Null typed
+// as the Function record. No string, bytes or type-ref constants are produced.
+// type_ref points at the constant's type (an enum, nominal, pointer or Function
+// type where applicable). A zero-initialized global uses GlobalInitKind::Zero
+// and no constant; an explicitly initialized global uses
+// GlobalInitKind::Const with a constant typed as the global. Zero
+// initialization of a scalar/enum/nominal-scalar local uses a zero constant of
+// the local's type; a pointer local uses a Constant::Null typed as the pointer;
+// a function-value local uses a Constant::Null typed as the Function record;
+// a base-pointer nominal local uses a Constant::Null typed as the nominal;
+// zeroing an array local/field uses a zero constant per element of the element
+// type (a null pointer constant for pointer elements, the empty function value
+// for function-value leaves, a null nominal pointer for base-pointer nominal
+// leaves) and a CONST Integer index for each element path. A switch case
+// constant is produced in the case label's resolved type and converted to the
+// comparison type when needed.
 //
 // `sizeof` produces a constant of the checker-resolved sizeof type (unsigned
 // long in M0) and never a runtime size computation. `null` in a scalar/enum/
@@ -906,13 +1063,15 @@
 // SYMBOLS entries.
 //
 // This pass never emits NOP, FIELD, ELEM, EXTRACT, MAKE_RECORD, LAND/LOR,
-// function-value ops, SWITCH, exception ops or TYPEID. The only D17 opcodes it
-// emits are:
+// SWITCH, exception ops or TYPEID. The only D17 opcodes it emits are:
 // CONST, ARG, LOCAL, GLOBAL, LOAD, STORE, ADDR_LOCAL, ADDR_GLOBAL, ADDR_FIELD,
 // ADDR_ELEM, ADD, SUB, MUL, DIV, MOD, NEG, AND, OR, XOR, NOT, SHL, SHR, EQ, NE,
-// LT, LE, GT, GE, LNOT, CAST, CALL, CALL_NATIVE, RET, BR, COND_BR, UNREACHABLE,
-// the D05-permitted pseudo opcode POP (0x3C) and the D17 pseudo extension
-// EXIT (0x3D). EXIT pops one integer exit code, has type_ref 0 and no operands,
+// LT, LE, GT, GE, LNOT, CAST, CALL, CALL_INDIRECT, CALL_NATIVE, LOAD_FUNC,
+// RET, BR, COND_BR, UNREACHABLE, the D05-permitted pseudo opcode POP (0x3C) and
+// the D17 pseudo extension EXIT (0x3D). LOAD_FUNC is the D17 extension
+// Opcode::LoadFunc = 0x3E with one SymbolId operand; CALL_INDIRECT is the
+// existing 0x25 opcode with one Immediate argc operand. EXIT pops one integer
+// exit code, has type_ref 0 and no operands,
 // and terminates the current path; because the static terminator set is frozen
 // to RET/BR/COND_BR/SWITCH/UNREACHABLE/THROW, the block is always closed with
 // UNREACHABLE immediately after EXIT. CALL_NATIVE has one ImportId operand and

@@ -9,8 +9,9 @@
 > 标量全局变量的 GLOBAL / ADDR_GLOBAL + STORE 与 GLOBALS 表，
 > struct/enum/nominal、1D 定长数组、指针、lvalue/rvalue 引用、
 > ternary/&&/|| 短接、compound/++--、sizeof、标量 null、exit、host print
-> CALL_NATIVE/IMPORTS；函数值/指针、struct/数组 ABI、全局非零聚合初始化与
-> 数组边界检查尚未 lowering。
+> CALL_NATIVE/IMPORTS、函数值/函数指针与运行时全局初始化；
+> struct/数组 ABI、数组边界检查、nominal array/普通 nominal pointer base 等
+> 尚未 lowering。
 > 后端格式库（D37 ISA / D17 RCIF1 / D39 RCS1 的编码与校验）已实现；
 > 其余 M0 结构尚未 lowering，RCS1 产出、JIT/AOT 尚未实现。M0 范围见
 > `MVP.md`，冻结规则见 `M0-FREEZE.md`。

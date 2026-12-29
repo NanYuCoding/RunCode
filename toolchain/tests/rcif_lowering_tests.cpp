@@ -250,6 +250,19 @@ const rcif::TypeRecord* named_type_record(const rcif::TypeTable& types,
     return nullptr;
 }
 
+const rcif::Symbol* symbol_named(const rcif::SymbolTable& symbols,
+                                 const rcif::StringTable& strings,
+                                 rcif::SymbolKind kind, const std::string& name) {
+    for (const rcif::Symbol& symbol : symbols.symbols) {
+        if (symbol.kind != kind) continue;
+        if (symbol.name_ref >= strings.size()) continue;
+        if (strings.at(static_cast<std::uint32_t>(symbol.name_ref)) == name) {
+            return &symbol;
+        }
+    }
+    return nullptr;
+}
+
 const rcif::TypeRecord* array_type_record(const rcif::TypeTable& types,
                                           std::uint64_t element_type_id,
                                           std::uint64_t bound) {
@@ -2583,9 +2596,11 @@ void test_unused_unsupported_named_types_are_skipped() {
     const rcif::TypeTable types = lowered.parsed.types();
     const rcif::StringTable strings = lowered.parsed.strings();
 
-    // The unsupported struct and the forward-only struct produce no records or
-    // strings; representable named types are still emitted when unused.
-    CHECK(named_type_record(types, strings, rcif::TypeKind::Struct, "Bad") ==
+    // A struct with a function pointer field is representable, so Bad is
+    // emitted even when unused. The forward-only struct still produces no
+    // record or strings; representable named types are emitted when unused.
+    // Bad adds its Function and Function-pointer records (3 types total).
+    CHECK(named_type_record(types, strings, rcif::TypeKind::Struct, "Bad") !=
           nullptr);
     CHECK(named_type_record(types, strings, rcif::TypeKind::Struct, "Only") ==
           nullptr);
@@ -2595,14 +2610,14 @@ void test_unused_unsupported_named_types_are_skipped() {
                             "UnusedEnum") != nullptr);
     CHECK(named_type_record(types, strings, rcif::TypeKind::Nominal,
                             "UnusedNominal") != nullptr);
-    CHECK(types.size() == 5);
+    CHECK(types.size() == 8);
     bool has_bad_string = false;
     bool has_only_string = false;
     for (const std::string& entry : strings.entries) {
         if (entry == "Bad") has_bad_string = true;
         if (entry == "Only") has_only_string = true;
     }
-    CHECK(!has_bad_string);
+    CHECK(has_bad_string);
     CHECK(!has_only_string);
 }
 
@@ -4613,17 +4628,66 @@ void test_pointer_to_enum_and_nominal_scalar() {
     }
 }
 
-void test_pointer_global_rejections() {
-    expect_rejected("pointer global initialized with address of global",
-                    "int g;\nint* gp = &g;\nint main() { return 0; }\n", 2);
-    expect_rejected("pointer global initialized with address of element",
-                    "int[2] ga;\nint* gp = &ga[1];\nint main() { return 0; }\n",
-                    2);
-    expect_rejected("void pointer global initialized with address of global",
-                    "int g;\nvoid* gp = &g;\nint main() { return 0; }\n", 2);
-    expect_rejected(
-        "array global of pointers with a nonzero element",
-        "int g;\nint*[2] ga = { &g, nullptr };\nint main() { return 0; }\n", 2);
+void test_pointer_global_runtime_initialization() {
+    {
+        Lowered lowered = lower_source(
+            "int g;\nint* gp = &g;\nint main() { return 0; }\n");
+        if (expect_lowered(lowered, "pointer global initialized with address of global")) {
+            const rcif::GlobalTable globals = lowered.parsed.globals();
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(globals.globals.size() == 2);
+            if (globals.globals.size() == 2) {
+                CHECK(globals.globals[0].init_kind ==
+                      rcif::GlobalInitKind::Zero);
+                CHECK(globals.globals[1].init_kind ==
+                      rcif::GlobalInitKind::Function);
+                CHECK(globals.globals[1].init_ref == 2);
+            }
+            CHECK(module.functions.size() == 2);
+            if (module.functions.size() == 2) {
+                CHECK(module.functions[1].func_id == 2);
+                CHECK(module.functions[1].symbol_id == 0);
+                CHECK(module.functions[1].local_count == 0);
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int[2] ga;\nint* gp = &ga[1];\nint main() { return 0; }\n");
+        if (expect_lowered(lowered, "pointer global initialized with address of element")) {
+            const rcif::GlobalTable globals = lowered.parsed.globals();
+            CHECK(globals.globals.size() == 2);
+            if (globals.globals.size() == 2) {
+                CHECK(globals.globals[1].init_kind ==
+                      rcif::GlobalInitKind::Function);
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int g;\nvoid* gp = &g;\nint main() { return 0; }\n");
+        if (expect_lowered(lowered, "void pointer global initialized with address of global")) {
+            const rcif::GlobalTable globals = lowered.parsed.globals();
+            CHECK(globals.globals.size() == 2);
+            if (globals.globals.size() == 2) {
+                CHECK(globals.globals[1].init_kind ==
+                      rcif::GlobalInitKind::Function);
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int g;\nint*[2] ga = { &g, nullptr };\nint main() { return 0; }\n");
+        if (expect_lowered(lowered, "array global of pointers with a nonzero element")) {
+            const rcif::GlobalTable globals = lowered.parsed.globals();
+            CHECK(globals.globals.size() == 2);
+            if (globals.globals.size() == 2) {
+                CHECK(globals.globals[1].init_kind ==
+                      rcif::GlobalInitKind::Function);
+                CHECK(globals.globals[1].init_ref == 2);
+            }
+        }
+    }
 }
 
 void test_reference_local_bind_read_write_address() {
@@ -6403,30 +6467,42 @@ void test_pointer_rejections() {
             }
         }
     }
-    expect_rejected(
-        "function pointer local",
-        "int f(int x) { return x; }\n"
-        "int main() { int(int)* p = &f; return 0; }\n");
-    expect_rejected(
-        "function pointer parameter",
-        "int f(int x) { return x; }\n"
-        "int take(int(int)* p) { return 0; }\n"
-        "int main() { return 0; }\n");
-    expect_rejected(
-        "function pointer return",
-        "int f(int x) { return x; }\n"
-        "int(int)* give() { return &f; }\n"
-        "int main() { return 0; }\n");
-    expect_rejected(
-        "struct with function pointer field used",
-        "struct S { int(int)* fp; }\n"
-        "int main() { S s; return 0; }\n");
-    expect_rejected(
-        "function value expression",
-        "int f(int x) { return x; }\nint main() { f; return 0; }\n");
-    expect_rejected(
-        "address of function",
-        "int f(int x) { return x; }\nint main() { &f; return 0; }\n");
+    {
+        Lowered lowered = lower_source(
+            "int f(int x) { return x; }\n"
+            "int main() { int(int)* p = &f; return 0; }\n");
+        expect_lowered(lowered, "function pointer local");
+    }
+    {
+        Lowered lowered = lower_source(
+            "int f(int x) { return x; }\n"
+            "int take(int(int)* p) { return 0; }\n"
+            "int main() { return 0; }\n");
+        expect_lowered(lowered, "function pointer parameter");
+    }
+    {
+        Lowered lowered = lower_source(
+            "int f(int x) { return x; }\n"
+            "int(int)* give() { return &f; }\n"
+            "int main() { return 0; }\n");
+        expect_lowered(lowered, "function pointer return");
+    }
+    {
+        Lowered lowered = lower_source(
+            "struct S { int(int)* fp; }\n"
+            "int main() { S s; return 0; }\n");
+        expect_lowered(lowered, "struct with function pointer field used");
+    }
+    {
+        Lowered lowered = lower_source(
+            "int f(int x) { return x; }\nint main() { f; return 0; }\n");
+        expect_lowered(lowered, "function value expression");
+    }
+    {
+        Lowered lowered = lower_source(
+            "int f(int x) { return x; }\nint main() { &f; return 0; }\n");
+        expect_lowered(lowered, "address of function");
+    }
     expect_rejected("void pointer dereference",
                     "int main() { int x = 1; void* p = &x; *p; return 0; }\n");
     expect_rejected("void pointer indexing",
@@ -6639,20 +6715,69 @@ void test_lowering_rejects_nested_arrays_and_array_copies() {
 // Global variable rejections
 // ---------------------------------------------------------------------------
 
-void test_global_rejections() {
-    expect_rejected("array global non-zero initializer",
-                    "int[2] ga = {1, 2};\nint main() { return ga[0]; }\n", 1);
-    expect_rejected("array global partial non-zero initializer",
-                    "int[2] ga = {0, 1};\nint main() { return ga[0]; }\n", 1);
-    expect_rejected("global binary initializer",
-                    "int g = 1 + 2; int main() { return g; }", 1);
-    expect_rejected("global name initializer",
-                    "int a = 1;\nint b = a;\nint main() { return b; }\n", 2);
-    expect_rejected("global call initializer",
-                    "int f() { return 1; }\nint g = f();\nint main() { return g; }\n",
-                    2);
-    expect_rejected("global cast initializer",
-                    "int g = (int)1; int main() { return g; }", 1);
+void test_global_runtime_initialization() {
+    const auto expect_runtime = [](const Lowered& lowered, const char* name) {
+        if (!expect_lowered(lowered, name)) return;
+        const rcif::GlobalTable globals = lowered.parsed.globals();
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(!globals.globals.empty());
+        if (!globals.globals.empty()) {
+            CHECK(globals.globals.back().init_kind ==
+                  rcif::GlobalInitKind::Function);
+            CHECK(globals.globals.back().init_ref ==
+                  static_cast<std::uint64_t>(module.functions.size()));
+        }
+    };
+    {
+        Lowered lowered = lower_source(
+            "int[2] ga = {1, 2};\nint main() { return ga[0]; }\n");
+        expect_runtime(lowered, "array global non-zero initializer");
+    }
+    {
+        Lowered lowered = lower_source(
+            "int[2] ga = {0, 1};\nint main() { return ga[0]; }\n");
+        expect_runtime(lowered, "array global partial non-zero initializer");
+    }
+    {
+        Lowered lowered = lower_source(
+            "int g = 1 + 2; int main() { return g; }");
+        expect_runtime(lowered, "global binary initializer");
+    }
+    {
+        Lowered lowered = lower_source(
+            "int a = 1;\nint b = a;\nint main() { return b; }\n");
+        if (expect_lowered(lowered, "global name initializer")) {
+            const rcif::GlobalTable globals = lowered.parsed.globals();
+            CHECK(globals.globals.size() == 2);
+            if (globals.globals.size() == 2) {
+                CHECK(globals.globals[0].init_kind ==
+                      rcif::GlobalInitKind::Const);
+                CHECK(globals.globals[1].init_kind ==
+                      rcif::GlobalInitKind::Function);
+                CHECK(globals.globals[1].init_ref == 2);
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int f() { return 1; }\nint g = f();\nint main() { return g; }\n");
+        if (expect_lowered(lowered, "global call initializer")) {
+            const rcif::GlobalTable globals = lowered.parsed.globals();
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(globals.globals.size() == 1);
+            if (globals.globals.size() == 1) {
+                CHECK(globals.globals[0].init_kind ==
+                      rcif::GlobalInitKind::Function);
+                CHECK(globals.globals[0].init_ref == 3);
+            }
+            CHECK(module.functions.size() == 3);
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int g = (int)1; int main() { return g; }");
+        expect_runtime(lowered, "global cast initializer");
+    }
     {
         // `null` is the ordinary zero value: as a scalar global initializer it
         // becomes a zero constant of the checker-resolved target type.
@@ -6667,10 +6792,21 @@ void test_global_rejections() {
             }
         }
     }
-    // An unsupported initializer must fail at its own location even when it is
-    // nested inside a supported unary operator.
-    expect_rejected("nested unsupported global initializer",
-                    "int a = 1;\nint b = -a;\nint main() { return b; }\n", 2);
+    {
+        // A nonconstant initializer nested inside a supported unary operator
+        // now runs in the hidden init function.
+        Lowered lowered = lower_source(
+            "int a = 1;\nint b = -a;\nint main() { return b; }\n");
+        if (expect_lowered(lowered, "nested nonconstant global initializer")) {
+            const rcif::GlobalTable globals = lowered.parsed.globals();
+            CHECK(globals.globals.size() == 2);
+            if (globals.globals.size() == 2) {
+                CHECK(globals.globals[1].init_kind ==
+                      rcif::GlobalInitKind::Function);
+                CHECK(globals.globals[1].init_ref == 2);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -6678,14 +6814,39 @@ void test_global_rejections() {
 // ---------------------------------------------------------------------------
 
 void test_composite_rejections() {
-    expect_rejected("struct global initializer",
-                    "struct S { int a; }\n"
-                    "S g = { 1 };\n"
-                    "int main() { return 0; }\n");
-    expect_rejected("struct global empty initializer list",
-                    "struct S { int a; }\n"
-                    "S g = { };\n"
-                    "int main() { return 0; }\n");
+    {
+        Lowered lowered = lower_source(
+            "struct S { int a; }\n"
+            "S g = { 1 };\n"
+            "int main() { return 0; }\n");
+        if (expect_lowered(lowered, "struct global initializer")) {
+            const rcif::GlobalTable globals = lowered.parsed.globals();
+            CHECK(globals.globals.size() == 1);
+            if (globals.globals.size() == 1) {
+                CHECK(globals.globals[0].init_kind ==
+                      rcif::GlobalInitKind::Function);
+            }
+        }
+    }
+    {
+        // An all-zero struct initializer list is representable as Zero and
+        // does not create the hidden init function.
+        Lowered lowered = lower_source(
+            "struct S { int a; }\n"
+            "S g = { };\n"
+            "int main() { return 0; }\n");
+        if (expect_lowered(lowered, "struct global empty initializer list")) {
+            const rcif::GlobalTable globals = lowered.parsed.globals();
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(globals.globals.size() == 1);
+            if (globals.globals.size() == 1) {
+                CHECK(globals.globals[0].init_kind ==
+                      rcif::GlobalInitKind::Zero);
+                CHECK(globals.globals[0].init_ref == 0);
+            }
+            CHECK(module.functions.size() == 1);
+        }
+    }
     expect_rejected("struct parameter",
                     "struct S { int a; }\n"
                     "int take(S s) { return s.a; }\n"
@@ -6703,10 +6864,23 @@ void test_composite_rejections() {
     expect_rejected("nominal with array base",
                     "type A int[2]\n"
                     "int main() { A a; return 0; }\n");
-    expect_rejected("nominal global cast initializer",
-                    "type U int\n"
-                    "U g = (U)1;\n"
-                    "int main() { return 0; }\n");
+    {
+        // A nominal-scalar cast initializer now runs in the hidden init
+        // function instead of being rejected.
+        Lowered lowered = lower_source(
+            "type U int\n"
+            "U g = (U)1;\n"
+            "int main() { return 0; }\n");
+        if (expect_lowered(lowered, "nominal global cast initializer")) {
+            const rcif::GlobalTable globals = lowered.parsed.globals();
+            CHECK(globals.globals.size() == 1);
+            if (globals.globals.size() == 1) {
+                CHECK(globals.globals[0].init_kind ==
+                      rcif::GlobalInitKind::Function);
+                CHECK(globals.globals[0].init_ref == 2);
+            }
+        }
+    }
 }
 
 void test_rejections() {
@@ -7690,6 +7864,766 @@ void test_host_import_lowering() {
     }
 }
 
+void test_function_value_type_table_and_calls() {
+    CHECK(static_cast<std::uint16_t>(rcif::Opcode::LoadFunc) == 0x3E);
+    Lowered lowered = lower_source(
+        "int add(int a, int b) { return a + b; }\n"
+        "int sub(int a, int b) { return a - b; }\n"
+        "int inc(int x) { return x + 1; }\n"
+        "int main() {\n"
+        "    int(int, int) f = add;\n"
+        "    int(int, int)* p = &add;\n"
+        "    int(int, int)* q = &sub;\n"
+        "    int(int) g = inc;\n"
+        "    int(int)* gp = &g;\n"
+        "    if (p == q) { return 1; }\n"
+        "    if (p == nullptr) { return 2; }\n"
+        "    void* raw = (void*)p;\n"
+        "    int(int, int)* back = (int(int, int)*)raw;\n"
+        "    return f(1, 2) + (*p)(3, 4) + (*back)(5, 6) + g(7) + (*gp)(8);\n"
+        "}\n");
+    if (!expect_lowered(lowered, "function value type table and calls")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::Symbol* add_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "add");
+    const rcif::Symbol* sub_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "sub");
+    const rcif::Symbol* inc_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "inc");
+    CHECK(add_symbol && add_symbol->symbol_id == 1);
+    CHECK(sub_symbol && sub_symbol->symbol_id == 2);
+    CHECK(inc_symbol && inc_symbol->symbol_id == 3);
+    if (!add_symbol || !sub_symbol || !inc_symbol) return;
+
+    const rcif::TypeRecord* add_type = types.find(add_symbol->signature_ref);
+    CHECK(add_type && add_type->kind == rcif::TypeKind::Function);
+    CHECK(add_type && add_type->items.size() == 3);
+    if (add_type) {
+        if (add_type->items.size() == 3) {
+            CHECK(add_type->items[0].role == rcif::TypeItemRole::Return);
+            CHECK(add_type->items[1].role == rcif::TypeItemRole::Parameter);
+            CHECK(add_type->items[2].role == rcif::TypeItemRole::Parameter);
+        }
+    }
+    const std::uint64_t int_type_id =
+        add_type && !add_type->items.empty() ? add_type->items[0].type_id : 0;
+    const rcif::TypeRecord* add_pointer =
+        pointer_type_record(types, add_symbol->signature_ref);
+    const rcif::TypeRecord* inc_pointer =
+        pointer_type_record(types, inc_symbol->signature_ref);
+    CHECK(add_pointer != nullptr);
+    CHECK(inc_pointer != nullptr);
+
+    CHECK(module.functions.size() == 4);
+    if (module.functions.size() != 4) return;
+    const rcif::Function& main_function = module.functions[3];
+    CHECK(main_function.local_count == 7);
+    CHECK(all_blocks_terminated(main_function));
+    CHECK(count_opcode(main_function, rcif::Opcode::LoadFunc) == 4);
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) == 0);
+    CHECK(count_opcode(main_function, rcif::Opcode::Call) == 0);
+
+    const rcif::Block& block = main_function.blocks[0];
+    const rcif::Instruction* add_value = instruction_at(
+        main_function, 0, opcode_position_in_block(block, rcif::Opcode::LoadFunc, 0));
+    const rcif::Instruction* add_address = instruction_at(
+        main_function, 0, opcode_position_in_block(block, rcif::Opcode::LoadFunc, 1));
+    const rcif::Instruction* sub_address = instruction_at(
+        main_function, 0, opcode_position_in_block(block, rcif::Opcode::LoadFunc, 2));
+    const rcif::Instruction* inc_value = instruction_at(
+        main_function, 0, opcode_position_in_block(block, rcif::Opcode::LoadFunc, 3));
+    CHECK(add_value && add_value->type_ref == add_symbol->signature_ref);
+    CHECK(inc_value && inc_value->type_ref == inc_symbol->signature_ref);
+    CHECK(add_address && add_pointer &&
+          add_address->type_ref == add_pointer->type_id);
+    CHECK(sub_address && add_pointer &&
+          sub_address->type_ref == add_pointer->type_id);
+    if (add_value && add_value->operands.size() == 1) {
+        CHECK(add_value->operands[0].kind == rcif::OperandKind::SymbolId);
+        CHECK(add_value->operands[0].value == add_symbol->symbol_id);
+    }
+    if (sub_address && sub_address->operands.size() == 1) {
+        CHECK(sub_address->operands[0].value == sub_symbol->symbol_id);
+    }
+    if (inc_value && inc_value->operands.size() == 1) {
+        CHECK(inc_value->operands[0].value == inc_symbol->symbol_id);
+    }
+
+    std::size_t indirect_calls = 0;
+    for (const rcif::Block& each : main_function.blocks) {
+        for (const rcif::Instruction& instruction : each.instructions) {
+            if (instruction.opcode != op(rcif::Opcode::CallIndirect)) continue;
+            ++indirect_calls;
+            CHECK(instruction.type_ref == int_type_id);
+            CHECK(instruction.operands.size() == 1);
+            if (instruction.operands.size() == 1) {
+                CHECK(instruction.operands[0].kind ==
+                      rcif::OperandKind::Immediate);
+                CHECK(instruction.operands[0].value == 1 ||
+                      instruction.operands[0].value == 2);
+            }
+        }
+    }
+    CHECK(indirect_calls == 5);
+}
+
+void test_function_value_params_returns_and_target_selection() {
+    Lowered lowered = lower_source(
+        "int f(int x) { return 10 + x; }\n"
+        "int f(double x) { return 20 + (int)x; }\n"
+        "int add(int a, int b) { return a + b; }\n"
+        "int apply(int(int) cb, int x) { return cb(x); }\n"
+        "int(int) pick() { return f; }\n"
+        "int(int, int) pick_add() { return add; }\n"
+        "int(int, int)* pick_ptr() { return &add; }\n"
+        "int main() {\n"
+        "    int(int) g = f;\n"
+        "    int(int) h = (int(int))f;\n"
+        "    int r = apply(g, 1) + apply(f, 2) + pick()(3) + pick_add()(4, 5)\n"
+        "          + (*pick_ptr())(6, 7) + h(8);\n"
+        "    return r;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "function value params returns and targets"))
+        return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::Symbol* f_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "f");
+    const rcif::Symbol* add_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "add");
+    const rcif::Symbol* apply_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "apply");
+    const rcif::Symbol* pick_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "pick");
+    const rcif::Symbol* pick_add_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "pick_add");
+    const rcif::Symbol* pick_ptr_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "pick_ptr");
+    CHECK(f_symbol && f_symbol->symbol_id == 1);
+    CHECK(add_symbol && add_symbol->symbol_id == 3);
+    CHECK(apply_symbol && pick_symbol && pick_add_symbol && pick_ptr_symbol);
+    if (!f_symbol || !add_symbol || !apply_symbol || !pick_symbol ||
+        !pick_add_symbol || !pick_ptr_symbol) {
+        return;
+    }
+
+    const rcif::TypeRecord* apply_type = types.find(apply_symbol->signature_ref);
+    CHECK(apply_type && apply_type->kind == rcif::TypeKind::Function);
+    CHECK(apply_type && apply_type->items.size() == 3);
+    if (apply_type && apply_type->items.size() == 3) {
+        CHECK(apply_type->items[0].role == rcif::TypeItemRole::Return);
+        CHECK(apply_type->items[1].role == rcif::TypeItemRole::Parameter);
+        CHECK(apply_type->items[2].role == rcif::TypeItemRole::Parameter);
+        const rcif::TypeRecord* function_param =
+            types.find(apply_type->items[1].type_id);
+        CHECK(function_param &&
+              function_param->kind == rcif::TypeKind::Function);
+        if (function_param) {
+            CHECK(function_param->items.size() == 2);
+            if (function_param->items.size() == 2) {
+                CHECK(function_param->items[0].role ==
+                      rcif::TypeItemRole::Return);
+                CHECK(function_param->items[1].role ==
+                      rcif::TypeItemRole::Parameter);
+            }
+        }
+        const rcif::TypeRecord* pick_type =
+            types.find(pick_symbol->signature_ref);
+        CHECK(pick_type && pick_type->items.size() == 1);
+        if (pick_type && pick_type->items.size() == 1) {
+            CHECK(pick_type->items[0].type_id == apply_type->items[1].type_id);
+        }
+        const rcif::TypeRecord* pick_add_type =
+            types.find(pick_add_symbol->signature_ref);
+        CHECK(pick_add_type && pick_add_type->items.size() == 1);
+        if (pick_add_type && pick_add_type->items.size() == 1) {
+            CHECK(pick_add_type->items[0].type_id ==
+                  add_symbol->signature_ref);
+        }
+        const rcif::TypeRecord* pick_ptr_type =
+            types.find(pick_ptr_symbol->signature_ref);
+        const rcif::TypeRecord* add_pointer =
+            pointer_type_record(types, add_symbol->signature_ref);
+        CHECK(pick_ptr_type && pick_ptr_type->items.size() == 1);
+        CHECK(add_pointer != nullptr);
+        if (pick_ptr_type && pick_ptr_type->items.size() == 1 &&
+            add_pointer) {
+            CHECK(pick_ptr_type->items[0].type_id == add_pointer->type_id);
+        }
+    }
+
+    CHECK(module.functions.size() == 8);
+    if (module.functions.size() != 8) return;
+    const rcif::Function& main_function = module.functions[7];
+    const rcif::TypeRecord* add_type = types.find(add_symbol->signature_ref);
+    const std::uint64_t int_type_id =
+        add_type && !add_type->items.empty() ? add_type->items[0].type_id : 0;
+
+    std::size_t main_loads = 0;
+    std::size_t main_indirect = 0;
+    for (const rcif::Block& each : main_function.blocks) {
+        for (const rcif::Instruction& instruction : each.instructions) {
+            if (instruction.opcode == op(rcif::Opcode::LoadFunc)) {
+                ++main_loads;
+                // Every selected target is the int(int) overload (symbol 1).
+                CHECK(instruction.operands.size() == 1);
+                if (instruction.operands.size() == 1) {
+                    CHECK(instruction.operands[0].kind ==
+                          rcif::OperandKind::SymbolId);
+                    CHECK(instruction.operands[0].value == 1);
+                }
+                const rcif::TypeRecord* value_type =
+                    types.find(instruction.type_ref);
+                CHECK(value_type &&
+                      value_type->kind == rcif::TypeKind::Function);
+            }
+            if (instruction.opcode == op(rcif::Opcode::CallIndirect)) {
+                ++main_indirect;
+                CHECK(instruction.type_ref == int_type_id);
+            }
+        }
+    }
+    CHECK(main_loads == 3);
+    CHECK(main_indirect == 4);
+
+    const rcif::Function& apply_function = module.functions[3];
+    CHECK(count_opcode(apply_function, rcif::Opcode::CallIndirect) == 1);
+    auto check_return_value_load = [&](const rcif::Function& function,
+                                       std::uint64_t expected_symbol) {
+        CHECK(count_opcode(function, rcif::Opcode::LoadFunc) == 1);
+        for (const rcif::Block& each : function.blocks) {
+            for (const rcif::Instruction& instruction : each.instructions) {
+                if (instruction.opcode != op(rcif::Opcode::LoadFunc)) continue;
+                CHECK(instruction.operands.size() == 1);
+                if (instruction.operands.size() == 1) {
+                    CHECK(instruction.operands[0].value == expected_symbol);
+                }
+            }
+        }
+    };
+    check_return_value_load(module.functions[4], f_symbol->symbol_id);
+    check_return_value_load(module.functions[5], add_symbol->symbol_id);
+    check_return_value_load(module.functions[6], add_symbol->symbol_id);
+    {
+        // Direct calls pass an 8-byte function pointer to a function-pointer
+        // parameter, and the callee invokes it through CALL_INDIRECT.
+        Lowered pointer_param = lower_source(
+            "int add(int a, int b) { return a + b; }\n"
+            "int applyp(int(int, int)* f, int a, int b) { return (*f)(a, b); }\n"
+            "int main() { return applyp(&add, 3, 4); }\n");
+        if (!expect_lowered(pointer_param, "function pointer parameter")) return;
+        const rcif::TypeTable local_types = pointer_param.parsed.types();
+        const rcif::StringTable local_strings = pointer_param.parsed.strings();
+        const rcif::SymbolTable local_symbols = pointer_param.parsed.symbols();
+        const rcif::IrModule local_module = pointer_param.parsed.ir();
+        const rcif::Symbol* local_add = symbol_named(
+            local_symbols, local_strings, rcif::SymbolKind::Function, "add");
+        const rcif::Symbol* local_applyp = symbol_named(
+            local_symbols, local_strings, rcif::SymbolKind::Function, "applyp");
+        CHECK(local_add && local_applyp);
+        if (local_add && local_applyp) {
+            const rcif::TypeRecord* applyp_type =
+                local_types.find(local_applyp->signature_ref);
+            CHECK(applyp_type && applyp_type->items.size() == 4);
+            if (applyp_type && applyp_type->items.size() == 4) {
+                const rcif::TypeRecord* pointer_param_type =
+                    local_types.find(applyp_type->items[1].type_id);
+                CHECK(pointer_param_type &&
+                      pointer_param_type->kind == rcif::TypeKind::Pointer);
+                CHECK(pointer_param_type &&
+                      pointer_param_type->base_type_id ==
+                          local_add->signature_ref);
+            }
+        }
+        CHECK(local_module.functions.size() == 3);
+        if (local_module.functions.size() == 3) {
+            CHECK(count_opcode(local_module.functions[1], rcif::Opcode::CallIndirect) ==
+                  1);
+            const rcif::Function& local_main = local_module.functions[2];
+            CHECK(count_opcode(local_main, rcif::Opcode::LoadFunc) == 1);
+            CHECK(count_opcode(local_main, rcif::Opcode::Call) == 1);
+        }
+    }
+}
+
+void test_function_value_struct_array_and_global_init() {
+    Lowered lowered = lower_source(
+        "int add(int a, int b) { return a + b; }\n"
+        "int sub(int a, int b) { return a - b; }\n"
+        "struct Ops { int(int, int) f; int(int, int)* p; }\n"
+        "Ops gops = { add, &add };\n"
+        "int(int, int)*[2] garr = { &add, &sub };\n"
+        "int(int, int) gfn = add;\n"
+        "int main() {\n"
+        "    Ops ops = { add, &add };\n"
+        "    int(int, int)*[2] a = { &add, &sub };\n"
+        "    return ops.f(1, 2) + (*ops.p)(3, 4) + gops.f(1, 1) + (*gops.p)(2, 2)\n"
+        "         + (*a[0])(5, 2) + (*a[1])(5, 2) + gfn(6, 7) + (*garr[0])(8, 9);\n"
+        "}\n");
+    if (!expect_lowered(lowered, "function value struct/array and global init"))
+        return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::Symbol* add_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "add");
+    const rcif::Symbol* sub_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "sub");
+    CHECK(add_symbol && sub_symbol);
+    CHECK(module.functions.size() == 4);
+    CHECK(globals.globals.size() == 3);
+    if (!add_symbol || !sub_symbol || module.functions.size() != 4 ||
+        globals.globals.size() != 3) {
+        return;
+    }
+
+    const rcif::Function& hidden = module.functions[3];
+    CHECK(hidden.func_id == 4);
+    CHECK(hidden.symbol_id == 0);
+    CHECK(hidden.local_count == 2);
+    CHECK(all_blocks_terminated(hidden));
+    CHECK(ends_with_opcode(hidden.blocks.empty() ? nullptr : &hidden.blocks[0],
+                           rcif::Opcode::Ret));
+    CHECK(count_opcode(hidden, rcif::Opcode::LoadFunc) == 5);
+    for (const rcif::Global& global : globals.globals) {
+        CHECK(global.init_kind == rcif::GlobalInitKind::Function);
+        CHECK(global.init_ref == 4);
+    }
+
+    const rcif::TypeRecord* add_type = types.find(add_symbol->signature_ref);
+    const rcif::TypeRecord* add_pointer =
+        pointer_type_record(types, add_symbol->signature_ref);
+    const rcif::TypeRecord* ops_type = named_type_record(
+        types, strings, rcif::TypeKind::Struct, "Ops");
+    CHECK(add_type != nullptr);
+    CHECK(add_pointer != nullptr);
+    CHECK(ops_type && ops_type->items.size() == 2);
+    if (ops_type && ops_type->items.size() == 2 && add_type && add_pointer) {
+        const rcif::TypeRecord* field0 =
+            types.find(ops_type->items[0].type_id);
+        const rcif::TypeRecord* field1 =
+            types.find(ops_type->items[1].type_id);
+        CHECK(field0 && field0->kind == rcif::TypeKind::Function);
+        CHECK(field1 && field1->kind == rcif::TypeKind::Pointer);
+        CHECK(field0 && field0->type_id == add_type->type_id);
+        CHECK(field1 && field1->base_type_id == add_type->type_id);
+    }
+    if (add_pointer) {
+        CHECK(array_type_record(types, add_pointer->type_id, 2) != nullptr);
+    }
+
+    const rcif::Function& main_function = module.functions[2];
+    CHECK(main_function.local_count == 2);
+    CHECK(count_opcode(main_function, rcif::Opcode::LoadFunc) == 4);
+    CHECK(count_opcode(main_function, rcif::Opcode::CallIndirect) == 8);
+    {
+        // Struct values containing function-value and function-pointer fields
+        // copy through aggregate LOAD/STORE.
+        Lowered copy = lower_source(
+            "int add(int a, int b) { return a + b; }\n"
+            "struct Ops { int(int, int) f; int(int, int)* p; }\n"
+            "Ops gops = { add, &add };\n"
+            "int main() {\n"
+            "    Ops local = gops;\n"
+            "    Ops again = local;\n"
+            "    return again.f(1, 2) + (*again.p)(3, 4);\n"
+            "}\n");
+        if (!expect_lowered(copy, "struct copy with function fields")) return;
+        const rcif::IrModule copy_module = copy.parsed.ir();
+        CHECK(copy_module.functions.size() == 3);
+        if (copy_module.functions.size() == 3) {
+            // Functions are add (1), main (2), hidden init (3).
+            const rcif::Function& copy_main = copy_module.functions[1];
+            CHECK(count_opcode(copy_main, rcif::Opcode::Load) >= 2);
+            CHECK(count_opcode(copy_main, rcif::Opcode::Store) >= 2);
+            CHECK(count_opcode(copy_main, rcif::Opcode::CallIndirect) == 2);
+        }
+    }
+}
+
+void test_global_init_hidden_function_shape() {
+    {
+        Lowered lowered = lower_source(
+            "int add(int a, int b) { return a + b; }\n"
+            "int a = 1;\n"
+            "int b;\n"
+            "int c = 1 + 2;\n"
+            "int* p = &a;\n"
+            "int[2] arr = { 3, 4 };\n"
+            "struct S { int x; int(int, int)* fp; }\n"
+            "S s = { 5, &add };\n"
+            "int main() { return 0; }\n");
+        if (!expect_lowered(lowered, "global init hidden function shape")) return;
+
+        const rcif::TypeTable types = lowered.parsed.types();
+        const rcif::StringTable strings = lowered.parsed.strings();
+        const rcif::SymbolTable symbols = lowered.parsed.symbols();
+        const rcif::GlobalTable globals = lowered.parsed.globals();
+        const rcif::IrModule module = lowered.parsed.ir();
+        const rcif::Symbol* add_symbol = symbol_named(
+            symbols, strings, rcif::SymbolKind::Function, "add");
+        const rcif::Symbol* main_symbol = symbol_named(
+            symbols, strings, rcif::SymbolKind::Function, "main");
+        CHECK(add_symbol && add_symbol->symbol_id == 1);
+        CHECK(main_symbol && main_symbol->symbol_id == 2);
+        CHECK(module.functions.size() == 3);
+        CHECK(globals.globals.size() == 6);
+        CHECK(symbols.size() == 8);
+        if (module.functions.size() != 3 || globals.globals.size() != 6) return;
+
+        const rcif::Function& hidden = module.functions[2];
+        CHECK(hidden.func_id == 3);
+        CHECK(hidden.symbol_id == 0);
+        CHECK(hidden.local_count == 2);
+        CHECK(all_blocks_terminated(hidden));
+        CHECK(count_opcode(hidden, rcif::Opcode::LoadFunc) == 1);
+        CHECK(count_opcode(hidden, rcif::Opcode::Store) == 16);
+        CHECK(globals.globals[0].init_kind == rcif::GlobalInitKind::Const);
+        CHECK(globals.globals[1].init_kind == rcif::GlobalInitKind::Zero);
+        for (std::size_t i = 2; i < 6; ++i) {
+            CHECK(globals.globals[i].init_kind ==
+                  rcif::GlobalInitKind::Function);
+            CHECK(globals.globals[i].init_ref == 3);
+        }
+        bool hidden_has_symbol = false;
+        for (const rcif::Symbol& symbol : symbols.symbols) {
+            if (symbol.kind == rcif::SymbolKind::Function &&
+                symbol.definition_ref == 3) {
+                hidden_has_symbol = true;
+            }
+        }
+        CHECK(!hidden_has_symbol);
+        const rcif::TypeRecord* void_s_record = named_type_record(
+            types, strings, rcif::TypeKind::Struct, "S");
+        CHECK(void_s_record != nullptr);
+    }
+    {
+        // No runtime initializer: no hidden function and no extra function id.
+        Lowered lowered = lower_source(
+            "int a = 1;\n"
+            "int b;\n"
+            "int[2] arr = { 0, 0 };\n"
+            "int main() { return 0; }\n");
+        if (!expect_lowered(lowered, "zero-only globals keep Zero")) return;
+        const rcif::GlobalTable globals = lowered.parsed.globals();
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(globals.globals.size() == 3);
+        if (globals.globals.size() == 3) {
+            CHECK(globals.globals[0].init_kind ==
+                  rcif::GlobalInitKind::Const);
+            CHECK(globals.globals[1].init_kind ==
+                  rcif::GlobalInitKind::Zero);
+            CHECK(globals.globals[2].init_kind ==
+                  rcif::GlobalInitKind::Zero);
+        }
+        CHECK(module.functions.size() == 1);
+    }
+    {
+        // A function-value global defaults to the empty function value and a
+        // function-pointer global defaults to nullptr; both stay Zero and add
+        // no hidden init function.
+        Lowered lowered = lower_source(
+            "int add(int a, int b) { return a + b; }\n"
+            "int(int, int)* p = nullptr;\n"
+            "int(int, int) v;\n"
+            "int main() { return 0; }\n");
+        if (!expect_lowered(lowered, "function-value zero defaults")) return;
+        const rcif::GlobalTable globals = lowered.parsed.globals();
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(globals.globals.size() == 2);
+        if (globals.globals.size() == 2) {
+            CHECK(globals.globals[0].init_kind ==
+                  rcif::GlobalInitKind::Zero);
+            CHECK(globals.globals[1].init_kind ==
+                  rcif::GlobalInitKind::Zero);
+        }
+        CHECK(module.functions.size() == 2);
+    }
+}
+
+void test_function_value_reference_and_indirect_reference_returns() {
+    Lowered lowered = lower_source(
+        "int add(int a, int b) { return a + b; }\n"
+        "int g = 1;\n"
+        "int& ref(int x) { g = x; return g; }\n"
+        "int inc(int& x) { x = x + 1; return x; }\n"
+        "int&(int) fv = ref;\n"
+        "int&(int)* fp = &ref;\n"
+        "int(int&) rv = inc;\n"
+        "int main() {\n"
+        "    int x = 4;\n"
+        "    int n = rv(x);\n"
+        "    fv(5) = 7;\n"
+        "    (*fp)(9) = 4;\n"
+        "    return x * 10 + n + g;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "function value references and reference returns"))
+        return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::Symbol* ref_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "ref");
+    const rcif::Symbol* inc_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "inc");
+    const rcif::Symbol* fv_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Global, "fv");
+    const rcif::Symbol* fp_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Global, "fp");
+    const rcif::Symbol* rv_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Global, "rv");
+    CHECK(ref_symbol && inc_symbol && fv_symbol && fp_symbol && rv_symbol);
+    CHECK(module.functions.size() == 5);
+    CHECK(globals.globals.size() == 4);
+    if (!ref_symbol || !inc_symbol || !fv_symbol || !fp_symbol || !rv_symbol ||
+        module.functions.size() != 5 || globals.globals.size() != 4) {
+        return;
+    }
+
+    const rcif::Function& hidden = module.functions[4];
+    CHECK(hidden.func_id == 5);
+    CHECK(hidden.symbol_id == 0);
+    CHECK(hidden.local_count == 0);
+    CHECK(count_opcode(hidden, rcif::Opcode::LoadFunc) == 3);
+    CHECK(globals.globals[0].init_kind == rcif::GlobalInitKind::Const);
+    for (std::size_t i = 1; i < 4; ++i) {
+        CHECK(globals.globals[i].init_kind ==
+              rcif::GlobalInitKind::Function);
+        CHECK(globals.globals[i].init_ref == 5);
+    }
+
+    const rcif::TypeRecord* fv_type = types.find(fv_symbol->signature_ref);
+    const rcif::TypeRecord* rv_type = types.find(rv_symbol->signature_ref);
+    CHECK(fv_type && fv_type->kind == rcif::TypeKind::Function);
+    CHECK(rv_type && rv_type->kind == rcif::TypeKind::Function);
+    if (fv_type && fv_type->items.size() == 2) {
+        const rcif::TypeRecord* ret = types.find(fv_type->items[0].type_id);
+        CHECK(ret && ret->kind == rcif::TypeKind::Reference);
+    } else {
+        CHECK(false);
+    }
+    if (rv_type && rv_type->items.size() == 2) {
+        const rcif::TypeRecord* param =
+            types.find(rv_type->items[1].type_id);
+        CHECK(param && param->kind == rcif::TypeKind::Reference);
+    } else {
+        CHECK(false);
+    }
+
+    const rcif::TypeRecord* int_type =
+        types.find(static_cast<std::uint64_t>(1));
+    const rcif::TypeRecord* reference_type =
+        reference_type_record(types, int_type ? int_type->type_id : 1);
+    CHECK(reference_type != nullptr);
+    const rcif::Function& main_function = module.functions[3];
+    std::size_t indirect_calls = 0;
+    for (const rcif::Block& each : main_function.blocks) {
+        for (const rcif::Instruction& instruction : each.instructions) {
+            if (instruction.opcode != op(rcif::Opcode::CallIndirect)) continue;
+            ++indirect_calls;
+            CHECK(instruction.operands.size() == 1);
+            if (instruction.operands.size() == 1) {
+                CHECK(instruction.operands[0].kind ==
+                      rcif::OperandKind::Immediate);
+                CHECK(instruction.operands[0].value == 1);
+            }
+            CHECK(reference_type &&
+                  (instruction.type_ref == reference_type->type_id ||
+                   (int_type && instruction.type_ref == int_type->type_id)));
+        }
+    }
+    CHECK(indirect_calls == 3);
+}
+
+void test_function_value_nominal_callback_and_sizeof() {
+    Lowered lowered = lower_source(
+        "int add(int a, int b) { return a + b; }\n"
+        "type Callback int(int, int)*\n"
+        "int main() {\n"
+        "    int(int, int)* nz;\n"
+        "    Callback zero;\n"
+        "    zero;\n"
+        "    Callback cb = (Callback)&add;\n"
+        "    int(int, int)* p = (int(int, int)*)cb;\n"
+        "    Callback cb2 = (Callback)p;\n"
+        "    return (*p)(1, 2) + (int)sizeof(int(int, int)*) + (int)sizeof(Callback)\n"
+        "         + (int)sizeof(cb2) + (int)sizeof(nz);\n"
+        "}\n");
+    if (!expect_lowered(lowered, "nominal Callback pointer and sizeof")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::Symbol* add_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "add");
+    CHECK(add_symbol != nullptr);
+    const rcif::TypeRecord* callback = named_type_record(
+        types, strings, rcif::TypeKind::Nominal, "Callback");
+    CHECK(callback != nullptr);
+    const rcif::TypeRecord* function_pointer =
+        add_symbol ? pointer_type_record(types, add_symbol->signature_ref)
+                   : nullptr;
+    CHECK(function_pointer != nullptr);
+    if (callback && function_pointer) {
+        CHECK(callback->base_type_id == function_pointer->type_id);
+        CHECK(callback->items.empty());
+        CHECK(types.find(callback->base_type_id) != nullptr);
+        CHECK(types.find(callback->base_type_id)->kind ==
+              rcif::TypeKind::Pointer);
+        CHECK(types.find(callback->base_type_id)->base_type_id ==
+              add_symbol->signature_ref);
+    }
+    CHECK(callback != nullptr &&
+          has_null_constant(constants, callback->type_id));
+    CHECK(function_pointer != nullptr &&
+          has_null_constant(constants, function_pointer->type_id));
+    CHECK(has_u64_constant_value(constants, 8));
+    CHECK(module.functions.size() == 2);
+    if (module.functions.size() != 2) return;
+    const rcif::Function& main_function = module.functions[1];
+    CHECK(main_function.local_count == 5);
+    CHECK(count_opcode(main_function, rcif::Opcode::LoadFunc) == 1);
+    CHECK(count_opcode(main_function, rcif::Opcode::CallIndirect) == 1);
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) == 0);
+    // Three pointer/nominal pointer casts, the *p function-value CAST, and
+    // four (int)sizeof(...) conversions from unsigned long.
+    CHECK(count_opcode(main_function, rcif::Opcode::Cast) == 8);
+}
+
+void test_function_value_forward_void_and_nested_returns() {
+    {
+        Lowered lowered = lower_source(
+            "int f(int x) { return x; }\n"
+            "int main() {\n"
+            "    int(int)* p = &f;\n"
+            "    int(int)* q = &f;\n"
+            "    int(int)* n = nullptr;\n"
+            "    if (p != q) { return 1; }\n"
+            "    if (p == n) { return 2; }\n"
+            "    return (*p)(3);\n"
+            "}\n");
+        if (!expect_lowered(lowered, "function pointer identity and nullptr"))
+            return;
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 2);
+        if (module.functions.size() == 2) {
+            const rcif::Function& main_function = module.functions[1];
+            CHECK(count_opcode(main_function, rcif::Opcode::LoadFunc) == 2);
+            CHECK(count_opcode(main_function, rcif::Opcode::Ne) == 1);
+            CHECK(count_opcode(main_function, rcif::Opcode::Eq) == 1);
+            CHECK(count_opcode(main_function, rcif::Opcode::CallIndirect) == 1);
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int later(int x);\n"
+            "int(int) g = later;\n"
+            "int main() { return g(4); }\n"
+            "int later(int x) { return x + 6; }\n");
+        if (!expect_lowered(lowered, "function value forward declaration")) return;
+        const rcif::GlobalTable globals = lowered.parsed.globals();
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(globals.globals.size() == 1);
+        CHECK(module.functions.size() == 3);
+        if (globals.globals.size() == 1 && module.functions.size() == 3) {
+            CHECK(globals.globals[0].init_kind ==
+                  rcif::GlobalInitKind::Function);
+            CHECK(globals.globals[0].init_ref == 3);
+            const rcif::Function& hidden = module.functions[2];
+            CHECK(hidden.func_id == 3);
+            CHECK(hidden.symbol_id == 0);
+            CHECK(count_opcode(hidden, rcif::Opcode::LoadFunc) == 1);
+            for (const rcif::Block& block : hidden.blocks) {
+                for (const rcif::Instruction& instruction : block.instructions) {
+                    if (instruction.opcode != op(rcif::Opcode::LoadFunc)) continue;
+                    CHECK(instruction.operands.size() == 1);
+                    if (instruction.operands.size() == 1) {
+                        CHECK(instruction.operands[0].value == 1);
+                    }
+                }
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int g = 0;\n"
+            "void set(int x) { g = x; }\n"
+            "void(int) vf = set;\n"
+            "void(int)* vp = &set;\n"
+            "int main() { vf(3); (*vp)(4); return g; }\n");
+        if (!expect_lowered(lowered, "void function values")) return;
+        const rcif::GlobalTable globals = lowered.parsed.globals();
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(globals.globals.size() == 3);
+        CHECK(module.functions.size() == 3);
+        if (globals.globals.size() == 3 && module.functions.size() == 3) {
+            CHECK(globals.globals[0].init_kind ==
+                  rcif::GlobalInitKind::Const);
+            CHECK(globals.globals[1].init_kind ==
+                  rcif::GlobalInitKind::Function);
+            CHECK(globals.globals[2].init_kind ==
+                  rcif::GlobalInitKind::Function);
+            CHECK(globals.globals[1].init_ref == 3);
+            CHECK(globals.globals[2].init_ref == 3);
+            const rcif::Function& hidden = module.functions[2];
+            CHECK(count_opcode(hidden, rcif::Opcode::LoadFunc) == 2);
+            const rcif::Function& main_function = module.functions[1];
+            std::size_t indirect_calls = 0;
+            for (const rcif::Block& each : main_function.blocks) {
+                for (const rcif::Instruction& instruction : each.instructions) {
+                    if (instruction.opcode != op(rcif::Opcode::CallIndirect)) {
+                        continue;
+                    }
+                    ++indirect_calls;
+                    CHECK(instruction.type_ref == 0);
+                }
+            }
+            CHECK(indirect_calls == 2);
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int add(int a, int b) { return a + b; }\n"
+            "int(int, int)* pick(int which) {\n"
+            "    if (which == 0) { return &add; }\n"
+            "    return &add;\n"
+            "}\n"
+            "int(int, int)*(int) fp = pick;\n"
+            "int main() { return (*fp(0))(3, 4); }\n");
+        if (!expect_lowered(lowered, "function pointer nested return")) return;
+        const rcif::GlobalTable globals = lowered.parsed.globals();
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(globals.globals.size() == 1);
+        CHECK(module.functions.size() == 4);
+        if (globals.globals.size() == 1 && module.functions.size() == 4) {
+            CHECK(globals.globals[0].init_kind ==
+                  rcif::GlobalInitKind::Function);
+            CHECK(globals.globals[0].init_ref == 4);
+            const rcif::Function& hidden = module.functions[3];
+            CHECK(hidden.func_id == 4);
+            CHECK(hidden.symbol_id == 0);
+            CHECK(count_opcode(hidden, rcif::Opcode::LoadFunc) == 1);
+            CHECK(count_opcode(module.functions[2], rcif::Opcode::CallIndirect) ==
+                  2);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -7771,7 +8705,7 @@ int main() {
     test_pointer_with_by_value_struct_recursion();
     test_pointer_to_array_params_and_indexing();
     test_pointer_to_enum_and_nominal_scalar();
-    test_pointer_global_rejections();
+    test_pointer_global_runtime_initialization();
     test_pointer_rejections();
     test_pointer_lowering_guards();
     test_lowering_rejects_nested_arrays_and_array_copies();
@@ -7795,7 +8729,7 @@ int main() {
     test_rvalue_reference_return_lowering();
     test_rvalue_reference_signature_target_kinds();
     test_rvalue_reference_rejections();
-    test_global_rejections();
+    test_global_runtime_initialization();
     test_composite_rejections();
     test_rejections();
     test_ternary_lowering();
@@ -7805,6 +8739,13 @@ int main() {
     test_sizeof_lowering();
     test_null_scalar_lowering();
     test_exit_lowering();
+    test_function_value_type_table_and_calls();
+    test_function_value_params_returns_and_target_selection();
+    test_function_value_struct_array_and_global_init();
+    test_global_init_hidden_function_shape();
+    test_function_value_reference_and_indirect_reference_returns();
+    test_function_value_nominal_callback_and_sizeof();
+    test_function_value_forward_void_and_nested_returns();
     test_host_import_lowering();
 
     std::cout << passed << " passed, " << failed << " failed\n";

@@ -66,15 +66,15 @@ M0 范围、命令和限制见 MVP.md
 ```text
 当前已实现：
   RunCodeCompiler check
-  RunCodeCompiler emit-rcif（M0 当前后端覆盖：标量/控制/全局/struct/enum/nominal/数组/指针/引用/ternary/短接/compound/sizeof/host -> .rci）
+  RunCodeCompiler emit-rcif（M0 当前后端覆盖：标量/控制/全局/struct/enum/nominal/数组/指针/引用/函数值/函数指针/ternary/短接/compound/sizeof/host -> .rci）
   RunCodeCLI check / run
   M0 类型检查与 AST 解释执行
   M0 测试（263 回归 / 202 conformance）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
-  RCIF1 lowering 测试（3197 项断言）
+  RCIF1 lowering 测试（3481 项断言）
 
 尚未实现：
-  其余 M0 结构的 RCIF1 lowering（函数值/指针、struct ABI、数组 ABI/边界检查、全局非零聚合初始化）
+  其余 M0 结构的 RCIF1 lowering（struct/数组 ABI、数组边界检查、nominal array/普通 nominal pointer base 等）
   RCS1 模块容器的编译器产出
   Runner 的 loader/linker/verifier/JIT/AOT
   Builder / Debugger 的实际功能
