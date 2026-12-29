@@ -232,6 +232,29 @@ const rcif::TypeRecord* array_type_record(const rcif::TypeTable& types,
     return nullptr;
 }
 
+const rcif::TypeRecord* pointer_type_record(const rcif::TypeTable& types,
+                                            std::uint64_t base_type_id,
+                                            std::uint16_t flags = 0) {
+    for (const rcif::TypeRecord& record : types.types) {
+        if (record.kind != rcif::TypeKind::Pointer) continue;
+        if (record.base_type_id != base_type_id) continue;
+        if (record.flags != flags) continue;
+        return &record;
+    }
+    return nullptr;
+}
+
+bool has_null_constant(const rcif::ConstPool& constants,
+                       std::uint64_t type_ref) {
+    for (const rcif::Constant& constant : constants.constants) {
+        if (constant.kind == rcif::ConstKind::Null &&
+            constant.type_ref == type_ref) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool field_items_are(const rcif::TypeRecord* record,
                      const rcif::StringTable& strings,
                      const std::vector<std::string>& names,
@@ -2427,7 +2450,7 @@ void test_composite_type_table() {
 
 void test_unused_unsupported_named_types_are_skipped() {
     Lowered lowered = lower_source(
-        "struct Bad { int* p; }\n"
+        "struct Bad { int(int)* fp; }\n"
         "struct Only;\n"
         "struct Good { int x; }\n"
         "enum UnusedEnum { U1, U2 }\n"
@@ -3636,6 +3659,1047 @@ void test_array_type_table_and_addr_elem_shape() {
     CHECK(ret && ret->opcode == op(rcif::Opcode::Ret));
 }
 
+// ---------------------------------------------------------------------------
+// Pointers
+// ---------------------------------------------------------------------------
+
+void test_pointer_local_and_global_zero() {
+    Lowered lowered = lower_source(
+        "int* gp;\n"
+        "int* gn = nullptr;\n"
+        "void* gv = nullptr;\n"
+        "int main() {\n"
+        "  int* p;\n"
+        "  int* q = nullptr;\n"
+        "  return 0;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "pointer locals and globals zero")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+
+    // 1 int, 2 Function(main), 3 Pointer(int), 4 void, 5 Pointer(void),
+    // 6 Pointer(Pointer(int)).
+    CHECK(types.size() == 6);
+    CHECK(pointer_type_record(types, 1) != nullptr);
+    CHECK(pointer_type_record(types, 3) != nullptr);
+    const rcif::TypeRecord* void_type = types.find(4);
+    CHECK(void_type && void_type->kind == rcif::TypeKind::Void);
+    CHECK(pointer_type_record(types, 4) != nullptr);
+
+    // The null pointer constant is a Constant::Null typed as the pointer.
+    CHECK(constants.size() == 2);
+    if (constants.size() == 2) {
+        CHECK(constants.constants[0].kind == rcif::ConstKind::Null);
+        CHECK(constants.constants[0].type_ref == 3);
+        CHECK(constants.constants[1].kind == rcif::ConstKind::I64);
+        CHECK(constants.constants[1].type_ref == 1);
+        CHECK(constants.constants[1].i64_value == 0);
+    }
+
+    // Pointer globals are GlobalInitKind::Zero, with no runtime initializer.
+    CHECK(globals.size() == 3);
+    if (globals.size() == 3) {
+        CHECK(globals.globals[0].type_id == 3);
+        CHECK(globals.globals[1].type_id == 3);
+        CHECK(globals.globals[2].type_id == 5);
+        for (const rcif::Global& global : globals.globals) {
+            CHECK(global.init_kind == rcif::GlobalInitKind::Zero);
+            CHECK(global.init_ref == 0);
+        }
+    }
+
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(main_function.local_count == 2);
+    CHECK(opcodes(main_function) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Const), op(rcif::Opcode::AddrLocal),
+              op(rcif::Opcode::Store), op(rcif::Opcode::Const),
+              op(rcif::Opcode::AddrLocal), op(rcif::Opcode::Store),
+              op(rcif::Opcode::Const), op(rcif::Opcode::Ret)}));
+    const rcif::Instruction* null_constant = instruction_at(main_function, 0, 0);
+    CHECK(null_constant && null_constant->type_ref == 3);
+    if (null_constant && null_constant->operands.size() == 1 &&
+        null_constant->operands[0].kind == rcif::OperandKind::ConstId) {
+        const rcif::Constant* constant =
+            constants.find(null_constant->operands[0].value);
+        CHECK(constant && constant->kind == rcif::ConstKind::Null);
+    }
+    const rcif::Instruction* slot_address = instruction_at(main_function, 0, 1);
+    CHECK(slot_address && slot_address->type_ref == 6);
+    // The second pointer local reuses the same null pointer constant.
+    const rcif::Instruction* second_null = instruction_at(main_function, 0, 3);
+    CHECK(second_null && second_null->type_ref == 3);
+}
+
+void test_pointer_global_array_zero() {
+    Lowered lowered = lower_source(
+        "int*[2] ga = { nullptr, nullptr };\n"
+        "int main() { return 0; }\n");
+    if (!expect_lowered(lowered, "global array of pointers zero")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+
+    // 1 int, 2 Function(main), 3 Pointer(int), 4 Array(Pointer(int), 2).
+    CHECK(types.size() == 4);
+    const rcif::TypeRecord* pointer = pointer_type_record(types, 1);
+    CHECK(pointer != nullptr);
+    if (!pointer) return;
+    const rcif::TypeRecord* array = array_type_record(types, pointer->type_id, 2);
+    CHECK(array != nullptr);
+    CHECK(globals.size() == 1);
+    if (globals.size() == 1) {
+        CHECK(globals.globals[0].type_id == 4);
+        CHECK(globals.globals[0].init_kind == rcif::GlobalInitKind::Zero);
+        CHECK(globals.globals[0].init_ref == 0);
+    }
+    // No constant is emitted for the all-zero global array.
+    CHECK(constants.size() == 1);
+    if (constants.size() == 1) {
+        CHECK(constants.constants[0].kind == rcif::ConstKind::I64);
+        CHECK(constants.constants[0].i64_value == 0);
+    }
+}
+
+void test_pointer_params_returns_and_defaults() {
+    Lowered lowered = lower_source(
+        "int* identity(int* p) { return p; }\n"
+        "int* pick(int* p = nullptr) { return p; }\n"
+        "int main() {\n"
+        "  int x = 5;\n"
+        "  int* p = &x;\n"
+        "  int* q = identity(p);\n"
+        "  if (pick() == nullptr) { return *q; }\n"
+        "  return 0;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "pointer params returns and defaults")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+
+    // 1 int, 2 Pointer(int), 3 Function(identity), 4 Function(pick),
+    // 5 Pointer(Pointer(int)), 6 Bool.
+    CHECK(types.size() == 6);
+    const rcif::TypeRecord* int_pointer = pointer_type_record(types, 1);
+    CHECK(int_pointer != nullptr);
+    CHECK(int_pointer && int_pointer->type_id == 2);
+    CHECK(pointer_type_record(types, 2) != nullptr);
+    CHECK(types.find(6) && types.find(6)->kind == rcif::TypeKind::Bool);
+
+    CHECK(symbols.size() == 3);
+    if (symbols.size() == 3) {
+        CHECK(function_signature_is(types, symbols.symbols[0],
+                                    {rcif::TypeKind::Pointer,
+                                     rcif::TypeKind::Pointer}));
+        CHECK(function_signature_is(types, symbols.symbols[1],
+                                    {rcif::TypeKind::Pointer,
+                                     rcif::TypeKind::Pointer}));
+        CHECK(function_signature_is(types, symbols.symbols[2],
+                                    {rcif::TypeKind::Int}));
+    }
+
+    // A nullptr default and a nullptr comparison both lower to a null pointer
+    // constant typed as the pointer involved.
+    CHECK(constants.size() == 3);
+    CHECK(has_null_constant(constants, 2));
+
+    CHECK(module.functions.size() == 3);
+    if (module.functions.size() != 3) return;
+    const rcif::Function& identity = module.functions[0];
+    const rcif::Function& pick = module.functions[1];
+    const rcif::Function& main_function = module.functions[2];
+
+    // ARG/CALL/RET/LOCAL carry pointer type refs through the existing paths.
+    for (const rcif::Function* function : {&identity, &pick}) {
+        CHECK(function->local_count == 1);
+        CHECK(opcodes(*function) ==
+              (std::vector<std::uint16_t>{
+                  op(rcif::Opcode::Arg), op(rcif::Opcode::AddrLocal),
+                  op(rcif::Opcode::Store), op(rcif::Opcode::Local),
+                  op(rcif::Opcode::Ret)}));
+        const rcif::Instruction* arg = instruction_at(*function, 0, 0);
+        CHECK(arg && arg->type_ref == 2);
+        const rcif::Instruction* ret = instruction_at(*function, 0, 4);
+        CHECK(ret && ret->type_ref == 2);
+    }
+
+    CHECK(main_function.local_count == 3);
+    CHECK(count_opcode(main_function, rcif::Opcode::Call) == 2);
+    CHECK(count_opcode(main_function, rcif::Opcode::Cast) == 0);
+    const rcif::Instruction* default_null = instruction_at(main_function, 0, 10);
+    CHECK(default_null && default_null->opcode == op(rcif::Opcode::Const) &&
+          default_null->type_ref == 2);
+    const rcif::Instruction* call_pick = instruction_at(main_function, 0, 11);
+    CHECK(call_pick && call_pick->opcode == op(rcif::Opcode::Call));
+    const rcif::Instruction* compare_null = instruction_at(main_function, 0, 12);
+    CHECK(compare_null && compare_null->opcode == op(rcif::Opcode::Const) &&
+          compare_null->type_ref == 2);
+    const rcif::Instruction* comparison = instruction_at(main_function, 0, 13);
+    CHECK(comparison && comparison->opcode == op(rcif::Opcode::Eq) &&
+          comparison->type_ref == 6);
+}
+
+void test_pointer_address_of_forms() {
+    Lowered lowered = lower_source(
+        "int g = 1;\n"
+        "struct S { int x; int[2] arr; }\n"
+        "int main() {\n"
+        "  int x = 2;\n"
+        "  int[2] a = { 3, 4 };\n"
+        "  S s = { 5, { 6, 7 } };\n"
+        "  int* p1 = &x;\n"
+        "  int* p2 = &a[1];\n"
+        "  int* p3 = &s.x;\n"
+        "  int* p4 = &s.arr[0];\n"
+        "  int* p5 = &*p1;\n"
+        "  int* p6 = &g;\n"
+        "  if (p5 != p1) { return 1; }\n"
+        "  return *p2 + *p3 + *p4 + *p6;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "pointer address-of forms")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 Array(int,2), 3 S, 4 Function, 5 Pointer(int),
+    // 6 Pointer(Array(int,2)), 7 Pointer(S), 8 Pointer(Pointer(int)),
+    // 9 Bool.
+    CHECK(types.size() == 9);
+    const rcif::TypeRecord* array = array_type_record(types, 1, 2);
+    CHECK(array != nullptr);
+    const rcif::TypeRecord* int_pointer = pointer_type_record(types, 1);
+    CHECK(int_pointer != nullptr);
+    if (array) CHECK(pointer_type_record(types, array->type_id) != nullptr);
+    const rcif::TypeRecord* struct_s = named_type_record(
+        types, lowered.parsed.strings(), rcif::TypeKind::Struct, "S");
+    CHECK(struct_s != nullptr);
+    if (struct_s) {
+        CHECK(pointer_type_record(types, struct_s->type_id) != nullptr);
+    }
+    if (int_pointer) {
+        CHECK(pointer_type_record(types, int_pointer->type_id) != nullptr);
+    }
+    // No local pointer is zero-initialized here, so no null constant exists.
+    for (const rcif::Constant& constant : constants.constants) {
+        CHECK(constant.kind != rcif::ConstKind::Null);
+    }
+
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(main_function.local_count == 9);
+    // &*p1 is just p1: no additional LOAD/ADDR instruction is emitted for it.
+    // The four LOADs are the four dereferences in the return expression, and
+    // the seven LOCALs are p1 (in &*p1), the two comparison operands and the
+    // four return dereference operands.
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) == 4);
+    CHECK(count_opcode(main_function, rcif::Opcode::Local) == 7);
+    // Only &g emits ADDR_GLOBAL.
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrGlobal) == 1);
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrField) == 7);
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrElem) == 10);
+    CHECK(count_opcode(main_function, rcif::Opcode::Cast) == 0);
+}
+
+void test_pointer_deref_member_and_index_paths() {
+    Lowered lowered = lower_source(
+        "struct Inner { int v; }\n"
+        "struct Holder { int* p; int[2] arr; Inner in; }\n"
+        "int main() {\n"
+        "  int x = 1;\n"
+        "  int* px = &x;\n"
+        "  Inner in = { 2 };\n"
+        "  Holder h = { px, { 3, 4 }, { 5 } };\n"
+        "  Holder* ph = &h;\n"
+        "  *px = 10;\n"
+        "  ph->p = px;\n"
+        "  ph->arr[1] = 20;\n"
+        "  ph->in.v = 30;\n"
+        "  (*ph).in.v = 40;\n"
+        "  (*ph).arr[0] = 50;\n"
+        "  ph[0].in.v = 60;\n"
+        "  int a = *px;\n"
+        "  int b = *ph->p;\n"
+        "  int c = ph->arr[1];\n"
+        "  int d = (*ph).in.v;\n"
+        "  int e = ph[0].arr[0];\n"
+        "  return a + b + c + d + e;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "pointer deref member and index paths")) return;
+
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(main_function.local_count == 10);
+    // Address chains use ADDR_FIELD/ADDR_ELEM and LOAD/STORE for every pointee
+    // read and write; no bounds check instruction is emitted.
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) == 6);
+    CHECK(count_opcode(main_function, rcif::Opcode::Store) == 22);
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrField) == 22);
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrElem) == 10);
+    CHECK(count_opcode(main_function, rcif::Opcode::Cast) == 0);
+}
+
+void test_pointer_comparison_and_casts() {
+    Lowered lowered = lower_source(
+        "int main() {\n"
+        "  int x = 1;\n"
+        "  int* p = &x;\n"
+        "  const int* c = p;\n"
+        "  void* v = p;\n"
+        "  int* q = (int*)v;\n"
+        "  int* r = (int*)c;\n"
+        "  if (p == nullptr) { return 1; }\n"
+        "  if (nullptr != q) { return 2; }\n"
+        "  if (c != p) { return 3; }\n"
+        "  if (v == p) { return 4; }\n"
+        "  if (r != p) { return 5; }\n"
+        "  return 0;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "pointer comparison and casts")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 Function, 3 Pointer(int), 4 Pointer(Pointer(int)),
+    // 5 const int, 6 Pointer(const int), 7 Pointer(Pointer(const int)),
+    // 8 void, 9 Pointer(void), 10 Pointer(Pointer(void)), 11 Bool.
+    CHECK(types.size() == 11);
+    const rcif::TypeRecord* const_int = types.find(5);
+    CHECK(const_int && const_int->kind == rcif::TypeKind::Int &&
+          (const_int->flags & rcif::kTypeFlagConst) != 0);
+    const rcif::TypeRecord* const_pointer = pointer_type_record(types, 5);
+    CHECK(const_pointer != nullptr);
+    const rcif::TypeRecord* void_type = types.find(8);
+    CHECK(void_type && void_type->kind == rcif::TypeKind::Void);
+    CHECK(pointer_type_record(types, 8) != nullptr);
+    CHECK(pointer_type_record(types, 1) != nullptr);
+    CHECK(pointer_type_record(types, 3) != nullptr);
+    CHECK(has_null_constant(constants, 3));
+
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(main_function.local_count == 6);
+    // Implicit T* -> const T* / T* -> void* and explicit pointer casts all
+    // emit a no-op 8-byte CAST to the target pointer type record.
+    std::vector<std::uint64_t> cast_targets;
+    for (const rcif::Block& block : main_function.blocks) {
+        for (const rcif::Instruction& instruction : block.instructions) {
+            if (instruction.opcode == op(rcif::Opcode::Cast)) {
+                cast_targets.push_back(instruction.type_ref);
+            }
+        }
+    }
+    CHECK(cast_targets ==
+          (std::vector<std::uint64_t>{6, 9, 3, 3}));
+    CHECK(count_opcode(main_function, rcif::Opcode::Eq) == 2);
+    CHECK(count_opcode(main_function, rcif::Opcode::Ne) == 3);
+}
+
+void test_pointer_struct_void_and_indirect_params() {
+    Lowered lowered = lower_source(
+        "struct S { int x; }\n"
+        "void* idv(void* p) { return p; }\n"
+        "S* ids(S* p) { return p; }\n"
+        "int** idpp(int** p) { return p; }\n"
+        "int main() {\n"
+        "  int x = 1;\n"
+        "  int* p = &x;\n"
+        "  void* v = idv(p);\n"
+        "  int* q = (int*)v;\n"
+        "  S s = { 2 };\n"
+        "  S* sp = ids(&s);\n"
+        "  int** pp = &p;\n"
+        "  int** qq = idpp(pp);\n"
+        "  if (qq == nullptr) { return 0; }\n"
+        "  return *q + sp->x;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "pointer struct void and indirect params"))
+        return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+
+    // 1 int, 2 S, 3 void, 4 Pointer(void), 5 Pointer(S), 6 Pointer(int),
+    // 7 Pointer(Pointer(int)), 8 Function(idv), 9 Function(ids),
+    // 10 Function(idpp), 11 Function(main), 12 Pointer(Pointer(void)),
+    // 13 Pointer(Pointer(S)), 14 Pointer(Pointer(Pointer(int))), 15 Bool.
+    CHECK(types.size() == 15);
+    const rcif::TypeRecord* struct_s =
+        named_type_record(types, strings, rcif::TypeKind::Struct, "S");
+    CHECK(struct_s != nullptr);
+    const rcif::TypeRecord* void_type = types.find(3);
+    CHECK(void_type && void_type->kind == rcif::TypeKind::Void);
+    CHECK(pointer_type_record(types, 3) != nullptr);
+    if (struct_s) {
+        CHECK(pointer_type_record(types, struct_s->type_id) != nullptr);
+    }
+    const rcif::TypeRecord* int_pointer = pointer_type_record(types, 1);
+    CHECK(int_pointer != nullptr);
+    if (int_pointer) {
+        CHECK(pointer_type_record(types, int_pointer->type_id) != nullptr);
+    }
+
+    CHECK(symbols.size() == 4);
+    if (symbols.size() == 4) {
+        CHECK(function_signature_is(types, symbols.symbols[0],
+                                    {rcif::TypeKind::Pointer,
+                                     rcif::TypeKind::Pointer}));
+        CHECK(function_signature_is(types, symbols.symbols[1],
+                                    {rcif::TypeKind::Pointer,
+                                     rcif::TypeKind::Pointer}));
+        CHECK(function_signature_is(types, symbols.symbols[2],
+                                    {rcif::TypeKind::Pointer,
+                                     rcif::TypeKind::Pointer}));
+        CHECK(function_signature_is(types, symbols.symbols[3],
+                                    {rcif::TypeKind::Int}));
+    }
+
+    CHECK(module.functions.size() == 4);
+    if (module.functions.size() != 4) return;
+    for (const rcif::Function* function :
+         {&module.functions[0], &module.functions[1], &module.functions[2]}) {
+        CHECK(function->local_count == 1);
+        CHECK(opcodes(*function) ==
+              (std::vector<std::uint16_t>{
+                  op(rcif::Opcode::Arg), op(rcif::Opcode::AddrLocal),
+                  op(rcif::Opcode::Store), op(rcif::Opcode::Local),
+                  op(rcif::Opcode::Ret)}));
+        const rcif::Instruction* arg = instruction_at(*function, 0, 0);
+        const rcif::Instruction* ret = instruction_at(*function, 0, 4);
+        CHECK(arg && ret && arg->type_ref == ret->type_ref);
+    }
+    const rcif::Function& main_function = module.functions[3];
+    CHECK(main_function.local_count == 8);
+    CHECK(count_opcode(main_function, rcif::Opcode::Cast) == 2);
+    CHECK(count_opcode(main_function, rcif::Opcode::Eq) == 1);
+    CHECK(count_opcode(main_function, rcif::Opcode::Ne) == 0);
+    const rcif::Instruction* idv_arg = instruction_at(module.functions[0], 0, 0);
+    CHECK(idv_arg && idv_arg->type_ref == 4);
+    const rcif::Instruction* ids_arg = instruction_at(module.functions[1], 0, 0);
+    CHECK(ids_arg && ids_arg->type_ref == 5);
+    const rcif::Instruction* idpp_arg =
+        instruction_at(module.functions[2], 0, 0);
+    CHECK(idpp_arg && idpp_arg->type_ref == 7);
+}
+
+void test_pointer_struct_fields_and_arrays() {
+    Lowered lowered = lower_source(
+        "struct Holder { int* p; int*[2] arr; }\n"
+        "int main() {\n"
+        "  int x = 1;\n"
+        "  int y = 2;\n"
+        "  Holder h;\n"
+        "  Holder h2 = { &x, { &y, nullptr } };\n"
+        "  h.p = &x;\n"
+        "  h.arr[0] = &y;\n"
+        "  h.arr[1] = nullptr;\n"
+        "  int*[3] a;\n"
+        "  a[0] = &x;\n"
+        "  a[1] = &y;\n"
+        "  a[2] = nullptr;\n"
+        "  int* q = a[1];\n"
+        "  return *h.p + *h.arr[0] + *h2.p + *q;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "pointer struct fields and arrays")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 Pointer(int), 3 Array(Pointer(int), 2), 4 Holder,
+    // 5 Function, 6 Pointer(Holder), 7 Pointer(Pointer(int)),
+    // 8 Pointer(Array(Pointer(int), 2)), 9 Array(Pointer(int), 3),
+    // 10 Pointer(Array(Pointer(int), 3)).
+    CHECK(types.size() == 10);
+    const rcif::TypeRecord* int_pointer = pointer_type_record(types, 1);
+    CHECK(int_pointer != nullptr);
+    if (!int_pointer) return;
+    const rcif::TypeRecord* pointer_array =
+        array_type_record(types, int_pointer->type_id, 2);
+    CHECK(pointer_array != nullptr);
+    const rcif::TypeRecord* holder =
+        named_type_record(types, strings, rcif::TypeKind::Struct, "Holder");
+    CHECK(holder != nullptr);
+    if (holder && pointer_array) {
+        CHECK(field_items_are(holder, strings, {"p", "arr"},
+                              {int_pointer->type_id, pointer_array->type_id}));
+    }
+    CHECK(array_type_record(types, int_pointer->type_id, 3) != nullptr);
+
+    // Null pointer constants are deduplicated across pointer fields/elements.
+    std::size_t null_constants = 0;
+    for (const rcif::Constant& constant : constants.constants) {
+        if (constant.kind == rcif::ConstKind::Null) ++null_constants;
+        if (constant.kind == rcif::ConstKind::Null) {
+            CHECK(constant.type_ref == int_pointer->type_id);
+        }
+    }
+    CHECK(null_constants == 1);
+
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(main_function.local_count == 6);
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) == 9);
+    CHECK(count_opcode(main_function, rcif::Opcode::Store) == 20);
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrField) == 15);
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrElem) == 16);
+    CHECK(count_opcode(main_function, rcif::Opcode::Cast) == 0);
+}
+
+void test_pointer_struct_global_zero() {
+    Lowered lowered = lower_source(
+        "struct G { int* p; int*[2] arr; }\n"
+        "G g;\n"
+        "int main() {\n"
+        "  if (g.p != nullptr) { return 1; }\n"
+        "  if (g.arr[0] != nullptr) { return 2; }\n"
+        "  return 0;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "pointer struct global zero")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 Pointer(int), 3 Array(Pointer(int), 2), 4 G, 5 Function,
+    // 6 Pointer(G), 7 Pointer(Pointer(int)), 8 Bool,
+    // 9 Pointer(Array(Pointer(int), 2)).
+    CHECK(types.size() == 9);
+    const rcif::TypeRecord* int_pointer = pointer_type_record(types, 1);
+    CHECK(int_pointer != nullptr);
+    if (!int_pointer) return;
+    const rcif::TypeRecord* pointer_array =
+        array_type_record(types, int_pointer->type_id, 2);
+    CHECK(pointer_array != nullptr);
+    const rcif::TypeRecord* g =
+        named_type_record(types, strings, rcif::TypeKind::Struct, "G");
+    CHECK(g != nullptr);
+    if (g && pointer_array) {
+        CHECK(field_items_are(g, strings, {"p", "arr"},
+                              {int_pointer->type_id, pointer_array->type_id}));
+    }
+
+    // A struct global with pointer fields stays GlobalInitKind::Zero; no
+    // runtime initialization or global null constant is emitted.
+    CHECK(globals.size() == 1);
+    if (globals.size() == 1) {
+        CHECK(g && globals.globals[0].type_id == g->type_id);
+        CHECK(globals.globals[0].init_kind == rcif::GlobalInitKind::Zero);
+        CHECK(globals.globals[0].init_ref == 0);
+    }
+    // The only null constant is the nullptr in the comparisons.
+    CHECK(has_null_constant(constants, int_pointer->type_id));
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() == 1) {
+        CHECK(count_opcode(module.functions[0], rcif::Opcode::Cast) == 0);
+    }
+}
+
+void test_pointer_to_pointer_array_struct_and_void() {
+    Lowered lowered = lower_source(
+        "struct Inner { int v; }\n"
+        "struct Outer { Inner in; }\n"
+        "int main() {\n"
+        "  int x = 3;\n"
+        "  int* p = &x;\n"
+        "  int** pp = &p;\n"
+        "  **pp = 4;\n"
+        "  int* q = *pp;\n"
+        "  int[2] a = { 5, 6 };\n"
+        "  int[2]* ap = &a;\n"
+        "  (*ap)[1] = 7;\n"
+        "  Outer o = { { 8 } };\n"
+        "  Outer* op = &o;\n"
+        "  op->in.v = 9;\n"
+        "  void* v = p;\n"
+        "  if (v != p) { return 1; }\n"
+        "  return *q + (*ap)[1] + op->in.v;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "pointer to pointer array struct and void"))
+        return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 Inner, 3 Outer, 4 Function, 5 Pointer(int),
+    // 6 Pointer(Pointer(int)), 7 Pointer(Pointer(Pointer(int))),
+    // 8 Array(int,2), 9 Pointer(Array(int,2)),
+    // 10 Pointer(Pointer(Array(int,2))), 11 Pointer(Outer),
+    // 12 Pointer(Inner), 13 Pointer(Pointer(Outer)), 14 void,
+    // 15 Pointer(void), 16 Pointer(Pointer(void)), 17 Bool.
+    CHECK(types.size() == 17);
+    const rcif::TypeRecord* inner = named_type_record(
+        types, lowered.parsed.strings(), rcif::TypeKind::Struct, "Inner");
+    const rcif::TypeRecord* outer = named_type_record(
+        types, lowered.parsed.strings(), rcif::TypeKind::Struct, "Outer");
+    CHECK(inner != nullptr);
+    CHECK(outer != nullptr);
+    const rcif::TypeRecord* int_pointer = pointer_type_record(types, 1);
+    CHECK(int_pointer != nullptr);
+    if (int_pointer) {
+        CHECK(pointer_type_record(types, int_pointer->type_id) != nullptr);
+    }
+    const rcif::TypeRecord* array = array_type_record(types, 1, 2);
+    CHECK(array != nullptr);
+    if (array) {
+        const rcif::TypeRecord* array_pointer =
+            pointer_type_record(types, array->type_id);
+        CHECK(array_pointer != nullptr);
+        if (array_pointer) {
+            CHECK(pointer_type_record(types, array_pointer->type_id) !=
+                  nullptr);
+        }
+    }
+    if (inner) CHECK(pointer_type_record(types, inner->type_id) != nullptr);
+    if (outer) CHECK(pointer_type_record(types, outer->type_id) != nullptr);
+    const rcif::TypeRecord* void_type = types.find(14);
+    CHECK(void_type && void_type->kind == rcif::TypeKind::Void);
+    CHECK(pointer_type_record(types, 14) != nullptr);
+
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(main_function.local_count == 9);
+    CHECK(count_opcode(main_function, rcif::Opcode::Cast) == 1);
+    CHECK(count_opcode(main_function, rcif::Opcode::Ne) == 1);
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) == 5);
+    CHECK(count_opcode(main_function, rcif::Opcode::Store) == 15);
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrElem) == 6);
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrField) == 6);
+}
+
+void test_self_referential_struct_pointer() {
+    Lowered lowered = lower_source(
+        "struct Node { int v; Node* next; }\n"
+        "int main() {\n"
+        "  Node n;\n"
+        "  n.v = 1;\n"
+        "  n.next = nullptr;\n"
+        "  Node* p = &n;\n"
+        "  return p->v;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "self referential struct pointer")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 Node, 3 Pointer(Node), 4 Function, 5 Pointer(int),
+    // 6 Pointer(Pointer(Node)).
+    CHECK(types.size() == 6);
+    const rcif::TypeRecord* node =
+        named_type_record(types, strings, rcif::TypeKind::Struct, "Node");
+    CHECK(node != nullptr);
+    if (node) {
+        CHECK(node->type_id == 2);
+        const rcif::TypeRecord* self_pointer =
+            pointer_type_record(types, node->type_id);
+        CHECK(self_pointer != nullptr);
+        if (self_pointer) {
+            CHECK(field_items_are(node, strings, {"v", "next"},
+                                  {1, self_pointer->type_id}));
+            CHECK(self_pointer->type_id == 3);
+            CHECK(self_pointer->base_type_id == node->type_id);
+        }
+    }
+    CHECK(has_null_constant(constants, 3));
+
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(main_function.local_count == 2);
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) == 3);
+    CHECK(count_opcode(main_function, rcif::Opcode::Store) == 5);
+}
+
+void test_pointer_with_by_value_struct_recursion() {
+    Lowered lowered = lower_source(
+        "struct B;\n"
+        "struct A { B* b; }\n"
+        "struct B { A a; }\n"
+        "int main() {\n"
+        "  A a;\n"
+        "  B b;\n"
+        "  b.a = a;\n"
+        "  return 0;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "pointer with by-value struct recursion"))
+        return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::TypeRecord* a =
+        named_type_record(types, strings, rcif::TypeKind::Struct, "A");
+    const rcif::TypeRecord* b =
+        named_type_record(types, strings, rcif::TypeKind::Struct, "B");
+    CHECK(a != nullptr);
+    CHECK(b != nullptr);
+    if (a && b) {
+        // A contains B* by value (8-byte pointer) and B contains A by value;
+        // the pointer breaks the size cycle.
+        CHECK(a->items.size() == 1);
+        CHECK(b->items.size() == 1);
+        const rcif::TypeRecord* b_pointer =
+            pointer_type_record(types, b->type_id);
+        CHECK(b_pointer != nullptr);
+        if (a->items.size() == 1 && b_pointer) {
+            CHECK(a->items[0].type_id == b_pointer->type_id);
+        }
+        if (b->items.size() == 1) {
+            CHECK(b->items[0].type_id == a->type_id);
+        }
+    }
+}
+
+void test_pointer_to_array_params_and_indexing() {
+    Lowered lowered = lower_source(
+        "int[3]* f(int[3]* p) { return p; }\n"
+        "int main() {\n"
+        "  int[3] a = {1,2,3};\n"
+        "  int[3]* p = &a;\n"
+        "  (*p)[1] = 9;\n"
+        "  int[3]* q = f(p);\n"
+        "  return (*q)[1];\n"
+        "}\n");
+    if (!expect_lowered(lowered, "pointer to array params and indexing"))
+        return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+
+    // 1 int, 2 Array(int,3), 3 Pointer(Array(int,3)), 4 Function(f),
+    // 5 Function(main), 6 Pointer(Pointer(Array(int,3))),
+    // 7 Pointer(int).
+    CHECK(types.size() == 7);
+    const rcif::TypeRecord* array = array_type_record(types, 1, 3);
+    CHECK(array != nullptr);
+    if (!array) return;
+    const rcif::TypeRecord* array_pointer =
+        pointer_type_record(types, array->type_id);
+    CHECK(array_pointer != nullptr);
+    if (!array_pointer) return;
+    CHECK(pointer_type_record(types, 1) != nullptr);
+    const rcif::TypeRecord* function_type = types.find(4);
+    CHECK(function_type && function_type->kind == rcif::TypeKind::Function);
+    if (function_type && array_pointer) {
+        CHECK(function_type->items.size() == 2);
+        if (function_type->items.size() == 2) {
+            CHECK(function_type->items[0].role == rcif::TypeItemRole::Return);
+            CHECK(function_type->items[1].role == rcif::TypeItemRole::Parameter);
+            CHECK(function_type->items[0].type_id == array_pointer->type_id);
+            CHECK(function_type->items[1].type_id == array_pointer->type_id);
+        }
+    }
+    CHECK(symbols.size() == 2);
+    if (symbols.size() == 2) {
+        CHECK(function_signature_is(types, symbols.symbols[0],
+                                    {rcif::TypeKind::Pointer,
+                                     rcif::TypeKind::Pointer}));
+        CHECK(function_signature_is(types, symbols.symbols[1],
+                                    {rcif::TypeKind::Int}));
+    }
+
+    CHECK(module.functions.size() == 2);
+    if (module.functions.size() != 2) return;
+    const rcif::Function& f = module.functions[0];
+    const rcif::Function& main_function = module.functions[1];
+    CHECK(f.local_count == 1);
+    CHECK(opcodes(f) == (std::vector<std::uint16_t>{
+                            op(rcif::Opcode::Arg),
+                            op(rcif::Opcode::AddrLocal),
+                            op(rcif::Opcode::Store),
+                            op(rcif::Opcode::Local),
+                            op(rcif::Opcode::Ret)}));
+    const rcif::Instruction* arg = instruction_at(f, 0, 0);
+    CHECK(arg && arg->type_ref == array_pointer->type_id);
+    const rcif::Instruction* ret = instruction_at(f, 0, 4);
+    CHECK(ret && ret->type_ref == array_pointer->type_id);
+    CHECK(main_function.local_count == 3);
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) == 1);
+    CHECK(count_opcode(main_function, rcif::Opcode::Store) == 9);
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrElem) == 8);
+    CHECK(count_opcode(main_function, rcif::Opcode::Cast) == 0);
+}
+
+void test_pointer_to_enum_and_nominal_scalar() {
+    Lowered lowered = lower_source(
+        "enum E { A, B }\n"
+        "type U int\n"
+        "int main() {\n"
+        "  E e = E::A;\n"
+        "  E* pe = &e;\n"
+        "  *pe = E::B;\n"
+        "  U u = (U)3;\n"
+        "  U* pu = &u;\n"
+        "  *pu = (U)4;\n"
+        "  return (int)*pe + (int)*pu;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "pointer to enum and nominal scalar")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 E, 3 U, 4 Function, 5 Pointer(E), 6 Pointer(Pointer(E)),
+    // 7 Pointer(U), 8 Pointer(Pointer(U)).
+    CHECK(types.size() == 8);
+    const rcif::TypeRecord* enum_e =
+        named_type_record(types, strings, rcif::TypeKind::Enum, "E");
+    const rcif::TypeRecord* nominal_u =
+        named_type_record(types, strings, rcif::TypeKind::Nominal, "U");
+    CHECK(enum_e != nullptr);
+    CHECK(nominal_u != nullptr);
+    if (enum_e) {
+        CHECK(pointer_type_record(types, enum_e->type_id) != nullptr);
+    }
+    if (nominal_u) {
+        CHECK(pointer_type_record(types, nominal_u->type_id) != nullptr);
+    }
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() == 1) {
+        CHECK(module.functions[0].local_count == 4);
+        CHECK(count_opcode(module.functions[0], rcif::Opcode::Store) == 6);
+    }
+}
+
+void test_pointer_global_rejections() {
+    expect_rejected("pointer global initialized with address of global",
+                    "int g;\nint* gp = &g;\nint main() { return 0; }\n", 2);
+    expect_rejected("pointer global initialized with address of element",
+                    "int[2] ga;\nint* gp = &ga[1];\nint main() { return 0; }\n",
+                    2);
+    expect_rejected("void pointer global initialized with address of global",
+                    "int g;\nvoid* gp = &g;\nint main() { return 0; }\n", 2);
+    expect_rejected(
+        "array global of pointers with a nonzero element",
+        "int g;\nint*[2] ga = { &g, nullptr };\nint main() { return 0; }\n", 2);
+}
+
+void test_pointer_rejections() {
+    expect_rejected(
+        "reference parameter",
+        "int f(int& x) { return x; }\nint main() { return 0; }\n");
+    expect_rejected(
+        "rvalue reference parameter",
+        "int f(int&& x) { return x; }\nint main() { return 0; }\n");
+    expect_rejected(
+        "reference return",
+        "int& f() { int x = 1; return x; }\nint main() { return 0; }\n");
+    expect_rejected(
+        "function pointer local",
+        "int f(int x) { return x; }\n"
+        "int main() { int(int)* p = &f; return 0; }\n");
+    expect_rejected(
+        "function pointer parameter",
+        "int f(int x) { return x; }\n"
+        "int take(int(int)* p) { return 0; }\n"
+        "int main() { return 0; }\n");
+    expect_rejected(
+        "function pointer return",
+        "int f(int x) { return x; }\n"
+        "int(int)* give() { return &f; }\n"
+        "int main() { return 0; }\n");
+    expect_rejected(
+        "struct with function pointer field used",
+        "struct S { int(int)* fp; }\n"
+        "int main() { S s; return 0; }\n");
+    expect_rejected(
+        "function value expression",
+        "int f(int x) { return x; }\nint main() { f; return 0; }\n");
+    expect_rejected(
+        "address of function",
+        "int f(int x) { return x; }\nint main() { &f; return 0; }\n");
+    expect_rejected("void pointer dereference",
+                    "int main() { int x = 1; void* p = &x; *p; return 0; }\n");
+    expect_rejected("void pointer indexing",
+                    "int main() { int x = 1; void* p = &x; p[0]; return 0; }\n");
+    expect_rejected("pointer to void array",
+                    "int main() { void[2]* p = nullptr; return 0; }\n");
+    expect_rejected(
+        "pointer deref assignment used as an expression",
+        "int main() { int x = 1; int* p = &x; int y = (*p = 2); return y; }\n");
+    expect_rejected(
+        "pointer member assignment used as an expression",
+        "struct S { int x; }\n"
+        "int main() { S s; S* p = &s; int y = (p->x = 2); return y; }\n");
+    expect_rejected(
+        "pointer index assignment used as an expression",
+        "int main() { int x = 1; int* p = &x; int y = (p[0] = 2); return y; }\n");
+}
+
+void test_pointer_lowering_guards() {
+    {
+        // The checker rejects pointer arithmetic, but a hand-built Program
+        // must never make the lowering emit an arithmetic opcode for a
+        // pointer operand.
+        auto pointer_type = rc::makePointer(rc::makeScalar(rc::TypeKind::Int));
+        auto int_type = rc::makeScalar(rc::TypeKind::Int);
+        auto name = std::make_shared<rc::Expr>();
+        name->kind = rc::ExprKind::Name;
+        name->name = "p";
+        name->type = pointer_type;
+        auto one = std::make_shared<rc::Expr>();
+        one->kind = rc::ExprKind::IntLiteral;
+        one->int_value = 1;
+        one->type = int_type;
+        auto sum = std::make_shared<rc::Expr>();
+        sum->kind = rc::ExprKind::Binary;
+        sum->op = "+";
+        sum->lhs = name;
+        sum->rhs = one;
+        sum->type = pointer_type; // pretend the checker permitted pointer arithmetic
+        auto ret = std::make_shared<rc::Stmt>();
+        ret->kind = rc::StmtKind::Return;
+        ret->expr = sum;
+        rc::Program program = manual_main_program(
+            {manual_local_decl(pointer_type, "p"), ret});
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(!rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        CHECK(!diagnostics.entries().empty());
+        if (!diagnostics.entries().empty()) {
+            CHECK(diagnostics.entries().front().code == "E_LOWER_UNSUPPORTED");
+        }
+    }
+    {
+        // `null` is the ordinary zero value, never a pointer. It cannot
+        // initialize a pointer even though the checker normally rejects it.
+        auto pointer_type = rc::makePointer(rc::makeScalar(rc::TypeKind::Int));
+        auto null_expr = std::make_shared<rc::Expr>();
+        null_expr->kind = rc::ExprKind::NullLiteral;
+        null_expr->null_value = true;
+        null_expr->type = rc::makeNullType();
+        rc::Program program = manual_main_program(
+            {manual_local_decl(pointer_type, "p", null_expr)});
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(!rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        CHECK(!diagnostics.entries().empty());
+        if (!diagnostics.entries().empty()) {
+            CHECK(diagnostics.entries().front().code == "E_LOWER_UNSUPPORTED");
+        }
+    }
+    {
+        // Array ABI remains rejected: an array parameter is not a scalar or
+        // pointer parameter.
+        rc::Program program = manual_main_program({});
+        auto& function = program.declarations[0].function;
+        rc::Param param;
+        param.type = rc::makeArray(rc::makeScalar(rc::TypeKind::Int), 2);
+        param.name = "a";
+        function->params.push_back(param);
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(!rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        CHECK(!diagnostics.entries().empty());
+        if (!diagnostics.entries().empty()) {
+            CHECK(diagnostics.entries().front().code == "E_LOWER_UNSUPPORTED");
+        }
+    }
+    {
+        // Array ABI remains rejected for a return type as well.
+        rc::Program program = manual_main_program({});
+        program.declarations[0].function->return_type =
+            rc::makeArray(rc::makeScalar(rc::TypeKind::Int), 2);
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(!rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        CHECK(!diagnostics.entries().empty());
+        if (!diagnostics.entries().empty()) {
+            CHECK(diagnostics.entries().front().code == "E_LOWER_UNSUPPORTED");
+        }
+    }
+    {
+        // A by-value self-containment cycle is still rejected; only a pointer
+        // may break a recursive struct cycle.
+        auto struct_decl = std::make_shared<rc::StructDecl>();
+        struct_decl->name = "Self";
+        struct_decl->complete = true;
+        rc::Field field;
+        field.type = rc::makeStructType("Self");
+        field.name = "self";
+        struct_decl->fields.push_back(field);
+        rc::TopDecl top;
+        top.kind = rc::TopKind::Struct;
+        top.struct_decl = struct_decl;
+        rc::Program program = manual_main_program(
+            {manual_local_decl(rc::makeStructType("Self"), "s")});
+        program.declarations.push_back(top);
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(!rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        CHECK(!diagnostics.entries().empty());
+        if (!diagnostics.entries().empty()) {
+            CHECK(diagnostics.entries().front().code == "E_LOWER_UNSUPPORTED");
+        }
+    }
+    {
+        // A global pointer with a zero literal initializer is accepted as
+        // GlobalInitKind::Zero. The checker normally rejects integer zero for a
+        // pointer, so this is the documented hand-built zero-initializer path.
+        auto variable = std::make_shared<rc::VariableDecl>();
+        variable->type = rc::makePointer(rc::makeScalar(rc::TypeKind::Int));
+        variable->name = "gp";
+        auto zero = std::make_shared<rc::Expr>();
+        zero->kind = rc::ExprKind::IntLiteral;
+        zero->int_value = 0;
+        zero->type = rc::makeScalar(rc::TypeKind::Int);
+        variable->init = zero;
+        rc::TopDecl top;
+        top.kind = rc::TopKind::Variable;
+        top.variable = variable;
+        rc::Program program = manual_main_program({});
+        program.declarations.push_back(top);
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        CHECK(file.globals().size() == 1);
+        if (file.globals().size() == 1) {
+            CHECK(file.globals().globals[0].init_kind ==
+                  rcif::GlobalInitKind::Zero);
+            CHECK(file.globals().globals[0].init_ref == 0);
+        }
+    }
+    {
+        // A pointer type node's own const flag is preserved in its TYPES
+        // record (the parser cannot spell this today, but hand-built Programs
+        // still go through the same interning path).
+        auto pointer_type = rc::makePointer(rc::makeScalar(rc::TypeKind::Int));
+        pointer_type->is_const = true;
+        rc::Program program = manual_main_program(
+            {manual_local_decl(pointer_type, "p")});
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        const rcif::TypeTable types = file.types();
+        const rcif::TypeRecord* const_pointer =
+            pointer_type_record(types, 1, rcif::kTypeFlagConst);
+        CHECK(const_pointer != nullptr);
+        CHECK(const_pointer && const_pointer->base_type_id == 1);
+    }
+}
+
 void test_lowering_rejects_nested_arrays_and_array_copies() {
     {
         // M0 permits at most one array dimension. The parser rejects
@@ -3679,8 +4743,6 @@ void test_lowering_rejects_nested_arrays_and_array_copies() {
 // ---------------------------------------------------------------------------
 
 void test_global_rejections() {
-    expect_rejected("pointer global",
-                    "int* gp; int main() { return 0; }", 1);
     expect_rejected("array global non-zero initializer",
                     "int[2] ga = {1, 2};\nint main() { return ga[0]; }\n", 1);
     expect_rejected("array global partial non-zero initializer",
@@ -3707,12 +4769,6 @@ void test_global_rejections() {
 // ---------------------------------------------------------------------------
 
 void test_composite_rejections() {
-    expect_rejected("struct with pointer field used",
-                    "struct S { int* p; }\n"
-                    "int main() { S s; return 0; }\n");
-    expect_rejected("struct with pointer array field used",
-                    "struct S { int*[2] p; }\n"
-                    "int main() { S s; return 0; }\n");
     expect_rejected("struct global initializer",
                     "struct S { int a; }\n"
                     "S g = { 1 };\n"
@@ -3738,9 +4794,6 @@ void test_composite_rejections() {
     expect_rejected("nominal with array base",
                     "type A int[2]\n"
                     "int main() { A a; return 0; }\n");
-    expect_rejected("pointer member access",
-                    "struct S { int x; }\n"
-                    "int main() { S s; return (&s)->x; }\n");
     expect_rejected("nominal global cast initializer",
                     "type U int\n"
                     "U g = (U)1;\n"
@@ -3750,12 +4803,8 @@ void test_composite_rejections() {
 void test_rejections() {
     expect_rejected("increment in for step",
                     "int main() { for (int i = 0; i < 1; i++) { } return 0; }");
-    expect_rejected("pointer local",
-                    "int main() { int x = 1; int* p = &x; return x; }");
     expect_rejected("reference local",
                     "int main() { int x = 1; int& r = x; return r; }");
-    expect_rejected("array of pointer elements",
-                    "int main() { int*[2] p; return 0; }");
     expect_rejected("array of void elements",
                     "int main() { void[2] v; return 0; }");
     expect_rejected(
@@ -3869,6 +4918,23 @@ int main() {
     test_enum_and_nominal_scalar_arrays();
     test_global_zero_arrays();
     test_array_type_table_and_addr_elem_shape();
+    test_pointer_local_and_global_zero();
+    test_pointer_global_array_zero();
+    test_pointer_params_returns_and_defaults();
+    test_pointer_address_of_forms();
+    test_pointer_deref_member_and_index_paths();
+    test_pointer_comparison_and_casts();
+    test_pointer_struct_void_and_indirect_params();
+    test_pointer_struct_fields_and_arrays();
+    test_pointer_struct_global_zero();
+    test_pointer_to_pointer_array_struct_and_void();
+    test_self_referential_struct_pointer();
+    test_pointer_with_by_value_struct_recursion();
+    test_pointer_to_array_params_and_indexing();
+    test_pointer_to_enum_and_nominal_scalar();
+    test_pointer_global_rejections();
+    test_pointer_rejections();
+    test_pointer_lowering_guards();
     test_lowering_rejects_nested_arrays_and_array_copies();
     test_global_rejections();
     test_composite_rejections();

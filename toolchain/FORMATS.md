@@ -368,8 +368,10 @@ D17 RCIF1：
   for、switch、break/continue；struct（局部/全局零初始化、递归 init-list、
   拷贝/赋值、嵌套字段地址链）、enum（常量/变量/字段/参数/返回/switch）、
   nominal scalar 显式 CAST；1D 定长数组（局部初始化/零初始化、元素地址/读写、
-  struct 数组成员、全局零数组；无边界检查、无整数组拷贝/ABI）；指针/引用、函数值、
-  struct ABI、数组边界检查与全局数组非零初始化尚未 lowering
+  struct 数组成员、全局零数组；无边界检查、无整数组拷贝/ABI）；指针（nullptr、
+  取址/解引用、->、p[i]、指针转换/比较、struct/数组指针、指针字段；无指针算术、
+  bounds、全局非零指针初始化）；引用/函数值、struct ABI、数组边界检查与全局
+  数组/指针非零初始化尚未 lowering
   D17 IR 伪指令 Pop=0x3C（D05 允许）；CFG/stack 约定见 rcif_lowering.hpp
 ```
 
