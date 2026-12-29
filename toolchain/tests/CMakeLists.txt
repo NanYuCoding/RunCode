@@ -31,3 +31,7 @@ add_test(NAME rc_rcif_lowering_tests COMMAND rc_rcif_lowering_tests)
 add_executable(rc_d37_backend_tests d37_backend_tests.cpp)
 target_link_libraries(rc_d37_backend_tests PRIVATE rc_backend rc_compiler)
 add_test(NAME rc_d37_backend_tests COMMAND rc_d37_backend_tests)
+
+add_executable(rc_rcs_emitter_tests rcs_emitter_tests.cpp)
+target_link_libraries(rc_rcs_emitter_tests PRIVATE rc_backend rc_compiler)
+add_test(NAME rc_rcs_emitter_tests COMMAND rc_rcs_emitter_tests $<TARGET_FILE:RunCodeCompiler>)

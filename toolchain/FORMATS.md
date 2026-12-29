@@ -309,13 +309,15 @@ magic suffix = 1
 实现位置：
   toolchain/format/include/rc/format/{binary,isa,rcif,rcs}.hpp
   toolchain/format/src/{isa,rcif,rcs}.cpp
-  toolchain/tests/{isa,rcif,rcs}_tests.cpp
+  toolchain/backend/include/rc/backend/{d37_backend,rcs_emitter}.hpp
+  toolchain/backend/src/{d37_backend,rcs_emitter}.cpp
+  toolchain/tests/{isa,rcif,rcs,rcif_lowering,d37_backend,rcs_emitter}_tests.cpp
 
 未实现：
-  编译器 lowering / 产物生成
   RCS1 装载、链接、target 选择
   Runner verifier / JIT / AOT
   签名块、缓存布局
+  RCS1 真实 RELOCS/跨模块绑定、Debug/异常表、AOT
 ```
 
 ```text
@@ -370,8 +372,9 @@ D17 RCIF1：
   剩余边界：整数组 ABI/边界检查、rvalue array/struct targets、named pointee const；
   运行时执行链 RCS1/D37 JIT 尚未实现
   D37 backend stage 1：D17→D37Function 已实现（604 checks；JMP/JZ/JNZ target 放 a、
-  CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6）；尚不产出 RCS1 容器、函数头/CODE
-  字节布局、D39 模块/重定位/loader/linker/JIT
+  CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6）；RCS1 stage 1 已把 D37Function/
+  D37Module 编码为 RCSM1 模块与 RCS1 容器（1345 checks；emit-rcs）；仍无 loader/
+  linker/JIT
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
   UNREACHABLE；CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
   init Function symbol_id=0、函数 id=Nf+1）；CFG/stack 约定见 rcif_lowering.hpp
@@ -384,10 +387,28 @@ D39 RCS1/RCSM1：
   裁决：4B magic "RCSM" + format_version=1；模块段表为 D39 §7 省略处的实现补充；
   checksum 计算时校验和字段置零；isa_version=0x00010000；
   writer 只写 codec 0，reader 对 codec 1/2 仅结构接受、不解压
-  未做 target 选择、链接、符号解析、重定位应用、JIT
+  未做 loader 侧 target 选择、链接、符号解析、重定位应用、JIT
 ```
 
 ```text
-这些实现只建立后端格式基础；D37 stage 1 已能把当前 D17 发射集映射为 D37Function/D37Module，但尚无 D17→D37 的函数头/CODE 字节布局与 RCS1 容器产物；RCS1 仍未进入编译器产物链。
-M0 仍由 AST 解释器执行。
+RCS1 stage 1（编译器产物链，中间阶段）：
+  RunCodeCompiler emit-rcs <src> <out.rcs>：compile -> lower_to_rcif ->
+  lower_to_d37 -> emit_rcs_container。
+  产物：单个 common 模块（target_id 0/module_id 1/init_rank 0），ABI 1.0，
+  compiler_version 1，isa_version 0x00010000；TARGETS 仅 common/pointer8；
+  MANIFEST 无依赖；RELOCS/DEBUG 为空。
+  CODE 段为本阶段约定：u32 version=1 + u32 function_count；16B FunctionTableEntry
+  {func_id,header_offset,code_offset,instruction_count}；48B FunctionHeader
+  {func_id,symbol_id,return_type_id,parameter_count,max_locals,max_stack,
+  target_id,instruction_count,code_offset,exception_count=0,flags=0,reserved=0}；
+  指令流 12B 对齐、rcs_encode_stream，偏移相对 CODE 起点。
+  CONST/TYPES/GLOBALS 复用 D17 编码；NAMES 为 D17 strings 原样拼接 + 限定 import
+  名；SYMBOLS 为 D39 SymbolEntry（函数 def_offset 指向函数头；global/type/const
+  def_offset 暂为 0）；IMPORTS 名 provider::name；D39 模块/容器由格式库重校验。
+  仍未实现：loader/linker/RELOCS/跨模块绑定、debug、异常表、JIT/AOT。
+```
+
+```text
+这些实现已形成 format -> D17 lowerer -> D37 backend -> RCS1 container 的产物链；
+RCS1 仍不能加载/链接/执行。M0 仍由 AST 解释器执行。
 ```

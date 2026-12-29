@@ -33,6 +33,7 @@ target_link_libraries(rc_compiler PUBLIC rc_format)
 
 add_library(rc_backend STATIC
     backend/src/d37_backend.cpp
+    backend/src/rcs_emitter.cpp
 )
 target_include_directories(rc_backend PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/backend/include
@@ -56,7 +57,7 @@ target_include_directories(RunCodeDebugger PUBLIC
 )
 
 add_executable(RunCodeCompiler compiler/src/main.cpp)
-target_link_libraries(RunCodeCompiler PRIVATE rc_compiler)
+target_link_libraries(RunCodeCompiler PRIVATE rc_compiler rc_backend)
 
 add_executable(RunCodeCLI cli/src/main.cpp)
 target_link_libraries(RunCodeCLI PRIVATE rc_compiler RunCodeRunner)
