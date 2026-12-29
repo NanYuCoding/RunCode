@@ -1,12 +1,15 @@
-// D37 stage-1 VM tests.
+// D37 stage-2 VM tests (M0 aggregates/pointers/references/function values).
 //
 // Self-contained: no test framework.  The real compiler chain (RC source ->
 // D17 RCIF1 -> D37 -> RCS1 container -> loader/linker) feeds the public
-// rc::D37VM.  Successful scalar cases are compared with the M0 AST interpreter
-// (exit code, captured host print).  Hand-built LoadedProgram values cover
-// instructions the current D37 backend does not emit (STORE_LOCAL, STORE_GLOBAL,
-// DUP, SWAP, JNZ, USHR, PUSH_NULL) and malformed/unsupported bytecode paths.
-// A CLI smoke test runs the real RunCodeCLI executable for `run-rcs`.
+// rc::D37VM.  Successful scalar and M0 aggregate cases are compared with the
+// M0 AST interpreter (exit code, captured host print).  Hand-built
+// LoadedProgram values cover instructions the current D37 backend does not
+// emit (STORE_LOCAL, STORE_GLOBAL, DUP, SWAP, JNZ, USHR, PUSH_NULL,
+// FIELD_ADDR/ELEM_ADDR combinations), Stage-2 address/bounds and indirect-call
+// failures, cross-module global addresses/function handles, and
+// malformed/unsupported bytecode paths.  A CLI smoke test runs the real
+// RunCodeCLI executable for `run-rcs`.
 
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/rcs_emitter.hpp"
@@ -294,6 +297,51 @@ public:
         return static_cast<std::uint32_t>(record.type_id);
     }
 
+    std::uint32_t add_array_type(std::uint64_t element_type_id,
+                                 std::uint64_t count) {
+        rcif::TypeRecord record;
+        record.type_id = static_cast<std::uint64_t>(module_.types.types.size()) + 1;
+        record.kind = rcif::TypeKind::Array;
+        record.base_type_id = element_type_id;
+        record.array_bounds.push_back(count);
+        module_.types.add(record);
+        return static_cast<std::uint32_t>(record.type_id);
+    }
+
+    std::uint32_t add_struct_type(
+        const std::vector<std::uint64_t>& field_type_ids) {
+        rcif::TypeRecord record;
+        record.type_id = static_cast<std::uint64_t>(module_.types.types.size()) + 1;
+        record.kind = rcif::TypeKind::Struct;
+        for (std::uint64_t field_type_id : field_type_ids) {
+            rcif::TypeItem item;
+            item.role = rcif::TypeItemRole::Field;
+            item.type_id = field_type_id;
+            record.items.push_back(item);
+        }
+        module_.types.add(record);
+        return static_cast<std::uint32_t>(record.type_id);
+    }
+
+    std::uint32_t add_function_type(std::uint64_t return_type_id,
+                                    const std::vector<std::uint64_t>& param_type_ids) {
+        rcif::TypeRecord record;
+        record.type_id = static_cast<std::uint64_t>(module_.types.types.size()) + 1;
+        record.kind = rcif::TypeKind::Function;
+        rcif::TypeItem ret;
+        ret.role = rcif::TypeItemRole::Return;
+        ret.type_id = return_type_id;
+        record.items.push_back(ret);
+        for (std::uint64_t param_type_id : param_type_ids) {
+            rcif::TypeItem param;
+            param.role = rcif::TypeItemRole::Parameter;
+            param.type_id = param_type_id;
+            record.items.push_back(param);
+        }
+        module_.types.add(record);
+        return static_cast<std::uint32_t>(record.type_id);
+    }
+
     std::uint32_t add_const_i64(std::uint32_t type_id, std::int64_t value) {
         const std::uint32_t index =
             static_cast<std::uint32_t>(module_.constants.constants.size());
@@ -373,6 +421,32 @@ public:
 private:
     backend::LoadedModule module_;
 };
+
+backend::LoadedProgram merge_built_modules(ModuleBuilder& first,
+                                           ModuleBuilder& second) {
+    backend::LoadedProgram first_program = first.build_program();
+    backend::LoadedProgram second_program = second.build_program();
+    backend::LoadedProgram merged;
+    merged.modules.push_back(std::move(first_program.modules.front()));
+    merged.modules.push_back(std::move(second_program.modules.front()));
+    for (std::uint32_t i = 0; i < merged.modules.size(); ++i) {
+        merged.modules[i].module_index = i;
+        for (backend::LoadedFunction& function : merged.modules[i].functions) {
+            function.module_index = i;
+        }
+        for (backend::LoadedGlobal& global : merged.modules[i].globals) {
+            global.module_index = i;
+        }
+        for (backend::LoadedSymbol& symbol : merged.modules[i].symbols) {
+            symbol.module_index = i;
+        }
+        for (backend::LoadedImport& import : merged.modules[i].imports) {
+            import.module_index = i;
+        }
+        merged.init_order.push_back(i);
+    }
+    return merged;
+}
 
 void expect_loaded_error(const backend::LoadedProgram& program,
                          const std::string& expected_code, const char* label) {
@@ -704,24 +778,168 @@ void test_host_print() {
         "int main() { print(-5); print(1000000); return 0; }", 0, {-5, 1000000});
 }
 
-void test_unsupported_features() {
+void test_stage2_values() {
+    // Aggregates, addresses, pointer casts, references, function values and
+    // runtime global initialization.  Every case is compared with M0.
+    expect_main_success(
+        "struct P { int a; int b; } "
+        "int main() { P p = {3, 4}; p.a = p.a + p.b; return p.a; }",
+        7);
+    expect_main_success(
+        "struct S { int a; int b; } "
+        "S add(S x, S y) { S r = {x.a + y.a, x.b + y.b}; return r; } "
+        "int main() { S a = {1, 2}; S b = {3, 4}; S c = add(a, b); "
+        "return c.a * 10 + c.b; }",
+        46);
+    expect_main_success(
+        "struct S { char c; int i; short s; } "
+        "int main() { S s = {1, 2, 3}; return (int)s.c + s.i + s.s; }",
+        6);
+    expect_main_success(
+        "struct A { int x; } struct B { A a; int y; } "
+        "int main() { B b = {{5}, 6}; return b.a.x * 10 + b.y; }",
+        56);
+    expect_main_success(
+        "struct S { int[3] a; } "
+        "int main() { S s = {{1, 2, 3}}; s.a[1] = 9; "
+        "return s.a[0] + s.a[1] * 10 + s.a[2]; }",
+        94);
+    expect_main_success(
+        "int main() { int[3] a = {4, 5, 6}; int* p = &a[1]; p[1] = 9; "
+        "return a[2] * 10 + a[0]; }",
+        94);
+    expect_main_success(
+        "struct P { int a; int b; } "
+        "int main() { P[2] a = {{1, 2}, {3, 4}}; P* p = &a[1]; p->a = 9; "
+        "return a[0].b * 10 + a[1].a; }",
+        29);
+    // Whole-struct load through a pointer and whole-struct store through a
+    // pointer (aggregate LOAD_IND / STORE_IND).
+    expect_main_success(
+        "struct S { int a; int b; } "
+        "int main() { S s = {1, 2}; S* p = &s; S t = *p; "
+        "return t.a * 10 + t.b; }",
+        12);
+    expect_main_success(
+        "struct S { int a; int b; } void set(S* p, S v) { *p = v; } "
+        "int main() { S s = {1, 2}; S t = {7, 8}; set(&s, t); "
+        "return s.a * 10 + s.b; }",
+        78);
+    expect_main_success(
+        "int inc(int& x) { x = x + 1; return x; } "
+        "int main() { int x = 4; int n = inc(x); return x * 10 + n; }",
+        55);
+    expect_main_success(
+        "int add(int a, int b) { return a + b; } "
+        "int main() { int(int, int) f = add; int(int, int)* p = &f; "
+        "return f(2, 3) + (*p)(4, 5); }",
+        14);
+    // Aggregate arguments and an aggregate return through CALL_INDIRECT.
+    expect_main_success(
+        "struct S { int a; int b; } "
+        "S add(S x, S y) { S r = {x.a + y.a, x.b + y.b}; return r; } "
+        "int main() { S(S, S) f = add; S x = {1, 2}; S y = {3, 4}; "
+        "S z = f(x, y); return z.a * 10 + z.b; }",
+        46);
+    expect_main_success(
+        "struct S { int a; int b; } "
+        "S add(S x, S y) { S r = {x.a + y.a, x.b + y.b}; return r; } "
+        "int main() { S(S, S)* f = &add; S x = {1, 2}; S y = {3, 4}; "
+        "S z = (*f)(x, y); return z.a * 10 + z.b; }",
+        46);
+    expect_main_success(
+        "struct S { int a; int b; } int get(S s) { return s.a * 10 + s.b; } "
+        "int main() { S x = {7, 8}; int(S) f = get; return f(x); }",
+        78);
+    // A function value above other live stack values: its slot index is not 0.
+    expect_main_success(
+        "int add(int a, int b) { return a + b; } "
+        "int main() { int(int, int) f = add; return 100 + f(2, 3); }",
+        105);
+    expect_main_success(
+        "struct Ops { int(int, int)* add; int(int, int)* sub; } "
+        "int add(int a, int b) { return a + b; } "
+        "int sub(int a, int b) { return a - b; } "
+        "int main() { Ops o = {&add, &sub}; "
+        "return (*o.add)(5, 2) + (*o.sub)(5, 2); }",
+        10);
+    expect_main_success(
+        "int add(int a, int b) { return a + b; } "
+        "int(int, int)* gf = &add; "
+        "int main() { return (*gf)(6, 7); }",
+        13);
+    expect_main_success(
+        "int add(int a, int b) { return a + b; } "
+        "int call(int(int, int)* f, int a, int b) { return (*f)(a, b); } "
+        "int main() { return call(&add, 8, 9); }",
+        17);
+    expect_main_success(
+        "int main() { int x = 1; int* p = &x; void* v = (void*)p; "
+        "int* q = (int*)v; return (p == q) ? *q : 0; }",
+        1);
+    expect_main_success(
+        "int main() { int* p = nullptr; int* q = nullptr; int x = 1; "
+        "if (p == q) { return 1; } if (&x == q) { return 2; } return 0; }",
+        1);
+    // M0 keeps local cells alive through shared_ptr: an address/reference to
+    // a returned local remains valid instead of dangling.
+    expect_main_success(
+        "int* f() { int x = 9; return &x; } int main() { return *f(); }", 9);
+    expect_main_success(
+        "int& f() { int x = 9; return x; } int main() { return f(); }", 9);
+    expect_main_success(
+        "struct S { int a; int b; } S g = {1, 2}; "
+        "int main() { return g.a + g.b; }",
+        3);
+    expect_main_success(
+        "int[3] g = {4, 5, 6}; "
+        "int main() { return g[0] + g[1] + g[2]; }",
+        15);
+    expect_main_success(
+        "int x = 5; int* pg = &x; int main() { return *pg; }", 5);
+    expect_main_success(
+        "int add(int a, int b) { return a + b; } "
+        "struct S { int a; int(int, int)* f; } S g = {5, &add}; "
+        "int main() { return g.a + (*g.f)(2, 3); }",
+        10);
+    expect_main_success(
+        "int add(int a, int b) { return a + b; } "
+        "int(int, int)* pick() { return &add; } "
+        "int main() { return (*pick())(4, 5); }",
+        9);
+    expect_main_success(
+        "int add(int a, int b) { return a + b; } "
+        "int sub(int a, int b) { return a - b; } "
+        "int main() { int(int, int)*[2] a = {&add, &sub}; "
+        "return (*a[0])(5, 2) * 10 + (*a[1])(5, 2); }",
+        73);
+    // Packed aggregate scalar layout includes F32 and F64 fields.
+    expect_main_success(
+        "struct S { char c; int i; short s; float f; double d; } "
+        "int main() { S s = {1, 2, 3, 4.5, 5.5}; print((int)s.f); "
+        "print((int)s.d); return (int)s.c + s.i + s.s; }",
+        6, {4, 5});
+    expect_main_success(
+        "int main() { float[2] a = {1.5, 2.5}; "
+        "return (int)(a[0] + a[1]); }",
+        4);
+}
+
+void test_stage2_address_failures() {
+    // M0 reports E_RUNTIME_NULL / E_RUNTIME_BOUNDS for these; the D37 VM's
+    // stable address error is E_D37_VM_BAD_ADDRESS.
     expect_main_error(
-        "struct P { int a; } int main() { P p; p.a = 1; return p.a; }",
-        "E_D37_VM_UNSUPPORTED", false);
+        "struct P { int a; int b; } int main() { P* p = nullptr; return p->a; }",
+        "E_D37_VM_BAD_ADDRESS", false);
     expect_main_error(
-        "int main() { int[3] a; a[1] = 5; return a[1]; }",
-        "E_D37_VM_UNSUPPORTED", false);
+        "int main() { int[3] a = {1, 2, 3}; int i = 5; return a[i]; }",
+        "E_D37_VM_BAD_ADDRESS", false);
     expect_main_error(
-        "int main() { int x = 5; int* p = &x; *p = 7; return x; }",
-        "E_D37_VM_UNSUPPORTED", false);
+        "int main() { int x = 1; int* p = &x; return p[1]; }",
+        "E_D37_VM_BAD_ADDRESS", false);
     expect_main_error(
-        "int f(int a, int b) { return a + b; } "
-        "int main() { int(int, int) fn = f; return fn(2, 3); }",
-        "E_D37_VM_UNSUPPORTED", false);
-    expect_main_error(
-        "int f(int a, int b) { return a + b; } "
-        "int main() { int(int, int)* p = &f; return (*p)(2, 3); }",
-        "E_D37_VM_UNSUPPORTED", false);
+        "int main() { int(int)* p = nullptr; return (*p)(1); }",
+        "E_D37_VM_BAD_FUNCTION", false);
 }
 
 void test_runtime_errors() {
@@ -1005,11 +1223,11 @@ void test_hand_built_failures() {
         ModuleBuilder builder(0);
         const std::uint32_t int_type = builder.add_int_type();
         builder.add_function(
-            {instr(RCSOpcode::FIELD_ADDR, 0, int_type),
+            {instr(RCSOpcode::LOAD_FIELD, 0, int_type),
              instr(RCSOpcode::RET, int_type, 0)},
             int_type, 0, 0, 1, "main");
         expect_loaded_error(builder.build_program(), "E_D37_VM_UNSUPPORTED",
-                            "field address");
+                            "direct field load");
     }
     {
         // CALL arity mismatch: callee needs one argument, the call passes zero.
@@ -1099,6 +1317,348 @@ void test_hand_built_failures() {
 }
 
 // ---------------------------------------------------------------------------
+// Stage-2 hand-built: field/element addresses, aggregate storage, indirect calls
+// ---------------------------------------------------------------------------
+
+void test_stage2_hand_built_addresses() {
+    {
+        // FIELD_ADDR uses the TypeTable layout: field 1 of {int,int} is at
+        // byte offset 4 inside a zero-initialized local struct aggregate.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t struct_type =
+            builder.add_struct_type({int_type, int_type});
+        const std::uint32_t ptr_struct = builder.add_pointer_type(struct_type);
+        const std::uint32_t seven = builder.add_const_i64(int_type, 7);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, seven, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_struct),
+             instr(RCSOpcode::FIELD_ADDR, 1, struct_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_struct),
+             instr(RCSOpcode::FIELD_ADDR, 1, struct_type),
+             instr(RCSOpcode::LOAD_IND, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 2, "main");
+        const Outcome outcome = run_vm(builder.build_program(), "main");
+        CHECK(outcome.result.ok);
+        CHECK(outcome.result.exit_code == 7);
+    }
+    {
+        // ELEM_ADDR with stride 4 addresses a[2] of int[3].
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t array_type = builder.add_array_type(int_type, 3);
+        const std::uint32_t ptr_array = builder.add_pointer_type(array_type);
+        const std::uint32_t nine = builder.add_const_i64(int_type, 9);
+        const std::uint32_t two = builder.add_const_i64(int_type, 2);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, nine, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_array),
+             instr(RCSOpcode::PUSH_CONST, two, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_array),
+             instr(RCSOpcode::PUSH_CONST, two, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::LOAD_IND, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 3, "main");
+        const Outcome outcome = run_vm(builder.build_program(), "main");
+        CHECK(outcome.result.ok);
+        CHECK(outcome.result.exit_code == 9);
+    }
+    {
+        // ELEM_ADDR index 3 is outside the 12-byte int[3] cell.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t array_type = builder.add_array_type(int_type, 3);
+        const std::uint32_t ptr_array = builder.add_pointer_type(array_type);
+        const std::uint32_t three = builder.add_const_i64(int_type, 3);
+        builder.add_function(
+            {instr(RCSOpcode::LOCAL_ADDR, 0, ptr_array),
+             instr(RCSOpcode::PUSH_CONST, three, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 2, "main");
+        expect_loaded_error(builder.build_program(), "E_D37_VM_BAD_ADDRESS",
+                            "element address out of bounds");
+    }
+    {
+        // A field of a struct cannot be addressed through an int-sized root.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t struct_type =
+            builder.add_struct_type({int_type, int_type});
+        const std::uint32_t ptr_int = builder.add_pointer_type(int_type);
+        builder.add_function(
+            {instr(RCSOpcode::LOCAL_ADDR, 0, ptr_int),
+             instr(RCSOpcode::FIELD_ADDR, 0, struct_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 1, "main");
+        expect_loaded_error(builder.build_program(), "E_D37_VM_BAD_ADDRESS",
+                            "field address outside the root cell");
+    }
+    {
+        // Null base for FIELD_ADDR.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t struct_type =
+            builder.add_struct_type({int_type, int_type});
+        const std::uint32_t ptr_struct = builder.add_pointer_type(struct_type);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, ptr_struct),
+             instr(RCSOpcode::FIELD_ADDR, 0, struct_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_error(builder.build_program(), "E_D37_VM_BAD_ADDRESS",
+                            "null field address base");
+    }
+    {
+        // LOAD_LOCAL/STORE_LOCAL with a whole aggregate value.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t array_type = builder.add_array_type(int_type, 2);
+        const std::uint32_t ptr_array = builder.add_pointer_type(array_type);
+        const std::uint32_t five = builder.add_const_i64(int_type, 5);
+        const std::uint32_t one = builder.add_const_i64(int_type, 1);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, array_type),
+             instr(RCSOpcode::STORE_LOCAL, 0, array_type),
+             instr(RCSOpcode::PUSH_CONST, five, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_array),
+             instr(RCSOpcode::PUSH_CONST, one, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOAD_LOCAL, 0, array_type),
+             instr(RCSOpcode::STORE_LOCAL, 1, array_type),
+             instr(RCSOpcode::LOCAL_ADDR, 1, ptr_array),
+             instr(RCSOpcode::PUSH_CONST, one, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::LOAD_IND, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 2, 3, "main");
+        const Outcome outcome = run_vm(builder.build_program(), "main");
+        CHECK(outcome.result.ok);
+        CHECK(outcome.result.exit_code == 5);
+    }
+    {
+        // Aggregate copy: changing the copy does not change the source.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t array_type = builder.add_array_type(int_type, 2);
+        const std::uint32_t ptr_array = builder.add_pointer_type(array_type);
+        const std::uint32_t five = builder.add_const_i64(int_type, 5);
+        const std::uint32_t eleven = builder.add_const_i64(int_type, 11);
+        const std::uint32_t one = builder.add_const_i64(int_type, 1);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, five, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_array),
+             instr(RCSOpcode::PUSH_CONST, one, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOAD_LOCAL, 0, array_type),
+             instr(RCSOpcode::STORE_LOCAL, 1, array_type),
+             instr(RCSOpcode::PUSH_CONST, eleven, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 1, ptr_array),
+             instr(RCSOpcode::PUSH_CONST, one, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_array),
+             instr(RCSOpcode::PUSH_CONST, one, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::LOAD_IND, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 2, 3, "main");
+        const Outcome outcome = run_vm(builder.build_program(), "main");
+        CHECK(outcome.result.ok);
+        CHECK(outcome.result.exit_code == 5);
+    }
+    {
+        // LOAD_GLOBAL/STORE_GLOBAL with an aggregate, plus GLOBAL_ADDR.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t array_type = builder.add_array_type(int_type, 2);
+        const std::uint32_t ptr_array = builder.add_pointer_type(array_type);
+        builder.add_global(array_type);
+        const std::uint32_t eight = builder.add_const_i64(int_type, 8);
+        const std::uint32_t zero = builder.add_const_i64(int_type, 0);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, array_type),
+             instr(RCSOpcode::STORE_GLOBAL, 0, array_type),
+             instr(RCSOpcode::PUSH_CONST, eight, int_type),
+             instr(RCSOpcode::GLOBAL_ADDR, 0, ptr_array),
+             instr(RCSOpcode::PUSH_CONST, zero, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOAD_GLOBAL, 0, array_type),
+             instr(RCSOpcode::STORE_LOCAL, 0, array_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_array),
+             instr(RCSOpcode::PUSH_CONST, zero, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::LOAD_IND, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 3, "main");
+        const Outcome outcome = run_vm(builder.build_program(), "main");
+        CHECK(outcome.result.ok);
+        CHECK(outcome.result.exit_code == 8);
+    }
+}
+
+void test_stage2_hand_built_indirect_calls() {
+    {
+        // CALL_INDIRECT with an aggregate argument and a non-zero function
+        // value slot: [100, function, aggregate(2 slots)].
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t struct_type =
+            builder.add_struct_type({int_type, int_type});
+        const std::uint32_t ptr_struct = builder.add_pointer_type(struct_type);
+        const std::uint32_t func_type =
+            builder.add_function_type(int_type, {struct_type});
+        const std::uint32_t hundred = builder.add_const_i64(int_type, 100);
+        const std::uint32_t seven = builder.add_const_i64(int_type, 7);
+        builder.add_function(
+            {instr(RCSOpcode::LOCAL_ADDR, 0, ptr_struct),
+             instr(RCSOpcode::FIELD_ADDR, 1, struct_type),
+             instr(RCSOpcode::LOAD_IND, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 1, 1, 1, "callee");
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, hundred, int_type),
+             instr(RCSOpcode::LOAD_FUNC, 0, func_type),
+             instr(RCSOpcode::PUSH_CONST, seven, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_struct),
+             instr(RCSOpcode::FIELD_ADDR, 1, struct_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOAD_LOCAL, 0, struct_type),
+             instr(RCSOpcode::CALL_INDIRECT, 1, 1),
+             signed_instr(RCSOpcode::ADD),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 4, "main");
+        const Outcome outcome = run_vm(builder.build_program(), "main");
+        CHECK(outcome.result.ok);
+        CHECK(outcome.result.exit_code == 107);
+    }
+    {
+        // LOAD_FUNC + CONVERT Function -> Pointer(Function) + CALL_INDIRECT.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t func_type = builder.add_function_type(int_type, {});
+        const std::uint32_t ptr_func = builder.add_pointer_type(func_type);
+        const std::uint32_t seven = builder.add_const_i64(int_type, 7);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, seven, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "callee");
+        builder.add_function(
+            {instr(RCSOpcode::LOAD_FUNC, 0, func_type),
+             instr(RCSOpcode::CONVERT, ptr_func, func_type),
+             instr(RCSOpcode::CALL_INDIRECT, 0, 0),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        const Outcome outcome = run_vm(builder.build_program(), "main");
+        CHECK(outcome.result.ok);
+        CHECK(outcome.result.exit_code == 7);
+    }
+    {
+        // A null function value is never callable.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t func_type = builder.add_function_type(int_type, {});
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, func_type),
+             instr(RCSOpcode::CALL_INDIRECT, 0, 0),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_error(builder.build_program(), "E_D37_VM_BAD_FUNCTION",
+                            "null indirect call");
+    }
+    {
+        // CALL_INDIRECT arity is checked against the callee signature.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t func_type =
+            builder.add_function_type(int_type, {int_type});
+        builder.add_function(
+            {instr(RCSOpcode::LOAD_LOCAL, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 1, 1, 1, "callee");
+        builder.add_function(
+            {instr(RCSOpcode::LOAD_FUNC, 0, func_type),
+             instr(RCSOpcode::CALL_INDIRECT, 0, 0),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_error(builder.build_program(), "E_D37_VM_CALL_ARITY",
+                            "indirect call arity");
+    }
+    {
+        // A data address is not a function handle.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t ptr_int = builder.add_pointer_type(int_type);
+        builder.add_function(
+            {instr(RCSOpcode::LOCAL_ADDR, 0, ptr_int),
+             instr(RCSOpcode::CALL_INDIRECT, 0, 0),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 1, "main");
+        expect_loaded_error(builder.build_program(), "E_D37_VM_BAD_FUNCTION",
+                            "data address used as function");
+    }
+    {
+        // LOAD_FUNC requires a Function or Pointer(Function) result type.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        builder.add_function(
+            {instr(RCSOpcode::LOAD_FUNC, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_error(builder.build_program(), "E_D37_VM_BAD_TYPE",
+                            "LOAD_FUNC result type");
+    }
+}
+
+void test_stage2_hand_built_rejections() {
+    const std::vector<RCSOpcode> rejected = {
+        RCSOpcode::NEW_OBJECT,   RCSOpcode::NEW_ARRAY,   RCSOpcode::LOAD_FIELD,
+        RCSOpcode::STORE_FIELD,  RCSOpcode::LOAD_ELEM,   RCSOpcode::STORE_ELEM,
+        RCSOpcode::TEMP_ADDR,    RCSOpcode::LOAD_STATIC, RCSOpcode::STORE_STATIC,
+        RCSOpcode::STATIC_ADDR,  RCSOpcode::STATIC_GUARD,
+        RCSOpcode::STATIC_DONE,  RCSOpcode::STATIC_FAIL, RCSOpcode::COPY,
+        RCSOpcode::MOVE,         RCSOpcode::DESTROY,     RCSOpcode::CHECK_NULL,
+        RCSOpcode::DELETE,       RCSOpcode::SIZE_OF,     RCSOpcode::CALL_METHOD,
+        RCSOpcode::CALL_VIRTUAL,
+    };
+    for (RCSOpcode opcode : rejected) {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        builder.add_function({instr(opcode)}, int_type, 0, 0, 0, "main");
+        expect_loaded_error(builder.build_program(), "E_D37_VM_UNSUPPORTED",
+                            "non-M0 D37 instruction");
+    }
+    for (const fmt::RcsImportKind kind :
+         {fmt::RcsImportKind::Type, fmt::RcsImportKind::Const}) {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t zero = builder.add_const_i64(int_type, 0);
+        backend::LoadedImport import;
+        import.module_index = 0;
+        import.import_index = 0;
+        import.name = "provider::x";
+        import.kind = kind;
+        import.resolution = backend::LoadedImportResolution::ResolvedSymbol;
+        import.provider_module_index = 0;
+        builder.module().imports.push_back(import);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, zero, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_error(builder.build_program(), "E_D37_VM_UNSUPPORTED",
+                            "non-function import");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Hand-built cross-module calls and host imports
 // ---------------------------------------------------------------------------
 
@@ -1155,6 +1715,157 @@ void test_cross_module_calls() {
     const Outcome outcome = run_vm(merged, "main");
     CHECK(outcome.result.ok);
     CHECK(outcome.result.exit_code == 42);
+}
+
+void test_cross_module_stage2() {
+    {
+        // A global address created in the consumer is dereferenced by a
+        // provider function; the VM cell id is shared across modules.
+        ModuleBuilder provider(0, 1);
+        const std::uint32_t provider_int = provider.add_int_type();
+        const std::uint32_t provider_ptr = provider.add_pointer_type(provider_int);
+        provider.add_function(
+            {instr(RCSOpcode::LOAD_LOCAL, 0, provider_ptr),
+             instr(RCSOpcode::LOAD_IND, 0, provider_int),
+             instr(RCSOpcode::RET, provider_int, 0)},
+            provider_int, 1, 1, 1, "read");
+
+        ModuleBuilder consumer(1, 2);
+        const std::uint32_t consumer_int = consumer.add_int_type();
+        const std::uint32_t consumer_ptr = consumer.add_pointer_type(consumer_int);
+        consumer.add_global(consumer_int);
+        backend::LoadedImport read_import;
+        read_import.module_index = 1;
+        read_import.import_index = 0;
+        read_import.name = "provider::read";
+        read_import.kind = fmt::RcsImportKind::Func;
+        read_import.resolution = backend::LoadedImportResolution::ResolvedSymbol;
+        read_import.provider_module_index = 0;
+        read_import.provider_function = 0;
+        read_import.provider_symbol_index = 0;
+        read_import.provider_binding = fmt::RcsSymbolBinding::Global;
+        consumer.module().imports.push_back(read_import);
+        const std::uint32_t c42 = consumer.add_const_i64(consumer_int, 42);
+        consumer.add_function(
+            {instr(RCSOpcode::PUSH_CONST, c42, consumer_int),
+             instr(RCSOpcode::GLOBAL_ADDR, 0, consumer_ptr),
+             instr(RCSOpcode::STORE_IND, 0, consumer_int),
+             instr(RCSOpcode::GLOBAL_ADDR, 0, consumer_ptr),
+             instr(RCSOpcode::CALL_EXT, 0, 1),
+             instr(RCSOpcode::RET, consumer_int, 0)},
+            consumer_int, 0, 0, 2, "main");
+
+        backend::LoadedProgram merged = merge_built_modules(provider, consumer);
+        const Outcome outcome = run_vm(merged, "main");
+        CHECK(outcome.result.ok);
+        CHECK(outcome.result.exit_code == 42);
+    }
+    {
+        // A provider function returns a function handle for its own module;
+        // the consumer calls it indirectly with arguments.
+        ModuleBuilder provider(0, 1);
+        const std::uint32_t provider_int = provider.add_int_type();
+        const std::uint32_t provider_fn = provider.add_function_type(
+            provider_int, {provider_int, provider_int});
+        const std::uint32_t provider_ptr_fn =
+            provider.add_pointer_type(provider_fn);
+        provider.add_function(
+            {instr(RCSOpcode::LOAD_LOCAL, 0, provider_int),
+             instr(RCSOpcode::LOAD_LOCAL, 1, provider_int),
+             signed_instr(RCSOpcode::ADD),
+             instr(RCSOpcode::RET, provider_int, 0)},
+            provider_int, 2, 2, 2, "add");
+        provider.add_function(
+            {instr(RCSOpcode::LOAD_FUNC, 0, provider_ptr_fn),
+             instr(RCSOpcode::RET, provider_ptr_fn, 0)},
+            provider_ptr_fn, 0, 0, 1, "pick");
+
+        ModuleBuilder consumer(1, 2);
+        const std::uint32_t consumer_int = consumer.add_int_type();
+        const std::uint32_t consumer_fn = consumer.add_function_type(
+            consumer_int, {consumer_int, consumer_int});
+        const std::uint32_t consumer_ptr_fn =
+            consumer.add_pointer_type(consumer_fn);
+        backend::LoadedImport pick_import;
+        pick_import.module_index = 1;
+        pick_import.import_index = 0;
+        pick_import.name = "provider::pick";
+        pick_import.kind = fmt::RcsImportKind::Func;
+        pick_import.resolution = backend::LoadedImportResolution::ResolvedSymbol;
+        pick_import.provider_module_index = 0;
+        pick_import.provider_function = 1;
+        pick_import.provider_symbol_index = 0;
+        pick_import.provider_binding = fmt::RcsSymbolBinding::Global;
+        consumer.module().imports.push_back(pick_import);
+        const std::uint32_t c2 = consumer.add_const_i64(consumer_int, 2);
+        const std::uint32_t c5 = consumer.add_const_i64(consumer_int, 5);
+        consumer.add_function(
+            {instr(RCSOpcode::CALL_EXT, 0, 0),
+             instr(RCSOpcode::PUSH_CONST, c2, consumer_int),
+             instr(RCSOpcode::PUSH_CONST, c5, consumer_int),
+             instr(RCSOpcode::CALL_INDIRECT, 0, 2),
+             instr(RCSOpcode::RET, consumer_int, 0)},
+            consumer_int, 0, 0, 3, "main");
+        (void)consumer_ptr_fn;
+
+        backend::LoadedProgram merged = merge_built_modules(provider, consumer);
+        const Outcome outcome = run_vm(merged, "main");
+        CHECK(outcome.result.ok);
+        CHECK(outcome.result.exit_code == 7);
+    }
+    {
+        // Cross-module function import with aggregate argument and return.
+        ModuleBuilder provider(0, 1);
+        const std::uint32_t provider_int = provider.add_int_type();
+        const std::uint32_t provider_struct =
+            provider.add_struct_type({provider_int, provider_int});
+        provider.add_function(
+            {instr(RCSOpcode::LOAD_LOCAL, 0, provider_struct),
+             instr(RCSOpcode::RET, provider_struct, 0)},
+            provider_struct, 1, 1, 2, "pass");
+
+        ModuleBuilder consumer(1, 2);
+        const std::uint32_t consumer_int = consumer.add_int_type();
+        const std::uint32_t consumer_struct =
+            consumer.add_struct_type({consumer_int, consumer_int});
+        const std::uint32_t consumer_ptr =
+            consumer.add_pointer_type(consumer_struct);
+        backend::LoadedImport pass_import;
+        pass_import.module_index = 1;
+        pass_import.import_index = 0;
+        pass_import.name = "provider::pass";
+        pass_import.kind = fmt::RcsImportKind::Func;
+        pass_import.resolution = backend::LoadedImportResolution::ResolvedSymbol;
+        pass_import.provider_module_index = 0;
+        pass_import.provider_function = 0;
+        pass_import.provider_symbol_index = 0;
+        pass_import.provider_binding = fmt::RcsSymbolBinding::Global;
+        consumer.module().imports.push_back(pass_import);
+        const std::uint32_t c5 = consumer.add_const_i64(consumer_int, 5);
+        const std::uint32_t c6 = consumer.add_const_i64(consumer_int, 6);
+        consumer.add_function(
+            {instr(RCSOpcode::PUSH_CONST, c5, consumer_int),
+             instr(RCSOpcode::LOCAL_ADDR, 0, consumer_ptr),
+             instr(RCSOpcode::FIELD_ADDR, 0, consumer_struct),
+             instr(RCSOpcode::STORE_IND, 0, consumer_int),
+             instr(RCSOpcode::PUSH_CONST, c6, consumer_int),
+             instr(RCSOpcode::LOCAL_ADDR, 0, consumer_ptr),
+             instr(RCSOpcode::FIELD_ADDR, 1, consumer_struct),
+             instr(RCSOpcode::STORE_IND, 0, consumer_int),
+             instr(RCSOpcode::LOAD_LOCAL, 0, consumer_struct),
+             instr(RCSOpcode::CALL_EXT, 0, 1),
+             instr(RCSOpcode::STORE_LOCAL, 1, consumer_struct),
+             instr(RCSOpcode::LOCAL_ADDR, 1, consumer_ptr),
+             instr(RCSOpcode::FIELD_ADDR, 1, consumer_struct),
+             instr(RCSOpcode::LOAD_IND, 0, consumer_int),
+             instr(RCSOpcode::RET, consumer_int, 0)},
+            consumer_int, 0, 2, 2, "main");
+
+        backend::LoadedProgram merged = merge_built_modules(provider, consumer);
+        const Outcome outcome = run_vm(merged, "main");
+        CHECK(outcome.result.ok);
+        CHECK(outcome.result.exit_code == 6);
+    }
 }
 
 void test_unresolved_host_imports() {
@@ -1393,11 +2104,16 @@ int main(int argc, char** argv) {
     test_exit();
     test_globals_and_init();
     test_host_print();
-    test_unsupported_features();
+    test_stage2_values();
+    test_stage2_address_failures();
     test_runtime_errors();
     test_hand_built_instructions();
     test_hand_built_failures();
+    test_stage2_hand_built_addresses();
+    test_stage2_hand_built_indirect_calls();
+    test_stage2_hand_built_rejections();
     test_cross_module_calls();
+    test_cross_module_stage2();
     test_unresolved_host_imports();
     test_module_init_order();
     test_cli(argc > 1 ? argv[1] : "");

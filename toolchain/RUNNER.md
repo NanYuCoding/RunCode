@@ -4,10 +4,9 @@
 > 遵守 `language/` 语言规范版本 1。
 > 负责 RCS1 模块装载、链接、JIT、执行、缓存。
 >
-> 实现注记：当前有 M0 AST 解释器与 D37 VM stage 1（标量/控制/直接调用）；
+> 实现注记：当前有 M0 AST 解释器与 D37 VM stage 2（完整 M0 正例集）；
 > D37 ISA / D17 RCIF1 / D39 RCS1 的格式编码、RCS1 发射与 loader/linker stage 1
-> 已实现，但 JIT、缓存、Worker 调度、D37 VM stage 2（struct/数组/指针/函数值）
-> 尚未实现。
+> 已实现，但 JIT、缓存、Worker 调度尚未实现。
 
 ## 1. 结构
 
@@ -50,9 +49,9 @@ JIT
 ```
 
 ```text
-当前 stage 1：读 RCS1 → target 选择 → 模块/CODE 解析 → 符号/imports →
-init 顺序 → LoadedProgram；随后可选 D37 VM（标量/控制/直接调用）。
-未做：重定位应用、类型布局、JIT、缓存、Worker。
+当前 stage 1+2：读 RCS1 → target 选择 → 模块/CODE 解析 → 符号/imports →
+init 顺序 → LoadedProgram；随后 D37 VM stage 2 可执行完整 M0 正例集。
+未做：重定位应用、JIT、缓存、Worker、完整 verifier。
 ```
 
 ```text

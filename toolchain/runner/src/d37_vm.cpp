@@ -3,9 +3,11 @@
 #include "rc/format/isa.hpp"
 #include "rc/format/rcif.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -44,15 +46,20 @@ struct SemType {
     SemKind kind = SemKind::Unknown;
     std::uint8_t width = 0;      // integer width in bits (8/16/32/64)
     bool is_unsigned = false;    // applies to SemKind::Int
+    std::uint64_t size = 0;      // aggregate byte size (Aggregate only)
 };
 
 struct Value {
     // Integer: two's-complement/zero-extended bit pattern.  Bool: 0 or 1.
     // Float/double: the IEEE-754 double bit pattern (F32 values are already
     // rounded and stored in the same double form as the M0 interpreter).
-    // Address: the VM's encoded local/global address.
+    // Address: the VM's encoded cell address.  Function: an encoded
+    // module/function handle.  Aggregate: `bytes` carries the packed
+    // TypeTable layout (field/element offsets, scalar widths, pointer and
+    // function handles); `bits` is unused.
     std::uint64_t bits = 0;
     SemType type;
+    std::vector<std::uint8_t> bytes;
 };
 
 bool is_integer_sem(const SemType& type) noexcept {
@@ -119,6 +126,22 @@ SemType address_type() noexcept {
     SemType type;
     type.kind = SemKind::Address;
     type.width = 64;
+    type.size = 8;
+    return type;
+}
+
+SemType function_type() noexcept {
+    SemType type;
+    type.kind = SemKind::Function;
+    type.width = 64;
+    type.size = 8;
+    return type;
+}
+
+SemType aggregate_type(std::uint64_t bytes) noexcept {
+    SemType type;
+    type.kind = SemKind::Aggregate;
+    type.size = bytes;
     return type;
 }
 
@@ -171,31 +194,124 @@ Value make_float_value(const SemType& type, double number) noexcept {
     return value;
 }
 
+// Size in bytes of the scalar/handle representation used by TypeTable layout.
+// Aggregates carry their size in SemType::size.  Void has size 0.
+std::uint64_t scalar_byte_size(const SemType& type) noexcept {
+    switch (type.kind) {
+    case SemKind::Bool: return 1;
+    case SemKind::Int:
+        if (type.width == 0) return 8;
+        return type.width >= 8 ? (type.width / 8) : 1;
+    case SemKind::Float: return 4;
+    case SemKind::Double: return 8;
+    case SemKind::Address:
+    case SemKind::Function: return 8;
+    case SemKind::Aggregate: return type.size;
+    default: return 0;
+    }
+}
+
+std::uint64_t value_byte_size(const SemType& type) noexcept {
+    if (type.kind == SemKind::Aggregate) return type.size;
+    return scalar_byte_size(type);
+}
+
+// Number of 8-byte D37 evaluation-stack slots a value occupies.  This mirrors
+// the D37 backend's value_slots(): 0 for void, ceil(size/8) for aggregates,
+// one for every scalar/handle.
+std::uint64_t value_slot_count(const SemType& type) noexcept {
+    if (type.kind == SemKind::Void) return 0;
+    if (type.kind == SemKind::Aggregate) return (type.size + 7) / 8;
+    return 1;
+}
+
 Value zero_value(const SemType& type) noexcept {
     Value value;
     value.bits = 0;
     value.type = type;
+    if (type.kind == SemKind::Aggregate) {
+        value.bytes.assign(static_cast<std::size_t>(type.size), 0);
+    }
     return value;
 }
 
-// Rebuilds a scalar value from the raw bits of a local/global slot or of an
-// indirect load.  The type id on the instruction is authoritative for the
-// interpretation of the slot.
-Value value_from_bits(const SemType& type, std::uint64_t bits) noexcept {
+Value make_function_value(std::uint64_t bits) noexcept {
+    Value value;
+    value.bits = bits;
+    value.type = function_type();
+    return value;
+}
+
+std::uint64_t double_to_float_bits(double value) noexcept {
+    const float narrow = static_cast<float>(value);
+    std::uint32_t bits = 0;
+    static_assert(sizeof(bits) == sizeof(narrow), "float must be 32-bit");
+    std::memcpy(&bits, &narrow, sizeof(bits));
+    return bits;
+}
+
+double float_bits_to_double(std::uint64_t bits) noexcept {
+    const std::uint32_t narrow = static_cast<std::uint32_t>(bits);
+    float value = 0.0f;
+    std::memcpy(&value, &narrow, sizeof(value));
+    return static_cast<double>(value);
+}
+
+std::uint64_t read_le(const std::vector<std::uint8_t>& bytes, std::size_t offset,
+                      std::size_t count) noexcept {
+    std::uint64_t value = 0;
+    for (std::size_t i = 0; i < count && i < 8; ++i) {
+        value |= static_cast<std::uint64_t>(bytes[offset + i]) << (8 * i);
+    }
+    return value;
+}
+
+void write_le(std::vector<std::uint8_t>& bytes, std::size_t offset,
+              std::size_t count, std::uint64_t value) {
+    for (std::size_t i = 0; i < count; ++i) {
+        bytes[offset + i] = static_cast<std::uint8_t>(value >> (8 * i));
+    }
+}
+
+Value decode_scalar(const SemType& type, std::uint64_t raw_bits) {
     switch (type.kind) {
     case SemKind::Bool:
-        return make_bool_value(bits != 0);
+        return make_bool_value(raw_bits != 0);
     case SemKind::Int:
-        return make_int_value(type, bits);
+        return make_int_value(type, raw_bits);
     case SemKind::Float:
+        return make_float_value(type, float_bits_to_double(raw_bits));
     case SemKind::Double:
-        return make_float_value(type, bits_double(bits));
-    default: {
+        return make_float_value(type, bits_double(raw_bits));
+    case SemKind::Address: {
         Value value;
-        value.bits = bits;
+        value.bits = raw_bits;
         value.type = type;
         return value;
     }
+    case SemKind::Function: {
+        Value value;
+        value.bits = raw_bits;
+        value.type = type;
+        return value;
+    }
+    default: {
+        Value value;
+        value.bits = raw_bits;
+        value.type = type;
+        return value;
+    }
+    }
+}
+
+std::uint64_t encode_scalar(const SemType& type, const Value& value) noexcept {
+    switch (type.kind) {
+    case SemKind::Float:
+        return double_to_float_bits(bits_double(value.bits));
+    case SemKind::Bool:
+        return value.bits != 0 ? 1u : 0u;
+    default:
+        return value.bits;
     }
 }
 
@@ -247,28 +363,42 @@ struct ExitSignal {
 };
 
 // ---------------------------------------------------------------------------
-// VM addresses
+// VM addresses and function handles
 //
-// A stage-1 address is an opaque 8-byte value owned by the VM.  The top byte
-// is a tag, the next 32 bits identify the owning frame (local) or module
-// (global), and the low 24 bits are the slot/global index.  Dereferencing
-// always re-validates the tag, the owner and the index; a zero value is the
-// null address and is never dereferenceable.
+// An address is an opaque 8-byte value owned by this VM.  It names a VM cell
+// (a promoted local/global storage cell) and a byte offset inside the cell's
+// current value:  tag:8 | cell-id:32 | byte-offset:24.  Every dereference
+// re-validates the tag, the cell id and the byte span against the cell's
+// current layout size.  Addresses point at cells rather than at host frames
+// or host memory, so an address that outlives its creating frame keeps the
+// cell alive exactly like the M0 interpreter's shared_ptr cells.  A zero value
+// is the null address.  A function value is  tag:8 | module:24 | function:32
+// and is never a valid data address.
 // ---------------------------------------------------------------------------
 
 constexpr std::uint64_t kAddressTagShift = 56;
-constexpr std::uint64_t kAddressOwnerShift = 24;
-constexpr std::uint64_t kAddressIndexMask = (std::uint64_t{1} << 24) - 1;
-constexpr std::uint64_t kAddressOwnerMask = (std::uint64_t{1} << 32) - 1;
-constexpr std::uint8_t kAddressTagLocal = 0xA1;
-constexpr std::uint8_t kAddressTagGlobal = 0xA2;
-constexpr std::uint32_t kMaxAddressIndex = (1u << 24) - 1;
+constexpr std::uint64_t kAddressCellIdShift = 24;
+constexpr std::uint64_t kAddressOffsetMask = (std::uint64_t{1} << 24) - 1;
+constexpr std::uint64_t kAddressCellIdMask = (std::uint64_t{1} << 32) - 1;
+constexpr std::uint8_t kAddressTagCell = 0xC1;
+constexpr std::uint8_t kFunctionHandleTag = 0xF1;
+constexpr std::uint64_t kFunctionModuleMask = (std::uint64_t{1} << 24) - 1;
+constexpr std::uint64_t kFunctionIndexMask = (std::uint64_t{1} << 32) - 1;
 
-std::uint64_t encode_address(std::uint8_t tag, std::uint64_t owner,
-                             std::uint64_t index) noexcept {
-    return (static_cast<std::uint64_t>(tag) << kAddressTagShift) |
-           ((owner & kAddressOwnerMask) << kAddressOwnerShift) |
-           (index & kAddressIndexMask);
+std::uint64_t encode_cell_address(std::uint32_t cell_id,
+                                  std::uint32_t offset) noexcept {
+    return (static_cast<std::uint64_t>(kAddressTagCell) << kAddressTagShift) |
+           ((static_cast<std::uint64_t>(cell_id) & kAddressCellIdMask)
+            << kAddressCellIdShift) |
+           (static_cast<std::uint64_t>(offset) & kAddressOffsetMask);
+}
+
+std::uint64_t encode_function_handle(std::uint32_t module_index,
+                                     std::uint32_t function_index) noexcept {
+    return (static_cast<std::uint64_t>(kFunctionHandleTag) << kAddressTagShift) |
+           ((static_cast<std::uint64_t>(module_index) & kFunctionModuleMask)
+            << 32) |
+           (static_cast<std::uint64_t>(function_index) & kFunctionIndexMask);
 }
 
 Value make_address_value(std::uint64_t bits) noexcept {
@@ -278,10 +408,9 @@ Value make_address_value(std::uint64_t bits) noexcept {
     return value;
 }
 
-struct AddressTarget {
-    bool is_local = false;
-    std::uint32_t owner = 0; // frame id (low 32 bits) or module index
-    std::uint32_t index = 0;
+struct Cell {
+    std::uint32_t id = 0;
+    Value value;
 };
 
 // ---------------------------------------------------------------------------
@@ -407,7 +536,30 @@ struct Frame {
     std::size_t stack_base = 0;
     std::uint32_t max_stack = 0;
     std::vector<Value> locals;
+    // A local slot is promoted to a heap cell the first time its address is
+    // taken.  Promoted cells are retained by the VM for the whole run (M0's
+    // shared_ptr-cell lifetime), so an address that escapes its frame stays
+    // valid; unaddressed locals cost nothing extra.
+    std::vector<std::shared_ptr<Cell>> local_cells;
 };
+
+// TypeTable layout plus the semantic view of one D17/D37 type record.
+struct TypeMeta {
+    SemType sem;
+    std::uint64_t size = 0;
+    std::uint64_t align = 1;
+    bool is_struct = false;
+    std::vector<std::uint64_t> field_offsets;
+    std::vector<std::uint64_t> field_type_ids;
+};
+
+TypeMeta unsupported_meta() {
+    TypeMeta meta;
+    meta.sem.kind = SemKind::Unsupported;
+    meta.size = 0;
+    meta.align = 1;
+    return meta;
+}
 
 struct D37VM::Impl {
     Impl(const backend::LoadedProgram& program, std::function<void(int64_t)> print)
@@ -417,9 +569,13 @@ struct D37VM::Impl {
     std::function<void(int64_t)> print_;
 
     std::vector<std::vector<Value>> globals_;
+    std::vector<std::vector<std::shared_ptr<Cell>>> global_cells_;
     std::vector<Frame> frames_;
     std::vector<Value> stack_;
-    std::vector<std::unordered_map<std::uint32_t, SemType>> type_cache_;
+    std::vector<std::unordered_map<std::uint64_t, TypeMeta>> type_cache_;
+    // Cell id 0 is reserved for the null address.  Cells are never reused for
+    // the lifetime of one run(); reset() drops them all.
+    std::vector<std::shared_ptr<Cell>> cells_;
 
     std::size_t steps_ = 0;
     std::uint64_t next_frame_id_ = 1;
@@ -459,105 +615,218 @@ struct D37VM::Impl {
 
     // ---- types ----
 
-    SemType resolve_type(std::uint32_t module_index, std::uint32_t type_id,
-                         std::unordered_set<std::uint32_t>& visiting) {
-        if (type_id == 0) return SemType{};
+    TypeMeta resolve_type_meta(std::uint32_t module_index, std::uint64_t type_id,
+                               std::unordered_set<std::uint64_t>& visiting) {
+        if (type_id == 0) return unsupported_meta();
         auto& cache = type_cache_[module_index];
         auto found = cache.find(type_id);
         if (found != cache.end()) return found->second;
         if (!visiting.insert(type_id).second) {
-            // A cycle through nominal/scalar aliases has no value semantics.
-            return SemType{};
+            // A recursive by-value layout (or alias cycle) has no value
+            // semantics.
+            return unsupported_meta();
         }
-
         const rcif::TypeRecord* record =
             module(module_index).types.find(type_id);
-        SemType result;
-        if (record != nullptr) {
-            switch (record->kind) {
-            case rcif::TypeKind::Void:
-                result.kind = SemKind::Void;
-                break;
-            case rcif::TypeKind::Bool:
-                result = bool_type();
-                break;
-            case rcif::TypeKind::Char:
-                result = int_type(8, (record->flags & rcif::kTypeFlagUnsigned) != 0);
-                break;
-            case rcif::TypeKind::Short:
-                result = int_type(16, (record->flags & rcif::kTypeFlagUnsigned) != 0);
-                break;
-            case rcif::TypeKind::Int:
-                result = int_type(32, (record->flags & rcif::kTypeFlagUnsigned) != 0);
-                break;
-            case rcif::TypeKind::Long:
-                result = int_type(64, (record->flags & rcif::kTypeFlagUnsigned) != 0);
-                break;
-            case rcif::TypeKind::Float:
-                result = float_type(false);
-                break;
-            case rcif::TypeKind::Double:
-                result = float_type(true);
-                break;
-            case rcif::TypeKind::Enum: {
-                SemType base;
-                if (record->base_type_id != 0 &&
-                    record->base_type_id <= 0xFFFFFFFFull) {
-                    base = resolve_type(module_index,
-                                        static_cast<std::uint32_t>(record->base_type_id),
-                                        visiting);
-                }
-                // The D17 lowering represents an enum as a signed int.  An
-                // explicit underlying integer record is honoured when present.
-                result = is_integer_sem(base) ? base : int_type(32, false);
-                break;
-            }
-            case rcif::TypeKind::Nominal:
-                if (record->base_type_id == 0 ||
-                    record->base_type_id > 0xFFFFFFFFull) {
-                    result = SemType{};
-                } else {
-                    result = resolve_type(
-                        module_index,
-                        static_cast<std::uint32_t>(record->base_type_id), visiting);
-                }
-                break;
-            case rcif::TypeKind::Pointer:
-            case rcif::TypeKind::Reference:
-            case rcif::TypeKind::RvalueReference:
-                result = address_type();
-                break;
-            case rcif::TypeKind::Function:
-            case rcif::TypeKind::Method:
-                result.kind = SemKind::Function;
-                result.width = 64;
-                break;
-            case rcif::TypeKind::Struct:
-            case rcif::TypeKind::Class:
-            case rcif::TypeKind::Array:
-                result.kind = SemKind::Aggregate;
-                break;
-            default:
-                result.kind = SemKind::Unsupported;
-                break;
-            }
+        if (record == nullptr) {
+            visiting.erase(type_id);
+            cache.emplace(type_id, unsupported_meta());
+            return cache[type_id];
         }
 
+        TypeMeta meta;
+        bool ok = true;
+        auto child = [&](std::uint64_t child_id, TypeMeta& out) -> bool {
+            if (child_id == 0) return false;
+            out = resolve_type_meta(module_index, child_id, visiting);
+            return out.sem.kind != SemKind::Unknown &&
+                   out.sem.kind != SemKind::Unsupported;
+        };
+
+        switch (record->kind) {
+        case rcif::TypeKind::Void:
+            meta.sem.kind = SemKind::Void;
+            meta.size = 0;
+            meta.align = 1;
+            break;
+        case rcif::TypeKind::Bool:
+            meta.sem = bool_type();
+            meta.size = 1;
+            meta.align = 1;
+            break;
+        case rcif::TypeKind::Char:
+            meta.sem = int_type(8, (record->flags & rcif::kTypeFlagUnsigned) != 0);
+            meta.size = 1;
+            meta.align = 1;
+            break;
+        case rcif::TypeKind::Short:
+            meta.sem = int_type(16, (record->flags & rcif::kTypeFlagUnsigned) != 0);
+            meta.size = 2;
+            meta.align = 2;
+            break;
+        case rcif::TypeKind::Int:
+            meta.sem = int_type(32, (record->flags & rcif::kTypeFlagUnsigned) != 0);
+            meta.size = 4;
+            meta.align = 4;
+            break;
+        case rcif::TypeKind::Long:
+            meta.sem = int_type(64, (record->flags & rcif::kTypeFlagUnsigned) != 0);
+            meta.size = 8;
+            meta.align = 8;
+            break;
+        case rcif::TypeKind::Float:
+            meta.sem = float_type(false);
+            meta.size = 4;
+            meta.align = 4;
+            break;
+        case rcif::TypeKind::Double:
+            meta.sem = float_type(true);
+            meta.size = 8;
+            meta.align = 8;
+            break;
+        case rcif::TypeKind::Enum: {
+            if (record->base_type_id != 0) {
+                TypeMeta base;
+                if (!child(record->base_type_id, base) ||
+                    !is_integer_sem(base.sem)) {
+                    ok = false;
+                    break;
+                }
+                meta = base;
+            } else {
+                // The D17 lowering represents an enum as a signed int.
+                meta.sem = int_type(32, false);
+                meta.size = 4;
+                meta.align = 4;
+            }
+            break;
+        }
+        case rcif::TypeKind::Nominal: {
+            TypeMeta base;
+            if (record->base_type_id == 0 ||
+                !child(record->base_type_id, base)) {
+                ok = false;
+                break;
+            }
+            meta = base;
+            break;
+        }
+        case rcif::TypeKind::Pointer:
+        case rcif::TypeKind::Reference:
+        case rcif::TypeKind::RvalueReference:
+            meta.sem = address_type();
+            meta.size = 8;
+            meta.align = 8;
+            break;
+        case rcif::TypeKind::Function:
+        case rcif::TypeKind::Method:
+            meta.sem = function_type();
+            meta.size = 8;
+            meta.align = 8;
+            break;
+        case rcif::TypeKind::Array: {
+            TypeMeta element;
+            if (record->base_type_id == 0 ||
+                !child(record->base_type_id, element) ||
+                record->array_bounds.empty()) {
+                ok = false;
+                break;
+            }
+            std::uint64_t count = 1;
+            for (std::uint64_t bound : record->array_bounds) {
+                if (bound != 0 &&
+                    count > std::numeric_limits<std::uint64_t>::max() / bound) {
+                    ok = false;
+                    break;
+                }
+                count *= bound;
+            }
+            if (!ok) break;
+            if (count != 0 &&
+                element.size > std::numeric_limits<std::uint64_t>::max() / count) {
+                ok = false;
+                break;
+            }
+            meta.size = count == 0 ? 0 : element.size * count;
+            meta.align = element.align;
+            meta.sem = aggregate_type(meta.size);
+            break;
+        }
+        case rcif::TypeKind::Struct:
+        case rcif::TypeKind::Class: {
+            if (record->base_type_id != 0) {
+                ok = false;
+                break;
+            }
+            std::uint64_t offset = 0;
+            std::uint64_t max_align = 1;
+            std::size_t fields = 0;
+            for (const rcif::TypeItem& item : record->items) {
+                if (item.role != rcif::TypeItemRole::Field) continue;
+                TypeMeta field;
+                if (!child(item.type_id, field)) {
+                    ok = false;
+                    break;
+                }
+                if (field.align == 0) {
+                    ok = false;
+                    break;
+                }
+                if (offset >
+                    std::numeric_limits<std::uint64_t>::max() - (field.align - 1)) {
+                    ok = false;
+                    break;
+                }
+                const std::uint64_t aligned =
+                    (offset + field.align - 1) / field.align * field.align;
+                if (aligned >
+                    std::numeric_limits<std::uint64_t>::max() - field.size) {
+                    ok = false;
+                    break;
+                }
+                meta.field_offsets.push_back(aligned);
+                meta.field_type_ids.push_back(item.type_id);
+                offset = aligned + field.size;
+                if (field.align > max_align) max_align = field.align;
+                ++fields;
+            }
+            if (!ok) break;
+            if (fields == 0) {
+                meta.size = 1;
+                meta.align = 1;
+            } else {
+                if (offset >
+                    std::numeric_limits<std::uint64_t>::max() - (max_align - 1)) {
+                    ok = false;
+                    break;
+                }
+                meta.size = (offset + max_align - 1) / max_align * max_align;
+                if (meta.size == 0) meta.size = 1;
+                meta.align = max_align;
+            }
+            meta.is_struct = true;
+            meta.sem = aggregate_type(meta.size);
+            break;
+        }
+        default:
+            ok = false;
+            break;
+        }
+
+        if (!ok) meta = unsupported_meta();
         visiting.erase(type_id);
-        cache.emplace(type_id, result);
-        return result;
+        cache.emplace(type_id, meta);
+        return meta;
     }
 
     void build_type_cache() {
         type_cache_.assign(program_->modules.size(), {});
         for (std::uint32_t module_index = 0;
              module_index < program_->modules.size(); ++module_index) {
-            std::unordered_set<std::uint32_t> visiting;
+            std::unordered_set<std::uint64_t> visiting;
             for (const rcif::TypeRecord& record :
                  program_->modules[module_index].types.types) {
-                if (record.type_id > 0xFFFFFFFFull) continue;
-                resolve_type(module_index,
-                             static_cast<std::uint32_t>(record.type_id), visiting);
+                resolve_type_meta(module_index, record.type_id, visiting);
             }
         }
     }
@@ -568,7 +837,39 @@ struct D37VM::Impl {
         const auto& cache = type_cache_[module_index];
         auto found = cache.find(type_id);
         if (found == cache.end()) return SemType{};
-        return found->second;
+        return found->second.sem;
+    }
+
+    const TypeMeta* find_type_meta(std::uint32_t module_index,
+                                   std::uint32_t type_id) const {
+        if (type_id == 0 || module_index >= type_cache_.size()) return nullptr;
+        const auto& cache = type_cache_[module_index];
+        auto found = cache.find(type_id);
+        return found == cache.end() ? nullptr : &found->second;
+    }
+
+    SemType require_value(std::uint32_t module_index, std::uint32_t type_id,
+                          const char* what) const {
+        const SemType type = type_sem(module_index, type_id);
+        switch (type.kind) {
+        case SemKind::Bool:
+        case SemKind::Int:
+        case SemKind::Float:
+        case SemKind::Double:
+        case SemKind::Address:
+        case SemKind::Function:
+        case SemKind::Aggregate:
+            return type;
+        case SemKind::Unknown:
+        case SemKind::Unsupported:
+            fail(kErrBadType, std::string(what) + " refers to type id " +
+                                  std::to_string(type_id) +
+                                  ", which is not a known value type");
+        case SemKind::Void:
+            fail(kErrUnsupported, std::string(what) + " has void type id " +
+                                      std::to_string(type_id));
+        }
+        fail(kErrBadType, std::string(what) + " has an unusable type");
     }
 
     SemType require_scalar(std::uint32_t module_index, std::uint32_t type_id,
@@ -589,43 +890,61 @@ struct D37VM::Impl {
             fail(kErrUnsupported, std::string(what) + " has void type id " +
                                       std::to_string(type_id));
         case SemKind::Address:
-            fail(kErrUnsupported,
-                 std::string(what) + " uses a pointer/reference value (type id " +
-                     std::to_string(type_id) + "); pointer values are stage 2");
         case SemKind::Function:
-            fail(kErrUnsupported,
-                 std::string(what) + " uses a function value (type id " +
-                     std::to_string(type_id) + "); function values are stage 2");
         case SemKind::Aggregate:
             fail(kErrUnsupported,
-                 std::string(what) + " uses a struct/array value (type id " +
-                     std::to_string(type_id) + "); aggregates are stage 2");
+                 std::string(what) + " requires a scalar type (type id " +
+                     std::to_string(type_id) + " is a " +
+                     sem_kind_name(type.kind) + " type)");
         }
         fail(kErrBadType, std::string(what) + " has an unusable type");
     }
 
+    // Pointer/reference pointee type id (LOCAL_ADDR/GLOBAL_ADDR carry the
+    // pointer type, so the pointee names the addressed storage type).
+    std::uint32_t pointer_pointee_id(std::uint32_t module_index,
+                                     std::uint32_t pointer_type_id,
+                                     const char* what) const {
+        const rcif::TypeRecord* record =
+            module(module_index).types.find(pointer_type_id);
+        if (record == nullptr) {
+            fail(kErrBadType, std::string(what) + " refers to pointer type id " +
+                                  std::to_string(pointer_type_id) +
+                                  ", which is not in the TYPES table");
+        }
+        if (record->kind != rcif::TypeKind::Pointer &&
+            record->kind != rcif::TypeKind::Reference &&
+            record->kind != rcif::TypeKind::RvalueReference) {
+            fail(kErrBadType, std::string(what) + " type id " +
+                                  std::to_string(pointer_type_id) +
+                                  " is not a pointer/reference type");
+        }
+        if (record->base_type_id == 0 || record->base_type_id > 0xFFFFFFFFull) {
+            fail(kErrBadType, std::string(what) + " pointer type id " +
+                                  std::to_string(pointer_type_id) +
+                                  " has an invalid pointee type id");
+        }
+        return static_cast<std::uint32_t>(record->base_type_id);
+    }
+
     // A D37 null constant (PUSH_NULL / PUSH_CONST Null) is the zero value of
-    // the type named by the instruction.  Scalar nulls are zeros; pointer and
-    // function nulls are represented as zero address/code values so that the
-    // instruction itself is supported.  Any later pointer/function operation
-    // is still rejected as stage 2, and dereferencing the null address is a
-    // runtime E_D37_VM_BAD_ADDRESS.
+    // the type named by the instruction.  For aggregates this is the
+    // all-zero aggregate; for pointers/functions the null handle.
     Value null_value_for_type(const SemType& type, const char* what) const {
-        if (is_scalar_sem(type)) return zero_value(type);
-        if (type.kind == SemKind::Address) return make_address_value(0);
-        if (type.kind == SemKind::Function) {
-            Value value;
-            value.bits = 0;
-            value.type = type;
-            return value;
-        }
-        if (type.kind == SemKind::Aggregate) {
-            fail(kErrUnsupported,
-                 std::string(what) + " of an aggregate type is stage 2");
-        }
-        if (type.kind == SemKind::Void) {
-            fail(kErrUnsupported,
-                 std::string(what) + " has a void type");
+        switch (type.kind) {
+        case SemKind::Bool:
+        case SemKind::Int:
+        case SemKind::Float:
+        case SemKind::Double:
+        case SemKind::Address:
+        case SemKind::Function:
+        case SemKind::Aggregate:
+            return zero_value(type);
+        case SemKind::Void:
+            fail(kErrUnsupported, std::string(what) + " has a void type");
+        case SemKind::Unknown:
+        case SemKind::Unsupported:
+            break;
         }
         fail(kErrBadType, std::string(what) +
                               " refers to a type that is not known");
@@ -653,10 +972,12 @@ struct D37VM::Impl {
 
     void initialize_globals() {
         globals_.assign(program_->modules.size(), {});
+        global_cells_.assign(program_->modules.size(), {});
         for (std::uint32_t module_index = 0;
              module_index < program_->modules.size(); ++module_index) {
             const backend::LoadedModule& mod = module(module_index);
             globals_[module_index].resize(mod.globals.size());
+            global_cells_[module_index].resize(mod.globals.size());
             for (std::size_t global_index = 0; global_index < mod.globals.size();
                  ++global_index) {
                 globals_[module_index][global_index] =
@@ -672,8 +993,9 @@ struct D37VM::Impl {
                                   " of module " + std::to_string(mod.module_index) +
                                   " has a type id outside the 32-bit type space");
         }
-        const SemType target =
-            type_sem(mod.module_index, static_cast<std::uint32_t>(global.type_id));
+        const SemType target = require_value(
+            mod.module_index, static_cast<std::uint32_t>(global.type_id),
+            "global initializer");
 
         if (global.init_kind == rcif::GlobalInitKind::Zero ||
             global.init_kind == rcif::GlobalInitKind::Function) {
@@ -701,8 +1023,8 @@ struct D37VM::Impl {
             fail(kErrUnsupported,
                  "global " + std::to_string(global.global_index) + " of type " +
                      sem_kind_name(target.kind) +
-                     " has a non-null constant initializer; non-scalar globals "
-                     "are stage 2");
+                     " has a non-null constant initializer; only scalar/pointer/"
+                     "function globals can be constant-initialized");
         }
 
         switch (constant.kind) {
@@ -822,16 +1144,28 @@ struct D37VM::Impl {
         return value;
     }
 
+    std::uint64_t frame_stack_slots(const Frame& frame) const {
+        std::uint64_t slots = 0;
+        for (std::size_t i = frame.stack_base; i < stack_.size(); ++i) {
+            slots += value_slot_count(stack_[i].type);
+        }
+        return slots;
+    }
+
     void push_value(const Value& value) {
         Frame& frame = frames_.back();
         if (stack_.size() < frame.stack_base) {
             fail(kErrBadState, "internal error: evaluation stack is below the frame base");
         }
-        if (stack_.size() - frame.stack_base >= frame.max_stack) {
+        const std::uint64_t used = frame_stack_slots(frame);
+        const std::uint64_t add = value_slot_count(value.type);
+        if (used + add > frame.max_stack) {
             fail(kErrStackOverflow,
                  "evaluation stack overflow in function " +
                      std::to_string(frame.function_index) + " (max_stack " +
-                     std::to_string(frame.max_stack) + ")");
+                     std::to_string(frame.max_stack) + ", used " +
+                     std::to_string(used) + " slots, pushing " +
+                     std::to_string(add) + ")");
         }
         if (stack_.size() >= kMaxValueStackSlots) {
             fail(kErrStackOverflow, "evaluation stack slot limit exceeded");
@@ -881,6 +1215,7 @@ struct D37VM::Impl {
         frame.stack_base = stack_.size();
         frame.max_stack = fn.max_stack;
         frame.locals.assign(fn.max_locals, Value{});
+        frame.local_cells.assign(fn.max_locals, nullptr);
         for (std::size_t i = 0; i < args.size(); ++i) {
             frame.locals[i] = args[i];
         }
@@ -976,74 +1311,366 @@ struct D37VM::Impl {
                                 "' has not been resolved by the loader");
     }
 
-    // ---- address dereference ----
-
-    AddressTarget resolve_address(const Value& address) {
-        if (address.type.kind != SemKind::Address) {
-            fail(kErrBadAddress,
-                 "LOAD_IND/STORE_IND operand is a " +
-                     std::string(sem_kind_name(address.type.kind)) +
-                     " value, not a local/global address");
+    void resolve_function_handle(const Value& value,
+                                 std::uint32_t& module_index,
+                                 std::uint32_t& function_index) const {
+        if (value.type.kind != SemKind::Address &&
+            value.type.kind != SemKind::Function) {
+            fail(kErrBadFunction,
+                 "CALL_INDIRECT found a " +
+                     std::string(sem_kind_name(value.type.kind)) +
+                     " value where a function value was expected");
+        }
+        if (value.bits == 0) {
+            fail(kErrBadFunction, "null function value called indirectly");
         }
         const std::uint8_t tag =
-            static_cast<std::uint8_t>(address.bits >> kAddressTagShift);
-        const std::uint32_t owner = static_cast<std::uint32_t>(
-            (address.bits >> kAddressOwnerShift) & kAddressOwnerMask);
-        const std::uint32_t index =
-            static_cast<std::uint32_t>(address.bits & kAddressIndexMask);
-
-        if (tag == kAddressTagLocal) {
-            if (frames_.empty()) {
-                fail(kErrBadAddress, "local address used outside a call frame");
-            }
-            Frame& frame = frames_.back();
-            if (owner != static_cast<std::uint32_t>(frame.frame_id & 0xFFFFFFFFull)) {
-                fail(kErrBadAddress,
-                     "local address does not belong to the current call frame "
-                     "(dangling or cross-frame local address)");
-            }
-            if (index >= frame.locals.size()) {
-                fail(kErrBadAddress,
-                     "local address slot " + std::to_string(index) +
-                         " is outside the frame's " +
-                         std::to_string(frame.locals.size()) + " local slots");
-            }
-            return AddressTarget{true, owner, index};
+            static_cast<std::uint8_t>(value.bits >> kAddressTagShift);
+        if (tag != kFunctionHandleTag) {
+            fail(kErrBadFunction,
+                 "CALL_INDIRECT value is not a function handle (it may be a "
+                 "data address or a corrupted pointer)");
         }
-        if (tag == kAddressTagGlobal) {
-            if (owner >= globals_.size()) {
-                fail(kErrBadAddress,
-                     "global address names module " + std::to_string(owner) +
-                         ", which is outside the loaded program");
+        module_index = static_cast<std::uint32_t>(
+            (value.bits >> 32) & kFunctionModuleMask);
+        function_index = static_cast<std::uint32_t>(value.bits & kFunctionIndexMask);
+        function(module_index, function_index);
+    }
+
+    void do_call_indirect(std::uint32_t slot, std::uint32_t argc) {
+        Frame& caller = frames_.back();
+        std::uint64_t offset = 0;
+        std::size_t index = stack_.size();
+        for (std::size_t i = caller.stack_base; i < stack_.size(); ++i) {
+            if (offset == slot) {
+                index = i;
+                break;
             }
-            if (index >= globals_[owner].size()) {
-                fail(kErrBadAddress,
-                     "global address index " + std::to_string(index) +
-                         " is outside module " + std::to_string(owner) +
-                         "'s " + std::to_string(globals_[owner].size()) +
-                         " global slots");
-            }
-            return AddressTarget{false, owner, index};
+            offset += value_slot_count(stack_[i].type);
+        }
+        if (index == stack_.size()) {
+            fail(kErrBadState,
+                 "CALL_INDIRECT function value slot " + std::to_string(slot) +
+                     " is not an evaluation-stack slot of the current function");
+        }
+        if (stack_.size() - index - 1 != argc) {
+            fail(kErrCallArity,
+                 "CALL_INDIRECT passes " + std::to_string(argc) +
+                     " argument value(s) but the stack holds " +
+                     std::to_string(stack_.size() - index - 1) +
+                     " value(s) above the function value");
+        }
+        const Value function_value = stack_[index];
+        if (value_slot_count(function_value.type) != 1) {
+            fail(kErrBadFunction,
+                 "CALL_INDIRECT function value does not occupy exactly one "
+                 "8-byte slot");
+        }
+        std::uint32_t callee_module = 0;
+        std::uint32_t callee_function = 0;
+        resolve_function_handle(function_value, callee_module, callee_function);
+        const backend::LoadedFunction& target =
+            function(callee_module, callee_function);
+        if (argc != target.parameter_count) {
+            fail(kErrCallArity,
+                 "CALL_INDIRECT to function " + std::to_string(callee_function) +
+                     " of module " + std::to_string(callee_module) + " passes " +
+                     std::to_string(argc) + " argument(s), but the callee expects " +
+                     std::to_string(target.parameter_count));
+        }
+        std::vector<Value> args(stack_.begin() + static_cast<std::ptrdiff_t>(index) + 1,
+                                stack_.end());
+        stack_.resize(index);
+        push_frame(callee_module, callee_function, args);
+    }
+
+    // ---- storage cells, addresses, byte-level memory ----
+
+    // Promotes a local/global slot to a heap cell the first time its address
+    // is needed.  The cell is retained for the whole run (see cells_).
+    std::uint32_t promote_slot(std::shared_ptr<Cell>& slot_cell,
+                               const Value& current, const SemType& expected,
+                               const char* what) {
+        if (slot_cell) return slot_cell->id;
+        if (expected.kind == SemKind::Void ||
+            expected.kind == SemKind::Unknown ||
+            expected.kind == SemKind::Unsupported) {
+            fail(kErrBadType, std::string(what) +
+                                  " has no addressable storage type");
+        }
+        if (cells_.size() > kAddressCellIdMask) {
+            fail(kErrStackOverflow, "address cell limit exceeded");
+        }
+        Value value = current;
+        if (value.type.kind == SemKind::Unknown ||
+            value.type.kind == SemKind::Unsupported) {
+            value = zero_value(expected);
+        }
+        auto cell = std::make_shared<Cell>();
+        cell->id = static_cast<std::uint32_t>(cells_.size());
+        cell->value = std::move(value);
+        cells_.push_back(cell);
+        slot_cell = cell;
+        return cell->id;
+    }
+
+    struct ResolvedAddress {
+        std::uint32_t cell_id = 0;
+        std::uint32_t offset = 0;
+        std::shared_ptr<Cell> cell;
+    };
+
+    ResolvedAddress resolve_address(const Value& address) {
+        if (address.type.kind != SemKind::Address) {
+            fail(kErrBadAddress,
+                 "indirect load/store operand is a " +
+                     std::string(sem_kind_name(address.type.kind)) +
+                     " value, not an address");
         }
         if (address.bits == 0) {
             fail(kErrBadAddress, "null pointer dereference");
         }
-        fail(kErrBadAddress, "address value is not a stage-1 local/global address");
+        const std::uint8_t tag =
+            static_cast<std::uint8_t>(address.bits >> kAddressTagShift);
+        if (tag != kAddressTagCell) {
+            fail(kErrBadAddress,
+                 "address value is not a VM cell address (it may be a function "
+                 "handle or a corrupted/stale pointer)");
+        }
+        const std::uint32_t cell_id = static_cast<std::uint32_t>(
+            (address.bits >> kAddressCellIdShift) & kAddressCellIdMask);
+        if (cell_id == 0 || cell_id >= cells_.size() || !cells_[cell_id]) {
+            fail(kErrBadAddress,
+                 "address names unknown cell " + std::to_string(cell_id));
+        }
+        ResolvedAddress resolved;
+        resolved.cell_id = cell_id;
+        resolved.offset = static_cast<std::uint32_t>(address.bits & kAddressOffsetMask);
+        resolved.cell = cells_[cell_id];
+        return resolved;
     }
 
-    std::uint64_t read_address(const AddressTarget& target) const {
-        if (target.is_local) {
-            return frames_.back().locals[target.index].bits;
+    std::uint64_t root_size_of(const Value& root) const {
+        if (root.type.kind == SemKind::Unknown ||
+            root.type.kind == SemKind::Unsupported) {
+            return 0;
         }
-        return globals_[target.owner][target.index].bits;
+        return value_byte_size(root.type);
     }
 
-    void write_address(const AddressTarget& target, const Value& value) {
-        if (target.is_local) {
-            frames_.back().locals[target.index] = value;
-            return;
+    std::vector<std::uint8_t> root_bytes_of(const Value& root) const {
+        if (root.type.kind == SemKind::Aggregate) {
+            if (root.bytes.size() != root.type.size) {
+                fail(kErrBadState,
+                     "aggregate cell payload size " +
+                         std::to_string(root.bytes.size()) +
+                         " does not match its type size " +
+                         std::to_string(root.type.size));
+            }
+            return root.bytes;
         }
-        globals_[target.owner][target.index] = value;
+        const std::uint64_t n = scalar_byte_size(root.type);
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(n), 0);
+        write_le(bytes, 0, static_cast<std::size_t>(n),
+                 encode_scalar(root.type, root));
+        return bytes;
+    }
+
+    void check_address_span(const ResolvedAddress& ref, std::uint64_t width,
+                            const char* what) const {
+        const std::uint64_t root_size = root_size_of(ref.cell->value);
+        if (ref.cell->value.type.kind == SemKind::Aggregate) {
+            if (ref.cell->value.bytes.size() != ref.cell->value.type.size) {
+                fail(kErrBadState,
+                     "aggregate cell payload size does not match its type size");
+            }
+        }
+        if (ref.offset > root_size || width > root_size - ref.offset) {
+            fail(kErrBadAddress,
+                 std::string(what) + " byte range [" +
+                     std::to_string(ref.offset) + ", " +
+                     std::to_string(ref.offset + width) + ") is outside the " +
+                     std::to_string(root_size) + "-byte cell (out-of-bounds or "
+                     "stale address)");
+        }
+    }
+
+    Value read_memory(const ResolvedAddress& ref, const SemType& type) {
+        const std::uint64_t width = value_byte_size(type);
+        check_address_span(ref, width, "LOAD_IND");
+        const std::vector<std::uint8_t> bytes = root_bytes_of(ref.cell->value);
+        if (type.kind == SemKind::Aggregate) {
+            Value value;
+            value.type = type;
+            value.bytes.assign(bytes.begin() + ref.offset,
+                               bytes.begin() + ref.offset + width);
+            return value;
+        }
+        if (width == 0 || width > 8) {
+            fail(kErrBadType, "LOAD_IND has an unsupported value width");
+        }
+        const std::uint64_t raw = read_le(bytes, ref.offset,
+                                          static_cast<std::size_t>(width));
+        return decode_scalar(type, raw);
+    }
+
+    void write_memory(const ResolvedAddress& ref, const SemType& type,
+                      const Value& source) {
+        const std::uint64_t width = value_byte_size(type);
+        check_address_span(ref, width, "STORE_IND");
+        std::vector<std::uint8_t> payload(static_cast<std::size_t>(width), 0);
+        if (type.kind == SemKind::Aggregate) {
+            if (source.type.kind != SemKind::Aggregate ||
+                source.bytes.size() != type.size) {
+                fail(kErrRuntimeType,
+                     "STORE_IND of an aggregate value has a mismatched source "
+                     "value (" + std::string(sem_kind_name(source.type.kind)) +
+                     ")");
+            }
+            payload = source.bytes;
+        } else if (is_scalar_sem(type)) {
+            if (!is_scalar_sem(source.type)) {
+                fail(kErrRuntimeType,
+                     "STORE_IND of a scalar value received a " +
+                         std::string(sem_kind_name(source.type.kind)) + " value");
+            }
+            const Value converted = convert_scalar(source, type);
+            write_le(payload, 0, static_cast<std::size_t>(width),
+                     encode_scalar(type, converted));
+        } else if (type.kind == SemKind::Address || type.kind == SemKind::Function) {
+            if (source.type.kind != SemKind::Address &&
+                source.type.kind != SemKind::Function) {
+                fail(kErrRuntimeType,
+                     "STORE_IND of a pointer/function value received a " +
+                         std::string(sem_kind_name(source.type.kind)) + " value");
+            }
+            write_le(payload, 0, static_cast<std::size_t>(width), source.bits);
+        } else {
+            fail(kErrBadType, "STORE_IND has an unsupported target type");
+        }
+
+        Value& root = ref.cell->value;
+        std::vector<std::uint8_t> bytes = root_bytes_of(root);
+        std::copy(payload.begin(), payload.end(), bytes.begin() + ref.offset);
+        if (root.type.kind == SemKind::Aggregate) {
+            root.bytes = std::move(bytes);
+        } else {
+            const std::uint64_t n = scalar_byte_size(root.type);
+            root = decode_scalar(root.type,
+                                 read_le(bytes, 0, static_cast<std::size_t>(n)));
+        }
+    }
+
+    // Converts a whole value to an instruction/declared type.  This is the
+    // aggregate-copy, pointer/function-handle and scalar-conversion point used
+    // by LOAD/STORE_LOCAL, LOAD/STORE_GLOBAL and RET.
+    Value coerce_value(const Value& source, const SemType& target,
+                       const char* what) const {
+        switch (target.kind) {
+        case SemKind::Aggregate: {
+            if (source.type.kind == SemKind::Unknown) return zero_value(target);
+            if (source.type.kind != SemKind::Aggregate) {
+                fail(kErrRuntimeType,
+                     std::string(what) + " needs an aggregate value but got a " +
+                         sem_kind_name(source.type.kind));
+            }
+            if (source.bytes.size() != target.size) {
+                fail(kErrRuntimeType,
+                     std::string(what) + " aggregate copy size mismatch (" +
+                         std::to_string(source.bytes.size()) + " vs " +
+                         std::to_string(target.size) + ")");
+            }
+            Value value;
+            value.type = target;
+            value.bytes = source.bytes;
+            return value;
+        }
+        case SemKind::Address:
+        case SemKind::Function: {
+            if (source.type.kind == SemKind::Unknown) {
+                Value value;
+                value.type = target;
+                value.bits = 0;
+                return value;
+            }
+            if (source.type.kind != SemKind::Address &&
+                source.type.kind != SemKind::Function) {
+                fail(kErrRuntimeType,
+                     std::string(what) + " needs a pointer/function value but got a " +
+                         sem_kind_name(source.type.kind));
+            }
+            Value value;
+            value.type = target;
+            value.bits = source.bits;
+            return value;
+        }
+        case SemKind::Bool:
+        case SemKind::Int:
+        case SemKind::Float:
+        case SemKind::Double: {
+            if (source.type.kind == SemKind::Unknown) return zero_value(target);
+            if (!is_scalar_sem(source.type)) {
+                fail(kErrRuntimeType,
+                     std::string(what) + " needs a scalar value but got a " +
+                         sem_kind_name(source.type.kind));
+            }
+            return convert_scalar(source, target);
+        }
+        case SemKind::Void:
+            fail(kErrUnsupported, std::string(what) + " has a void type");
+        default:
+            fail(kErrBadType, std::string(what) + " has an unusable type");
+        }
+    }
+
+    Value load_slot_value(const Value& raw, const SemType& target,
+                          const char* what) const {
+        if (raw.type.kind == SemKind::Unknown ||
+            raw.type.kind == SemKind::Unsupported) {
+            return zero_value(target);
+        }
+        return coerce_value(raw, target, what);
+    }
+
+    Value fetch_local(Frame& frame, std::uint32_t slot) const {
+        if (frame.local_cells[slot]) return frame.local_cells[slot]->value;
+        return frame.locals[slot];
+    }
+
+    void store_local(Frame& frame, std::uint32_t slot, const Value& value,
+                     const SemType& target, const char* what) {
+        const Value converted = coerce_value(value, target, what);
+        if (frame.local_cells[slot]) {
+            frame.local_cells[slot]->value = converted;
+        } else {
+            frame.locals[slot] = converted;
+        }
+    }
+
+    Value fetch_global(std::uint32_t module_index, std::uint32_t slot) const {
+        if (module_index >= global_cells_.size() ||
+            slot >= global_cells_[module_index].size()) {
+            fail(kErrBadGlobal, "global slot is outside the global table");
+        }
+        if (global_cells_[module_index][slot]) {
+            return global_cells_[module_index][slot]->value;
+        }
+        return globals_[module_index][slot];
+    }
+
+    void store_global(std::uint32_t module_index, std::uint32_t slot,
+                      const Value& value, const SemType& target,
+                      const char* what) {
+        if (module_index >= global_cells_.size() ||
+            slot >= global_cells_[module_index].size()) {
+            fail(kErrBadGlobal, "global slot is outside the global table");
+        }
+        const Value converted = coerce_value(value, target, what);
+        if (global_cells_[module_index][slot]) {
+            global_cells_[module_index][slot]->value = converted;
+        } else {
+            globals_[module_index][slot] = converted;
+        }
     }
 
     // ---- arithmetic ----
@@ -1234,13 +1861,27 @@ struct D37VM::Impl {
         const Value rhs = pop_value();
         const Value lhs = pop_value();
 
-        if (is_non_scalar_kind(lhs.type) || is_non_scalar_kind(rhs.type)) {
-            fail(kErrUnsupported,
-                 "comparison of pointer/function/aggregate values is stage 2");
-        }
-
         const bool equality =
             opcode == fmt::RCSOpcode::EQ || opcode == fmt::RCSOpcode::NE;
+        const bool lhs_handle = lhs.type.kind == SemKind::Address ||
+                                lhs.type.kind == SemKind::Function;
+        const bool rhs_handle = rhs.type.kind == SemKind::Address ||
+                                rhs.type.kind == SemKind::Function;
+        if (lhs_handle || rhs_handle) {
+            if (equality && lhs_handle && rhs_handle) {
+                bool equal = lhs.bits == rhs.bits;
+                if (opcode == fmt::RCSOpcode::NE) equal = !equal;
+                push_value(make_bool_value(equal));
+                return;
+            }
+            fail(kErrCompare,
+                 "pointer/function values can only be compared for equality");
+        }
+        if (lhs.type.kind == SemKind::Aggregate ||
+            rhs.type.kind == SemKind::Aggregate) {
+            fail(kErrCompare, "aggregate values are not comparable");
+        }
+
         if (equality && lhs.type.kind == SemKind::Bool &&
             rhs.type.kind == SemKind::Bool) {
             bool equal = lhs.bits == rhs.bits;
@@ -1444,9 +2085,10 @@ struct D37VM::Impl {
                          " outside the frame's " +
                          std::to_string(frame.locals.size()) + " slots");
             }
-            const SemType type = require_scalar(module_index, instruction.b,
-                                                "LOAD_LOCAL");
-            push_value(value_from_bits(type, frame.locals[instruction.a].bits));
+            const SemType type = require_value(module_index, instruction.b,
+                                               "LOAD_LOCAL");
+            const Value raw = fetch_local(frame, instruction.a);
+            push_value(load_slot_value(raw, type, "LOAD_LOCAL"));
             return;
         }
 
@@ -1458,10 +2100,10 @@ struct D37VM::Impl {
                          " outside the frame's " +
                          std::to_string(frame.locals.size()) + " slots");
             }
-            const SemType type = require_scalar(module_index, instruction.b,
-                                                "STORE_LOCAL");
-            const Value value = convert_scalar(pop_value(), type);
-            frame.locals[instruction.a] = value;
+            const SemType type = require_value(module_index, instruction.b,
+                                               "STORE_LOCAL");
+            const Value value = pop_value();
+            store_local(frame, instruction.a, value, type, "STORE_LOCAL");
             return;
         }
 
@@ -1473,10 +2115,10 @@ struct D37VM::Impl {
                          std::to_string(instruction.a) + " outside module " +
                          std::to_string(module_index) + "'s global table");
             }
-            const SemType type = require_scalar(module_index, instruction.b,
-                                                "LOAD_GLOBAL");
-            push_value(value_from_bits(
-                type, globals_[module_index][instruction.a].bits));
+            const SemType type = require_value(module_index, instruction.b,
+                                               "LOAD_GLOBAL");
+            const Value raw = fetch_global(module_index, instruction.a);
+            push_value(load_slot_value(raw, type, "LOAD_GLOBAL"));
             return;
         }
 
@@ -1488,10 +2130,10 @@ struct D37VM::Impl {
                          std::to_string(instruction.a) + " outside module " +
                          std::to_string(module_index) + "'s global table");
             }
-            const SemType type = require_scalar(module_index, instruction.b,
-                                                "STORE_GLOBAL");
-            const Value value = convert_scalar(pop_value(), type);
-            globals_[module_index][instruction.a] = value;
+            const SemType type = require_value(module_index, instruction.b,
+                                               "STORE_GLOBAL");
+            const Value value = pop_value();
+            store_global(module_index, instruction.a, value, type, "STORE_GLOBAL");
             return;
         }
 
@@ -1518,9 +2160,42 @@ struct D37VM::Impl {
             return;
         }
 
-        case fmt::RCSOpcode::LOAD_FUNC:
-            fail(kErrUnsupported,
-                 "LOAD_FUNC is a stage-2 function-value instruction");
+        case fmt::RCSOpcode::LOAD_FUNC: {
+            const backend::LoadedModule& mod = module(module_index);
+            if (instruction.a >= mod.functions.size()) {
+                fail(kErrBadFunction,
+                     "LOAD_FUNC refers to function " +
+                         std::to_string(instruction.a) + " outside module " +
+                         std::to_string(module_index) + "'s function table");
+            }
+            const rcif::TypeRecord* value_record =
+                mod.types.find(instruction.b);
+            bool function_type = false;
+            if (value_record != nullptr) {
+                if (value_record->kind == rcif::TypeKind::Function) {
+                    function_type = true;
+                } else if (value_record->kind == rcif::TypeKind::Pointer &&
+                           value_record->base_type_id != 0) {
+                    const rcif::TypeRecord* pointee =
+                        mod.types.find(value_record->base_type_id);
+                    function_type = pointee != nullptr &&
+                                    pointee->kind == rcif::TypeKind::Function;
+                }
+            }
+            if (!function_type) {
+                fail(kErrBadType,
+                     "LOAD_FUNC result type id " +
+                         std::to_string(instruction.b) +
+                         " is not a Function or Pointer(Function) type");
+            }
+            const SemType value_type = require_value(module_index, instruction.b,
+                                                     "LOAD_FUNC");
+            Value value;
+            value.type = value_type;
+            value.bits = encode_function_handle(module_index, instruction.a);
+            push_value(value);
+            return;
+        }
 
         case fmt::RCSOpcode::ADD:
         case fmt::RCSOpcode::SUB:
@@ -1593,31 +2268,37 @@ struct D37VM::Impl {
                      "RET executed in a function with no return type (the "
                      "hidden module init function uses RET_VOID)");
             }
-            if (instruction.a != fn.return_type_id) {
+            bool matches = instruction.a == fn.return_type_id;
+            if (!matches) {
+                // An rvalue-reference return is a value return in M0: the
+                // function signature keeps the RvalueReference record, while
+                // RET carries the target value type.
+                const rcif::TypeRecord* declared =
+                    module(module_index).types.find(fn.return_type_id);
+                matches = declared != nullptr &&
+                          declared->kind == rcif::TypeKind::RvalueReference &&
+                          declared->base_type_id == instruction.a;
+            }
+            if (!matches) {
                 fail(kErrBadReturn,
                      "RET return type id " + std::to_string(instruction.a) +
                          " does not match the function header return type id " +
                          std::to_string(fn.return_type_id));
             }
             const SemType return_type =
-                type_sem(module_index, fn.return_type_id);
-            if (!is_scalar_sem(return_type)) {
-                require_scalar(module_index, fn.return_type_id,
-                               "function return");
-            }
+                require_value(module_index, instruction.a, "function return");
             if (stack_.size() != frame.stack_base + 1) {
                 fail(kErrBadState,
                      "RET expects exactly one value on the function's "
                      "evaluation stack");
             }
-            const Value value = convert_scalar(stack_.back(), return_type);
-            stack_.back() = value;
+            stack_.back() = coerce_value(stack_.back(), return_type, "RET");
             const std::size_t locals_size = frame.locals.size();
             total_locals_ -= locals_size;
             frames_.pop_back();
             if (!frames_.empty()) {
                 Frame& caller = frames_.back();
-                if (stack_.size() - caller.stack_base > caller.max_stack) {
+                if (frame_stack_slots(caller) > caller.max_stack) {
                     fail(kErrStackOverflow,
                          "return value overflows the caller's evaluation stack");
                 }
@@ -1665,8 +2346,8 @@ struct D37VM::Impl {
                  "method/virtual calls are stage-2 instructions");
 
         case fmt::RCSOpcode::CALL_INDIRECT:
-            fail(kErrUnsupported,
-                 "CALL_INDIRECT is a stage-2 function-value instruction");
+            do_call_indirect(instruction.a, instruction.b);
+            return;
 
         case fmt::RCSOpcode::NEW_OBJECT:
         case fmt::RCSOpcode::NEW_ARRAY:
@@ -1675,10 +2356,9 @@ struct D37VM::Impl {
         case fmt::RCSOpcode::LOAD_ELEM:
         case fmt::RCSOpcode::STORE_ELEM:
         case fmt::RCSOpcode::TEMP_ADDR:
-        case fmt::RCSOpcode::FIELD_ADDR:
-        case fmt::RCSOpcode::ELEM_ADDR:
             fail(kErrUnsupported,
-                 "struct/array/field/element address instructions are stage 2");
+                 "heap/field/element/temp instructions are not part of the M0 "
+                 "subset");
 
         case fmt::RCSOpcode::LOAD_STATIC:
         case fmt::RCSOpcode::STORE_STATIC:
@@ -1707,9 +2387,15 @@ struct D37VM::Impl {
                          " outside the frame's " +
                          std::to_string(frame.locals.size()) + " slots");
             }
-            const std::uint64_t encoded = encode_address(
-                kAddressTagLocal, frame.frame_id & 0xFFFFFFFFull, instruction.a);
-            push_value(make_address_value(encoded));
+            const std::uint32_t pointee = pointer_pointee_id(
+                module_index, instruction.b, "LOCAL_ADDR");
+            const SemType expected = require_value(module_index, pointee,
+                                                   "LOCAL_ADDR");
+            const Value current = fetch_local(frame, instruction.a);
+            const std::uint32_t cell_id =
+                promote_slot(frame.local_cells[instruction.a], current, expected,
+                             "LOCAL_ADDR");
+            push_value(make_address_value(encode_cell_address(cell_id, 0)));
             return;
         }
 
@@ -1721,54 +2407,140 @@ struct D37VM::Impl {
                          std::to_string(instruction.a) + " outside module " +
                          std::to_string(module_index) + "'s global table");
             }
-            if (instruction.a > kMaxAddressIndex) {
-                fail(kErrBadGlobal,
-                     "GLOBAL_ADDR index " + std::to_string(instruction.a) +
-                         " does not fit the stage-1 address encoding");
+            const std::uint32_t pointee = pointer_pointee_id(
+                module_index, instruction.b, "GLOBAL_ADDR");
+            const SemType expected = require_value(module_index, pointee,
+                                                   "GLOBAL_ADDR");
+            const Value current = fetch_global(module_index, instruction.a);
+            const std::uint32_t cell_id = promote_slot(
+                global_cells_[module_index][instruction.a], current, expected,
+                "GLOBAL_ADDR");
+            push_value(make_address_value(encode_cell_address(cell_id, 0)));
+            return;
+        }
+
+        case fmt::RCSOpcode::FIELD_ADDR: {
+            const Value base = pop_value();
+            const ResolvedAddress base_ref = resolve_address(base);
+            const std::uint32_t field_index = instruction.a;
+            const std::uint32_t owner_type = instruction.b;
+            const TypeMeta* owner = find_type_meta(module_index, owner_type);
+            if (owner == nullptr || !owner->is_struct) {
+                fail(kErrBadType,
+                     "FIELD_ADDR owner type id " + std::to_string(owner_type) +
+                         " is not a struct/class type");
             }
-            const std::uint64_t encoded = encode_address(
-                kAddressTagGlobal, module_index, instruction.a);
-            push_value(make_address_value(encoded));
+            if (field_index >= owner->field_offsets.size()) {
+                fail(kErrBadAddress,
+                     "FIELD_ADDR field " + std::to_string(field_index) +
+                         " is outside type id " + std::to_string(owner_type) +
+                         "'s " + std::to_string(owner->field_offsets.size()) +
+                         " fields");
+            }
+            const SemType field_type = require_value(
+                module_index,
+                static_cast<std::uint32_t>(
+                    owner->field_type_ids[field_index]),
+                "FIELD_ADDR");
+            const std::uint64_t field_offset = owner->field_offsets[field_index];
+            const std::uint64_t field_size = value_byte_size(field_type);
+            const std::uint64_t root_size = root_size_of(base_ref.cell->value);
+            if (base_ref.offset > root_size ||
+                owner->size > root_size - base_ref.offset) {
+                fail(kErrBadAddress,
+                     "FIELD_ADDR base does not span its " +
+                         std::to_string(owner->size) + "-byte struct inside the " +
+                         std::to_string(root_size) + "-byte cell");
+            }
+            const std::uint64_t new_offset =
+                static_cast<std::uint64_t>(base_ref.offset) + field_offset;
+            if (field_offset > owner->size ||
+                field_size > owner->size - field_offset ||
+                new_offset > kAddressOffsetMask) {
+                fail(kErrBadAddress,
+                     "FIELD_ADDR field offset is outside the addressable range");
+            }
+            push_value(make_address_value(encode_cell_address(
+                base_ref.cell_id, static_cast<std::uint32_t>(new_offset))));
+            return;
+        }
+
+        case fmt::RCSOpcode::ELEM_ADDR: {
+            const Value index_value = pop_value();
+            const Value base = pop_value();
+            const ResolvedAddress base_ref = resolve_address(base);
+            if (!is_integer_sem(index_value.type)) {
+                fail(kErrRuntimeType,
+                     "ELEM_ADDR index is not an integer value");
+            }
+            std::uint64_t index = index_value.bits;
+            if (!index_value.type.is_unsigned) {
+                const std::int64_t signed_index =
+                    static_cast<std::int64_t>(index_value.bits);
+                if (signed_index < 0) {
+                    fail(kErrBadAddress,
+                         "ELEM_ADDR negative element index " +
+                             std::to_string(signed_index));
+                }
+                index = static_cast<std::uint64_t>(signed_index);
+            }
+            const std::uint64_t stride = instruction.a;
+            if (stride == 0) {
+                fail(kErrBadAddress, "ELEM_ADDR element stride is zero");
+            }
+            if (index >
+                std::numeric_limits<std::uint64_t>::max() / stride) {
+                fail(kErrBadAddress, "ELEM_ADDR element offset overflow");
+            }
+            const std::uint64_t delta = index * stride;
+            const SemType element_type = require_value(
+                module_index, instruction.b, "ELEM_ADDR");
+            const std::uint64_t element_size = value_byte_size(element_type);
+            const std::uint64_t root_size = root_size_of(base_ref.cell->value);
+            if (base_ref.offset > root_size ||
+                delta > root_size - base_ref.offset) {
+                fail(kErrBadAddress,
+                     "ELEM_ADDR element index " + std::to_string(index) +
+                         " (stride " + std::to_string(stride) +
+                         ") is outside the " + std::to_string(root_size) +
+                         "-byte cell");
+            }
+            const std::uint64_t new_offset =
+                static_cast<std::uint64_t>(base_ref.offset) + delta;
+            if (element_size > root_size - new_offset ||
+                new_offset > kAddressOffsetMask) {
+                fail(kErrBadAddress,
+                     "ELEM_ADDR element range is outside the " +
+                         std::to_string(root_size) + "-byte cell");
+            }
+            push_value(make_address_value(encode_cell_address(
+                base_ref.cell_id, static_cast<std::uint32_t>(new_offset))));
             return;
         }
 
         case fmt::RCSOpcode::CONVERT: {
             const SemType target = type_sem(module_index, instruction.a);
-            if (target.kind == SemKind::Address ||
-                target.kind == SemKind::Function ||
-                target.kind == SemKind::Aggregate) {
-                fail(kErrUnsupported,
-                     "conversion to a " + std::string(sem_kind_name(target.kind)) +
-                         " value is stage 2");
-            }
-            if (!is_scalar_sem(target)) {
-                fail(kErrBadType,
-                     "CONVERT target type id " + std::to_string(instruction.a) +
-                         " is not a known scalar type");
-            }
-            const Value value = convert_scalar(pop_value(), target);
-            push_value(value);
+            const Value value = pop_value();
+            push_value(coerce_value(value, target, "CONVERT"));
             return;
         }
 
         case fmt::RCSOpcode::LOAD_IND: {
             const Value address = pop_value();
-            const SemType type = require_scalar(module_index, instruction.b,
-                                                "LOAD_IND");
-            const AddressTarget target = resolve_address(address);
-            const std::uint64_t bits = read_address(target);
-            push_value(value_from_bits(type, bits));
+            const SemType type = require_value(module_index, instruction.b,
+                                               "LOAD_IND");
+            const ResolvedAddress target = resolve_address(address);
+            push_value(read_memory(target, type));
             return;
         }
 
         case fmt::RCSOpcode::STORE_IND: {
             const Value address = pop_value();
             const Value value = pop_value();
-            const SemType type = require_scalar(module_index, instruction.b,
-                                                "STORE_IND");
-            const Value converted = convert_scalar(value, type);
-            const AddressTarget target = resolve_address(address);
-            write_address(target, converted);
+            const SemType type = require_value(module_index, instruction.b,
+                                               "STORE_IND");
+            const ResolvedAddress target = resolve_address(address);
+            write_memory(target, type, value);
             return;
         }
         }
@@ -1818,9 +2590,12 @@ struct D37VM::Impl {
 
     void reset() {
         globals_.clear();
+        global_cells_.clear();
         frames_.clear();
         stack_.clear();
         type_cache_.clear();
+        cells_.clear();
+        cells_.push_back(nullptr); // cell id 0 is the null address
         steps_ = 0;
         next_frame_id_ = 1;
         total_locals_ = 0;

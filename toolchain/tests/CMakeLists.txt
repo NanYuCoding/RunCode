@@ -43,3 +43,11 @@ add_test(NAME rc_rcs_loader_tests COMMAND rc_rcs_loader_tests $<TARGET_FILE:RunC
 add_executable(rc_d37_vm_tests d37_vm_tests.cpp)
 target_link_libraries(rc_d37_vm_tests PRIVATE RunCodeRunner rc_backend rc_compiler)
 add_test(NAME rc_d37_vm_tests COMMAND rc_d37_vm_tests $<TARGET_FILE:RunCodeCLI>)
+
+add_executable(rc_d37_vm_conformance d37_vm_conformance.cpp)
+target_link_libraries(rc_d37_vm_conformance PRIVATE RunCodeRunner rc_backend rc_compiler)
+add_test(
+    NAME rc_d37_vm_conformance
+    COMMAND rc_d37_vm_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m0/manifest.tsv
+)
