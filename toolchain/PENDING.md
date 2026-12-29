@@ -291,15 +291,19 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
   M0 指针（nullptr、&/*/->、p[i]、转换/比较、struct/数组/void/递归指针、指针字段）
   M0 lvalue 引用（T& 局部/参数/返回、引用返回调用、const/auto&、引用链/重载）
   M0 rvalue 引用（T&& 参数临时物化/返回按值；仅 scalar/enum/nominal-scalar/pointer）
-  D17 IR 伪指令 Pop=0x3C
+  M0 ternary/短接 &&||、compound/++--、sizeof、标量 null、exit
+  M0 host CALL_NATIVE/IMPORTS（direct host print；Import.kind=0 当前口径）
+  D17 IR 伪指令 Pop=0x3C、Exit=0x3D
 ```
 
 ```text
 仍需实现：
   M0 lowering 的其余结构：
-    函数值/函数指针、ternary/&&/||/compound/++--/exit；struct ABI（参数/返回/
-    调用）、数组 ABI/整数组值/拷贝、数组边界检查、sizeof；host print 需要
-    import/ABI 支持；全局数组/指针/struct 非零初始化；
+    函数值/函数指针；struct ABI（参数/返回/调用）、数组 ABI/整数组值/拷贝、
+    数组边界检查；全局数组/指针/struct 非零初始化（隐式 init 函数）；
+    nominal array base、rvalue ref array/struct targets、named pointee const；
+    empty struct sizeof 当前 checker 为 0 而 lowering 按 1/align1，需统一；
+    host reference returns / 非 direct host 用法仍拒绝；
     named TypeRecord flags/const 与类型符号（TYPES 有记录，但未加 SymbolKind::Type）；
     未使用的不可表示命名类型会被跳过、使用时才拒绝
   TYPES/跨表引用的解析/校验

@@ -53,6 +53,21 @@ Lowered lower_source(const char* source) {
     return result;
 }
 
+Lowered lower_source_with_hosts(const char* source, const rc::HostTable& hosts) {
+    Lowered result;
+    rc::Compiler compiler(hosts);
+    result.compile_ok = compiler.compile(source, result.program,
+                                         result.compile_diagnostics, false);
+    if (!result.compile_ok) return result;
+    result.lower_ok = rc::lower_to_rcif(result.program, compiler.hosts(),
+                                        result.file, result.lowering_diagnostics);
+    if (!result.lower_ok) return result;
+    result.bytes = result.file.serialize();
+    result.parsed = rcif::RcifFile::parse(result.bytes);
+    result.roundtrip = true;
+    return result;
+}
+
 bool expect_lowered(const Lowered& lowered, const char* name) {
     CHECK(lowered.compile_ok);
     if (!lowered.compile_ok) {
@@ -301,6 +316,51 @@ bool has_null_constant(const rcif::ConstPool& constants,
             constant.type_ref == type_ref) {
             return true;
         }
+    }
+    return false;
+}
+
+bool has_u64_constant_value(const rcif::ConstPool& constants,
+                            std::uint64_t value) {
+    for (const rcif::Constant& constant : constants.constants) {
+        if (constant.kind == rcif::ConstKind::U64 &&
+            constant.u64_value == value) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_i64_constant_value(const rcif::ConstPool& constants,
+                            std::int64_t value) {
+    for (const rcif::Constant& constant : constants.constants) {
+        if (constant.kind == rcif::ConstKind::I64 &&
+            constant.i64_value == value) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_f64_constant_value(const rcif::ConstPool& constants, double value) {
+    for (const rcif::Constant& constant : constants.constants) {
+        if (constant.kind == rcif::ConstKind::F64 &&
+            constant.f64_value == value) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool strings_contain(const rcif::StringTable& strings,
+                     const std::string& value) {
+    std::uint32_t index = 0;
+    return strings.find(value, index);
+}
+
+bool has_const_kind(const rcif::ConstPool& constants, rcif::ConstKind kind) {
+    for (const rcif::Constant& constant : constants.constants) {
+        if (constant.kind == kind) return true;
     }
     return false;
 }
@@ -6593,8 +6653,20 @@ void test_global_rejections() {
                     2);
     expect_rejected("global cast initializer",
                     "int g = (int)1; int main() { return g; }", 1);
-    expect_rejected("global null initializer",
-                    "bool g = null; int main() { return 0; }", 1);
+    {
+        // `null` is the ordinary zero value: as a scalar global initializer it
+        // becomes a zero constant of the checker-resolved target type.
+        Lowered lowered = lower_source(
+            "bool g = null; int main() { return 0; }");
+        if (expect_lowered(lowered, "global null initializer")) {
+            const rcif::GlobalTable globals = lowered.parsed.globals();
+            CHECK(globals.globals.size() == 1);
+            if (globals.globals.size() == 1) {
+                CHECK(globals.globals[0].init_kind ==
+                      rcif::GlobalInitKind::Const);
+            }
+        }
+    }
     // An unsupported initializer must fail at its own location even when it is
     // nested inside a supported unary operator.
     expect_rejected("nested unsupported global initializer",
@@ -6638,8 +6710,13 @@ void test_composite_rejections() {
 }
 
 void test_rejections() {
-    expect_rejected("increment in for step",
-                    "int main() { for (int i = 0; i < 1; i++) { } return 0; }");
+    {
+        // ++/-- in a for step is now lowered; the step expression is a
+        // discarded postfix update.
+        Lowered lowered = lower_source(
+            "int main() { for (int i = 0; i < 1; i++) { } return 0; }");
+        expect_lowered(lowered, "increment in for step");
+    }
     {
         // A reference local is now supported (it binds x's address and the
         // return reads the target through it).
@@ -6660,45 +6737,957 @@ void test_rejections() {
     expect_rejected(
         "array element assignment used as an expression",
         "int main() { int[2] a; int x = (a[0] = 1); return x; }", 1);
-    expect_rejected("host call",
-                    "int main() { print(1); return 0; }");
-    expect_rejected("sizeof",
-                    "int main() { unsigned long s = sizeof(int); return 0; }");
-    expect_rejected("null literal",
-                    "int main() { bool b = null; return 0; }");
-    expect_rejected("ternary",
-                    "int main() { return true ? 1 : 2; }");
-    expect_rejected(
-        "short-circuit and",
-        "bool both(bool a, bool b) { return a && b; } "
-        "int main() { return 0; }");
-    expect_rejected(
-        "short-circuit or",
-        "bool either(bool a, bool b) { return a || b; } "
-        "int main() { return 0; }");
-    expect_rejected("compound assignment",
-                    "int main() { int x = 0; x += 1; return x; }");
-    expect_rejected("increment",
-                    "int main() { int x = 0; x++; return x; }");
-    expect_rejected("exit statement",
-                    "int main() { exit(0); }");
     expect_rejected(
         "call to declaration without definition",
         "int f(int x); int main() { return f(1); }");
     expect_rejected(
         "non-void function fallthrough",
         "int f() { } int main() { return 0; }");
-    expect_rejected(
-        "unsupported default expression",
-        "int f(int a = true ? 1 : 2) { return a; } int main() { return f(); }");
-    expect_rejected(
-        "unsupported construct location",
-        "int main() {\n"
-        "  int x = 1;\n"
-        "  x += 1;\n"
-        "  return 0;\n"
-        "}\n",
-        3);
+
+    // The remaining M0 expression/statement forms are now lowered. They have
+    // dedicated positive tests below; keep a simple smoke check here so this
+    // function still covers the former rejection list in one place.
+    const char* supported[] = {
+        "int main() { print(1); return 0; }",
+        "int main() { unsigned long s = sizeof(int); return 0; }",
+        "int main() { bool b = null; return 0; }",
+        "int main() { return true ? 1 : 2; }",
+        "bool both(bool a, bool b) { return a && b; } int main() { return 0; }",
+        "bool either(bool a, bool b) { return a || b; } int main() { return 0; }",
+        "int main() { int x = 0; x += 1; return x; }",
+        "int main() { int x = 0; x++; return x; }",
+        "int main() { exit(0); }",
+        "int f(int a = true ? 1 : 2) { return a; } int main() { return f(); }",
+        "int main() {\n  int x = 1;\n  x += 1;\n  return 0;\n}\n",
+    };
+    for (const char* source : supported) {
+        Lowered lowered = lower_source(source);
+        expect_lowered(lowered, "newly supported M0 form");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// M0 ternary, short-circuit logical operators, compound assignment,
+// increment/decrement, sizeof, null zero, exit and host imports
+// ---------------------------------------------------------------------------
+
+void test_ternary_lowering() {
+    {
+        Lowered lowered = lower_source(
+            "int main() { int x = true ? 10 : 20; return x; }");
+        if (expect_lowered(lowered, "ternary basic")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                const rcif::Function& function = module.functions[0];
+                CHECK(function.local_count == 2);
+                CHECK(function.blocks.size() == 4);
+                CHECK(ends_with_cond_br(block_with_id(function, 0), 1, 2));
+                CHECK(ends_with_br(block_with_id(function, 1), 3));
+                CHECK(ends_with_br(block_with_id(function, 2), 3));
+                CHECK(ends_with_opcode(block_with_id(function, 3),
+                                       rcif::Opcode::Ret));
+                CHECK(count_opcode(function, rcif::Opcode::CondBr) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Land) == 0);
+                CHECK(count_opcode(function, rcif::Opcode::Lor) == 0);
+                CHECK(all_blocks_terminated(function));
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { long l = 2; long x = true ? 1 : l; return (int)x; }");
+        if (expect_lowered(lowered, "ternary branch conversion")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                const rcif::Function& function = module.functions[0];
+                CHECK(function.local_count == 3);
+                CHECK(function.blocks.size() == 4);
+                CHECK(has_opcode(block_with_id(function, 1),
+                                 rcif::Opcode::Cast));
+                CHECK(!has_opcode(block_with_id(function, 2),
+                                  rcif::Opcode::Cast));
+                CHECK(all_blocks_terminated(function));
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "struct S { int a; } "
+            "int main() { S a = {1}; S b = {2}; S c = true ? a : b; "
+            "return c.a; }");
+        if (expect_lowered(lowered, "ternary struct result")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                const rcif::Function& function = module.functions[0];
+                CHECK(function.local_count == 4);
+                CHECK(function.blocks.size() == 4);
+                CHECK(count_opcode(function, rcif::Opcode::CondBr) == 1);
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { int x = 1; int* p = &x; "
+            "int* q = true ? p : nullptr; "
+            "return (q == nullptr) ? 0 : 1; }");
+        if (expect_lowered(lowered, "ternary pointer result")) {
+            CHECK(has_const_kind(lowered.parsed.constants(),
+                                 rcif::ConstKind::Null));
+        }
+    }
+}
+
+void test_logical_short_circuit_lowering() {
+    {
+        Lowered lowered = lower_source(
+            "bool both(bool a, bool b) { return a && b; } "
+            "int main() { return 0; }");
+        if (expect_lowered(lowered, "short-circuit and")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 2);
+            if (module.functions.size() == 2) {
+                const rcif::Function& function = module.functions[0];
+                CHECK(function.local_count == 3);
+                CHECK(function.blocks.size() == 3);
+                CHECK(ends_with_cond_br(block_with_id(function, 0), 1, 2));
+                CHECK(ends_with_br(block_with_id(function, 1), 2));
+                CHECK(ends_with_opcode(block_with_id(function, 2),
+                                       rcif::Opcode::Ret));
+                CHECK(count_opcode(function, rcif::Opcode::Land) == 0);
+                CHECK(count_opcode(function, rcif::Opcode::Lor) == 0);
+                CHECK(count_opcode(function, rcif::Opcode::CondBr) == 1);
+                CHECK(all_blocks_terminated(function));
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "bool either(bool a, bool b) { return a || b; } "
+            "int main() { return 0; }");
+        if (expect_lowered(lowered, "short-circuit or")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 2);
+            if (module.functions.size() == 2) {
+                const rcif::Function& function = module.functions[0];
+                CHECK(function.local_count == 3);
+                CHECK(function.blocks.size() == 3);
+                CHECK(ends_with_cond_br(block_with_id(function, 0), 2, 1));
+                CHECK(ends_with_br(block_with_id(function, 1), 2));
+                CHECK(count_opcode(function, rcif::Opcode::Land) == 0);
+                CHECK(count_opcode(function, rcif::Opcode::Lor) == 0);
+                CHECK(all_blocks_terminated(function));
+            }
+        }
+    }
+    {
+        // The rhs is only reachable from the short-circuit block: a false lhs
+        // for && must not execute the call.
+        Lowered lowered = lower_source(
+            "bool f() { return true; } "
+            "int main() { bool x = false && f(); return 0; }");
+        if (expect_lowered(lowered, "short-circuit and side effect")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 2);
+            if (module.functions.size() == 2) {
+                const rcif::Function& main_function = module.functions[1];
+                const rcif::Block* join =
+                    block_with_id(main_function, 2);
+                CHECK(ends_with_cond_br(block_with_id(main_function, 0), 1, 2));
+                CHECK(block_with_id(main_function, 1) != nullptr &&
+                      has_opcode(block_with_id(main_function, 1),
+                                 rcif::Opcode::Call));
+                CHECK(join != nullptr && !has_opcode(join, rcif::Opcode::Call));
+                CHECK(count_opcode(main_function, rcif::Opcode::Call) == 1);
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "bool f() { return true; } "
+            "int main() { bool x = true || f(); return 0; }");
+        if (expect_lowered(lowered, "short-circuit or side effect")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 2);
+            if (module.functions.size() == 2) {
+                const rcif::Function& main_function = module.functions[1];
+                CHECK(ends_with_cond_br(block_with_id(main_function, 0), 2, 1));
+                CHECK(block_with_id(main_function, 1) != nullptr &&
+                      has_opcode(block_with_id(main_function, 1),
+                                 rcif::Opcode::Call));
+                CHECK(block_with_id(main_function, 2) != nullptr &&
+                      !has_opcode(block_with_id(main_function, 2),
+                                  rcif::Opcode::Call));
+            }
+        }
+    }
+    {
+        // The checker resolves null to bool in logical contexts; the null
+        // operand lowers to a false bool constant, never to a pointer.
+        Lowered lowered = lower_source(
+            "bool f(bool a, bool b) { return a && (null || b); } "
+            "int main() { bool x = null || null; if (null) { return 1; } "
+            "return 0; }");
+        expect_lowered(lowered, "null-bool short circuit");
+        CHECK(!has_const_kind(lowered.parsed.constants(),
+                              rcif::ConstKind::Null));
+    }
+}
+
+void test_compound_assignment_lowering() {
+    {
+        Lowered lowered = lower_source(
+            "int main() { int x = 1; "
+            "x += 2; x -= 3; x *= 4; x /= 5; x %= 6; "
+            "x &= 7; x |= 8; x ^= 9; x <<= 1; x >>= 1; return x; }");
+        if (expect_lowered(lowered, "compound assignment all operators")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                const rcif::Function& function = module.functions[0];
+                CHECK(function.local_count == 21);
+                CHECK(function.blocks.size() == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Add) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Sub) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Mul) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Div) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Mod) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::And) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Or) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Xor) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Shl) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Shr) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Land) == 0);
+                CHECK(count_opcode(function, rcif::Opcode::Lor) == 0);
+            }
+        }
+    }
+    {
+        // A reference-returning call in the lvalue chain is evaluated once.
+        Lowered lowered = lower_source(
+            "int g = 0; int& get() { g++; return g; } "
+            "int main() { get() += 2; return 0; }");
+        if (expect_lowered(lowered, "compound assignment side-effectful lvalue")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 2);
+            if (module.functions.size() == 2) {
+                const rcif::Function& main_function = module.functions[1];
+                CHECK(count_opcode(main_function, rcif::Opcode::Call) == 1);
+                CHECK(count_opcode(main_function, rcif::Opcode::Add) == 1);
+                CHECK(all_blocks_terminated(main_function));
+            }
+        }
+    }
+    {
+        // The index increment is part of the lvalue address chain and runs
+        // once; the compound add itself is the second ADD instruction.
+        Lowered lowered = lower_source(
+            "int main() { int[2] a = {1, 2}; int i = 0; "
+            "a[i++] += 5; return 0; }");
+        if (expect_lowered(lowered, "compound assignment index side effect")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                const rcif::Function& function = module.functions[0];
+                CHECK(count_opcode(function, rcif::Opcode::Add) == 2);
+                CHECK(count_opcode(function, rcif::Opcode::Div) == 0);
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { char c = 1; c += 2; c -= 1; c *= 3; c /= 2; "
+            "c %= 2; c &= 7; c |= 8; c ^= 1; c <<= 1; c >>= 1; return c; }");
+        expect_lowered(lowered, "compound assignment narrow target conversions");
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { double d = 1.0; d += 2; d -= 0.5; d *= 3; "
+            "d /= 2; return (int)d; }");
+        if (expect_lowered(lowered, "compound assignment floating target")) {
+            CHECK(has_f64_constant_value(lowered.parsed.constants(), 1.0));
+        }
+    }
+    {
+        // A floating common type has no M0 %= or bitwise compound semantics.
+        expect_rejected("floating compound modulo",
+                        "int main() { double d = 1.0; d %= 2; return 0; }");
+    }
+}
+
+void test_incdec_lowering() {
+    {
+        Lowered lowered = lower_source(
+            "int main() { int x = 5; int y = x++; return y; }");
+        if (expect_lowered(lowered, "postfix increment value")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                // x, y, hidden address temp, hidden old-value temp.
+                CHECK(module.functions[0].local_count == 4);
+                CHECK(count_opcode(module.functions[0], rcif::Opcode::Add) == 1);
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { int x = 5; int y = ++x; return y; }");
+        if (expect_lowered(lowered, "prefix increment value")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                // x, y and the hidden address temp; prefix does not preserve
+                // the old value.
+                CHECK(module.functions[0].local_count == 3);
+                CHECK(count_opcode(module.functions[0], rcif::Opcode::Add) == 1);
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { int x = 5; x++; return 0; }");
+        if (expect_lowered(lowered, "postfix increment discarded")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                // The old value is not needed, so only the address temp exists.
+                CHECK(module.functions[0].local_count == 2);
+                CHECK(count_opcode(module.functions[0], rcif::Opcode::Pop) == 0);
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int g = 0; int& get() { g++; return g; } "
+            "int main() { int x = get()++; return x; }");
+        if (expect_lowered(lowered, "incdec side-effectful lvalue")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 2);
+            if (module.functions.size() == 2) {
+                const rcif::Function& main_function = module.functions[1];
+                CHECK(count_opcode(main_function, rcif::Opcode::Call) == 1);
+                CHECK(count_opcode(main_function, rcif::Opcode::Add) == 1);
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { int[2] a = {1, 2}; int i = 0; "
+            "a[i++]++; return 0; }");
+        if (expect_lowered(lowered, "incdec index side effect")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                const rcif::Function& function = module.functions[0];
+                // One ADD for the index increment, one for the element update.
+                CHECK(count_opcode(function, rcif::Opcode::Add) == 2);
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "enum E { A, B } struct S { int v; } int g = 1; "
+            "int main() { int x = 1; int& r = x; int[2] a = {1, 2}; "
+            "int* p = &x; S s = {1}; E e = E::A; int i = 0; "
+            "x++; g--; s.v++; a[i]++; (*p)++; r++; ++e; "
+            "return x + g + s.v + a[i] + (int)e; }");
+        expect_lowered(lowered, "incdec all lvalue target kinds");
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { double d = 1.0; d++; ++d; d--; return (int)d; }");
+        if (expect_lowered(lowered, "incdec floating")) {
+            CHECK(has_f64_constant_value(lowered.parsed.constants(), 1.0));
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { for (int i = 0; i < 2; i++) { } return 0; }");
+        expect_lowered(lowered, "incdec for step");
+    }
+}
+
+void test_sizeof_lowering() {
+    {
+        Lowered lowered = lower_source(
+            "int main() { return (int)(sizeof(char) + sizeof(short) + "
+            "sizeof(int) + sizeof(long) + sizeof(float) + sizeof(double) + "
+            "sizeof(bool)); }");
+        if (expect_lowered(lowered, "sizeof scalar types")) {
+            const rcif::ConstPool constants = lowered.parsed.constants();
+            CHECK(has_u64_constant_value(constants, 1));
+            CHECK(has_u64_constant_value(constants, 2));
+            CHECK(has_u64_constant_value(constants, 4));
+            CHECK(has_u64_constant_value(constants, 8));
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "unsigned long g = sizeof(int); int main() { return 0; }");
+        if (expect_lowered(lowered, "sizeof global initializer")) {
+            const rcif::GlobalTable globals = lowered.parsed.globals();
+            CHECK(globals.globals.size() == 1);
+            if (globals.globals.size() == 1) {
+                CHECK(globals.globals[0].init_kind ==
+                      rcif::GlobalInitKind::Const);
+            }
+            CHECK(has_u64_constant_value(lowered.parsed.constants(), 4));
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "enum E { A, B } int main() { return (int)sizeof(E); }");
+        if (expect_lowered(lowered, "sizeof enum")) {
+            CHECK(has_u64_constant_value(lowered.parsed.constants(), 4));
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "struct S { char c; int i; char d; } "
+            "int main() { return (int)sizeof(S); }");
+        if (expect_lowered(lowered, "sizeof padded struct")) {
+            CHECK(has_u64_constant_value(lowered.parsed.constants(), 12));
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "struct T { char c; int[3] a; short s; } "
+            "int main() { return (int)sizeof(T); }");
+        if (expect_lowered(lowered, "sizeof struct with array field")) {
+            CHECK(has_u64_constant_value(lowered.parsed.constants(), 20));
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "struct E { } int main() { return (int)sizeof(E); }");
+        if (expect_lowered(lowered, "sizeof empty struct")) {
+            // M0 empty-record layout: size 1 (alignment 1).
+            CHECK(has_u64_constant_value(lowered.parsed.constants(), 1));
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { return (int)(sizeof(int[3]) + sizeof(int*[2])); }");
+        if (expect_lowered(lowered, "sizeof arrays")) {
+            const rcif::ConstPool constants = lowered.parsed.constants();
+            CHECK(has_u64_constant_value(constants, 12));
+            CHECK(has_u64_constant_value(constants, 16));
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "type Buffer char[16] type U char type P int* "
+            "int main() { return (int)(sizeof(Buffer) + sizeof(U) + "
+            "sizeof(P)); }");
+        if (expect_lowered(lowered, "sizeof nominal underlying types")) {
+            const rcif::ConstPool constants = lowered.parsed.constants();
+            CHECK(has_u64_constant_value(constants, 16));
+            CHECK(has_u64_constant_value(constants, 1));
+            CHECK(has_u64_constant_value(constants, 8));
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { return (int)(sizeof(int*) + "
+            "sizeof(int(int, int)*) + sizeof(int&)); }");
+        if (expect_lowered(lowered, "sizeof pointer function-pointer reference")) {
+            CHECK(has_u64_constant_value(lowered.parsed.constants(), 8));
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { int x = 1; unsigned long s = sizeof(x++); "
+            "return (int)s; }");
+        if (expect_lowered(lowered, "sizeof expression is not evaluated")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                const rcif::Function& function = module.functions[0];
+                CHECK(function.local_count == 2);
+                CHECK(count_opcode(function, rcif::Opcode::Add) == 0);
+                CHECK(count_opcode(function, rcif::Opcode::Const) == 2);
+            }
+            CHECK(has_u64_constant_value(lowered.parsed.constants(), 4));
+        }
+    }
+    {
+        // Hand-built incomplete struct types are rejected with the stable
+        // lowering error even when the checker is bypassed.
+        rc::Program program = manual_main_program({});
+        auto struct_decl = std::make_shared<rc::StructDecl>();
+        struct_decl->name = "Incomplete";
+        struct_decl->complete = false;
+        rc::TopDecl top;
+        top.kind = rc::TopKind::Struct;
+        top.struct_decl = struct_decl;
+        program.declarations.push_back(top);
+        auto size_expr = std::make_shared<rc::Expr>();
+        size_expr->kind = rc::ExprKind::Sizeof;
+        size_expr->target_type = rc::makeStructType("Incomplete");
+        size_expr->type = rc::makeScalar(rc::TypeKind::Long, true);
+        auto ret = std::make_shared<rc::Stmt>();
+        ret->kind = rc::StmtKind::Return;
+        ret->expr = size_expr;
+        program.declarations[0].function->body.push_back(ret);
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(!rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        CHECK(!diagnostics.entries().empty());
+        if (!diagnostics.entries().empty()) {
+            CHECK(diagnostics.entries().front().code == "E_LOWER_UNSUPPORTED");
+        }
+    }
+    {
+        // sizeof of a function value type is not representable (a function
+        // pointer, handled above, is 8).
+        rc::Program program = manual_main_program({});
+        auto size_expr = std::make_shared<rc::Expr>();
+        size_expr->kind = rc::ExprKind::Sizeof;
+        size_expr->target_type = rc::makeFunctionType(
+            rc::makeScalar(rc::TypeKind::Int), {});
+        size_expr->type = rc::makeScalar(rc::TypeKind::Long, true);
+        auto ret = std::make_shared<rc::Stmt>();
+        ret->kind = rc::StmtKind::Return;
+        ret->expr = size_expr;
+        program.declarations[0].function->body.push_back(ret);
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(!rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        CHECK(!diagnostics.entries().empty());
+        if (!diagnostics.entries().empty()) {
+            CHECK(diagnostics.entries().front().code == "E_LOWER_UNSUPPORTED");
+        }
+    }
+}
+
+void test_null_scalar_lowering() {
+    {
+        Lowered lowered = lower_source(
+            "int take(int x) { return x; } "
+            "int main() { int i = null; bool b = null; char c = null; "
+            "double d = null; i = null; i = take(null); "
+            "if (null) { return 1; } "
+            "bool e = null && true; bool f = !null; bool g = (null == b); "
+            "return i + (int)b + (int)c + (int)d + (int)e + (int)f + "
+            "(int)g; }");
+        if (expect_lowered(lowered, "null scalar zero contexts")) {
+            const rcif::ConstPool constants = lowered.parsed.constants();
+            CHECK(!has_const_kind(constants, rcif::ConstKind::Null));
+            CHECK(has_i64_constant_value(constants, 0));
+            CHECK(has_f64_constant_value(constants, 0.0));
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int f() { return null; } int main() { return f(); }");
+        if (expect_lowered(lowered, "null return scalar zero")) {
+            CHECK(has_i64_constant_value(lowered.parsed.constants(), 0));
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "bool g = null; int gi = null; double gd = null; "
+            "int main() { return 0; }");
+        if (expect_lowered(lowered, "global null scalar zero")) {
+            const rcif::GlobalTable globals = lowered.parsed.globals();
+            CHECK(globals.globals.size() == 3);
+            if (globals.globals.size() == 3) {
+                for (const rcif::Global& global : globals.globals) {
+                    CHECK(global.init_kind == rcif::GlobalInitKind::Const);
+                }
+            }
+            CHECK(has_i64_constant_value(lowered.parsed.constants(), 0));
+            CHECK(has_f64_constant_value(lowered.parsed.constants(), 0.0));
+        }
+    }
+    {
+        // The checker does not admit null for enums, but a hand-built Program
+        // can: null still lowers to a zero constant of the enum target type.
+        auto enum_decl = std::make_shared<rc::EnumDecl>();
+        enum_decl->name = "E";
+        enum_decl->complete = true;
+        rc::EnumMember member;
+        member.name = "A";
+        member.value = 0;
+        enum_decl->members.push_back(member);
+        rc::TopDecl enum_top;
+        enum_top.kind = rc::TopKind::Enum;
+        enum_top.enum_decl = enum_decl;
+        auto null_expr = std::make_shared<rc::Expr>();
+        null_expr->kind = rc::ExprKind::NullLiteral;
+        null_expr->null_value = true;
+        null_expr->type = rc::makeNullType();
+        rc::Program program = manual_main_program(
+            {manual_local_decl(rc::makeEnumType("E"), "e", null_expr)});
+        program.declarations.push_back(enum_top);
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        if (diagnostics.entries().empty()) {
+            CHECK(has_i64_constant_value(file.constants(), 0));
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "struct S { int a; } int main() { S s = null; s = null; "
+            "return s.a; }");
+        expect_lowered(lowered, "null struct aggregate zero");
+    }
+    {
+        // A hand-built ternary with a null branch resolves the branch to the
+        // checker-resolved scalar result type.
+        rc::Program program = manual_main_program({});
+        auto int_type = rc::makeScalar(rc::TypeKind::Int);
+        auto bool_type = rc::makeScalar(rc::TypeKind::Bool);
+        auto cond = std::make_shared<rc::Expr>();
+        cond->kind = rc::ExprKind::BoolLiteral;
+        cond->bool_value = true;
+        cond->type = bool_type;
+        auto yes = std::make_shared<rc::Expr>();
+        yes->kind = rc::ExprKind::IntLiteral;
+        yes->int_value = 7;
+        yes->type = int_type;
+        auto no = std::make_shared<rc::Expr>();
+        no->kind = rc::ExprKind::NullLiteral;
+        no->null_value = true;
+        no->type = rc::makeNullType();
+        auto ternary = std::make_shared<rc::Expr>();
+        ternary->kind = rc::ExprKind::Ternary;
+        ternary->lhs = cond;
+        ternary->rhs = yes;
+        ternary->third = no;
+        ternary->type = int_type;
+        auto ret = std::make_shared<rc::Stmt>();
+        ret->kind = rc::StmtKind::Return;
+        ret->expr = ternary;
+        program.declarations[0].function->body.push_back(ret);
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        if (diagnostics.entries().empty()) {
+            const rcif::IrModule module = file.ir();
+            CHECK(!module.functions.empty());
+        }
+    }
+    {
+        // Keep null invalid for pointers; nullptr remains the pointer-only
+        // literal. The checker normally rejects this, so exercise a hand-built
+        // Program.
+        auto pointer_type = rc::makePointer(rc::makeScalar(rc::TypeKind::Int));
+        auto null_expr = std::make_shared<rc::Expr>();
+        null_expr->kind = rc::ExprKind::NullLiteral;
+        null_expr->null_value = true;
+        null_expr->type = rc::makeNullType();
+        rc::Program program = manual_main_program(
+            {manual_local_decl(pointer_type, "p", null_expr)});
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(!rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        CHECK(!diagnostics.entries().empty());
+        if (!diagnostics.entries().empty()) {
+            CHECK(diagnostics.entries().front().code == "E_LOWER_UNSUPPORTED");
+        }
+    }
+}
+
+void test_exit_lowering() {
+    {
+        Lowered lowered = lower_source(
+            "int main() { exit(3); return 0; }");
+        if (expect_lowered(lowered, "exit basic")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                const rcif::Function& function = module.functions[0];
+                const rcif::Block* block = block_with_id(function, 0);
+                CHECK(block != nullptr);
+                CHECK(has_opcode(block, rcif::Opcode::Exit));
+                CHECK(ends_with_opcode(block, rcif::Opcode::Unreachable));
+                if (block) {
+                    const std::size_t exit_pos = opcode_position_in_block(
+                        *block, rcif::Opcode::Exit);
+                    const std::size_t unreachable_pos =
+                        opcode_position_in_block(*block,
+                                                 rcif::Opcode::Unreachable);
+                    CHECK(exit_pos != static_cast<std::size_t>(-1));
+                    CHECK(unreachable_pos != static_cast<std::size_t>(-1));
+                    CHECK(exit_pos + 1 == unreachable_pos);
+                    CHECK(block->instructions[exit_pos].type_ref == 0);
+                    CHECK(block->instructions[exit_pos].operands.empty());
+                }
+                CHECK(count_opcode(function, rcif::Opcode::Exit) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Ret) == 0);
+                CHECK(all_blocks_terminated(function));
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { if (true) { exit(1); } else { exit(2); } "
+            "return 3; }");
+        if (expect_lowered(lowered, "exit in branches")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                const rcif::Function& function = module.functions[0];
+                CHECK(count_opcode(function, rcif::Opcode::Exit) == 2);
+                CHECK(count_opcode(function, rcif::Opcode::Ret) == 0);
+                CHECK(count_opcode(function, rcif::Opcode::Unreachable) == 3);
+                CHECK(ends_with_opcode(block_with_id(function, 1),
+                                       rcif::Opcode::Unreachable));
+                CHECK(ends_with_opcode(block_with_id(function, 2),
+                                       rcif::Opcode::Unreachable));
+                CHECK(ends_with_opcode(block_with_id(function, 3),
+                                       rcif::Opcode::Unreachable));
+                CHECK(!has_i64_constant_value(lowered.parsed.constants(), 3));
+                CHECK(all_blocks_terminated(function));
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { exit(0); int x = 1; return x; }");
+        if (expect_lowered(lowered, "exit ignores unreachable statements")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                const rcif::Function& function = module.functions[0];
+                CHECK(function.local_count == 0);
+                CHECK(count_opcode(function, rcif::Opcode::AddrLocal) == 0);
+                CHECK(!has_i64_constant_value(lowered.parsed.constants(), 1));
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { int i = 0; while (i < 3) { exit(1); } "
+            "return 0; }");
+        if (expect_lowered(lowered, "exit in loop")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                const rcif::Function& function = module.functions[0];
+                CHECK(has_opcode(block_with_id(function, 2),
+                                 rcif::Opcode::Exit));
+                CHECK(ends_with_opcode(block_with_id(function, 2),
+                                       rcif::Opcode::Unreachable));
+                CHECK(ends_with_opcode(block_with_id(function, 3),
+                                       rcif::Opcode::Ret));
+                CHECK(count_opcode(function, rcif::Opcode::Exit) == 1);
+                CHECK(all_blocks_terminated(function));
+            }
+        }
+    }
+}
+
+void test_host_import_lowering() {
+    {
+        Lowered lowered = lower_source(
+            "int main() { print(1); return 0; }");
+        if (expect_lowered(lowered, "host print call")) {
+            const rcif::RcifFile& file = lowered.parsed;
+            const rcif::ImportTable imports = file.imports();
+            CHECK(imports.imports.size() == 1);
+            if (imports.imports.size() == 1) {
+                const rcif::Import& import = imports.imports[0];
+                CHECK(import.import_id == 1);
+                CHECK(import.kind == 0);
+                CHECK(import.flags == 0);
+                const rcif::StringTable strings = file.strings();
+                CHECK(import.name_ref < strings.size());
+                CHECK(import.provider_ref < strings.size());
+                if (import.name_ref < strings.size()) {
+                    CHECK(strings.at(static_cast<std::uint32_t>(import.name_ref)) ==
+                          "print");
+                }
+                if (import.provider_ref < strings.size()) {
+                    CHECK(strings.at(static_cast<std::uint32_t>(
+                                         import.provider_ref)) == "host");
+                }
+                const rcif::TypeTable types = file.types();
+                const rcif::TypeRecord* signature =
+                    types.find(import.signature_ref);
+                CHECK(signature != nullptr);
+                if (signature) {
+                    CHECK(signature->kind == rcif::TypeKind::Function);
+                    CHECK(signature->items.size() == 2);
+                    if (signature->items.size() == 2) {
+                        CHECK(signature->items[0].role ==
+                              rcif::TypeItemRole::Return);
+                        CHECK(signature->items[1].role ==
+                              rcif::TypeItemRole::Parameter);
+                    }
+                }
+            }
+            CHECK(file.depends().empty());
+            CHECK(strings_contain(file.strings(), "print"));
+            CHECK(strings_contain(file.strings(), "host"));
+            const rcif::IrModule module = file.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                const rcif::Function& function = module.functions[0];
+                CHECK(count_opcode(function, rcif::Opcode::CallNative) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Pop) == 1);
+                const rcif::Block* block = block_with_id(function, 0);
+                if (block) {
+                    const std::size_t pos =
+                        opcode_position_in_block(*block,
+                                                 rcif::Opcode::CallNative);
+                    CHECK(pos != static_cast<std::size_t>(-1));
+                    if (pos != static_cast<std::size_t>(-1)) {
+                        const rcif::Instruction& call =
+                            block->instructions[pos];
+                        CHECK(call.operands.size() == 1);
+                        if (call.operands.size() == 1) {
+                            CHECK(call.operands[0].kind ==
+                                  rcif::OperandKind::ImportId);
+                            CHECK(call.operands[0].value == 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { int x = print(7); return x; }");
+        if (expect_lowered(lowered, "host call as value")) {
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                const rcif::Function& function = module.functions[0];
+                CHECK(count_opcode(function, rcif::Opcode::CallNative) == 1);
+                CHECK(count_opcode(function, rcif::Opcode::Pop) == 0);
+            }
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { print(1); print(2); return 0; }");
+        if (expect_lowered(lowered, "host import deduplication")) {
+            CHECK(lowered.parsed.imports().imports.size() == 1);
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                CHECK(count_opcode(module.functions[0],
+                                   rcif::Opcode::CallNative) == 2);
+            }
+        }
+    }
+    {
+        // sizeof never evaluates its operand, so a host call inside sizeof
+        // creates no import and no CALL_NATIVE.
+        Lowered lowered = lower_source(
+            "int main() { unsigned long s = sizeof(print(1)); "
+            "return (int)s; }");
+        if (expect_lowered(lowered, "host call inside sizeof")) {
+            CHECK(lowered.parsed.imports().imports.empty());
+            CHECK(!strings_contain(lowered.parsed.strings(), "host"));
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1) {
+                CHECK(count_opcode(module.functions[0],
+                                   rcif::Opcode::CallNative) == 0);
+            }
+            CHECK(has_u64_constant_value(lowered.parsed.constants(), 4));
+        }
+    }
+    {
+        // Multiple host functions use the HostTable signatures, first-use
+        // import ids starting at 1 and stable provider/name strings.
+        rc::HostTable hosts;
+        rc::HostFunction emit;
+        emit.name = "emit";
+        emit.return_type = rc::makeScalar(rc::TypeKind::Void);
+        emit.param_types.push_back(rc::makeScalar(rc::TypeKind::Int));
+        hosts.push_back(emit);
+        rc::HostFunction twice;
+        twice.name = "twice";
+        twice.return_type = rc::makeScalar(rc::TypeKind::Int);
+        twice.param_types.push_back(rc::makeScalar(rc::TypeKind::Int));
+        hosts.push_back(twice);
+        Lowered lowered = lower_source_with_hosts(
+            "int main() { emit(1); int x = twice(2); return x; }", hosts);
+        if (expect_lowered(lowered, "custom host imports")) {
+            const rcif::ImportTable imports = lowered.parsed.imports();
+            CHECK(imports.imports.size() == 2);
+            const rcif::StringTable strings = lowered.parsed.strings();
+            CHECK(strings_contain(strings, "emit"));
+            CHECK(strings_contain(strings, "twice"));
+            CHECK(strings_contain(strings, "host"));
+            if (imports.imports.size() == 2) {
+                CHECK(imports.imports[0].import_id == 1);
+                CHECK(imports.imports[1].import_id == 2);
+                CHECK(imports.imports[0].kind == 0);
+                CHECK(imports.imports[1].kind == 0);
+                CHECK(imports.imports[0].flags == 0);
+                CHECK(imports.imports[1].flags == 0);
+                CHECK(imports.imports[0].name_ref < strings.size());
+                CHECK(imports.imports[1].name_ref < strings.size());
+                if (imports.imports[0].name_ref < strings.size()) {
+                    CHECK(strings.at(static_cast<std::uint32_t>(
+                                         imports.imports[0].name_ref)) == "emit");
+                }
+                if (imports.imports[1].name_ref < strings.size()) {
+                    CHECK(strings.at(static_cast<std::uint32_t>(
+                                         imports.imports[1].name_ref)) == "twice");
+                }
+                // emit returns void: its CALL_NATIVE has type_ref 0.
+                const rcif::IrModule module = lowered.parsed.ir();
+                CHECK(module.functions.size() == 1);
+                if (module.functions.size() == 1) {
+                    const rcif::Function& function = module.functions[0];
+                    CHECK(count_opcode(function, rcif::Opcode::CallNative) == 2);
+                    const rcif::Block* block = block_with_id(function, 0);
+                    if (block) {
+                        const std::size_t pos = opcode_position_in_block(
+                            *block, rcif::Opcode::CallNative);
+                        CHECK(pos != static_cast<std::size_t>(-1));
+                        if (pos != static_cast<std::size_t>(-1)) {
+                            CHECK(block->instructions[pos].type_ref == 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    {
+        // Lowering the same source twice with the same HostTable produces the
+        // same imports (deterministic ids and signature references).
+        rc::HostTable hosts;
+        rc::HostFunction emit;
+        emit.name = "emit";
+        emit.return_type = rc::makeScalar(rc::TypeKind::Void);
+        emit.param_types.push_back(rc::makeScalar(rc::TypeKind::Int));
+        hosts.push_back(emit);
+        Lowered first = lower_source_with_hosts(
+            "int main() { emit(1); emit(2); return 0; }", hosts);
+        Lowered second = lower_source_with_hosts(
+            "int main() { emit(1); emit(2); return 0; }", hosts);
+        if (expect_lowered(first, "deterministic host imports first") &&
+            expect_lowered(second, "deterministic host imports second")) {
+            const rcif::ImportTable a = first.parsed.imports();
+            const rcif::ImportTable b = second.parsed.imports();
+            CHECK(a.imports.size() == 1);
+            CHECK(b.imports.size() == 1);
+            if (a.imports.size() == 1 && b.imports.size() == 1) {
+                CHECK(a.imports[0].import_id == b.imports[0].import_id);
+                CHECK(a.imports[0].name_ref == b.imports[0].name_ref);
+                CHECK(a.imports[0].provider_ref == b.imports[0].provider_ref);
+                CHECK(a.imports[0].signature_ref == b.imports[0].signature_ref);
+            }
+        }
+    }
+    {
+        // Only direct host calls are supported: a host function value or
+        // function pointer use is rejected before any import is created.
+        expect_rejected("host function value",
+                        "int main() { int(int) f = print; return 0; }");
+        expect_rejected("host function pointer",
+                        "int main() { int(int)* fp = &print; return (*fp)(1); }");
+    }
 }
 
 } // namespace
@@ -6809,6 +7798,14 @@ int main() {
     test_global_rejections();
     test_composite_rejections();
     test_rejections();
+    test_ternary_lowering();
+    test_logical_short_circuit_lowering();
+    test_compound_assignment_lowering();
+    test_incdec_lowering();
+    test_sizeof_lowering();
+    test_null_scalar_lowering();
+    test_exit_lowering();
+    test_host_import_lowering();
 
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;

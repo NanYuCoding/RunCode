@@ -365,9 +365,7 @@ double integer_constant_as_double(const FoldedConstant& constant) {
 class Lowerer {
 public:
     Lowerer(const Program& program, const HostTable& hosts, Diagnostics& diagnostics)
-        : program_(program), diagnostics_(diagnostics) {
-        for (const HostFunction& host : hosts) host_names_.insert(host.name);
-    }
+        : program_(program), hosts_(hosts), diagnostics_(diagnostics) {}
 
     bool run();
 
@@ -399,6 +397,17 @@ private:
         std::uint64_t type_id = 0;
         rcif::GlobalInitKind init_kind = rcif::GlobalInitKind::Zero;
         std::uint64_t init_ref = 0;
+    };
+
+    // One deterministic IMPORTS record for a directly called host function.
+    // import ids start at 1 and follow first direct-call order during function
+    // lowering; only host functions actually called contribute a record.
+    struct HostImportEntry {
+        std::string name;
+        std::uint64_t import_id = 0;
+        std::uint64_t name_ref = 0;
+        std::uint64_t provider_ref = 0;
+        std::uint64_t signature_ref = 0;
     };
 
     struct LocalSlot {
@@ -629,6 +638,47 @@ private:
     bool lower_call(const ExprPtr& expression);
     bool lower_discarded_expression(const ExprPtr& expression);
 
+    // ---- M0 expression/statement extensions -----------------------------
+    bool lower_bool_value(const ExprPtr& expression, const char* context);
+    bool lower_ternary(const ExprPtr& expression);
+    bool lower_logical(const ExprPtr& expression);
+    bool lower_compound_assignment(const ExprPtr& expression, bool value_used);
+    bool lower_incdec(const ExprPtr& expression, bool value_used);
+    bool lower_sizeof(const ExprPtr& expression);
+    bool lower_exit(const StmtPtr& statement);
+    bool lower_host_call(const ExprPtr& expression, const HostFunction& host);
+    // Compile-time M0 layout size. Returns false with E_LOWER_UNSUPPORTED for
+    // types that have no computable/valid M0 layout (void, function values,
+    // incomplete structs/arrays, unresolved types).
+    bool compute_sizeof_type(const TypePtr& type, const SourceLocation& location,
+                             std::int64_t& size);
+    bool compute_sizeof_type_impl(const TypePtr& type,
+                                  const SourceLocation& location,
+                                  std::int64_t& size, std::int64_t& align,
+                                  std::vector<std::string>& stack);
+    // Hidden local temporaries (no user-visible name; they count in
+    // local_count). Values are moved through the normal local slot paths.
+    bool emit_temp_store(std::uint64_t slot, const TypePtr& type);
+    bool emit_temp_load(std::uint64_t slot, const TypePtr& type);
+    bool emit_numeric_one(const TypePtr& type, const SourceLocation& location);
+    // Converts a numeric operation result back into an assignment/++/-- target
+    // type. Enum targets need an explicit CAST from the promoted integer type;
+    // all other numeric targets use the existing implicit conversion path.
+    bool convert_numeric_to_target(const TypePtr& from, const TypePtr& to,
+                                   const SourceLocation& location);
+    // Materializes a zero aggregate value (`null` in a struct/nominal-struct
+    // value context) through a hidden local temporary.
+    bool emit_null_aggregate_value(const TypePtr& type,
+                                   const SourceLocation& location);
+    const HostFunction* find_host(const std::string& name) const;
+    // Resolves a direct call name the same way the checker's find_functions
+    // does: the current function's namespace prefixes from innermost to
+    // outermost, then the unqualified name.
+    const HostFunction* find_host_call(const std::string& name) const;
+    // Creates (or finds) the Function TypeTable record and the IMPORTS record
+    // for a direct host call.
+    bool ensure_host_import(const HostFunction& host, std::uint64_t& import_id);
+
     // ---- control-flow lowering ------------------------------------------
     bool lower_condition(const ExprPtr& expression, const char* context);
     bool lower_if(const StmtPtr& statement);
@@ -708,10 +758,13 @@ private:
     }
 
     const Program& program_;
+    HostTable hosts_;
     Diagnostics& diagnostics_;
     bool failed_ = false;
 
-    std::unordered_set<std::string> host_names_;
+    std::vector<HostImportEntry> host_imports_;
+    std::unordered_map<std::string, std::size_t> host_import_by_name_;
+    rcif::ImportTable imports_;
 
     std::vector<FunctionEntry> entries_;
     std::unordered_map<std::string, std::size_t> entry_index_by_key_;
@@ -2034,11 +2087,14 @@ bool Lowerer::collect_globals() {
                             "an absent, null or all-zero initializer list for array "
                             "globals (no runtime global initialization)");
         }
-        if (is_aggregate_value_type(decl.type) && decl.init) {
+        if (is_aggregate_value_type(decl.type) && decl.init &&
+            !(decl.init->kind == ExprKind::NullLiteral &&
+              decl.init->null_value)) {
             return fail(decl.init->location,
                         "struct global '" + decl.name +
-                            "' has an initializer; this pass only supports an absent "
-                            "(zero) struct global initializer");
+                            "' has a non-zero initializer; this pass only supports "
+                            "an absent (zero) or null struct global initializer "
+                            "(no runtime global initialization)");
         }
         if (global_index_by_name_.find(decl.name) != global_index_by_name_.end()) {
             // The checker rejects conflicting names; keep the lowerer safe and
@@ -2501,6 +2557,454 @@ bool Lowerer::emit_zero_constant(const TypePtr& type, const SourceLocation& loca
     return !failed_;
 }
 
+bool Lowerer::emit_temp_store(std::uint64_t slot, const TypePtr& type) {
+    const std::uint64_t type_id = value_type_id(type);
+    if (failed_) return false;
+    const std::uint64_t pointer_type_id = intern_pointer_type(type_id);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrLocal, pointer_type_id,
+         {rcif::Operand::immediate(slot)});
+    emit(rcif::Opcode::Store, 0);
+    return !failed_;
+}
+
+bool Lowerer::emit_temp_load(std::uint64_t slot, const TypePtr& type) {
+    const std::uint64_t type_id = value_type_id(type);
+    if (failed_) return false;
+    if (is_scalar_value_type(type)) {
+        emit(rcif::Opcode::Local, type_id,
+             {rcif::Operand::immediate(slot)});
+        return !failed_;
+    }
+    const std::uint64_t pointer_type_id = intern_pointer_type(type_id);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrLocal, pointer_type_id,
+         {rcif::Operand::immediate(slot)});
+    emit(rcif::Opcode::Load, type_id);
+    return !failed_;
+}
+
+bool Lowerer::emit_numeric_one(const TypePtr& type,
+                               const SourceLocation& location) {
+    if (!is_supported_scalar_type(type) ||
+        (type->kind == TypeKind::Bool)) {
+        return fail(location,
+                    "numeric update requires a supported numeric scalar type, "
+                    "got " + describe_type(type));
+    }
+    std::uint64_t constant_id = 0;
+    if (type->kind == TypeKind::Float || type->kind == TypeKind::Double) {
+        constant_id = intern_f64_constant(type, 1.0);
+    } else if (is_unsigned_capable(type->kind) && type->is_unsigned) {
+        constant_id = intern_u64_constant(type, 1);
+    } else {
+        constant_id = intern_i64_constant(type, 1);
+    }
+    if (failed_) return false;
+    emit(rcif::Opcode::Const, intern_scalar_type(type),
+         {rcif::Operand::const_id(constant_id)});
+    return !failed_;
+}
+
+bool Lowerer::convert_numeric_to_target(const TypePtr& from, const TypePtr& to,
+                                        const SourceLocation& location) {
+    if (!from || !to) {
+        return fail(location,
+                    "cannot convert a numeric update result without both types");
+    }
+    if (to->kind == TypeKind::Enum) {
+        if (!is_integral_scalar(from) || from->kind == TypeKind::Bool) {
+            return fail(location,
+                        "cannot convert numeric update result " +
+                            describe_type(from) + " to " + describe_type(to));
+        }
+        // The checker's common type for an enum is int, and an enum object is
+        // written back through an explicit target-typed CAST (there is no
+        // implicit int -> enum conversion in the type system).
+        const std::uint64_t target_type_id = value_type_id(to);
+        if (failed_) return false;
+        emit(rcif::Opcode::Cast, target_type_id);
+        return !failed_;
+    }
+    return convert_to(from, to, location);
+}
+
+bool Lowerer::emit_null_aggregate_value(const TypePtr& type,
+                                        const SourceLocation& location) {
+    if (!is_aggregate_value_type(type)) {
+        return fail(location,
+                    "null aggregate zeroing is only representable for a struct "
+                    "or nominal-struct value, got " + describe_type(type));
+    }
+    const std::uint64_t slot = local_count_;
+    ++local_count_;
+    AddressRoot root;
+    root.is_global = false;
+    root.slot = slot;
+    root.type = type;
+    if (!emit_zero_aggregate(root, type, {}, location)) return false;
+    return emit_temp_load(slot, type);
+}
+
+const HostFunction* Lowerer::find_host(const std::string& name) const {
+    for (const HostFunction& host : hosts_) {
+        if (host.name == name) return &host;
+    }
+    return nullptr;
+}
+
+const HostFunction* Lowerer::find_host_call(const std::string& name) const {
+    std::string prefix;
+    if (current_entry_ && current_entry_->decl) {
+        prefix = current_entry_->decl->namespace_prefix;
+    }
+    // Match Checker::namespace_prefixes(): the full namespace, then each
+    // enclosing prefix, then the empty prefix.
+    while (true) {
+        const std::string candidate =
+            prefix.empty() ? name : prefix + "::" + name;
+        if (const HostFunction* host = find_host(candidate)) return host;
+        if (prefix.empty()) break;
+        const std::size_t cut = prefix.rfind("::");
+        prefix = cut == std::string::npos ? std::string()
+                                          : prefix.substr(0, cut);
+    }
+    return nullptr;
+}
+
+bool Lowerer::ensure_host_import(const HostFunction& host,
+                                 std::uint64_t& import_id) {
+    auto found = host_import_by_name_.find(host.name);
+    if (found != host_import_by_name_.end()) {
+        import_id = host_imports_[found->second].import_id;
+        return true;
+    }
+
+    TypePtr return_type = host.return_type;
+    std::uint64_t return_type_id = 0;
+    if (!return_type) {
+        return fail(SourceLocation{},
+                    "host function '" + host.name +
+                        "' has no return type in the M0 RCIF lowering pass");
+    }
+    if (return_type->kind == TypeKind::Void) {
+        return_type_id = intern_void_type();
+    } else {
+        const TypeClass return_class = classify_type(return_type);
+        if (return_class != TypeClass::Scalar &&
+            return_class != TypeClass::Enum &&
+            return_class != TypeClass::NominalScalar &&
+            return_class != TypeClass::Pointer) {
+            return fail(SourceLocation{},
+                        "host function '" + host.name +
+                            "' has unsupported return type " +
+                            describe_type(return_type) +
+                            " in the M0 RCIF lowering pass");
+        }
+        return_type_id = value_type_id(return_type);
+        if (failed_) return false;
+    }
+
+    std::vector<std::uint64_t> param_type_ids;
+    param_type_ids.reserve(host.param_types.size());
+    for (std::size_t i = 0; i < host.param_types.size(); ++i) {
+        const TypePtr& param = host.param_types[i];
+        if (!param) {
+            return fail(SourceLocation{},
+                        "host function '" + host.name + "' parameter " +
+                            std::to_string(i + 1) +
+                            " has no type in the M0 RCIF lowering pass");
+        }
+        if (param->kind == TypeKind::Reference) {
+            TypePtr target;
+            if (!validate_reference_type(
+                    param, SourceLocation{},
+                    "parameter " + std::to_string(i + 1) + " of host function '" +
+                        host.name + "'",
+                    target)) {
+                return false;
+            }
+            const std::uint64_t param_type_id = value_type_id(param);
+            if (failed_) return false;
+            param_type_ids.push_back(param_type_id);
+            continue;
+        }
+        const TypeClass param_class = classify_type(param);
+        if (param_class != TypeClass::Scalar &&
+            param_class != TypeClass::Enum &&
+            param_class != TypeClass::NominalScalar &&
+            param_class != TypeClass::Pointer) {
+            return fail(SourceLocation{},
+                        "host function '" + host.name + "' parameter " +
+                            std::to_string(i + 1) + " has unsupported type " +
+                            describe_type(param) +
+                            " in the M0 RCIF lowering pass");
+        }
+        const std::uint64_t param_type_id = value_type_id(param);
+        if (failed_) return false;
+        param_type_ids.push_back(param_type_id);
+    }
+
+    const std::uint64_t signature_ref =
+        intern_function_type(return_type_id, param_type_ids);
+    if (failed_) return false;
+    const std::uint64_t name_ref = string_id(host.name);
+    const std::uint64_t provider_ref = string_id("host");
+    if (failed_) return false;
+
+    HostImportEntry entry;
+    entry.name = host.name;
+    entry.import_id = static_cast<std::uint64_t>(host_imports_.size()) + 1;
+    entry.name_ref = name_ref;
+    entry.provider_ref = provider_ref;
+    entry.signature_ref = signature_ref;
+    host_import_by_name_[host.name] = host_imports_.size();
+    host_imports_.push_back(entry);
+
+    rcif::Import record;
+    record.import_id = entry.import_id;
+    record.name_ref = entry.name_ref;
+    record.provider_ref = entry.provider_ref;
+    // D17 leaves Import.kind and Import.flags unspecified. This pass uses
+    // kind=0 (an ordinary host/native function import) and flags=0 for every
+    // host import; the provider string "host" identifies the boundary.
+    record.kind = 0;
+    record.signature_ref = entry.signature_ref;
+    record.flags = 0;
+    imports_.add(record);
+
+    import_id = entry.import_id;
+    return true;
+}
+
+bool Lowerer::compute_sizeof_type(const TypePtr& type,
+                                  const SourceLocation& location,
+                                  std::int64_t& size) {
+    std::vector<std::string> stack;
+    std::int64_t align = 1;
+    return compute_sizeof_type_impl(type, location, size, align, stack);
+}
+
+bool Lowerer::compute_sizeof_type_impl(const TypePtr& type,
+                                       const SourceLocation& location,
+                                       std::int64_t& size, std::int64_t& align,
+                                       std::vector<std::string>& stack) {
+    if (!type) {
+        return fail(location, "sizeof operand has no resolved type");
+    }
+    const auto align_up = [](std::int64_t value, std::int64_t alignment) {
+        if (alignment <= 1) return value;
+        const std::int64_t remainder = value % alignment;
+        return remainder == 0 ? value : value + (alignment - remainder);
+    };
+    switch (type->kind) {
+    case TypeKind::Void:
+        return fail(location, "sizeof(void) is not valid in the M0 RCIF lowering pass");
+    case TypeKind::Bool:
+    case TypeKind::Char:
+        size = 1;
+        align = 1;
+        return true;
+    case TypeKind::Short:
+        size = 2;
+        align = 2;
+        return true;
+    case TypeKind::Int:
+    case TypeKind::Float:
+        size = 4;
+        align = 4;
+        return true;
+    case TypeKind::Long:
+    case TypeKind::Double:
+        size = 8;
+        align = 8;
+        return true;
+    case TypeKind::Enum: {
+        auto found = named_types_.find(type->name);
+        if (found == named_types_.end() || !found->second.complete ||
+            !type->is_complete) {
+            return fail(location,
+                        "sizeof of incomplete or unknown enum type " +
+                            describe_type(type) +
+                            " is not supported by the M0 RCIF lowering pass");
+        }
+        size = 4;
+        align = 4;
+        return true;
+    }
+    case TypeKind::Pointer:
+        // Pointer size is independent of the pointee. This deliberately
+        // includes pointers to function types, which the checker accepts for
+        // sizeof even though function values themselves stay unsupported.
+        if (!type->element) {
+            return fail(location,
+                        "sizeof of a pointer with no pointee type in the M0 "
+                        "RCIF lowering pass");
+        }
+        if (type->element->kind == TypeKind::Reference) {
+            return fail(location,
+                        "sizeof of a pointer to a reference type is not "
+                        "supported by the M0 RCIF lowering pass");
+        }
+        size = 8;
+        align = 8;
+        return true;
+    case TypeKind::Reference: {
+        if (type->is_rvalue) {
+            return fail(location,
+                        "sizeof of an rvalue reference type " +
+                            describe_type(type) +
+                            " is not supported by the M0 RCIF lowering pass");
+        }
+        TypePtr target;
+        if (!validate_reference_type(type, location,
+                                     "sizeof reference operand", target)) {
+            return false;
+        }
+        size = 8;
+        align = 8;
+        return true;
+    }
+    case TypeKind::Array: {
+        if (type->array_size < 0) {
+            return fail(location,
+                        "sizeof of an array with unknown length (" +
+                            describe_type(type) +
+                            ") is not supported by the M0 RCIF lowering pass");
+        }
+        if (!type->element) {
+            return fail(location,
+                        "sizeof of an array with no element type in the M0 RCIF "
+                        "lowering pass");
+        }
+        if (type->element->kind == TypeKind::Reference) {
+            return fail(location,
+                        "sizeof of an array of references is not supported by "
+                        "the M0 RCIF lowering pass");
+        }
+        if (type->element->kind == TypeKind::Array) {
+            return fail(location,
+                        "sizeof of a multi-dimensional array type " +
+                            describe_type(type) +
+                            " is not supported by the M0 RCIF lowering pass");
+        }
+        std::int64_t element_size = 0;
+        std::int64_t element_align = 1;
+        if (!compute_sizeof_type_impl(type->element, location, element_size,
+                                      element_align, stack)) {
+            return false;
+        }
+        if (element_size > 0 &&
+            type->array_size >
+                std::numeric_limits<std::int64_t>::max() / element_size) {
+            return fail(location,
+                        "sizeof of array type " + describe_type(type) +
+                            " overflows in the M0 RCIF lowering pass");
+        }
+        size = type->array_size * element_size;
+        align = element_align;
+        return true;
+    }
+    case TypeKind::Struct: {
+        auto found = named_types_.find(type->name);
+        if (found == named_types_.end() || !found->second.complete ||
+            !found->second.struct_decl) {
+            return fail(location,
+                        "sizeof of incomplete or unknown struct type " +
+                            describe_type(type) +
+                            " is not supported by the M0 RCIF lowering pass");
+        }
+        const std::string key = "S:" + type->name;
+        if (std::find(stack.begin(), stack.end(), key) != stack.end()) {
+            return fail(location,
+                        "sizeof of struct type " + describe_type(type) +
+                            " requires a recursive by-value layout, which is not "
+                            "supported by the M0 RCIF lowering pass");
+        }
+        stack.push_back(key);
+        const StructDecl* decl = found->second.struct_decl.get();
+        if (decl->fields.empty()) {
+            // M0 empty-record layout: size 1, alignment 1.
+            size = 1;
+            align = 1;
+            stack.pop_back();
+            return true;
+        }
+        std::int64_t offset = 0;
+        std::int64_t max_align = 1;
+        for (const Field& field : decl->fields) {
+            std::int64_t field_size = 0;
+            std::int64_t field_align = 1;
+            if (!compute_sizeof_type_impl(field.type, location, field_size,
+                                          field_align, stack)) {
+                stack.pop_back();
+                return false;
+            }
+            offset = align_up(offset, field_align);
+            offset += field_size;
+            if (field_align > max_align) max_align = field_align;
+        }
+        size = align_up(offset, max_align);
+        align = max_align;
+        stack.pop_back();
+        return true;
+    }
+    case TypeKind::Nominal: {
+        TypePtr underlying;
+        auto found = named_types_.find(type->name);
+        if (found != named_types_.end()) {
+            if (!found->second.complete || !found->second.type_decl) {
+                return fail(location,
+                            "sizeof of incomplete nominal type " +
+                                describe_type(type) +
+                                " is not supported by the M0 RCIF lowering "
+                                "pass");
+            }
+            underlying = found->second.type_decl->underlying;
+        } else if (type->is_complete) {
+            underlying = type->element;
+        }
+        if (!underlying) {
+            return fail(location,
+                        "sizeof of nominal type " + describe_type(type) +
+                            " has no resolvable underlying type in the M0 RCIF "
+                            "lowering pass");
+        }
+        if (underlying->kind == TypeKind::Reference) {
+            return fail(location,
+                        "sizeof of nominal type " + describe_type(type) +
+                            " with a reference underlying type is not supported "
+                            "by the M0 RCIF lowering pass");
+        }
+        const std::string key = "N:" + type->name;
+        if (std::find(stack.begin(), stack.end(), key) != stack.end()) {
+            return fail(location,
+                        "sizeof of nominal type " + describe_type(type) +
+                            " contains a recursive by-value definition, which "
+                            "is not supported by the M0 RCIF lowering pass");
+        }
+        stack.push_back(key);
+        const bool ok = compute_sizeof_type_impl(underlying, location, size,
+                                                 align, stack);
+        stack.pop_back();
+        return ok;
+    }
+    case TypeKind::Function:
+        return fail(location,
+                    "sizeof of a function value type is not valid; use a "
+                    "function pointer in the M0 RCIF lowering pass");
+    case TypeKind::Null:
+    case TypeKind::Named:
+    case TypeKind::Auto:
+        return fail(location,
+                    "sizeof of type " + describe_type(type) +
+                        " is not supported by the M0 RCIF lowering pass");
+    }
+    return fail(location,
+                "sizeof of type " + describe_type(type) +
+                    " is not supported by the M0 RCIF lowering pass");
+}
+
 bool Lowerer::fold_global_initializer(const ExprPtr& expression,
                                       const std::string& global_name,
                                       FoldedConstant& out) {
@@ -2567,6 +3071,37 @@ bool Lowerer::fold_global_initializer(const ExprPtr& expression,
         out.type = expression->type;
         out.is_float = true;
         out.value = expression->float_value;
+        return true;
+    }
+    case ExprKind::Sizeof: {
+        TypePtr operand_type =
+            expression->target_type
+                ? expression->target_type
+                : (expression->lhs ? expression->lhs->type : nullptr);
+        if (!operand_type) {
+            return fail(expression->location,
+                        "sizeof initializer of global '" + global_name +
+                            "' has no resolved operand type");
+        }
+        std::int64_t size = 0;
+        if (!compute_sizeof_type(operand_type, expression->location, size)) {
+            return false;
+        }
+        if (!is_supported_scalar_type(expression->type)) {
+            return fail(expression->location,
+                        "sizeof initializer of global '" + global_name +
+                            "' has unsupported result type " +
+                            describe_type(expression->type));
+        }
+        out = FoldedConstant{};
+        out.type = expression->type;
+        if (expression->type->kind == TypeKind::Float ||
+            expression->type->kind == TypeKind::Double) {
+            out.is_float = true;
+            out.value = static_cast<double>(size);
+        } else {
+            out.bits = static_cast<std::uint64_t>(size);
+        }
         return true;
     }
     case ExprKind::Name: {
@@ -2829,6 +3364,41 @@ bool Lowerer::build_tables() {
             global.init_ref = 0;
             continue;
         }
+        if (is_aggregate_value_type(global.type)) {
+            // collect_globals() only admits an absent or `null` initializer for
+            // an aggregate global; both are the zero aggregate.
+            global.init_kind = rcif::GlobalInitKind::Zero;
+            global.init_ref = 0;
+            continue;
+        }
+        if (global.decl->init->kind == ExprKind::NullLiteral &&
+            global.decl->init->null_value) {
+            // null is the ordinary zero value of the checker-resolved scalar,
+            // enum or nominal-scalar target type; it is never a pointer (the
+            // pointer branch above already rejected it).
+            const TypePtr storage = storage_scalar_type(global.type);
+            if (!storage) {
+                return fail(global.decl->init->location,
+                            "global '" + global.name +
+                                "' cannot be null-initialized because its type " +
+                                describe_type(global.type) +
+                                " has no supported scalar representation");
+            }
+            std::uint64_t zero_id = 0;
+            if (storage->kind == TypeKind::Float ||
+                storage->kind == TypeKind::Double) {
+                zero_id = intern_f64_constant(global.type, 0.0);
+            } else if (is_unsigned_capable(storage->kind) &&
+                       storage->is_unsigned) {
+                zero_id = intern_u64_constant(global.type, 0);
+            } else {
+                zero_id = intern_i64_constant(global.type, 0);
+            }
+            if (failed_) return false;
+            global.init_kind = rcif::GlobalInitKind::Const;
+            global.init_ref = zero_id;
+            continue;
+        }
         FoldedConstant folded;
         if (!fold_global_initializer(global.decl->init, global.name, folded)) {
             return false;
@@ -2891,7 +3461,7 @@ bool Lowerer::populate_file() {
         file_.set_constants(constants_);
         file_.set_types(types_);
         file_.set_symbols(symbols_);
-        file_.set_imports(rcif::ImportTable{});
+        file_.set_imports(imports_);
         file_.set_depends(rcif::DependTable{});
         file_.set_globals(global_table_);
     } catch (const rcif::Error& error) {
@@ -3027,13 +3597,23 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
 
 bool Lowerer::lower_discarded_expression(const ExprPtr& expression) {
     if (!expression) return true;
-    if (expression->kind == ExprKind::Assign &&
-        lvalue_requires_single_evaluation(expression->lhs)) {
-        // Assignments through an index, pointer dereference or pointer member
-        // are only representable as statements: the address chain (including
-        // any index/pointer expressions) is emitted once and no result value
-        // is materialized.
-        return lower_assignment(expression, false);
+    if (expression->kind == ExprKind::Assign) {
+        if (expression->op != "=") {
+            // Compound assignments always evaluate their lvalue address once
+            // through a hidden temp, so the value form is never needed just
+            // because the address chain contains a side effect.
+            return lower_assignment(expression, false);
+        }
+        if (lvalue_requires_single_evaluation(expression->lhs)) {
+            // Simple assignments through an index, pointer dereference or
+            // pointer member are only representable as statements: the address
+            // chain (including any index/pointer expressions) is emitted once
+            // and no result value is materialized.
+            return lower_assignment(expression, false);
+        }
+    }
+    if (expression->kind == ExprKind::IncDec) {
+        return lower_incdec(expression, false);
     }
     if (is_reference_returning_call(expression)) {
         // A discarded reference-returning call still produces its address;
@@ -3151,8 +3731,7 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
         return true;
     }
     case StmtKind::Exit:
-        return fail(statement->location,
-                    "exit statements are not supported by the M0 RCIF lowering subset");
+        return lower_exit(statement);
     case StmtKind::Empty:
         return terminated_;
     }
@@ -3175,10 +3754,17 @@ bool Lowerer::emit_bool_constant(bool value, const SourceLocation& location) {
     return !failed_;
 }
 
-bool Lowerer::lower_condition(const ExprPtr& expression, const char* context) {
+bool Lowerer::lower_bool_value(const ExprPtr& expression, const char* context) {
     if (!expression) {
         return fail(SourceLocation{},
                     std::string(context) + " condition is missing from the AST");
+    }
+    // `null` is the zero value; the checker resolves it to bool in bool
+    // contexts, and a hand-built Program may still carry the unresolved Null
+    // type here. Emit the false bool constant without treating null as a
+    // pointer.
+    if (expression->kind == ExprKind::NullLiteral && expression->null_value) {
+        return emit_bool_constant(false, expression->location);
     }
     if (!lower_expression(expression)) return false;
     if (!expression->type || expression->type->kind != TypeKind::Bool) {
@@ -3188,6 +3774,10 @@ bool Lowerer::lower_condition(const ExprPtr& expression, const char* context) {
                         ", but RCIF1 control flow requires a bool condition");
     }
     return true;
+}
+
+bool Lowerer::lower_condition(const ExprPtr& expression, const char* context) {
+    return lower_bool_value(expression, context);
 }
 
 bool Lowerer::lower_if(const StmtPtr& statement) {
@@ -3489,6 +4079,34 @@ bool Lowerer::lower_continue(const StmtPtr& statement) {
                 "continue is not inside a loop");
 }
 
+bool Lowerer::lower_exit(const StmtPtr& statement) {
+    if (!statement->expr) {
+        return fail(statement->location,
+                    "exit statement has no exit-code expression in the M0 RCIF "
+                    "lowering pass");
+    }
+    // EXIT pops one integer exit-code value; it has no result type
+    // (type_ref 0) and does not add a host call or import. The code can be any
+    // M0 integer/enum expression; bool and floating types are not integers.
+    if (!lower_expression(statement->expr)) return false;
+    const TypePtr& code_type = statement->expr->type;
+    if (!code_type || !is_integral_value_type(code_type) ||
+        code_type->kind == TypeKind::Bool) {
+        return fail(statement->location,
+                    "exit code has type " + describe_type(code_type) +
+                        ", but exit requires an integer expression in the M0 "
+                        "RCIF lowering pass");
+    }
+    // EXIT terminates the current path like return/break/continue. D17's
+    // frozen static terminator set does not contain the pseudo opcode EXIT, so
+    // the block is closed with UNREACHABLE after it; following statements on
+    // the path are ignored.
+    emit(rcif::Opcode::Exit, 0);
+    emit(rcif::Opcode::Unreachable, 0);
+    terminated_ = true;
+    return true;
+}
+
 bool Lowerer::lower_local(const VariableDeclPtr& var) {
     if (!var) {
         return fail(SourceLocation{}, "incomplete local variable declaration");
@@ -3666,6 +4284,29 @@ bool Lowerer::lower_value_as(const ExprPtr& expression, const TypePtr& target,
         return fail(location,
                     "missing expression in the M0 RCIF lowering pass");
     }
+    if (expression->kind == ExprKind::NullLiteral && expression->null_value) {
+        if (!target) {
+            return fail(expression->location,
+                        "null has no target type in the M0 RCIF lowering pass");
+        }
+        const TypeClass target_class = classify_type(target);
+        if (target_class == TypeClass::Scalar ||
+            target_class == TypeClass::Enum ||
+            target_class == TypeClass::NominalScalar) {
+            // null is the ordinary scalar zero value of the checker-resolved
+            // target type; it is never a pointer (use nullptr for pointers).
+            return emit_zero_constant(target, expression->location);
+        }
+        if (target_class == TypeClass::Struct ||
+            target_class == TypeClass::NominalStruct) {
+            // null is also the aggregate zero value for a struct value.
+            return emit_null_aggregate_value(target, expression->location);
+        }
+        return fail(expression->location,
+                    "null is the ordinary zero value and cannot be lowered as a "
+                    "value of type " + describe_type(target) +
+                    " (null is not a pointer; use nullptr for pointers)");
+    }
     if (is_nullptr_literal(expression)) {
         if (!target || target->kind != TypeKind::Pointer ||
             classify_pointer_type(target) != TypeClass::Pointer) {
@@ -3750,10 +4391,21 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
     }
     case ExprKind::NullLiteral:
         if (expression->null_value) {
+            const TypeClass null_class = classify_type(expression->type);
+            if (null_class == TypeClass::Scalar ||
+                null_class == TypeClass::Enum ||
+                null_class == TypeClass::NominalScalar) {
+                // The checker resolved this null to a scalar/enum/nominal-scalar
+                // target type (for example in a bool condition or logical
+                // operand). Emit the zero constant of that type; null is never
+                // a pointer value.
+                return emit_zero_constant(expression->type,
+                                          expression->location);
+            }
             return fail(expression->location,
-                        "null is the ordinary zero value and is only supported in "
-                        "the aggregate zero-initializer positions of this pass; it "
-                        "is not a pointer value (use nullptr for pointers)");
+                        "null is the ordinary zero value; it has no resolved "
+                        "scalar/enum/nominal target type here and is not a "
+                        "pointer value (use nullptr for pointers)");
         }
         return fail(expression->location,
                     "nullptr is only supported in pointer value contexts in the M0 "
@@ -3914,9 +4566,7 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
         }
         return true;
     case ExprKind::Ternary:
-        return fail(expression->location,
-                    "ternary expressions are not supported by the M0 RCIF lowering "
-                    "subset");
+        return lower_ternary(expression);
     case ExprKind::Index: {
         if (!expression->lhs || !expression->lhs->type) {
             return fail(expression->location,
@@ -4039,13 +4689,9 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
         return !failed_;
     }
     case ExprKind::Sizeof:
-        return fail(expression->location,
-                    "sizeof expressions are not supported by the M0 RCIF lowering "
-                    "subset");
+        return lower_sizeof(expression);
     case ExprKind::IncDec:
-        return fail(expression->location,
-                    "increment/decrement expressions are not supported by the M0 RCIF "
-                    "lowering subset");
+        return lower_incdec(expression, true);
     case ExprKind::InitList:
         return fail(expression->location,
                     "initializer lists are not supported by the M0 RCIF lowering "
@@ -4238,9 +4884,7 @@ bool Lowerer::lower_unary(const ExprPtr& expression) {
 bool Lowerer::lower_binary(const ExprPtr& expression) {
     const std::string& op = expression->op;
     if (op == "&&" || op == "||") {
-        return fail(expression->location,
-                    "short-circuit logical operator '" + op +
-                        "' is not supported by the M0 RCIF lowering subset");
+        return lower_logical(expression);
     }
 
     const TypePtr& left_type = expression->lhs ? expression->lhs->type : nullptr;
@@ -4397,9 +5041,7 @@ bool Lowerer::lower_pointer_comparison(const ExprPtr& expression,
 
 bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
     if (expression->op != "=") {
-        return fail(expression->location,
-                    "compound assignment '" + expression->op +
-                        "' is not supported by the M0 RCIF lowering subset");
+        return lower_compound_assignment(expression, value_used);
     }
     if (!expression->lhs ||
         (expression->lhs->kind != ExprKind::Name &&
@@ -4631,6 +5273,419 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
     return !failed_;
 }
 
+bool Lowerer::lower_ternary(const ExprPtr& expression) {
+    if (!expression->lhs || !expression->rhs || !expression->third) {
+        return fail(expression->location,
+                    "ternary expression is missing its condition or a branch");
+    }
+    if (!lower_bool_value(expression->lhs, "ternary")) return false;
+    const TypePtr& result_type = expression->type;
+    if (!result_type) {
+        return fail(expression->location,
+                    "ternary expression has no checker-resolved result type");
+    }
+    const TypeClass result_class = classify_type(result_type);
+    if (result_class != TypeClass::Scalar &&
+        result_class != TypeClass::Enum &&
+        result_class != TypeClass::NominalScalar &&
+        result_class != TypeClass::Pointer &&
+        result_class != TypeClass::Struct &&
+        result_class != TypeClass::NominalStruct) {
+        return fail(expression->location,
+                    "ternary result type " + describe_type(result_type) +
+                        " is not a supported value type in the M0 RCIF lowering "
+                        "pass");
+    }
+
+    // Both branches must produce the checker-resolved result type. The stack
+    // is empty across CFG edges, so the selected value travels through one
+    // hidden local temp and is loaded at the join.
+    const std::uint64_t result_slot = local_count_;
+    ++local_count_;
+    const std::uint64_t then_block = allocate_block();
+    const std::uint64_t else_block = allocate_block();
+    const std::uint64_t join_block = allocate_block();
+    emit_cond_br(then_block, else_block);
+
+    begin_block(then_block);
+    if (!lower_value_as(expression->rhs, result_type,
+                        expression->rhs->location)) {
+        return false;
+    }
+    if (!emit_temp_store(result_slot, result_type)) return false;
+    emit_br(join_block);
+
+    begin_block(else_block);
+    if (!lower_value_as(expression->third, result_type,
+                        expression->third->location)) {
+        return false;
+    }
+    if (!emit_temp_store(result_slot, result_type)) return false;
+    emit_br(join_block);
+
+    begin_block(join_block);
+    return emit_temp_load(result_slot, result_type);
+}
+
+bool Lowerer::lower_logical(const ExprPtr& expression) {
+    if (!expression->lhs || !expression->rhs) {
+        return fail(expression->location,
+                    "logical expression is missing an operand");
+    }
+    const bool is_and = expression->op == "&&";
+    if (!is_and && expression->op != "||") {
+        return fail(expression->location,
+                    "unsupported logical operator '" + expression->op + "'");
+    }
+    if (!lower_bool_value(expression->lhs, "logical operator")) return false;
+    const TypePtr bool_type = makeScalar(TypeKind::Bool);
+    // The result temp first holds the lhs value; the rhs overwrites it only
+    // when evaluation actually reaches the rhs block (short-circuit).
+    const std::uint64_t result_slot = local_count_;
+    ++local_count_;
+    if (!emit_temp_store(result_slot, bool_type)) return false;
+    const std::uint64_t rhs_block = allocate_block();
+    const std::uint64_t join_block = allocate_block();
+    if (!emit_temp_load(result_slot, bool_type)) return false;
+    if (is_and) {
+        emit_cond_br(rhs_block, join_block);
+    } else {
+        emit_cond_br(join_block, rhs_block);
+    }
+
+    begin_block(rhs_block);
+    if (!lower_bool_value(expression->rhs, "logical operator")) return false;
+    if (!emit_temp_store(result_slot, bool_type)) return false;
+    emit_br(join_block);
+
+    begin_block(join_block);
+    return emit_temp_load(result_slot, bool_type);
+}
+
+bool Lowerer::lower_compound_assignment(const ExprPtr& expression,
+                                        bool value_used) {
+    if (!expression->lhs || !expression->rhs) {
+        return fail(expression->location,
+                    "compound assignment is missing its target or right-hand "
+                    "expression");
+    }
+    const TypePtr& target_type = expression->lhs->type;
+    if (!target_type || !is_numeric_operand_type(target_type)) {
+        return fail(expression->lhs->location,
+                    "compound assignment target has type " +
+                        describe_type(target_type) +
+                        "; the checker only permits a numeric target, and "
+                        "pointer arithmetic is not part of M0");
+    }
+    if (target_type->is_const) {
+        return fail(expression->lhs->location,
+                    "compound assignment to a const object is not supported");
+    }
+    const std::string& op_text = expression->op;
+    if (op_text.size() < 2 || op_text.back() != '=') {
+        return fail(expression->location,
+                    "malformed compound assignment operator '" + op_text + "'");
+    }
+    const std::string op = op_text.substr(0, op_text.size() - 1);
+    rcif::Opcode opcode = rcif::Opcode::Nop;
+    if (op == "+") opcode = rcif::Opcode::Add;
+    else if (op == "-") opcode = rcif::Opcode::Sub;
+    else if (op == "*") opcode = rcif::Opcode::Mul;
+    else if (op == "/") opcode = rcif::Opcode::Div;
+    else if (op == "%") opcode = rcif::Opcode::Mod;
+    else if (op == "&") opcode = rcif::Opcode::And;
+    else if (op == "|") opcode = rcif::Opcode::Or;
+    else if (op == "^") opcode = rcif::Opcode::Xor;
+    else if (op == "<<") opcode = rcif::Opcode::Shl;
+    else if (op == ">>") opcode = rcif::Opcode::Shr;
+    else {
+        return fail(expression->location,
+                    "compound assignment operator '" + op_text +
+                        "' is not supported by the M0 RCIF lowering pass");
+    }
+
+    TypePtr rhs_type = expression->rhs->type;
+    if (expression->rhs->kind == ExprKind::NullLiteral &&
+        expression->rhs->null_value) {
+        // `x += null` reaches the checker as a zero-valued RHS; null is never
+        // a pointer. Treat the zero as a value of the target type.
+        rhs_type = target_type;
+    }
+    if (!rhs_type) {
+        return fail(expression->rhs->location,
+                    "compound assignment right-hand expression has no resolved "
+                    "type");
+    }
+    const TypePtr common = common_scalar_type(target_type, rhs_type);
+    if (!common) {
+        return fail(expression->location,
+                    "compound assignment between " + describe_type(target_type) +
+                        " and " + describe_type(rhs_type) +
+                        " is not supported by the M0 RCIF lowering pass");
+    }
+    const bool common_floating = common->kind == TypeKind::Float ||
+                                 common->kind == TypeKind::Double;
+    if (common_floating && op != "+" && op != "-" && op != "*" &&
+        op != "/") {
+        return fail(expression->location,
+                    "compound assignment operator '" + op_text +
+                        "' is not supported for a floating common type in the "
+                        "M0 RCIF lowering pass");
+    }
+
+    // Evaluate the RHS first and preserve its value in a hidden temp.
+    const std::uint64_t rhs_slot = local_count_;
+    ++local_count_;
+    if (!lower_value_as(expression->rhs, rhs_type,
+                        expression->rhs->location)) {
+        return false;
+    }
+    if (!emit_temp_store(rhs_slot, rhs_type)) return false;
+
+    // Evaluate the lvalue address chain exactly once and preserve the address.
+    const std::uint64_t address_slot = local_count_;
+    ++local_count_;
+    if (!emit_lvalue_address(expression->lhs)) return false;
+    const TypePtr address_type = makePointer(target_type);
+    if (!emit_temp_store(address_slot, address_type)) return false;
+
+    const std::uint64_t target_type_id = value_type_id(target_type);
+    if (failed_) return false;
+
+    // old = *address; convert both operands to the binary common type.
+    if (!emit_temp_load(address_slot, address_type)) return false;
+    emit(rcif::Opcode::Load, target_type_id);
+    if (!convert_to(target_type, common, expression->location)) return false;
+    if (!emit_temp_load(rhs_slot, rhs_type)) return false;
+    if (!convert_to(rhs_type, common, expression->location)) return false;
+    if (!is_supported_scalar_type(common)) {
+        return fail(expression->location,
+                    "compound assignment has unsupported common type " +
+                        describe_type(common));
+    }
+    emit(opcode, intern_scalar_type(common));
+    if (failed_) return false;
+    if (!convert_numeric_to_target(common, target_type,
+                                   expression->location)) {
+        return false;
+    }
+
+    // *address = result
+    if (!emit_temp_load(address_slot, address_type)) return false;
+    emit(rcif::Opcode::Store, 0);
+    if (failed_) return false;
+    if (!value_used) return true;
+
+    // The value of the assignment is the stored value of the target type.
+    if (!emit_temp_load(address_slot, address_type)) return false;
+    emit(rcif::Opcode::Load, target_type_id);
+    return !failed_;
+}
+
+bool Lowerer::lower_incdec(const ExprPtr& expression, bool value_used) {
+    if (!expression->lhs) {
+        return fail(expression->location,
+                    "increment/decrement is missing its operand");
+    }
+    if (expression->op != "++" && expression->op != "--") {
+        return fail(expression->location,
+                    "unsupported increment/decrement operator '" +
+                        expression->op + "'");
+    }
+    const TypePtr& target_type = expression->lhs->type;
+    if (!target_type || !is_numeric_operand_type(target_type)) {
+        return fail(expression->lhs->location,
+                    "increment/decrement operand has type " +
+                        describe_type(target_type) +
+                        "; the checker only permits a numeric lvalue, and "
+                        "pointer arithmetic is not part of M0");
+    }
+    if (target_type->is_const) {
+        return fail(expression->lhs->location,
+                    "increment/decrement of a const object is not supported");
+    }
+    const TypePtr common = common_scalar_type(target_type, target_type);
+    if (!common) {
+        return fail(expression->location,
+                    "increment/decrement of " + describe_type(target_type) +
+                        " is not supported by the M0 RCIF lowering pass");
+    }
+
+    const std::uint64_t address_slot = local_count_;
+    ++local_count_;
+    if (!emit_lvalue_address(expression->lhs)) return false;
+    const TypePtr address_type = makePointer(target_type);
+    if (!emit_temp_store(address_slot, address_type)) return false;
+    const std::uint64_t target_type_id = value_type_id(target_type);
+    if (failed_) return false;
+
+    std::uint64_t old_slot = 0;
+    const bool need_old = !expression->prefix && value_used;
+    if (need_old) {
+        old_slot = local_count_;
+        ++local_count_;
+        if (!emit_temp_load(address_slot, address_type)) return false;
+        emit(rcif::Opcode::Load, target_type_id);
+        if (!emit_temp_store(old_slot, target_type)) return false;
+    }
+
+    if (!emit_temp_load(address_slot, address_type)) return false;
+    emit(rcif::Opcode::Load, target_type_id);
+    if (!convert_to(target_type, common, expression->location)) return false;
+    if (!emit_numeric_one(common, expression->location)) return false;
+    emit(expression->op == "++" ? rcif::Opcode::Add : rcif::Opcode::Sub,
+         intern_scalar_type(common));
+    if (failed_) return false;
+    if (!convert_numeric_to_target(common, target_type,
+                                   expression->location)) {
+        return false;
+    }
+    if (!emit_temp_load(address_slot, address_type)) return false;
+    emit(rcif::Opcode::Store, 0);
+    if (failed_) return false;
+    if (!value_used) return true;
+
+    if (need_old) {
+        return emit_temp_load(old_slot, target_type);
+    }
+    // Prefix form yields the new value stored in the address.
+    if (!emit_temp_load(address_slot, address_type)) return false;
+    emit(rcif::Opcode::Load, target_type_id);
+    return !failed_;
+}
+
+bool Lowerer::lower_sizeof(const ExprPtr& expression) {
+    TypePtr operand_type =
+        expression->target_type
+            ? expression->target_type
+            : (expression->lhs ? expression->lhs->type : nullptr);
+    if (!operand_type) {
+        return fail(expression->location,
+                    "sizeof operand has no resolved type in the M0 RCIF lowering "
+                    "pass");
+    }
+    // sizeof is compile-time: the operand expression is never lowered and no
+    // side effect, temporary or constant for the operand is emitted.
+    std::int64_t size = 0;
+    if (!compute_sizeof_type(operand_type, expression->location, size)) {
+        return false;
+    }
+    const TypePtr& result_type = expression->type;
+    if (!result_type || !is_supported_scalar_type(result_type)) {
+        return fail(expression->location,
+                    "sizeof has unsupported result type " +
+                        describe_type(result_type));
+    }
+    std::uint64_t constant_id = 0;
+    if (result_type->kind == TypeKind::Float ||
+        result_type->kind == TypeKind::Double) {
+        constant_id = intern_f64_constant(result_type,
+                                          static_cast<double>(size));
+    } else if (is_unsigned_capable(result_type->kind) &&
+               result_type->is_unsigned) {
+        constant_id = intern_u64_constant(
+            result_type, static_cast<std::uint64_t>(size));
+    } else {
+        constant_id = intern_i64_constant(result_type,
+                                          static_cast<std::int64_t>(size));
+    }
+    if (failed_) return false;
+    emit(rcif::Opcode::Const, intern_scalar_type(result_type),
+         {rcif::Operand::const_id(constant_id)});
+    return !failed_;
+}
+
+bool Lowerer::lower_host_call(const ExprPtr& expression,
+                              const HostFunction& host) {
+    if (expression->args.size() > host.param_types.size()) {
+        return fail(expression->location,
+                    "call to host function '" + host.name +
+                        "' has more arguments than host parameters");
+    }
+    std::uint64_t import_id = 0;
+    if (!ensure_host_import(host, import_id)) return false;
+
+    for (std::size_t i = 0; i < host.param_types.size(); ++i) {
+        const bool present =
+            i < expression->args.size() && expression->args[i] != nullptr &&
+            !(i < expression->arg_present.size() &&
+              expression->arg_present[i] == 0);
+        if (!present) {
+            return fail(expression->location,
+                        "missing argument " + std::to_string(i + 1) +
+                            " of host function '" + host.name +
+                            "' (host functions have no default arguments in the "
+                            "M0 RCIF lowering pass)");
+        }
+        const TypePtr& param = host.param_types[i];
+        if (!param) {
+            return fail(expression->args[i]->location,
+                        "argument " + std::to_string(i + 1) +
+                            " of host function '" + host.name +
+                            "' has no parameter type");
+        }
+        if (param->kind == TypeKind::Reference) {
+            TypePtr target;
+            if (!validate_reference_type(
+                    param, expression->args[i]->location,
+                    "parameter " + std::to_string(i + 1) +
+                        " of host function '" + host.name + "'",
+                    target)) {
+                return false;
+            }
+            if (param->is_rvalue) {
+                if (!target) {
+                    return fail(expression->args[i]->location,
+                                "rvalue-reference argument " +
+                                    std::to_string(i + 1) +
+                                    " of host function '" + host.name +
+                                    "' has no target type in the M0 RCIF "
+                                    "lowering pass");
+                }
+                const std::uint64_t temp_slot = local_count_;
+                ++local_count_;
+                if (!lower_value_as(expression->args[i], target,
+                                    expression->args[i]->location)) {
+                    return false;
+                }
+                const std::uint64_t target_type_id = value_type_id(target);
+                if (failed_) return false;
+                const std::uint64_t pointer_type_id =
+                    intern_pointer_type(target_type_id);
+                if (failed_) return false;
+                emit(rcif::Opcode::AddrLocal, pointer_type_id,
+                     {rcif::Operand::immediate(temp_slot)});
+                emit(rcif::Opcode::Store, 0);
+                if (failed_) return false;
+                emit(rcif::Opcode::AddrLocal, pointer_type_id,
+                     {rcif::Operand::immediate(temp_slot)});
+                if (failed_) return false;
+                continue;
+            }
+            if (!emit_lvalue_address(expression->args[i])) return false;
+            continue;
+        }
+        if (is_aggregate_value_type(expression->args[i]->type)) {
+            return fail(expression->args[i]->location,
+                        "struct values cannot be passed as host function "
+                        "arguments in the M0 RCIF lowering pass (no struct ABI)");
+        }
+        if (!lower_value_as(expression->args[i], param,
+                            expression->args[i]->location)) {
+            return false;
+        }
+    }
+
+    std::uint64_t call_type_id = 0;
+    if (host.return_type && host.return_type->kind != TypeKind::Void) {
+        call_type_id = value_type_id(host.return_type);
+        if (failed_) return false;
+    }
+    emit(rcif::Opcode::CallNative, call_type_id,
+         {rcif::Operand::import_id(import_id)});
+    return !failed_;
+}
+
 bool Lowerer::lower_call(const ExprPtr& expression) {
     if (expression->indirect_call) {
         return fail(expression->location,
@@ -4645,14 +5700,13 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
 
     const std::string& name = expression->lhs->name;
     if (!expression->callee || expression->callee->is_host) {
-        if (host_names_.count(name) != 0) {
-            return fail(expression->location,
-                        "call to host function '" + name +
-                            "' is not supported by the M0 RCIF lowering subset");
+        if (const HostFunction* host = find_host_call(name)) {
+            return lower_host_call(expression, *host);
         }
         return fail(expression->location,
                     "call to '" + name +
-                        "' does not resolve to a function defined in this Program");
+                        "' does not resolve to a function defined in this Program "
+                        "or to a host function passed to lower_to_rcif");
     }
 
     const std::string key = function_key(*expression->callee);

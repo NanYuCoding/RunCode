@@ -27,9 +27,10 @@
 // Result:
 //   * true: the output RcifFile holds the complete .rci image description with
 //     header required_features = kFeatureCore, target_id = Portable, and the
-//     IR/STRINGS/CONST/TYPES/SYMBOLS/IMPORTS/DEPENDS/GLOBALS segments set
-//     (IMPORTS/DEPENDS are empty; GLOBALS holds the supported globals).
-//     EXPORTS, DOCS and all optional segments are absent.
+//     IR/STRINGS/CONST/TYPES/SYMBOLS/IMPORTS/DEPENDS/GLOBALS segments set.
+//     IMPORTS holds one record per directly called host function (empty when
+//     no host is called), DEPENDS is empty, and GLOBALS holds the supported
+//     globals. EXPORTS, DOCS and all optional segments are absent.
 //   * false: the output is reset to an empty RcifFile and Diagnostics receives
 //     at least one E_LOWER_UNSUPPORTED diagnostic with a source location.
 //     Every rejection caused by this pass uses exactly that code.
@@ -209,6 +210,85 @@
 //   * direct calls to functions defined in this Program (including recursion
 //     and overloads already selected by the checker), including missing
 //     arguments that have supported default expressions;
+//   * direct calls to host functions from the HostTable passed to
+//     lower_to_rcif (for example print). A direct host call lowers to D17
+//     CALL_NATIVE with an ImportId operand. Host arguments and the result use
+//     the HostFunction signature; a void result yields type_ref 0 and an
+//     expression statement discards a non-void result with POP. Host function
+//     values, host function pointers and indirect calls through them remain
+//     rejected: only a direct named call is supported. Host calls never use
+//     the program-function CALL form and add no SYMBOLS entry;
+//   * ternary `cond ? a : b` with checker-resolved condition (bool) and
+//     result/common type. The condition is evaluated once, COND_BR selects
+//     exactly one branch (short-circuit), each branch value is converted to
+//     the checker-resolved result type, and the selected value is carried
+//     through a hidden local temp across the CFG join. Scalar, enum,
+//     nominal-scalar, pointer, struct and nominal-struct result types are
+//     representable; a whole-array ternary result is rejected. The result value
+//     keeps the checker-resolved type (including array/pointer/struct identity
+//     where applicable; arrays are rejected as values);
+//   * short-circuit `&&` and `||` on bool operands (including `null`, which
+//     the checker resolves to bool in these contexts). They lower to a
+//     COND_BR pair and a hidden bool temp: the rhs is executed only in the
+//     rhs block, and no eager LAND/LOR instruction is emitted. The result is
+//     bool. A non-bool, non-null operand is rejected with E_LOWER_UNSUPPORTED
+//     for hand-built Programs;
+//   * compound assignment `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`,
+//     `<<=` and `>>=` to a numeric lvalue (scalar numeric or enum; the
+//     checker permits only a numeric target, so pointers, bool and nominal
+//     values are rejected). The rhs is evaluated first, the lvalue address
+//     chain is evaluated exactly once, old and rhs are converted to the
+//     existing binary common type, the existing arithmetic/bitwise/shift
+//     semantics are used, and the result is converted back to the target type
+//     and stored. Local, global, struct-member, array-element, pointer-
+//     dereference, pointer-member and reference target lvalues all use the
+//     existing address paths. Hidden rhs/address temps preserve values across
+//     the missing DUP; the address chain is never duplicated even when the
+//     target contains a side-effecting index, pointer or reference-returning
+//     call. Used as an expression, the value is the stored target value;
+//     statement/form-discarded use produces no result. Operators with no M0
+//     floating semantics (`%=`, bitwise and shifts on a floating common type)
+//     are rejected for hand-built Programs;
+//   * prefix/postfix `++` and `--` on numeric lvalues (scalar numeric or enum;
+//     no pointer inc/dec, because M0 pointer arithmetic is rejected). The
+//     lvalue address is evaluated once and preserved in a hidden temp; the old
+//     value is loaded, updated in the promoted/common type, converted back to
+//     the target type and stored. Prefix yields the new value, postfix yields
+//     the old value (a hidden old-value temp is allocated only when the
+//     postfix value is actually used). Local, global, member, index, pointer-
+//     dereference and reference targets are supported through the existing
+//     address paths. An enum target uses the checker promotion to int and an
+//     explicit target-typed CAST back;
+//   * `sizeof(type)` and `sizeof(expr)` as compile-time constants of the
+//     checker-resolved `sizeof` type (unsigned long in M0). The operand expr
+//     is never evaluated and contributes no temporaries, side effects or
+//     constants. Sizes use M0 layout: char/bool 1, short 2, int/float/enum 4,
+//     long/double/pointer/reference 8, array stride = element size, struct
+//     fields aligned to their own alignment with the total rounded up to the
+//     maximum field alignment, and empty struct size/alignment 1/1. Pointers
+//     to function types are 8 (function values themselves are rejected). A
+//     nominal uses its underlying type (a nominal array/pointer base is sized
+//     as that underlying type). sizeof of void, function values, incomplete or
+//     unresolved types, unknown-length arrays and rvalue references is
+//     rejected with E_LOWER_UNSUPPORTED (the checker also rejects several of
+//     these before lowering);
+//   * `null` (null_value true) as the ordinary zero value: in
+//     scalar/enum/nominal-scalar/bool/numeric contexts it lowers to a zero
+//     constant of the checker-resolved target type, including initializer,
+//     local/global, assignment, argument, return, aggregate-zero and ternary
+//     branch contexts. `null` is never a pointer value; `nullptr` remains the
+//     pointer-only null literal. null for a struct/nominal-struct value is the
+//     zero aggregate (materialized through a hidden local temp where a value
+//     is needed); null for an array remains the existing aggregate-zero
+//     initializer position, and null for a pointer is rejected;
+//   * `exit(integer-expression)` as a statement. The integer expression is
+//     lowered first, then the D17 pseudo opcode EXIT (0x3D) is emitted with
+//     type_ref 0 and no operands, followed by UNREACHABLE to close the block
+//     for the frozen D17 static terminator set. EXIT pops one integer exit
+//     code; it has no result. The block is terminated exactly like
+//     return/break/continue, so following statements on that path are ignored
+//     and consume no slots, types or constants. exit never adds a host call or
+//     import;
 //   * if/else, while, do/while, for, switch, break, continue and return;
 //   * statements, blocks, empty statements and expression statements.
 //
@@ -272,13 +352,23 @@
 //     statements;
 //   * nominal types whose base is a pointer, reference, array or function, and
 //     nominal-composite bases, when the type is used;
-//   * `null` used as a pointer value. `null` is the ordinary zero/aggregate-zero
-//     value only (and remains rejected outside the aggregate zero-initializer
-//     positions described above); `nullptr` is the pointer-only null literal;
-//   * host calls (for example print), calls that do not resolve to a
-//     definition in this Program, and calls to declarations without a body;
-//   * sizeof, ternary, && and ||, compound assignment, ++ and --, exit and
-//     indirect calls through function values/pointers;
+//   * `null` used as a pointer value. `null` is the ordinary scalar/aggregate
+//     zero value; it is never a pointer and is rejected for pointer targets
+//     (hand-built Programs are guarded). `nullptr` is the pointer-only null
+//     literal;
+//   * indirect host usage: host function values, host function pointers,
+//     `&host`, passing/returning a host function as a value, and indirect
+//     calls through function values/pointers. Only direct named host calls
+//     are lowered;
+//   * calls that do not resolve to a definition in this Program or to a host
+//     function in the supplied HostTable, and calls to declarations without a
+//     body;
+//   * unsupported sizeof types (void, function values, rvalue references,
+//     incomplete/unknown/unresolved types, unknown-length arrays), unsupported
+//     compound/incdec targets (non-numeric, pointer, bool, const, or a
+//     floating type for `%=`/bitwise/shift compound operators), and
+//     non-bool `&&`/`||` operands that the checker did not resolve through
+//     null-to-bool;
 //   * global initializers outside the supported constant subset, including
 //     explicit casts and nominal global initializers that would need a cast
 //     (the only pointer-cast exception is a null pointer initializer such as
@@ -316,8 +406,9 @@
 //
 // Initializers:
 //   * an absent initializer is GlobalInitKind::Zero with init_ref 0 (this is
-//     also the only accepted form for a struct global and the accepted form for
-//     a pointer global);
+//     also the accepted form for a pointer global); a struct global additionally
+//     accepts `null`, which is the zero aggregate and still has
+//     GlobalInitKind::Zero;
 //   * a pointer global may also use `nullptr`, a zero scalar literal, or one of
 //     those wrapped in pointer casts: it is still GlobalInitKind::Zero with
 //     init_ref 0 and no constant is emitted. `null` is never accepted for a
@@ -332,6 +423,10 @@
 //     constant is folded at compile time and becomes GlobalInitKind::Const
 //     with init_ref equal to the constant pool id of a constant typed as the
 //     global's declared type. Nested unary operators are allowed;
+//   * a `sizeof` initializer is folded to the compile-time M0 layout size and
+//     becomes GlobalInitKind::Const with a constant of the checker-resolved
+//     sizeof type, converted to the global's declared type like any other
+//     folded scalar; its operand is never evaluated;
 //   * a scalar global may be initialized from an enum constant where the
 //     checker permits the implicit enum conversion (int, long, float, double);
 //     an enum global may be initialized only from an enum constant of the same
@@ -339,8 +434,8 @@
 //   * a nominal-scalar global initializer that requires an explicit cast is
 //     rejected, and explicit casts are still not part of the constant folding
 //     subset;
-//   * anything else (binary operators, variable names, calls, casts, sizeof,
-//     null, initializer lists, assignments, ...) is rejected with
+//   * anything else (binary operators, variable names, calls, casts,
+//     initializer lists, assignments, ...) is rejected with
 //     E_LOWER_UNSUPPORTED at that initializer's source location. No runtime
 //     initialization is emitted, and GlobalInitKind::Function is never
 //     produced.
@@ -443,10 +538,28 @@
 //     it was created unreachable gets UNREACHABLE. This pass never emits a
 //     block without a terminator.
 //
-// Locals are allocated slots in declaration order. The hidden switch temp
-// counts as a local slot and has no name entry. Scopes follow the checker: a
-// for-init local lives in the for statement's scope, and a switch shares one
-// lexical scope across all of its case labels.
+// Locals are allocated slots in declaration order. Hidden temporaries count as
+// local slots and have no name entries: the switch dispatch temp, rvalue-
+// reference argument temporaries, the ternary result temp, short-circuit
+// logical result temps, compound-assignment rhs/address temps and
+// increment/decrement address/old-value temps. Their slots are allocated
+// deterministically in lowering order. Scopes follow the checker: a for-init
+// local lives in the for statement's scope, and a switch shares one lexical
+// scope across all of its case labels.
+//
+// Ternary, short-circuit `&&`/`||` and `exit` extend the CFG rules above:
+//   * ternary: the condition is evaluated in the current block and COND_BR
+//     branches to then/else; each branch stores its converted value into the
+//     same hidden temp and branches to a join block, which loads that temp.
+//     The stack is empty across these edges.
+//   * `&&`/`||`: a hidden bool temp is initialized with the lhs; COND_BR
+//     branches either to the rhs block (then unconditionally to the join) or
+//     directly to the join. The join loads the temp. The rhs is never lowered
+//     into the current block, so its side effects are short-circuited.
+//   * exit: the integer expression is evaluated in the current block, EXIT is
+//     emitted, and the block is closed with UNREACHABLE (the frozen D17
+//     terminator set does not include the EXIT pseudo opcode). Following
+//     statements on that path are ignored.
 //
 // IR / stack / ABI conventions
 // ----------------------------
@@ -781,13 +894,43 @@
 // element path. A switch case constant is produced in the case label's resolved
 // type and converted to the comparison type when needed.
 //
+// `sizeof` produces a constant of the checker-resolved sizeof type (unsigned
+// long in M0) and never a runtime size computation. `null` in a scalar/enum/
+// nominal-scalar context produces a zero constant of the target type; `null`
+// in an aggregate-zero context produces no constant (the aggregate is zeroed
+// field by field). A global initialized with `null` uses the same zero value
+// (GlobalInitKind::Const for scalars/enums/nominal scalars, Zero for
+// aggregates). Direct host calls add host function TypeTable records (Function
+// kind, the same Return+Parameter item shape as program functions) and STRINGS
+// entries for the host name and the provider string "host"; they add no
+// SYMBOLS entries.
+//
 // This pass never emits NOP, FIELD, ELEM, EXTRACT, MAKE_RECORD, LAND/LOR,
-// function-value ops, size pseudo ops, SWITCH, exception ops or TYPEID. The only
-// D17 opcodes it emits are:
+// function-value ops, SWITCH, exception ops or TYPEID. The only D17 opcodes it
+// emits are:
 // CONST, ARG, LOCAL, GLOBAL, LOAD, STORE, ADDR_LOCAL, ADDR_GLOBAL, ADDR_FIELD,
 // ADDR_ELEM, ADD, SUB, MUL, DIV, MOD, NEG, AND, OR, XOR, NOT, SHL, SHR, EQ, NE,
-// LT, LE, GT, GE, LNOT, CAST, CALL, RET, BR, COND_BR, UNREACHABLE and the
-// D05-permitted pseudo opcode POP (0x3C).
+// LT, LE, GT, GE, LNOT, CAST, CALL, CALL_NATIVE, RET, BR, COND_BR, UNREACHABLE,
+// the D05-permitted pseudo opcode POP (0x3C) and the D17 pseudo extension
+// EXIT (0x3D). EXIT pops one integer exit code, has type_ref 0 and no operands,
+// and terminates the current path; because the static terminator set is frozen
+// to RET/BR/COND_BR/SWITCH/UNREACHABLE/THROW, the block is always closed with
+// UNREACHABLE immediately after EXIT. CALL_NATIVE has one ImportId operand and
+// type_ref equal to the host return type (0 for void); arguments are pushed
+// left to right exactly like CALL. IMPORTS records are:
+//   import_id: 1, 2, ... in first direct-call order during function lowering;
+//   name_ref: the host function name string;
+//   provider_ref: the string "host";
+//   kind: 0 (D17 leaves Import.kind unspecified; this pass reserves 0 for an
+//     ordinary host/native function import);
+//   signature_ref: the TypeTable id of a Function record for the host
+//     signature (Return item followed by Parameter items);
+//   flags: 0.
+// Host function TypeTable records and the host-name/provider strings are
+// interned when the first direct call is lowered (after the types/strings
+// already produced by functions, globals and named types). Only called host
+// functions contribute records; a Program with no host calls keeps IMPORTS
+// empty and its previous type/string tables unchanged.
 
 namespace rc {
 
