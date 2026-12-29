@@ -5,8 +5,9 @@
 #include "rc/format/rcif.hpp"
 
 // M0 AST -> RCIF1 lowering: scalar/control-flow subset extended with the first
-// composite type layer: struct, enum and nominal scalar types, plus explicit
-// scalar/nominal/enum casts.
+// composite type layer: struct, enum and nominal scalar types, explicit
+// scalar/nominal/enum casts, and fixed one-dimensional arrays of supported
+// scalar, enum, nominal-scalar and struct element types.
 //
 // Entry point:
 //   bool lower_to_rcif(const Program&, const HostTable&, RcifFile&, Diagnostics&);
@@ -35,28 +36,55 @@
 //   * scalar, enum and nominal-scalar local declarations, with an initializer
 //     or zero-initialized;
 //   * top-level struct/enum/type declarations, with:
-//       - struct fields that are supported scalars, enums, nominal-scalar types
-//         or other structs, in declaration order (pointer, reference, array,
-//         function and void fields are not representable);
+//       - struct fields that are supported scalars, enums, nominal-scalar types,
+//         other structs or fixed one-dimensional arrays of those element types,
+//         in declaration order (pointer, reference, function, void, array-of-
+//         array and nominal-struct fields are not representable);
 //       - complete enum definitions with all members and the underlying base
 //         int;
 //       - nominal `type Name Base` only when Base is a supported scalar, enum,
 //         nominal-scalar or struct; pointer/reference/array/function and
 //         nominal-composite bases (a nominal whose base is a nominal struct)
-//         are rejected when used;
+//         are rejected when used. Consequently a nominal type with an array
+//         base is rejected;
 //       - forward declarations: the complete definition is used when present.
 //         An incomplete or unsupported named type is rejected only when it is
 //         used or when its table record is required; no base is invented;
-//   * struct locals: zero-initialized (recursively over every field),
-//     initialized by an initializer list (recursively; missing fields are
-//     zero), or copied from another struct expression;
+//   * fixed one-dimensional array locals of supported scalar, enum,
+//     nominal-scalar or struct element types: zero-initialized recursively
+//     (every element), initialized by an initializer list (zero all elements,
+//     then store the provided elements; missing elements stay zero), or
+//     zero-initialized from `null`. A whole-array copy from another array
+//     expression is rejected;
+//   * fixed one-dimensional array globals: always GlobalInitKind::Zero. Only an
+//     absent initializer, `null`, or an initializer list consisting entirely of
+//     literal zeros is accepted (no runtime global initialization is emitted);
+//   * fixed one-dimensional array fields in structs: zeroed/initialized like
+//     any other field (a nested initializer list or `null` for the field), and
+//     read/written element by element. A whole-array field read/assignment is
+//     rejected;
+//   * arrays of structs: elements are zeroed recursively and may be initialized
+//     by nested initializer lists. A struct element may be read/copied as a
+//     struct value through the existing aggregate LOAD/STORE paths;
+//   * struct locals: zero-initialized (recursively over every field, including
+//     array fields), initialized by an initializer list (recursively; missing
+//     fields are zero), or copied from another struct expression;
 //   * struct globals: absent initialization only (GlobalInitKind::Zero);
 //     any struct global initializer is rejected;
 //   * nominal structs (a nominal whose direct base is a struct) are
 //     representable type records; if a Program supplies one, it follows the
 //     aggregate zero/copy/assignment paths but has no field access and no ABI;
 //   * whole-struct copy/assignment and nested struct field read/write via
-//     address chains and LOAD/STORE;
+//     address chains and LOAD/STORE (including struct values that contain
+//     array fields);
+//   * array element reads and simple assignment statements (`a[i] = expr;`)
+//     with dynamic indices. The index is the checker-resolved integer
+//     expression; no bounds check is inserted in this pass (runtime/JIT
+//     responsibility). Nested lvalue paths such as `arr[i].field`,
+//     `s.arr[i]` and `s.arr[i].field` are supported through address chains
+//     (ADDR_LOCAL/ADDR_GLOBAL, ADDR_FIELD, ADDR_ELEM). An array element
+//     assignment whose value is used is rejected: emitting it would require
+//     evaluating the index expression twice;
 //   * enum constants in expressions (Color::Green, including namespace-
 //     qualified names) as typed constants; enum variables, fields, parameters
 //     and returns follow the scalar instruction paths;
@@ -67,13 +95,16 @@
 //   * scalar and enum arithmetic/comparison where the checker permits it,
 //     using checker-resolved types and enum promotion to int;
 //   * top-level scalar/enum/nominal-scalar global variables, zero-initialized
-//     or with a supported constant initializer (see "Global variables");
+//     or with a supported constant initializer (see "Global variables"), and
+//     fixed one-dimensional array globals (zero-init only, see above);
 //   * integer, char, bool and floating literals;
 //   * names of local and global variables;
 //   * unary +, -, ! and ~;
 //   * binary +, -, *, /, %, &, |, ^, <<, >>, ==, !=, <, <=, >, >=;
-//   * simple "=" assignment to a local, global or struct field, both as a
-//     statement and as an expression;
+//   * simple "=" assignment to a local, global, struct field or array element.
+//     Local/global/field assignment works as a statement and as an expression;
+//     array element assignment is supported only as a statement (an element
+//     assignment whose value is used is rejected);
 //   * direct calls to functions defined in this Program (including recursion
 //     and overloads already selected by the checker), including missing
 //     arguments that have supported default expressions;
@@ -81,25 +112,39 @@
 //   * statements, blocks, empty statements and expression statements.
 //
 // Explicitly rejected with E_LOWER_UNSUPPORTED:
-//   * struct fields whose type is a pointer, reference, array, function, void,
-//     or a nominal struct; an unrepresentable struct is skipped while unused
-//     and rejected at the point of use;
-//   * structs as function parameters, returns or arguments (this pass defines
-//     no struct ABI); struct casts; structs in arithmetic, conditions or
-//     indexing; any attempt to initialize a struct global;
+//   * struct fields whose type is a pointer, reference, function, void, an
+//     array of an unsupported element type, an array of arrays, or a nominal
+//     struct; an unrepresentable struct is skipped while unused and rejected
+//     at the point of use;
+//   * arrays with more than one dimension (the parser already rejects
+//     multi-dimensional array syntax; this lowerer additionally guards
+//     hand-built Programs), arrays whose element type is a pointer, reference,
+//     function, void, unrepresentable named type, nominal struct or array,
+//     and nominal types with an array base;
+//   * arrays as function parameters, returns or arguments (no array ABI; the
+//     checker already rejects array parameters). Structs as function
+//     parameters, returns or arguments (no struct ABI); struct casts; structs
+//     in arithmetic or conditions; any attempt to initialize a struct global;
+//   * whole-array value reads, whole-array copies/assignments and whole-array
+//     fields used as values. Array elements are read/written only through
+//     address chains and LOAD/STORE; array locals/fields may not be initialized
+//     from another array expression;
+//   * array globals with a non-zero initializer list (or any initializer that
+//     is not an all-zero literal list, `null`, or absent);
+//   * array element assignment used as an expression whose value is used;
 //   * nominal types whose base is a pointer, reference, array or function, and
 //     nominal-composite bases, when the type is used;
 //   * arrow member access (pointers and their member access are rejected);
-//   * pointer, reference, array, function and null types/values, and
+//   * pointer, reference, function and null types/values, and
 //     address-of/dereference expressions;
 //   * host calls (for example print), calls that do not resolve to a
 //     definition in this Program, and calls to declarations without a body;
-//   * sizeof, null, ternary, && and ||, compound assignment, ++ and --, exit
-//     and indirect calls through function values/pointers;
+//   * sizeof, null (outside the array zero-initializer positions described
+//     above), ternary, && and ||, compound assignment, ++ and --, exit and
+//     indirect calls through function values/pointers;
 //   * global initializers outside the supported constant subset, including
 //     explicit casts and nominal global initializers that would need a cast;
-//   * arrays, pointers/references and function values are not part of this
-//     pass.
+//   * pointers/references and function values are not part of this pass.
 //
 // A function declared without a body is skipped. Calls to such a function fail
 // because CALL must name a function defined in this pass. The first top-level
@@ -109,25 +154,33 @@
 // Global variables
 // ----------------
 // Top-level Program Variable declarations whose checked type is a supported
-// scalar, enum, nominal-scalar or struct become globals. The parser has already
-// qualified a global name with its namespace, and namespaces are flattened into
-// the Program, so "all functions and namespaces can see a global" means the
-// checker resolved the name to that fully qualified global; name resolution
-// inside a function body is: local scopes first (innermost to outermost), then
-// the global resolved by the checker (Expr::resolved_name). A local with the
-// same name shadows the global. Globals never denote functions or enum
-// constants; an enum constant is considered only after local and global lookup.
+// scalar, enum, nominal-scalar, struct or fixed one-dimensional array become
+// globals. The parser has already qualified a global name with its namespace,
+// and namespaces are flattened into the Program, so "all functions and
+// namespaces can see a global" means the checker resolved the name to that
+// fully qualified global; name resolution inside a function body is: local
+// scopes first (innermost to outermost), then the global resolved by the
+// checker (Expr::resolved_name). A local with the same name shadows the global.
+// Globals never denote functions or enum constants; an enum constant is
+// considered only after local and global lookup.
 //
 // Globals are processed in top-level declaration order (the Program order,
 // which is source order with namespace bodies flattened). Global ids start at
 // 1 in that order. Only supported value types are accepted; pointer, reference,
-// array, function-valued and unrepresentable named globals are rejected with
-// E_LOWER_UNSUPPORTED at the declaration location. Struct globals are accepted
-// only without an initializer.
+// function-valued, unsupported array and unrepresentable named globals are
+// rejected with E_LOWER_UNSUPPORTED at the declaration location. Struct globals
+// are accepted only without an initializer. Array globals are always
+// GlobalInitKind::Zero; their type still appears in TYPES and GLOBALS, and no
+// runtime initialization is emitted.
 //
 // Initializers:
 //   * an absent initializer is GlobalInitKind::Zero with init_ref 0 (this is
 //     also the only accepted form for a struct global);
+//   * an array global initializer must be `null` or an initializer list made
+//     entirely of literal zeros (bool false, char/int 0, floating 0.0, and
+//     nested zero lists/`null`); it is still GlobalInitKind::Zero with
+//     init_ref 0. Any other initializer list or expression is rejected with
+//     E_LOWER_UNSUPPORTED;
 //   * a scalar literal (integer, char, bool, float, double), an enum constant
 //     name (resolved by the checker) or a unary +, -, !, ~ applied to such a
 //     constant is folded at compile time and becomes GlobalInitKind::Const
@@ -265,20 +318,38 @@
 //                global's current value. type_ref is the global's declared
 //                type (including its const flag, if any).
 //   ADDR_LOCAL   pushes the address of immediate local slot; type_ref is a
-//                Pointer type whose base_type_id is the local's type.
+//                Pointer type whose base_type_id is the local's type (which may
+//                be a fixed array).
 //   ADDR_GLOBAL  has one SymbolId operand naming a Global symbol; pushes the
 //                global's address. type_ref is a Pointer type whose
-//                base_type_id is the global's declared type.
+//                base_type_id is the global's declared type (which may be a
+//                fixed array).
 //   ADDR_FIELD   has one Immediate operand, the field index in declaration
 //                order. It pops a base address and pushes the field address;
 //                type_ref is a Pointer type whose base_type_id is the field
-//                type. Nested fields are ADDR_FIELD chains over the same base.
-//   LOAD         pops an address and pushes the value at that address or field
-//                path; type_ref is the loaded field/aggregate type. Struct
-//                reads and struct copies load the whole struct with its type.
+//                type (which may be a fixed array). Nested fields are
+//                ADDR_FIELD chains over the same base.
+//   ADDR_ELEM    has no operands. Stack [base_address, index]; it pops the
+//                index and then the base address and pushes a pointer to the
+//                element. type_ref is a Pointer type whose base_type_id is the
+//                array's element type. The base address is the fixed-array
+//                address produced by ADDR_LOCAL/ADDR_GLOBAL/ADDR_FIELD; the
+//                index is the checker-resolved integer expression, pushed after
+//                the base address. This pass never wraps ADDR_ELEM in a bounds
+//                check (runtime/JIT responsibility). For constant element paths
+//                (zeroing and initializer lists) the index is a CONST of
+//                Integer type. ADDR_ELEM chains with ADDR_FIELD for nested
+//                paths such as arr[i].field and s.arr[i].
+//   LOAD         pops an address and pushes the value at that address or field/
+//                element path; type_ref is the loaded field/aggregate type.
+//                Struct reads and struct copies load the whole struct with its
+//                type; array element reads load one element with the element
+//                type. A whole-array value is never loaded.
 //   STORE        pops address then value, stack [value, address]; type_ref 0.
 //                Struct copies and assignments use the same [value, address]
-//                order and store the aggregate with STORE.
+//                order and store the aggregate with STORE. Array element
+//                writes store one element (address chain ends at ADDR_ELEM);
+//                whole-array values are never stored.
 //   POP          discards the top stack value; type_ref 0.
 //   CAST         pops one value, converts it to type_ref and pushes it. This
 //                pass emits CAST for implicit scalar conversions that the
@@ -305,32 +376,49 @@
 //
 // Struct values are read and written exclusively through address chains:
 // ADDR_LOCAL / ADDR_GLOBAL for the root object, then ADDR_FIELD for each
-// field, followed by LOAD or STORE. This pass never uses FIELD, EXTRACT or
-// MAKE_RECORD for structs.
+// field and ADDR_ELEM for each array element step, followed by LOAD or STORE.
+// This pass never uses FIELD, EXTRACT or MAKE_RECORD for structs.
 //
 // A struct local with no initializer is zeroed recursively: every leaf field
 // is stored in declaration order with a zero constant of that field's type,
-// and nested structs are traversed recursively. Struct local initializer lists
-// are evaluated in field declaration order; missing fields are zeroed, nested
-// initializer lists recurse, and a struct-typed field may also be copied from
-// a struct expression. Struct globals accept only the absent (Zero)
+// and nested structs and array fields are traversed recursively. Struct local
+// initializer lists are evaluated in field declaration order; missing fields
+// are zeroed, nested initializer lists recurse, and a struct-typed field may
+// also be copied from a struct expression. A struct field of array type is
+// initialized from a nested initializer list or `null` (zero), never from a
+// whole array expression. Struct globals accept only the absent (Zero)
 // initializer, so no runtime initialization code is emitted for them.
+//
+// Array locals are zeroed with one ADDR_ELEM + zero-constant + STORE sequence
+// per element (recursively for struct elements and nested array fields). An
+// array initializer list zeroes every element first and then stores the
+// provided elements in source order. Array globals are always zero-initialized
+// and emit no runtime initialization. To address element j of an array rooted
+// at an address chain, this pass pushes the base address, pushes the index
+// expression, and emits ADDR_ELEM; the resulting element address feeds LOAD or
+// STORE.
 //
 // There is no struct ABI: struct values cannot be function parameters,
 // returns or call arguments, and no aggregate CALL/RET form is produced.
-// Arrays, pointers/references and function values remain unsupported.
+// There is no array ABI either: whole arrays are never values, only element
+// addresses are manipulated. Pointers/references and function values remain
+// unsupported.
 //
 // Parameters are copied into local slots at entry with ARG + ADDR_LOCAL +
 // STORE, so parameters are assignable locals. Local slots start at 0 and
 // parameters occupy slots 0..parameter_count-1. local_count includes the
 // parameter copies, every reachable local and hidden switch temps. An
 // assignment evaluates the RHS first, then ADDR_LOCAL (local target),
-// ADDR_GLOBAL (global target) or an address chain (field target) for the
-// left-hand side, then STORE (D05 F62). Scalar assignment used as an
+// ADDR_GLOBAL (global target) or an address chain (field/element target) for
+// the left-hand side, then STORE (D05 F62). Scalar assignment used as an
 // expression stores and then reloads the target with LOCAL or GLOBAL; an
 // aggregate assignment reloads it with ADDR_LOCAL/ADDR_GLOBAL + LOAD using the
-// aggregate type. POP is emitted only when a non-void expression statement's
-// value has to be discarded (this includes for step expressions).
+// aggregate type. Array element assignment is supported only as a statement:
+// its address chain (including the index expression) is evaluated once and no
+// result value is produced. POP is emitted only when a non-void expression
+// statement's value has to be discarded (this includes for step expressions),
+// except for the statement-form array element assignment, which produces no
+// value.
 //
 // Types, symbols and constants
 // ----------------------------
@@ -341,19 +429,21 @@
 //      nominal-scalar signature types are filled in after step 2 because they
 //      need named type records;
 //   2. named type records, for complete definitions in Program order, with
-//      dependencies interned first (a struct's field types and a nominal's
-//      base type precede the container record); scalar types first needed by
-//      those records are interned when needed. Forward declarations use the
-//      complete definition; incomplete/unrepresentable named types are skipped
-//      unless used;
+//      dependencies interned first (a struct's field types, including array
+//      types, and a nominal's base type precede the container record); scalar
+//      types first needed by those records are interned when needed. Forward
+//      declarations use the complete definition; incomplete/unrepresentable
+//      named types are skipped unless used;
 //   3. one Function type per defined function, in function order. The Function
 //      record has a Return item followed by Parameter items in declaration
 //      order; all TypeItem flags and default metadata are zero. Parameter
 //      names are not recorded (name_ref is 0) in this pass;
 //   4. the types of global variables, in global declaration order;
 //   5. during body lowering, any additional type first needed by a local,
-//      expression or control-flow comparison, and Pointer types for
-//      ADDR_LOCAL/ADDR_GLOBAL/ADDR_FIELD.
+//      expression or control-flow comparison, Array types, and Pointer types
+//      for ADDR_LOCAL/ADDR_GLOBAL/ADDR_FIELD/ADDR_ELEM. An Array record is
+//      interned after its element type; Pointer(element) and
+//      Pointer(array) are interned on first use.
 // Named records:
 //   * Struct: kind Struct, name_ref -> fully qualified name, base_type_id 0,
 //     flags 0, Field items in declaration order. Each Field item has name_ref
@@ -365,6 +455,11 @@
 //   * Nominal: kind Nominal, name_ref -> fully qualified name, base_type_id ->
 //     the underlying scalar/enum/nominal-scalar/struct type, flags 0, no
 //     items.
+//   * Array: kind Array, base_type_id -> the element type, array_bounds ->
+//     {size} (one dimension outer-to-inner), name_ref 0, no items, flags
+//     kTypeFlagConst when the array type node itself is const. Const on the
+//     element type is carried by the element's own type record. Arrays of
+//     arrays cannot occur in this pass.
 // Named records carry flags 0; const qualification on a named value is not
 // encoded as a second named record. Scalar records carry the const and
 // unsigned flags of the resolved checker types; the Void record has no flags.
@@ -381,15 +476,17 @@
 // and no constant; an explicitly initialized global uses
 // GlobalInitKind::Const with a constant typed as the global. Zero
 // initialization of a scalar/enum/nominal-scalar local uses a zero constant of
-// the local's type; a switch case constant is produced in the case label's
-// resolved type and converted to the comparison type when needed.
+// the local's type; zeroing an array local/field uses a zero constant per
+// element of the element type and a CONST Integer index for each element path.
+// A switch case constant is produced in the case label's resolved type and
+// converted to the comparison type when needed.
 //
-// This pass never emits NOP, FIELD, EXTRACT, MAKE_RECORD, element operations
-// (ADDR_ELEM/ELEM), LAND/LOR, function-value ops, size pseudo ops, SWITCH,
-// exception ops or TYPEID. The only D17 opcodes it emits are:
+// This pass never emits NOP, FIELD, ELEM, EXTRACT, MAKE_RECORD, LAND/LOR,
+// function-value ops, size pseudo ops, SWITCH, exception ops or TYPEID. The only
+// D17 opcodes it emits are:
 // CONST, ARG, LOCAL, GLOBAL, LOAD, STORE, ADDR_LOCAL, ADDR_GLOBAL, ADDR_FIELD,
-// ADD, SUB, MUL, DIV, MOD, NEG, AND, OR, XOR, NOT, SHL, SHR, EQ, NE, LT, LE,
-// GT, GE, LNOT, CAST, CALL, RET, BR, COND_BR, UNREACHABLE and the
+// ADDR_ELEM, ADD, SUB, MUL, DIV, MOD, NEG, AND, OR, XOR, NOT, SHL, SHR, EQ, NE,
+// LT, LE, GT, GE, LNOT, CAST, CALL, RET, BR, COND_BR, UNREACHABLE and the
 // D05-permitted pseudo opcode POP (0x3C).
 
 namespace rc {

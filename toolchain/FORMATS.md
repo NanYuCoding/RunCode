@@ -367,7 +367,9 @@ D17 RCIF1：
   算术/位/比较、局部/全局赋值、直接调用、return、if/else、while、do/while、
   for、switch、break/continue；struct（局部/全局零初始化、递归 init-list、
   拷贝/赋值、嵌套字段地址链）、enum（常量/变量/字段/参数/返回/switch）、
-  nominal scalar 显式 CAST；数组/指针/引用/函数值尚未 lowering
+  nominal scalar 显式 CAST；1D 定长数组（局部初始化/零初始化、元素地址/读写、
+  struct 数组成员、全局零数组；无边界检查、无整数组拷贝/ABI）；指针/引用、函数值、
+  struct ABI、数组边界检查与全局数组非零初始化尚未 lowering
   D17 IR 伪指令 Pop=0x3C（D05 允许）；CFG/stack 约定见 rcif_lowering.hpp
 ```
 

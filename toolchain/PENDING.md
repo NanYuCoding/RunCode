@@ -287,15 +287,17 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
   M0 标量控制流 lowering（if/else、while、do/while、for、switch、break/continue）
   M0 标量全局变量（只读/赋值、ZERO/Const 初值、GLOBALS 表）
   M0 struct/enum/nominal-scalar 与显式标量 CAST
+  M0 1D 定长数组（局部零/init-list、元素地址/读写、结构体数组成员、全局零数组）
   D17 IR 伪指令 Pop=0x3C
 ```
 
 ```text
 仍需实现：
   M0 lowering 的其余结构：
-    数组、指针/引用、函数值/指针、ternary/&&/||/compound/++--/init-list/exit；
-    struct ABI（参数/返回/调用）、sizeof；host print 需要 import/ABI 支持；
-    host/全局 non-literal 常量初值、全局 struct 非零初始化；
+    指针/引用、函数值/指针、ternary/&&/||/compound/++--/init-list 全局非零、
+    exit；struct ABI（参数/返回/调用）、数组边界检查、整数组值/拷贝/ABI；
+    sizeof；host print 需要 import/ABI 支持；
+    host/全局 non-literal 常量初值、全局 struct/数组非零初始化；
     named TypeRecord flags/const 与类型符号（TYPES 有记录，但未加 SymbolKind::Type）；
     未使用的不可表示命名类型会被跳过、使用时才拒绝
   TYPES/跨表引用的解析/校验

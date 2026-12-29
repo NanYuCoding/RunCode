@@ -173,6 +173,32 @@ std::string function_key(const FunctionDecl& decl) {
     return key;
 }
 
+// Syntactic zero initializer check used for global arrays, which are stored as
+// GlobalInitKind::Zero and never evaluated at runtime. Only literal zeros
+// (and nested lists of them) are recognized; any other initializer is rejected
+// with E_LOWER_UNSUPPORTED.
+bool is_zero_initializer(const ExprPtr& expression) {
+    if (!expression) return true;
+    switch (expression->kind) {
+    case ExprKind::NullLiteral:
+        return expression->null_value;
+    case ExprKind::IntLiteral:
+    case ExprKind::CharLiteral:
+        return expression->int_value == 0;
+    case ExprKind::BoolLiteral:
+        return !expression->bool_value;
+    case ExprKind::FloatLiteral:
+        return expression->float_value == 0.0;
+    case ExprKind::InitList:
+        for (const ExprPtr& element : expression->args) {
+            if (!is_zero_initializer(element)) return false;
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool to_rcif_scalar_kind(TypeKind kind, rcif::TypeKind& out) {
     switch (kind) {
     case TypeKind::Bool: out = rcif::TypeKind::Bool; return true;
@@ -346,7 +372,8 @@ private:
         Enum,
         NominalScalar,
         Struct,
-        NominalStruct
+        NominalStruct,
+        Array
     };
 
     struct NamedTypeEntry {
@@ -368,6 +395,15 @@ private:
         std::uint64_t slot = 0;
         std::uint64_t symbol_id = 0;
         TypePtr type;
+    };
+
+    // One step in a compile-time address path used by zeroing and initializer
+    // lowering. Struct steps are field indices; array steps are constant element
+    // indices (ADDR_ELEM). Dynamic indices are handled by emit_lvalue_address.
+    struct AddressStep {
+        enum class Kind { Field, Element };
+        Kind kind = Kind::Field;
+        std::uint64_t index = 0;
     };
 
     // ---- diagnostics -----------------------------------------------------
@@ -397,9 +433,15 @@ private:
         return cls == TypeClass::Struct || cls == TypeClass::NominalStruct;
     }
     bool is_value_type(const TypePtr& type) {
-        return is_scalar_value_type(type) || is_aggregate_value_type(type);
+        return is_scalar_value_type(type) || is_aggregate_value_type(type) ||
+               is_array_value_type(type);
     }
+    bool is_array_value_type(const TypePtr& type) {
+        return classify_type(type) == TypeClass::Array;
+    }
+    bool is_supported_array_type(const TypePtr& type);
     std::uint64_t intern_named_type(const std::string& name);
+    std::uint64_t intern_array_type(const TypePtr& type);
     std::uint64_t value_type_id(const TypePtr& type);
     std::uint64_t constant_type_id(const TypePtr& type) {
         return value_type_id(type);
@@ -414,13 +456,17 @@ private:
     bool emit_lvalue_address(const ExprPtr& expression);
     bool emit_root_address(const AddressRoot& root);
     bool emit_path_address(const AddressRoot& root,
-                           const std::vector<std::uint64_t>& path);
+                           const std::vector<AddressStep>& path);
     bool emit_zero_aggregate(const AddressRoot& root, const TypePtr& type,
-                             const std::vector<std::uint64_t>& path,
+                             const std::vector<AddressStep>& path,
                              const SourceLocation& location);
     bool emit_struct_initializer_list(const AddressRoot& root,
                                       const TypePtr& type, const ExprPtr& init,
-                                      const std::vector<std::uint64_t>& path);
+                                      const std::vector<AddressStep>& path);
+    bool emit_array_initializer_list(const AddressRoot& root,
+                                     const TypePtr& type, const ExprPtr& init,
+                                     const std::vector<AddressStep>& path);
+    bool lvalue_reads_array_element(const ExprPtr& expression) const;
 
     // ---- global constants -------------------------------------------------
     bool fold_global_initializer(const ExprPtr& expression,
@@ -458,8 +504,9 @@ private:
     bool lower_expression(const ExprPtr& expression);
     bool lower_unary(const ExprPtr& expression);
     bool lower_binary(const ExprPtr& expression);
-    bool lower_assignment(const ExprPtr& expression);
+    bool lower_assignment(const ExprPtr& expression, bool value_used = true);
     bool lower_call(const ExprPtr& expression);
+    bool lower_discarded_expression(const ExprPtr& expression);
 
     // ---- control-flow lowering ------------------------------------------
     bool lower_condition(const ExprPtr& expression, const char* context);
@@ -674,7 +721,8 @@ Lowerer::TypeClass Lowerer::named_type_class(const std::string& name) {
             if (field_class != TypeClass::Scalar &&
                 field_class != TypeClass::Enum &&
                 field_class != TypeClass::NominalScalar &&
-                field_class != TypeClass::Struct) {
+                field_class != TypeClass::Struct &&
+                field_class != TypeClass::Array) {
                 result = TypeClass::Unsupported;
                 break;
             }
@@ -702,10 +750,27 @@ Lowerer::TypeClass Lowerer::named_type_class(const std::string& name) {
     return result;
 }
 
+bool Lowerer::is_supported_array_type(const TypePtr& type) {
+    if (!type || type->kind != TypeKind::Array) return false;
+    if (type->array_size < 0) return false;
+    if (!type->element) return false;
+    // M0 permits exactly one array dimension. Arrays of arrays, and arrays of
+    // pointer/reference/function/void elements, are not representable.
+    if (type->element->kind == TypeKind::Array) return false;
+    const TypeClass element_class = classify_type(type->element);
+    return element_class == TypeClass::Scalar ||
+           element_class == TypeClass::Enum ||
+           element_class == TypeClass::NominalScalar ||
+           element_class == TypeClass::Struct;
+}
+
 Lowerer::TypeClass Lowerer::classify_type(const TypePtr& type) {
     if (!type) return TypeClass::Unsupported;
     if (is_supported_scalar_type(type)) return TypeClass::Scalar;
     switch (type->kind) {
+    case TypeKind::Array:
+        return is_supported_array_type(type) ? TypeClass::Array
+                                             : TypeClass::Unsupported;
     case TypeKind::Enum:
         return named_type_class(type->name) == TypeClass::Enum
                    ? TypeClass::Enum
@@ -821,6 +886,30 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name) {
     return id;
 }
 
+std::uint64_t Lowerer::intern_array_type(const TypePtr& type) {
+    if (!is_supported_array_type(type)) {
+        diagnostics_.error(kLowerUnsupportedCode, SourceLocation{},
+                           "internal lowering error: type " + describe_type(type) +
+                               " is not a supported fixed array type");
+        failed_ = true;
+        return 0;
+    }
+    const std::uint64_t element_type_id = value_type_id(type->element);
+    if (failed_) return 0;
+    const std::string key =
+        "A:" + std::to_string(type->array_size) + ":" +
+        std::to_string(element_type_id) + (type->is_const ? ":c" : ":n");
+    auto found = type_ids_.find(key);
+    if (found != type_ids_.end()) return found->second;
+
+    rcif::TypeRecord record;
+    record.kind = rcif::TypeKind::Array;
+    record.base_type_id = element_type_id;
+    record.array_bounds.push_back(static_cast<std::uint64_t>(type->array_size));
+    if (type->is_const) record.flags |= rcif::kTypeFlagConst;
+    return add_type(key, std::move(record));
+}
+
 std::uint64_t Lowerer::value_type_id(const TypePtr& type) {
     if (!type) {
         diagnostics_.error(kLowerUnsupportedCode, SourceLocation{},
@@ -829,6 +918,9 @@ std::uint64_t Lowerer::value_type_id(const TypePtr& type) {
         return 0;
     }
     if (is_supported_scalar_type(type)) return intern_scalar_type(type);
+    if (type->kind == TypeKind::Array) {
+        if (is_supported_array_type(type)) return intern_array_type(type);
+    }
     if (type->kind == TypeKind::Enum || type->kind == TypeKind::Struct ||
         type->kind == TypeKind::Nominal) {
         const TypeClass cls = classify_type(type);
@@ -918,30 +1010,90 @@ bool Lowerer::emit_root_address(const AddressRoot& root) {
 }
 
 bool Lowerer::emit_path_address(const AddressRoot& root,
-                                const std::vector<std::uint64_t>& path) {
+                                const std::vector<AddressStep>& path) {
     if (!emit_root_address(root)) return false;
     TypePtr current = root.type;
-    for (std::uint64_t index : path) {
+    for (const AddressStep& step : path) {
+        if (!current) {
+            return fail(SourceLocation{},
+                        "internal lowering error: missing address path base type");
+        }
+        if (step.kind == AddressStep::Kind::Element) {
+            if (current->kind != TypeKind::Array) {
+                return fail(SourceLocation{},
+                            "internal lowering error: element step on a non-array "
+                            "address path");
+            }
+            if (!is_supported_array_type(current) || current->array_size < 0 ||
+                step.index >= static_cast<std::uint64_t>(current->array_size)) {
+                return fail(SourceLocation{},
+                            "internal lowering error: invalid array element path");
+            }
+            const TypePtr& element_type = current->element;
+            const std::uint64_t element_type_id = value_type_id(element_type);
+            if (failed_) return false;
+            const std::uint64_t pointer_type_id =
+                intern_pointer_type(element_type_id);
+            if (failed_) return false;
+            const TypePtr index_type = makeScalar(TypeKind::Int);
+            const std::uint64_t index_type_id = intern_scalar_type(index_type);
+            const std::uint64_t index_constant = intern_i64_constant(
+                index_type, static_cast<std::int64_t>(step.index));
+            if (failed_) return false;
+            // [base_address, index]; ADDR_ELEM pops index then base.
+            emit(rcif::Opcode::Const, index_type_id,
+                 {rcif::Operand::const_id(index_constant)});
+            emit(rcif::Opcode::AddrElem, pointer_type_id);
+            current = element_type;
+            continue;
+        }
         const StructDecl* decl = struct_decl_for_type(current);
-        if (!decl || index >= decl->fields.size()) {
+        if (!decl || step.index >= decl->fields.size()) {
             return fail(SourceLocation{},
                         "internal lowering error: invalid struct field path");
         }
-        const TypePtr& field_type = decl->fields[static_cast<std::size_t>(index)].type;
+        const TypePtr& field_type =
+            decl->fields[static_cast<std::size_t>(step.index)].type;
         const std::uint64_t field_type_id = value_type_id(field_type);
         if (failed_) return false;
         const std::uint64_t pointer_type_id = intern_pointer_type(field_type_id);
         if (failed_) return false;
         emit(rcif::Opcode::AddrField, pointer_type_id,
-             {rcif::Operand::immediate(index)});
+             {rcif::Operand::immediate(step.index)});
         current = field_type;
     }
     return !failed_;
 }
 
 bool Lowerer::emit_zero_aggregate(const AddressRoot& root, const TypePtr& type,
-                                  const std::vector<std::uint64_t>& path,
+                                  const std::vector<AddressStep>& path,
                                   const SourceLocation& location) {
+    if (is_array_value_type(type)) {
+        if (!is_supported_array_type(type) || type->array_size < 0) {
+            return fail(location,
+                        "zero initialization of type " + describe_type(type) +
+                            " is not supported by the M0 RCIF lowering subset");
+        }
+        for (std::uint64_t i = 0;
+             i < static_cast<std::uint64_t>(type->array_size); ++i) {
+            std::vector<AddressStep> element_path = path;
+            AddressStep step;
+            step.kind = AddressStep::Kind::Element;
+            step.index = i;
+            element_path.push_back(step);
+            if (!emit_zero_aggregate(root, type->element, element_path,
+                                      location)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (is_scalar_value_type(type)) {
+        if (!emit_zero_constant(type, location)) return false;
+        if (!emit_path_address(root, path)) return false;
+        emit(rcif::Opcode::Store, 0);
+        return !failed_;
+    }
     const StructDecl* decl = struct_decl_for_type(type);
     if (!decl) {
         return fail(location,
@@ -950,11 +1102,15 @@ bool Lowerer::emit_zero_aggregate(const AddressRoot& root, const TypePtr& type,
     }
     for (std::size_t i = 0; i < decl->fields.size(); ++i) {
         const TypePtr& field_type = decl->fields[i].type;
-        std::vector<std::uint64_t> field_path = path;
-        field_path.push_back(static_cast<std::uint64_t>(i));
+        std::vector<AddressStep> field_path = path;
+        AddressStep step;
+        step.kind = AddressStep::Kind::Field;
+        step.index = static_cast<std::uint64_t>(i);
+        field_path.push_back(step);
         const TypeClass field_class = classify_type(field_type);
         if (field_class == TypeClass::Struct ||
-            field_class == TypeClass::NominalStruct) {
+            field_class == TypeClass::NominalStruct ||
+            field_class == TypeClass::Array) {
             if (!emit_zero_aggregate(root, field_type, field_path, location)) {
                 return false;
             }
@@ -974,7 +1130,7 @@ bool Lowerer::emit_zero_aggregate(const AddressRoot& root, const TypePtr& type,
 bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
                                            const TypePtr& type,
                                            const ExprPtr& init,
-                                           const std::vector<std::uint64_t>& path) {
+                                           const std::vector<AddressStep>& path) {
     const StructDecl* decl = direct_struct_decl(type);
     if (!decl || !init || init->kind != ExprKind::InitList) {
         return fail(init ? init->location : SourceLocation{},
@@ -987,9 +1143,35 @@ bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
     for (std::size_t i = 0; i < decl->fields.size(); ++i) {
         const TypePtr& field_type = decl->fields[i].type;
         const ExprPtr value = i < init->args.size() ? init->args[i] : nullptr;
-        std::vector<std::uint64_t> field_path = path;
-        field_path.push_back(static_cast<std::uint64_t>(i));
+        std::vector<AddressStep> field_path = path;
+        AddressStep step;
+        step.kind = AddressStep::Kind::Field;
+        step.index = static_cast<std::uint64_t>(i);
+        field_path.push_back(step);
         const TypeClass field_class = classify_type(field_type);
+        if (field_class == TypeClass::Array) {
+            const bool zero_value =
+                !value || (value->kind == ExprKind::NullLiteral && value->null_value);
+            if (value && value->kind == ExprKind::InitList) {
+                if (!emit_array_initializer_list(root, field_type, value,
+                                                 field_path)) {
+                    return false;
+                }
+            } else if (zero_value) {
+                if (!emit_zero_aggregate(root, field_type, field_path,
+                                         init->location)) {
+                    return false;
+                }
+            } else {
+                return fail(value->location,
+                            "array field '" + decl->fields[i].name +
+                                "' of struct '" + type->name +
+                                "' must be initialized with an initializer list or "
+                                "null; whole-array copies are not supported in this "
+                                "pass");
+            }
+            continue;
+        }
         if (field_class == TypeClass::Struct ||
             field_class == TypeClass::NominalStruct) {
             if (value && value->kind == ExprKind::InitList) {
@@ -1036,6 +1218,86 @@ bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
     return true;
 }
 
+bool Lowerer::emit_array_initializer_list(const AddressRoot& root,
+                                          const TypePtr& type,
+                                          const ExprPtr& init,
+                                          const std::vector<AddressStep>& path) {
+    if (!type || type->kind != TypeKind::Array || !init ||
+        init->kind != ExprKind::InitList) {
+        return fail(init ? init->location : SourceLocation{},
+                    "array initializer list has no fixed array type");
+    }
+    if (!is_supported_array_type(type) || type->array_size < 0) {
+        return fail(init->location,
+                    "array initializer list for " + describe_type(type) +
+                        " is not supported by the M0 RCIF lowering subset");
+    }
+    if (init->args.size() > static_cast<std::size_t>(type->array_size)) {
+        return fail(init->location,
+                    "initializer list has more elements than array type " +
+                        describe_type(type));
+    }
+
+    // M0 initializer semantics: zero every element first, then store the
+    // provided elements in source order. Missing elements stay zero.
+    if (!emit_zero_aggregate(root, type, path, init->location)) return false;
+
+    for (std::size_t i = 0; i < init->args.size(); ++i) {
+        const ExprPtr& value = init->args[i];
+        if (!value) continue;
+        if (value->kind == ExprKind::NullLiteral && value->null_value) {
+            // null is the zero value; the element is already zero.
+            continue;
+        }
+        std::vector<AddressStep> element_path = path;
+        AddressStep step;
+        step.kind = AddressStep::Kind::Element;
+        step.index = static_cast<std::uint64_t>(i);
+        element_path.push_back(step);
+        const TypePtr& element_type = type->element;
+        const TypeClass element_class = classify_type(element_type);
+        if (element_class == TypeClass::Struct ||
+            element_class == TypeClass::NominalStruct) {
+            if (value->kind == ExprKind::InitList) {
+                if (!emit_struct_initializer_list(root, element_type, value,
+                                                  element_path)) {
+                    return false;
+                }
+            } else {
+                if (!lower_expression(value)) return false;
+                if (!convert_to(value->type, element_type, value->location)) {
+                    return false;
+                }
+                if (!emit_path_address(root, element_path)) return false;
+                emit(rcif::Opcode::Store, 0);
+                if (failed_) return false;
+            }
+            continue;
+        }
+        if (element_class == TypeClass::Scalar ||
+            element_class == TypeClass::Enum ||
+            element_class == TypeClass::NominalScalar) {
+            if (value->kind == ExprKind::InitList) {
+                return fail(value->location,
+                            "scalar array element cannot be initialized by a nested "
+                            "initializer list");
+            }
+            if (!lower_expression(value)) return false;
+            if (!convert_to(value->type, element_type, value->location)) {
+                return false;
+            }
+            if (!emit_path_address(root, element_path)) return false;
+            emit(rcif::Opcode::Store, 0);
+            if (failed_) return false;
+            continue;
+        }
+        return fail(value->location,
+                    "array element of type " + describe_type(element_type) +
+                        " cannot be initialized in this pass");
+    }
+    return true;
+}
+
 bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
     if (!expression) {
         return fail(SourceLocation{}, "missing lvalue expression");
@@ -1064,6 +1326,49 @@ bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
         return fail(expression->location,
                     "name '" + expression->name +
                         "' is not an addressable local or global variable");
+    }
+    if (expression->kind == ExprKind::Index) {
+        if (!expression->lhs || !expression->lhs->type) {
+            return fail(expression->location,
+                        "array element access has no base expression type");
+        }
+        const TypePtr& base_type = expression->lhs->type;
+        if (base_type->kind != TypeKind::Array) {
+            if (base_type->kind == TypeKind::Pointer) {
+                return fail(expression->location,
+                            "pointer indexing is not supported by the M0 RCIF "
+                            "lowering subset");
+            }
+            return fail(expression->location,
+                        "indexing requires a fixed array value in this pass");
+        }
+        if (!is_supported_array_type(base_type)) {
+            return fail(expression->location,
+                        "array element access on " + describe_type(base_type) +
+                            " is not supported by the M0 RCIF lowering subset");
+        }
+        if (!emit_lvalue_address(expression->lhs)) return false;
+        if (!expression->rhs) {
+            return fail(expression->location, "array index expression is missing");
+        }
+        // Stack order is [base_address, index]; ADDR_ELEM pops index then base.
+        // The index is the checker-resolved integer expression. No bounds
+        // check is inserted in this pass (runtime/JIT responsibility).
+        if (!lower_expression(expression->rhs)) return false;
+        if (!is_integral_value_type(expression->rhs->type)) {
+            return fail(expression->rhs->location,
+                        "array index has type " +
+                            describe_type(expression->rhs->type) +
+                            ", which is not an integer type in this pass");
+        }
+        const std::uint64_t element_type_id =
+            value_type_id(base_type->element);
+        if (failed_) return false;
+        const std::uint64_t pointer_type_id =
+            intern_pointer_type(element_type_id);
+        if (failed_) return false;
+        emit(rcif::Opcode::AddrElem, pointer_type_id);
+        return !failed_;
     }
     if (expression->kind == ExprKind::Member) {
         if (expression->arrow) {
@@ -1101,10 +1406,21 @@ bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
         return !failed_;
     }
     return fail(expression->location,
-                "only local/global names and struct fields can be addressed in the "
-                "M0 RCIF lowering pass");
+                "only local/global names, struct fields and array elements can be "
+                "addressed in the M0 RCIF lowering pass");
 }
 
+bool Lowerer::lvalue_reads_array_element(const ExprPtr& expression) const {
+    if (!expression) return false;
+    switch (expression->kind) {
+    case ExprKind::Index:
+        return true;
+    case ExprKind::Member:
+        return lvalue_reads_array_element(expression->lhs);
+    default:
+        return false;
+    }
+}
 
 bool Lowerer::collect_functions() {
     for (const TopDecl& top : program_.declarations) {
@@ -1156,8 +1472,16 @@ bool Lowerer::collect_globals() {
             return fail(decl.location,
                         "global variable '" + decl.name + "' has type " +
                             describe_type(decl.type) +
-                            ", which is not a supported scalar or struct global type "
-                            "in the M0 RCIF lowering pass");
+                            ", which is not a supported scalar, struct or fixed "
+                            "array global type in the M0 RCIF lowering pass");
+        }
+        if (is_array_value_type(decl.type) && decl.init &&
+            !is_zero_initializer(decl.init)) {
+            return fail(decl.init->location,
+                        "array global '" + decl.name +
+                            "' has a non-zero initializer; this pass only supports "
+                            "an absent, null or all-zero initializer list for array "
+                            "globals (no runtime global initialization)");
         }
         if (is_aggregate_value_type(decl.type) && decl.init) {
             return fail(decl.init->location,
@@ -1680,15 +2004,21 @@ bool Lowerer::build_tables() {
     }
     if (failed_) return false;
 
-    // Phase 4: global scalar/enum/nominal-scalar/struct types and initializer
-    // constants, in global declaration order. Global initializer constants are
-    // interned before any function-body constant.
+    // Phase 4: global scalar/enum/nominal-scalar/struct/array types and
+    // initializer constants, in global declaration order. Global initializer
+    // constants are interned before any function-body constant. Array globals
+    // are always GlobalInitKind::Zero (no runtime global initialization).
     global_table_ = rcif::GlobalTable{};
     for (GlobalEntry& global : globals_) {
         global.type = global.decl->type;
         global.type_id = value_type_id(global.type);
         if (failed_) return false;
 
+        if (is_array_value_type(global.type)) {
+            global.init_kind = rcif::GlobalInitKind::Zero;
+            global.init_ref = 0;
+            continue;
+        }
         if (!global.decl->init) {
             global.init_kind = rcif::GlobalInitKind::Zero;
             global.init_ref = 0;
@@ -1852,6 +2182,26 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
     return true;
 }
 
+bool Lowerer::lower_discarded_expression(const ExprPtr& expression) {
+    if (!expression) return true;
+    if (expression->kind == ExprKind::Assign &&
+        lvalue_reads_array_element(expression->lhs)) {
+        // Array element assignment is only representable as a statement: the
+        // address chain (including any index expressions) is emitted once and
+        // no result value is materialized.
+        return lower_assignment(expression, false);
+    }
+    if (!lower_expression(expression)) return false;
+    if (!expression->type) {
+        return fail(expression->location,
+                    "expression statement has no resolved type");
+    }
+    if (expression->type->kind != TypeKind::Void) {
+        emit(rcif::Opcode::Pop, 0);
+    }
+    return true;
+}
+
 bool Lowerer::lower_statement(const StmtPtr& statement) {
     if (!statement) return terminated_;
 
@@ -1874,14 +2224,7 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
         return terminated_;
     case StmtKind::Expr:
         if (!statement->expr) return terminated_;
-        if (!lower_expression(statement->expr)) return false;
-        if (!statement->expr->type) {
-            return fail(statement->location,
-                        "expression statement has no resolved type");
-        }
-        if (statement->expr->type->kind != TypeKind::Void) {
-            emit(rcif::Opcode::Pop, 0);
-        }
+        if (!lower_discarded_expression(statement->expr)) return false;
         return terminated_;
     case StmtKind::If:
         return lower_if(statement);
@@ -2096,17 +2439,9 @@ bool Lowerer::lower_for(const StmtPtr& statement) {
 
     begin_block(step_block);
     if (statement->step) {
-        if (!lower_expression(statement->step)) {
+        if (!lower_discarded_expression(statement->step)) {
             pop_scope();
             return false;
-        }
-        if (!statement->step->type) {
-            pop_scope();
-            return fail(statement->step->location,
-                        "for step expression has no resolved type");
-        }
-        if (statement->step->type->kind != TypeKind::Void) {
-            emit(rcif::Opcode::Pop, 0);
         }
     }
     emit_br(cond_block);
@@ -2278,12 +2613,13 @@ bool Lowerer::lower_local(const VariableDeclPtr& var) {
     if (type_class != TypeClass::Scalar && type_class != TypeClass::Enum &&
         type_class != TypeClass::NominalScalar &&
         type_class != TypeClass::Struct &&
-        type_class != TypeClass::NominalStruct) {
+        type_class != TypeClass::NominalStruct &&
+        type_class != TypeClass::Array) {
         return fail(var->location,
                     "local variable '" + var->name + "' has type " +
                         describe_type(var->type) +
-                        ", which is not a supported scalar or struct type in the "
-                        "M0 RCIF lowering pass");
+                        ", which is not a supported scalar, struct or fixed array "
+                        "type in the M0 RCIF lowering pass");
     }
 
     const std::uint64_t slot = local_count_;
@@ -2292,6 +2628,34 @@ bool Lowerer::lower_local(const VariableDeclPtr& var) {
     root.is_global = false;
     root.slot = slot;
     root.type = var->type;
+
+    if (type_class == TypeClass::Array) {
+        if (!var->init) {
+            if (!emit_zero_aggregate(root, var->type, {}, var->location)) {
+                return false;
+            }
+        } else if (var->init->kind == ExprKind::InitList) {
+            if (!emit_array_initializer_list(root, var->type, var->init, {})) {
+                return false;
+            }
+        } else if (var->init->kind == ExprKind::NullLiteral &&
+                   var->init->null_value) {
+            // null is the zero value for an array initializer.
+            if (!emit_zero_aggregate(root, var->type, {}, var->init->location)) {
+                return false;
+            }
+        } else {
+            return fail(var->init->location,
+                        "array local '" + var->name +
+                            "' must be initialized by an initializer list or null; "
+                            "whole-array copies are not supported in this pass");
+        }
+        LocalSlot local;
+        local.type = var->type;
+        local.slot = slot;
+        declare_local(var->name, local);
+        return true;
+    }
 
     if (type_class == TypeClass::Struct ||
         type_class == TypeClass::NominalStruct) {
@@ -2521,10 +2885,36 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
         return fail(expression->location,
                     "ternary expressions are not supported by the M0 RCIF lowering "
                     "subset");
-    case ExprKind::Index:
-        return fail(expression->location,
-                    "indexing expressions are not supported by the M0 RCIF lowering "
-                    "subset");
+    case ExprKind::Index: {
+        if (!expression->lhs || !expression->lhs->type) {
+            return fail(expression->location,
+                        "array element access has no base expression type");
+        }
+        if (expression->lhs->type->kind != TypeKind::Array) {
+            if (expression->lhs->type->kind == TypeKind::Pointer) {
+                return fail(expression->location,
+                            "pointer indexing is not supported by the M0 RCIF "
+                            "lowering subset");
+            }
+            return fail(expression->location,
+                        "indexing requires a fixed array value in this pass");
+        }
+        const TypeClass element_class = classify_type(expression->type);
+        if (element_class != TypeClass::Scalar &&
+            element_class != TypeClass::Enum &&
+            element_class != TypeClass::NominalScalar &&
+            element_class != TypeClass::Struct &&
+            element_class != TypeClass::NominalStruct) {
+            return fail(expression->location,
+                        "array element read has unsupported type " +
+                            describe_type(expression->type));
+        }
+        if (!emit_lvalue_address(expression)) return false;
+        const std::uint64_t type_id = value_type_id(expression->type);
+        if (failed_) return false;
+        emit(rcif::Opcode::Load, type_id);
+        return !failed_;
+    }
     case ExprKind::Member: {
         if (expression->arrow) {
             return fail(expression->location,
@@ -2764,7 +3154,7 @@ bool Lowerer::lower_binary(const ExprPtr& expression) {
     return !failed_;
 }
 
-bool Lowerer::lower_assignment(const ExprPtr& expression) {
+bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
     if (expression->op != "=") {
         return fail(expression->location,
                     "compound assignment '" + expression->op +
@@ -2772,10 +3162,46 @@ bool Lowerer::lower_assignment(const ExprPtr& expression) {
     }
     if (!expression->lhs ||
         (expression->lhs->kind != ExprKind::Name &&
-         expression->lhs->kind != ExprKind::Member)) {
+         expression->lhs->kind != ExprKind::Member &&
+         expression->lhs->kind != ExprKind::Index)) {
         return fail(expression->lhs ? expression->lhs->location : expression->location,
-                    "only assignment to a local, global or struct field is supported by "
-                    "the M0 RCIF lowering subset");
+                    "only assignment to a local, global, struct field or array "
+                    "element is supported by the M0 RCIF lowering subset");
+    }
+
+    if (lvalue_reads_array_element(expression->lhs)) {
+        if (value_used) {
+            return fail(expression->lhs->location,
+                        "array element assignment used as an expression is not "
+                        "supported by the M0 RCIF lowering subset (the address "
+                        "chain would have to be evaluated twice); use it as an "
+                        "assignment statement");
+        }
+        if (!expression->rhs) {
+            return fail(expression->location,
+                        "array element assignment has no right-hand expression");
+        }
+        const TypeClass target_class = classify_type(expression->lhs->type);
+        if (target_class != TypeClass::Scalar &&
+            target_class != TypeClass::Enum &&
+            target_class != TypeClass::NominalScalar &&
+            target_class != TypeClass::Struct &&
+            target_class != TypeClass::NominalStruct) {
+            return fail(expression->lhs->location,
+                        "assignment target has unsupported type " +
+                            describe_type(expression->lhs->type));
+        }
+        // Evaluate the RHS first, then emit the lvalue address chain once and
+        // store. The index expression is part of that chain and is evaluated
+        // exactly once.
+        if (!lower_expression(expression->rhs)) return false;
+        if (!convert_to(expression->rhs->type, expression->lhs->type,
+                        expression->rhs->location)) {
+            return false;
+        }
+        if (!emit_lvalue_address(expression->lhs)) return false;
+        emit(rcif::Opcode::Store, 0);
+        return !failed_;
     }
 
     if (expression->lhs->kind == ExprKind::Member) {
@@ -3022,6 +3448,9 @@ bool Lowerer::same_value_type(const TypePtr& a, const TypePtr& b) const {
     case TypeKind::Nominal:
     case TypeKind::Struct:
         return a->name == b->name;
+    case TypeKind::Array:
+        return a->array_size == b->array_size &&
+               same_value_type(a->element, b->element);
     default:
         return false;
     }
@@ -3044,6 +3473,17 @@ bool Lowerer::convert_to(const TypePtr& from, const TypePtr& to,
                         " is not supported by the M0 RCIF lowering subset");
     }
     if (same_value_type(from, to)) return true;
+
+    if (from_class == TypeClass::Array || to_class == TypeClass::Array) {
+        // There are no whole-array values in this pass: arrays only convert to
+        // an identical array type (handled above) and are never cast or copied
+        // as values.
+        return fail(location,
+                    "conversion from " + describe_type(from) + " to " +
+                        describe_type(to) +
+                        " is not supported (whole-array values are not part of the "
+                        "M0 RCIF lowering subset)");
+    }
 
     if (to_class == TypeClass::Struct || to_class == TypeClass::NominalStruct ||
         to_class == TypeClass::Enum || to_class == TypeClass::NominalScalar) {

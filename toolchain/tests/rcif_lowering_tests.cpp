@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -211,6 +212,20 @@ const rcif::TypeRecord* named_type_record(const rcif::TypeTable& types,
         if (record.kind != kind) continue;
         if (record.name_ref >= strings.size()) continue;
         if (strings.at(static_cast<std::uint32_t>(record.name_ref)) == name) {
+            return &record;
+        }
+    }
+    return nullptr;
+}
+
+const rcif::TypeRecord* array_type_record(const rcif::TypeTable& types,
+                                          std::uint64_t element_type_id,
+                                          std::uint64_t bound) {
+    for (const rcif::TypeRecord& record : types.types) {
+        if (record.kind != rcif::TypeKind::Array) continue;
+        if (record.base_type_id != element_type_id) continue;
+        if (record.array_bounds.size() == 1 &&
+            record.array_bounds[0] == bound) {
             return &record;
         }
     }
@@ -3308,14 +3323,368 @@ void test_recursive_struct_zero_initialization() {
 }
 
 // ---------------------------------------------------------------------------
+// Fixed 1D arrays
+// ---------------------------------------------------------------------------
+
+rc::Program manual_main_program(std::vector<rc::StmtPtr> body) {
+    rc::Program program;
+    auto function = std::make_shared<rc::FunctionDecl>();
+    function->name = "main";
+    function->return_type = rc::makeScalar(rc::TypeKind::Int);
+    function->has_body = true;
+    function->body = std::move(body);
+    rc::TopDecl top;
+    top.kind = rc::TopKind::Function;
+    top.function = function;
+    program.declarations.push_back(std::move(top));
+    return program;
+}
+
+rc::StmtPtr manual_local_decl(rc::TypePtr type, const std::string& name,
+                              rc::ExprPtr init = nullptr) {
+    auto statement = std::make_shared<rc::Stmt>();
+    statement->kind = rc::StmtKind::VarDecl;
+    auto variable = std::make_shared<rc::VariableDecl>();
+    variable->type = std::move(type);
+    variable->name = name;
+    variable->init = std::move(init);
+    statement->var = variable;
+    return statement;
+}
+
+void test_local_array_initializers() {
+    Lowered lowered = lower_source(
+        "int main() {\n"
+        "  int[3] a = {1, 2};\n"
+        "  int[3] b;\n"
+        "  int[3] c = null;\n"
+        "  int[3] d = {};\n"
+        "  return a[0] + a[1] + a[2] + b[0] + b[2] + c[1] + d[2];\n"
+        "}\n");
+    if (!expect_lowered(lowered, "local array initializers")) return;
+
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::TypeTable types = lowered.parsed.types();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() == 1) {
+        const rcif::Function& main_function = module.functions[0];
+        CHECK(main_function.local_count == 4);
+        // a: zero 3 + set 2; b/c/d: zero 3 each; seven element reads.
+        CHECK(count_opcode(main_function, rcif::Opcode::AddrElem) == 21);
+        CHECK(count_opcode(main_function, rcif::Opcode::Store) == 14);
+        CHECK(count_opcode(main_function, rcif::Opcode::Load) == 7);
+    }
+    const rcif::TypeRecord* int_type = type_record(types, 1);
+    CHECK(int_type != nullptr && int_type->kind == rcif::TypeKind::Int);
+    const rcif::TypeRecord* array = array_type_record(types, 1, 3);
+    CHECK(array != nullptr);
+    if (array) {
+        CHECK(array->kind == rcif::TypeKind::Array);
+        CHECK(array->base_type_id == 1);
+        CHECK(array->array_bounds.size() == 1);
+        if (array->array_bounds.size() == 1) {
+            CHECK(array->array_bounds[0] == 3);
+        }
+        CHECK(array->name_ref == 0);
+        CHECK(array->flags == 0);
+        CHECK(array->items.empty());
+    }
+}
+
+void test_array_dynamic_index_read_write() {
+    Lowered lowered = lower_source(
+        "int main() {\n"
+        "  int i = 1;\n"
+        "  int[3] a = {10, 20, 30};\n"
+        "  a[i] = a[0] + a[2];\n"
+        "  return a[i];\n"
+        "}\n");
+    if (!expect_lowered(lowered, "array dynamic index read/write")) return;
+
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() == 1) {
+        const rcif::Function& main_function = module.functions[0];
+        CHECK(main_function.local_count == 2);
+        // Three zero stores + three initializer stores + one element store;
+        // only the two RHS reads and the final read load a value, so the
+        // assignment's address chain was emitted exactly once.
+        CHECK(count_opcode(main_function, rcif::Opcode::AddrElem) == 10);
+        CHECK(count_opcode(main_function, rcif::Opcode::Store) == 8);
+        CHECK(count_opcode(main_function, rcif::Opcode::Load) == 3);
+    }
+}
+
+void test_nested_array_lvalue_paths() {
+    Lowered lowered = lower_source(
+        "struct P { int x; int y; }\n"
+        "struct Box { P[2] ps; int[2] keys; }\n"
+        "int main() {\n"
+        "  int i = 1;\n"
+        "  P[2] arr;\n"
+        "  arr[i].y = 5;\n"
+        "  Box b;\n"
+        "  b.ps[i].x = 6;\n"
+        "  b.keys[i] = 7;\n"
+        "  return arr[i].y + b.ps[i].x + b.keys[i];\n"
+        "}\n");
+    if (!expect_lowered(lowered, "nested struct/array lvalue paths")) return;
+
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() == 1) {
+        const rcif::Function& main_function = module.functions[0];
+        CHECK(main_function.local_count == 3);
+        // arr zero (4 fields), Box zero (ps 4 fields + keys 2), three writes,
+        // three reads, plus the scalar i initializer store.
+        CHECK(count_opcode(main_function, rcif::Opcode::AddrElem) == 16);
+        CHECK(count_opcode(main_function, rcif::Opcode::Store) == 14);
+        CHECK(count_opcode(main_function, rcif::Opcode::Load) == 3);
+    }
+}
+
+void test_array_of_structs_nested_initializer() {
+    Lowered lowered = lower_source(
+        "struct Inner { int x; int y; }\n"
+        "struct S { Inner in; int[2] arr; }\n"
+        "int main() {\n"
+        "  S[2] sa = { { {1, 2}, {3, 4} } };\n"
+        "  return sa[0].in.x + sa[0].arr[1] + sa[1].in.y;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "array of structs nested initializer")) return;
+
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() == 1) {
+        const rcif::Function& main_function = module.functions[0];
+        CHECK(main_function.local_count == 1);
+        // Zero all four scalar leaves of both S elements, then initialize the
+        // provided element's nested struct and its array field.
+        CHECK(count_opcode(main_function, rcif::Opcode::Store) == 14);
+        CHECK(count_opcode(main_function, rcif::Opcode::Load) == 3);
+        CHECK(count_opcode(main_function, rcif::Opcode::AddrElem) == 26);
+    }
+}
+
+void test_array_fields_in_struct() {
+    Lowered lowered = lower_source(
+        "struct S { int[3] a; int x; }\n"
+        "int main() {\n"
+        "  S s = { {1, 2}, 9 };\n"
+        "  s.a[1] = 5;\n"
+        "  s.x = s.a[0] + s.a[2];\n"
+        "  return s.x;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "array fields in struct")) return;
+
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() == 1) {
+        const rcif::Function& main_function = module.functions[0];
+        CHECK(main_function.local_count == 1);
+        CHECK(count_opcode(main_function, rcif::Opcode::AddrElem) == 8);
+        CHECK(count_opcode(main_function, rcif::Opcode::Store) == 8);
+        // RHS reads (2), the non-index field assignment's expression-value
+        // reload (1), and the return read (1).
+        CHECK(count_opcode(main_function, rcif::Opcode::Load) == 4);
+    }
+}
+
+void test_enum_and_nominal_scalar_arrays() {
+    Lowered lowered = lower_source(
+        "enum E { A, B }\n"
+        "type N int\n"
+        "int main() {\n"
+        "  E[2] es = { E::A, E::B };\n"
+        "  N[2] ns = { (N)1, (N)2 };\n"
+        "  return (int)es[1] + (int)ns[0];\n"
+        "}\n");
+    if (!expect_lowered(lowered, "enum and nominal scalar arrays")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::TypeRecord* enum_type =
+        named_type_record(types, strings, rcif::TypeKind::Enum, "E");
+    const rcif::TypeRecord* nominal_type =
+        named_type_record(types, strings, rcif::TypeKind::Nominal, "N");
+    CHECK(enum_type != nullptr);
+    CHECK(nominal_type != nullptr);
+    if (enum_type) {
+        const rcif::TypeRecord* array =
+            array_type_record(types, enum_type->type_id, 2);
+        CHECK(array != nullptr);
+        if (array) CHECK(array->base_type_id == enum_type->type_id);
+    }
+    if (nominal_type) {
+        const rcif::TypeRecord* array =
+            array_type_record(types, nominal_type->type_id, 2);
+        CHECK(array != nullptr);
+        if (array) CHECK(array->base_type_id == nominal_type->type_id);
+    }
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() == 1) {
+        CHECK(module.functions[0].local_count == 2);
+    }
+}
+
+void test_global_zero_arrays() {
+    Lowered lowered = lower_source(
+        "int[2] ga;\n"
+        "int[3] gb = null;\n"
+        "int[2] gc = {0, 0};\n"
+        "int[3] gd = {};\n"
+        "int main() { return ga[0] + gb[2] + gc[1] + gd[0]; }\n");
+    if (!expect_lowered(lowered, "global zero arrays")) return;
+
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::TypeTable types = lowered.parsed.types();
+    CHECK(globals.globals.size() == 4);
+    const std::uint64_t expected_bounds[] = {2, 3, 2, 3};
+    for (std::size_t i = 0; i < globals.globals.size() && i < 4; ++i) {
+        CHECK(globals.globals[i].init_kind == rcif::GlobalInitKind::Zero);
+        CHECK(globals.globals[i].init_ref == 0);
+        const rcif::TypeRecord* type = types.find(globals.globals[i].type_id);
+        CHECK(type != nullptr);
+        if (type) {
+            CHECK(type->kind == rcif::TypeKind::Array);
+            CHECK(type->array_bounds.size() == 1);
+            if (type->array_bounds.size() == 1) {
+                CHECK(type->array_bounds[0] == expected_bounds[i]);
+            }
+        }
+    }
+    CHECK(array_type_record(types, 1, 2) != nullptr);
+    CHECK(array_type_record(types, 1, 3) != nullptr);
+
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() == 1) {
+        const rcif::Function& main_function = module.functions[0];
+        // Global arrays emit no runtime initialization; only the four reads.
+        CHECK(count_opcode(main_function, rcif::Opcode::AddrElem) == 4);
+        CHECK(count_opcode(main_function, rcif::Opcode::Load) == 4);
+        CHECK(count_opcode(main_function, rcif::Opcode::Store) == 0);
+    }
+}
+
+void test_array_type_table_and_addr_elem_shape() {
+    Lowered lowered = lower_source("int main() { int[3] a; return a[1]; }");
+    if (!expect_lowered(lowered, "array TypeTable and ADDR_ELEM shape")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::TypeRecord* array = array_type_record(types, 1, 3);
+    CHECK(array != nullptr);
+    if (!array) return;
+    CHECK(array->kind == rcif::TypeKind::Array);
+    CHECK(array->base_type_id == 1);
+    CHECK(array->array_bounds.size() == 1);
+    if (array->array_bounds.size() == 1) {
+        CHECK(array->array_bounds[0] == 3);
+    }
+    CHECK(array->name_ref == 0);
+    CHECK(array->flags == 0);
+    CHECK(array->items.empty());
+
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(main_function.local_count == 1);
+    // 3 x (AddrLocal, Const index, AddrElem, Const zero, Store) for zeroing,
+    // then AddrLocal, Const index, AddrElem, Load for the read, then Ret.
+    CHECK(main_function.blocks.size() == 1);
+    if (main_function.blocks.size() != 1) return;
+    CHECK(main_function.blocks[0].instructions.size() == 20);
+    const rcif::Instruction* addr_local =
+        instruction_at(main_function, 0, 15);
+    const rcif::Instruction* index_const =
+        instruction_at(main_function, 0, 16);
+    const rcif::Instruction* addr_elem = instruction_at(main_function, 0, 17);
+    const rcif::Instruction* load = instruction_at(main_function, 0, 18);
+    const rcif::Instruction* ret = instruction_at(main_function, 0, 19);
+    CHECK(addr_local && addr_local->opcode == op(rcif::Opcode::AddrLocal));
+    if (addr_local) {
+        const rcif::TypeRecord* pointer = types.find(addr_local->type_ref);
+        CHECK(pointer && pointer->kind == rcif::TypeKind::Pointer &&
+              pointer->base_type_id == array->type_id);
+    }
+    CHECK(index_const && index_const->opcode == op(rcif::Opcode::Const));
+    if (index_const) {
+        CHECK(index_const->type_ref == 1);
+        CHECK(index_const->operands.size() == 1);
+        if (index_const->operands.size() == 1 &&
+            index_const->operands[0].kind == rcif::OperandKind::ConstId) {
+            const rcif::Constant* constant =
+                constants.find(index_const->operands[0].value);
+            CHECK(constant && constant->kind == rcif::ConstKind::I64 &&
+                  constant->i64_value == 1);
+        }
+    }
+    // ADDR_ELEM type_ref is Pointer(element type); the preceding operands are
+    // [base_address, index] and no bounds-check instruction is inserted.
+    CHECK(addr_elem && addr_elem->opcode == op(rcif::Opcode::AddrElem));
+    if (addr_elem) {
+        CHECK(addr_elem->type_ref != 0);
+        const rcif::TypeRecord* pointer = types.find(addr_elem->type_ref);
+        CHECK(pointer && pointer->kind == rcif::TypeKind::Pointer &&
+              pointer->base_type_id == 1);
+        CHECK(addr_elem->operands.empty());
+    }
+    CHECK(load && load->opcode == op(rcif::Opcode::Load) && load->type_ref == 1);
+    CHECK(ret && ret->opcode == op(rcif::Opcode::Ret));
+}
+
+void test_lowering_rejects_nested_arrays_and_array_copies() {
+    {
+        // M0 permits at most one array dimension. The parser rejects
+        // multi-dimensional arrays, so exercise the lowering guard directly.
+        rc::Program program = manual_main_program(
+            {manual_local_decl(
+                rc::makeArray(rc::makeArray(rc::makeScalar(rc::TypeKind::Int), 2),
+                              2),
+                "a")});
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(!rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        CHECK(!diagnostics.entries().empty());
+        if (!diagnostics.entries().empty()) {
+            CHECK(diagnostics.entries().front().code == "E_LOWER_UNSUPPORTED");
+        }
+    }
+    {
+        // A whole-array initializer expression is rejected by the lowering
+        // even though the checker normally rejects it first.
+        auto array_type = rc::makeArray(rc::makeScalar(rc::TypeKind::Int), 2);
+        auto initializer = std::make_shared<rc::Expr>();
+        initializer->kind = rc::ExprKind::Name;
+        initializer->name = "a";
+        initializer->type = array_type;
+        rc::Program program = manual_main_program(
+            {manual_local_decl(array_type, "a"),
+             manual_local_decl(array_type, "b", initializer)});
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        CHECK(!rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics));
+        CHECK(!diagnostics.entries().empty());
+        if (!diagnostics.entries().empty()) {
+            CHECK(diagnostics.entries().front().code == "E_LOWER_UNSUPPORTED");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Global variable rejections
 // ---------------------------------------------------------------------------
 
 void test_global_rejections() {
     expect_rejected("pointer global",
                     "int* gp; int main() { return 0; }", 1);
-    expect_rejected("array global",
-                    "int[2] ga; int main() { return 0; }", 1);
+    expect_rejected("array global non-zero initializer",
+                    "int[2] ga = {1, 2};\nint main() { return ga[0]; }\n", 1);
+    expect_rejected("array global partial non-zero initializer",
+                    "int[2] ga = {0, 1};\nint main() { return ga[0]; }\n", 1);
     expect_rejected("global binary initializer",
                     "int g = 1 + 2; int main() { return g; }", 1);
     expect_rejected("global name initializer",
@@ -3341,8 +3710,8 @@ void test_composite_rejections() {
     expect_rejected("struct with pointer field used",
                     "struct S { int* p; }\n"
                     "int main() { S s; return 0; }\n");
-    expect_rejected("struct with array field used",
-                    "struct S { int[2] a; }\n"
+    expect_rejected("struct with pointer array field used",
+                    "struct S { int*[2] p; }\n"
                     "int main() { S s; return 0; }\n");
     expect_rejected("struct global initializer",
                     "struct S { int a; }\n"
@@ -3385,8 +3754,13 @@ void test_rejections() {
                     "int main() { int x = 1; int* p = &x; return x; }");
     expect_rejected("reference local",
                     "int main() { int x = 1; int& r = x; return r; }");
-    expect_rejected("array local",
-                    "int main() { int[2] a = {1, 2}; return 0; }");
+    expect_rejected("array of pointer elements",
+                    "int main() { int*[2] p; return 0; }");
+    expect_rejected("array of void elements",
+                    "int main() { void[2] v; return 0; }");
+    expect_rejected(
+        "array element assignment used as an expression",
+        "int main() { int[2] a; int x = (a[0] = 1); return x; }", 1);
     expect_rejected("host call",
                     "int main() { print(1); return 0; }");
     expect_rejected("sizeof",
@@ -3487,6 +3861,15 @@ int main() {
     test_explicit_scalar_cast_expression();
     test_namespaced_enum();
     test_recursive_struct_zero_initialization();
+    test_local_array_initializers();
+    test_array_dynamic_index_read_write();
+    test_nested_array_lvalue_paths();
+    test_array_of_structs_nested_initializer();
+    test_array_fields_in_struct();
+    test_enum_and_nominal_scalar_arrays();
+    test_global_zero_arrays();
+    test_array_type_table_and_addr_elem_shape();
+    test_lowering_rejects_nested_arrays_and_array_copies();
     test_global_rejections();
     test_composite_rejections();
     test_rejections();
