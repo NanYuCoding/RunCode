@@ -9,7 +9,7 @@
 M0 语言前端：已实现并冻结
 M0 类型检查：已实现并冻结
 M0 AST 解释器：已实现；作为后端落地前的验证路径
-M0 回归：263 passed
+M0 回归：264 passed（含 empty-struct layout 回归）
 M0 conformance：202 passed
 M0 core EBNF：language/grammar/core.ebnf（review artifact）
 M0 子集 EBNF：language/grammar/m0.ebnf

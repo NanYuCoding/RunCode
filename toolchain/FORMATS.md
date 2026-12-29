@@ -363,22 +363,12 @@ D17 RCIF1：
   DEBUG payload 语义
   CONST payload 采用：i64/u64/f64 8B LE；string/bytes varuint+bytes；
   type_ref 单 varuint；null 无 payload
-  M0 标量/复合 lowering 已实现：scalar/void 函数、局部变量、标量全局变量、字面量、
-  算术/位/比较、局部/全局赋值、直接调用、return、if/else、while、do/while、
-  for、switch、break/continue；struct（局部/全局零初始化、递归 init-list、
-  拷贝/赋值、嵌套字段地址链）、enum（常量/变量/字段/参数/返回/switch）、
-  nominal scalar 显式 CAST；1D 定长数组（局部初始化/零初始化、元素地址/读写、
-  struct 数组成员、全局零数组；无边界检查、无整数组拷贝/ABI）；指针（nullptr、
-  取址/解引用、->、p[i]、指针转换/比较、struct/数组指针、指针字段；无指针算术、
-  bounds、全局非零指针初始化）；lvalue 引用（T& 局部/参数/返回、引用返回调用
-  的 lvalue 用法、const/auto&、引用链/重载）；rvalue 引用（T&& 参数临时物化/
-  返回按值、函数签名保留 RvalueReference；无 rvalue 局部/字段/数组）、
-  ternary/短接 &&||、compound/++--、sizeof、标量 null、exit、host CALL_NATIVE/
-  IMPORTS；函数值与函数指针（LoadFunc、CALL_INDIRECT、局部/参数/返回/字段/数组/
-  全局、函数的函数指针与 void* 转换）；运行时全局初始化（隐藏 module init
-  Function，GlobalInitKind::Function/init_ref）；struct/数组 ABI（参数/返回/
-  调用/整数组拷贝）、数组 ABI/边界检查、nominal array/普通 nominal pointer base 等
-  尚未 lowering
+  M0 lowering 已覆盖全部正例 fixture（96/96）：函数/局部/全局、控制流、struct/enum/
+  nominal、1D 定长数组、指针、lvalue/rvalue 引用、函数值与函数指针、ternary/短接、
+  compound/++--、sizeof、null、exit、host CALL_NATIVE/IMPORTS、运行时全局初始化、
+  struct 按值 ABI、nominal array/pointer base、空 struct size=align=1；
+  剩余边界：整数组 ABI/边界检查、rvalue array/struct targets、named pointee const；
+  运行时执行链 RCS1/D37 JIT 尚未实现
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
   UNREACHABLE；CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
   init Function symbol_id=0、函数 id=Nf+1）；CFG/stack 约定见 rcif_lowering.hpp

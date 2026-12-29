@@ -1,6 +1,6 @@
 # RunCode Compiler MVP (M0)
 
-> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；后端格式库（ISA/RCIF1/RCS1）已实现；编译器可把 M0 当前后端覆盖子集（含函数值/指针与运行时全局初始化）降为 RCIF1 并产出 .rci（其余 struct/数组 ABI、边界检查、nominal array 等仍缺）；RCS1、JIT/AOT 尚未实现。
+> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（96/96），含函数值/指针、struct 按值 ABI 与运行时全局初始化；RCS1、JIT/AOT 尚未实现。
 > 本文件定义 M0 实现范围；不修改 `language/` 标准，也不定义 FFI/ABI。
 > 冻结规则见 `M0-FREEZE.md`。
 
@@ -125,20 +125,19 @@ ctest --test-dir toolchain/build --output-on-failure
   词法/语法解析
   声明、名称解析、类型检查
   AST 解释执行
-  RCIF1 lowering（标量/控制/全局/struct/enum/nominal/1D数组/指针/引用/函数值/函数指针/ternary/短接/compound/sizeof/host；emit-rcif）
+  RCIF1 lowering（全部 M0 正例 fixture 96/96；emit-rcif）
   宿主 print(int)
-  263 个 M0 回归测试
+  264 个 M0 回归测试
   202 个 M0 conformance 条目（rule → fixture 映射）
-  3481 项 RCIF1 lowering 测试
+  3653 项 RCIF1 lowering 测试
 
 M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 见 language/grammar/core.ebnf；M0 EBNF 只是其子集。
 
 尚未实现：
-  其余 M0 结构的 RCIF1 lowering（struct/数组 ABI、数组边界检查、nominal array/普通 nominal pointer base 等）
-  RCS1 模块容器的编译器产出（format 层已实现读写）
-  JIT/AOT 后端
-  Runner 的模块装载与链接
+  D37 后端（D17→D37）、RCS1 模块容器产出、loader/linker、Runner JIT/VM、AOT
+  数组边界检查（运行时/JIT）；整数组 ABI 边界；rvalue array/struct targets；
+  named pointee const；host reference returns/间接 host
   Builder、Debugger 的真实功能
   C ABI 扩展和标准库
 ```
@@ -166,7 +165,7 @@ M0 是标准核心的语言子集，不是完整语言版本 1：
   不支持方法值/方法指针、calling convention、C varargs、
   返回数组的函数类型、显式函数值转 void*、nominal 函数指针调用
   class / template / lambda / exception 未实现
-  RCIF1 仅覆盖直线标量子集；没有 RCS1 产物、ABI、模块、JIT、AOT
+  RCIF1 仅覆盖直线标量子集已过时：当前 D17 lowering 覆盖 M0 全部正例 fixture；仍没有 RCS1 产物、ABI、模块、JIT、AOT
   print(int) 是宿主符号，不是标准库
 ```
 

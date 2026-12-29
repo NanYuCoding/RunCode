@@ -6847,23 +6847,37 @@ void test_composite_rejections() {
             CHECK(module.functions.size() == 1);
         }
     }
-    expect_rejected("struct parameter",
-                    "struct S { int a; }\n"
-                    "int take(S s) { return s.a; }\n"
-                    "int main() { return 0; }\n");
-    expect_rejected("struct return",
-                    "struct S { int a; }\n"
-                    "S give() { S s; return s; }\n"
-                    "int main() { return 0; }\n");
+    {
+        // Struct-by-value ABI: parameters and returns are now representable.
+        Lowered lowered = lower_source(
+            "struct S { int a; }\n"
+            "int take(S s) { return s.a; }\n"
+            "int main() { return 0; }\n");
+        expect_lowered(lowered, "struct parameter");
+    }
+    {
+        Lowered lowered = lower_source(
+            "struct S { int a; }\n"
+            "S give() { S s; return s; }\n"
+            "int main() { return 0; }\n");
+        expect_lowered(lowered, "struct return");
+    }
     expect_rejected("struct cast",
                     "struct S { int a; }\n"
                     "int main() { S s; S t = (S)s; return 0; }\n");
-    expect_rejected("nominal with pointer base",
-                    "type P int*\n"
-                    "int main() { P p; return 0; }\n");
-    expect_rejected("nominal with array base",
-                    "type A int[2]\n"
-                    "int main() { A a; return 0; }\n");
+    {
+        // Nominal pointer/array bases now have local storage and sizeof.
+        Lowered lowered = lower_source(
+            "type P int*\n"
+            "int main() { P p; return 0; }\n");
+        expect_lowered(lowered, "nominal with pointer base");
+    }
+    {
+        Lowered lowered = lower_source(
+            "type A int[2]\n"
+            "int main() { A a; return 0; }\n");
+        expect_lowered(lowered, "nominal with array base");
+    }
     {
         // A nominal-scalar cast initializer now runs in the hidden init
         // function instead of being rejected.
@@ -8624,6 +8638,578 @@ void test_function_value_forward_void_and_nested_returns() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Struct-by-value ABI and nominal array/pointer bases
+// ---------------------------------------------------------------------------
+
+void test_struct_abi_direct_calls_params_and_returns() {
+    Lowered lowered = lower_source(
+        "struct S { int a; int b; }\n"
+        "S make(int x) { S s = { x, x + 1 }; return s; }\n"
+        "int take(S s) { return s.a + s.b; }\n"
+        "int main() { S s = make(3); return take(s); }\n");
+    if (!expect_lowered(lowered, "struct-by-value direct calls")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::TypeRecord* s_type =
+        named_type_record(types, strings, rcif::TypeKind::Struct, "S");
+    const rcif::Symbol* make_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "make");
+    const rcif::Symbol* take_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "take");
+    const rcif::Symbol* main_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "main");
+    CHECK(s_type != nullptr);
+    CHECK(make_symbol && take_symbol && main_symbol);
+    if (!s_type || !make_symbol || !take_symbol || !main_symbol) return;
+
+    // A struct parameter/return is a first-class part of the Function record.
+    CHECK(function_signature_is(
+        types, *make_symbol, {rcif::TypeKind::Struct, rcif::TypeKind::Int}));
+    CHECK(function_signature_is(
+        types, *take_symbol, {rcif::TypeKind::Int, rcif::TypeKind::Struct}));
+    const rcif::TypeRecord* make_signature =
+        types.find(make_symbol->signature_ref);
+    const rcif::TypeRecord* take_signature =
+        types.find(take_symbol->signature_ref);
+    const rcif::TypeRecord* main_signature =
+        types.find(main_symbol->signature_ref);
+    CHECK(make_signature && make_signature->items.size() == 2);
+    CHECK(take_signature && take_signature->items.size() == 2);
+    CHECK(main_signature && main_signature->items.size() == 1);
+    if (make_signature && make_signature->items.size() == 2) {
+        CHECK(make_signature->items[0].type_id == s_type->type_id);
+    }
+    if (take_signature && take_signature->items.size() == 2) {
+        CHECK(take_signature->items[1].type_id == s_type->type_id);
+    }
+    const rcif::TypeRecord* s_pointer =
+        pointer_type_record(types, s_type->type_id);
+    CHECK(s_pointer != nullptr);
+    const rcif::TypeRecord* int_type =
+        main_signature && !main_signature->items.empty()
+            ? types.find(main_signature->items[0].type_id)
+            : nullptr;
+    CHECK(int_type != nullptr);
+
+    CHECK(module.functions.size() == 3);
+    if (module.functions.size() != 3) return;
+    const rcif::Function& make_function = module.functions[0];
+    const rcif::Function& take_function = module.functions[1];
+    const rcif::Function& main_function = module.functions[2];
+    CHECK(make_function.local_count == 2);
+    CHECK(take_function.local_count == 1);
+    CHECK(main_function.local_count == 1);
+
+    // The struct parameter is copied into a local slot with ARG + STORE and
+    // the struct type; no 8-byte conversion is involved.
+    CHECK(count_opcode(take_function, rcif::Opcode::Arg) == 1);
+    const rcif::Instruction* struct_arg = instruction_at(take_function, 0, 0);
+    CHECK(struct_arg && struct_arg->opcode == op(rcif::Opcode::Arg) &&
+          struct_arg->type_ref == s_type->type_id);
+    const rcif::Instruction* struct_binding =
+        instruction_at(take_function, 0, 1);
+    CHECK(struct_binding &&
+          struct_binding->opcode == op(rcif::Opcode::AddrLocal));
+    CHECK(struct_binding && s_pointer &&
+          struct_binding->type_ref == s_pointer->type_id);
+    CHECK(count_opcode(take_function, rcif::Opcode::Cast) == 0);
+    CHECK(count_opcode(make_function, rcif::Opcode::Cast) == 0);
+
+    // The return value is returned by value (RET uses the struct record).
+    bool struct_return = false;
+    for (const rcif::Block& block : make_function.blocks) {
+        for (const rcif::Instruction& instruction : block.instructions) {
+            if (instruction.opcode == op(rcif::Opcode::Ret) &&
+                instruction.type_ref == s_type->type_id) {
+                struct_return = true;
+            }
+        }
+    }
+    CHECK(struct_return);
+
+    // main: CALL make returns a struct, CALL take consumes a struct value.
+    CHECK(count_opcode(main_function, rcif::Opcode::Call) == 2);
+    CHECK(count_opcode(main_function, rcif::Opcode::Cast) == 0);
+    std::size_t struct_calls = 0;
+    std::size_t int_calls = 0;
+    for (const rcif::Block& block : main_function.blocks) {
+        for (const rcif::Instruction& instruction : block.instructions) {
+            if (instruction.opcode != op(rcif::Opcode::Call)) continue;
+            if (instruction.type_ref == s_type->type_id) ++struct_calls;
+            if (int_type && instruction.type_ref == int_type->type_id) {
+                ++int_calls;
+            }
+        }
+    }
+    CHECK(struct_calls == 1);
+    CHECK(int_calls == 1);
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) >= 1);
+}
+
+void test_struct_abi_indirect_calls_and_function_values() {
+    Lowered lowered = lower_source(
+        "struct S { int a; int b; }\n"
+        "S plus(S s, int k) { s.a = s.a + k; return s; }\n"
+        "struct Ops { S(S, int) f; S(S, int)* p; }\n"
+        "Ops gops = { plus, &plus };\n"
+        "int main() {\n"
+        "  S s = { 1, 2 };\n"
+        "  Ops local = gops;\n"
+        "  S t = local.f(s, 3);\n"
+        "  S(S, int) sv = plus;\n"
+        "  S u = sv(t, 1);\n"
+        "  S(S, int)* fp = &plus;\n"
+        "  S v = (*fp)(u, 2);\n"
+        "  S[2] arr = { v, plus(v, 1) };\n"
+        "  return arr[1].a + arr[0].b;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "struct function values and pointers")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::TypeRecord* s_type =
+        named_type_record(types, strings, rcif::TypeKind::Struct, "S");
+    const rcif::TypeRecord* ops_type =
+        named_type_record(types, strings, rcif::TypeKind::Struct, "Ops");
+    const rcif::Symbol* plus_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "plus");
+    const rcif::Symbol* main_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "main");
+    CHECK(s_type && ops_type && plus_symbol && main_symbol);
+    if (!s_type || !ops_type || !plus_symbol || !main_symbol) return;
+    CHECK(function_signature_is(
+        types, *plus_symbol,
+        {rcif::TypeKind::Struct, rcif::TypeKind::Struct, rcif::TypeKind::Int}));
+    CHECK(ops_type->items.size() == 2);
+    if (ops_type->items.size() == 2) {
+        const rcif::TypeRecord* fv_field =
+            types.find(ops_type->items[0].type_id);
+        const rcif::TypeRecord* fp_field =
+            types.find(ops_type->items[1].type_id);
+        CHECK(fv_field && fv_field->kind == rcif::TypeKind::Function);
+        CHECK(fp_field && fp_field->kind == rcif::TypeKind::Pointer);
+        if (fv_field && fp_field) {
+            CHECK(fv_field->type_id == plus_symbol->signature_ref);
+            CHECK(fp_field->base_type_id == plus_symbol->signature_ref);
+            CHECK(fv_field->items.size() == 3);
+            if (fv_field->items.size() == 3) {
+                CHECK(fv_field->items[0].type_id == s_type->type_id);
+                CHECK(fv_field->items[1].type_id == s_type->type_id);
+            }
+        }
+    }
+
+    CHECK(module.functions.size() == 3);
+    if (module.functions.size() != 3) return;
+    const rcif::Function& plus_function = module.functions[0];
+    const rcif::Function& main_function = module.functions[1];
+    const rcif::Function& hidden = module.functions[2];
+    CHECK(count_opcode(plus_function, rcif::Opcode::Cast) == 0);
+    // s, local, t, sv, u, fp, v, arr.
+    CHECK(main_function.local_count == 8);
+    CHECK(count_opcode(main_function, rcif::Opcode::CallIndirect) == 3);
+    CHECK(count_opcode(main_function, rcif::Opcode::Call) == 1);
+    CHECK(count_opcode(hidden, rcif::Opcode::LoadFunc) == 2);
+    std::size_t indirect_calls = 0;
+    for (const rcif::Block& block : main_function.blocks) {
+        for (const rcif::Instruction& instruction : block.instructions) {
+            if (instruction.opcode != op(rcif::Opcode::CallIndirect)) continue;
+            ++indirect_calls;
+            CHECK(instruction.type_ref == s_type->type_id);
+            CHECK(instruction.operands.size() == 1);
+            if (instruction.operands.size() == 1) {
+                CHECK(instruction.operands[0].kind ==
+                      rcif::OperandKind::Immediate);
+                CHECK(instruction.operands[0].value == 2);
+            }
+        }
+    }
+    CHECK(indirect_calls == 3);
+}
+
+void test_struct_return_rvalue_member_and_index_access() {
+    Lowered lowered = lower_source(
+        "struct S { int a; int[2] arr; }\n"
+        "S make(int x) { S s = { x, { x + 1, x + 2 } }; return s; }\n"
+        "int main() { return make(5).a + make(6).arr[1]; }\n");
+    if (!expect_lowered(lowered, "struct return rvalue member/index access")) {
+        return;
+    }
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::TypeRecord* s_type =
+        named_type_record(types, strings, rcif::TypeKind::Struct, "S");
+    const rcif::Symbol* make_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "make");
+    CHECK(s_type && make_symbol);
+    CHECK(module.functions.size() == 2);
+    if (!s_type || !make_symbol || module.functions.size() != 2) return;
+    const rcif::Function& main_function = module.functions[1];
+    // One hidden temp per returned-temporary access chain.
+    CHECK(main_function.local_count == 2);
+    CHECK(count_opcode(main_function, rcif::Opcode::Call) == 2);
+    CHECK(count_opcode(main_function, rcif::Opcode::Store) == 2);
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrField) == 2);
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrElem) == 1);
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) == 2);
+    // Each call is materialized by the immediately following
+    // ADDR_LOCAL + STORE pair (never a second call or a reload of the callee).
+    const rcif::Block& block = main_function.blocks[0];
+    std::size_t calls = 0;
+    for (std::size_t i = 0; i + 2 < block.instructions.size(); ++i) {
+        if (block.instructions[i].opcode != op(rcif::Opcode::Call)) continue;
+        ++calls;
+        CHECK(block.instructions[i + 1].opcode ==
+              op(rcif::Opcode::AddrLocal));
+        CHECK(block.instructions[i + 2].opcode == op(rcif::Opcode::Store));
+    }
+    CHECK(calls == 2);
+    std::size_t struct_calls = 0;
+    for (const rcif::Block& each : main_function.blocks) {
+        for (const rcif::Instruction& instruction : each.instructions) {
+            if (instruction.opcode == op(rcif::Opcode::Call) &&
+                instruction.type_ref == s_type->type_id) {
+                ++struct_calls;
+            }
+        }
+    }
+    CHECK(struct_calls == 2);
+}
+
+void test_struct_abi_defaults_globals_ternary_and_element_stores() {
+    {
+        Lowered lowered = lower_source(
+            "struct S { int a; int b; }\n"
+            "S take(S s = null) { return s; }\n"
+            "S g = take();\n"
+            "int main() { S s = take(); return s.a + g.a; }\n");
+        if (!expect_lowered(
+                lowered,
+                "struct default argument and global runtime init")) {
+            return;
+        }
+        const rcif::IrModule module = lowered.parsed.ir();
+        const rcif::GlobalTable globals = lowered.parsed.globals();
+        CHECK(globals.globals.size() == 1);
+        CHECK(module.functions.size() == 3);
+        if (globals.globals.size() == 1) {
+            CHECK(globals.globals[0].init_kind ==
+                  rcif::GlobalInitKind::Function);
+            CHECK(globals.globals[0].init_ref == 3);
+        }
+        if (module.functions.size() == 3) {
+            // take(), main, hidden init.
+            CHECK(count_opcode(module.functions[1], rcif::Opcode::Call) == 1);
+            CHECK(module.functions[1].local_count == 2);
+            CHECK(count_opcode(module.functions[2], rcif::Opcode::Call) == 1);
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "struct S { int a; int b; }\n"
+            "int main() {\n"
+            "  S a = { 1, 2 };\n"
+            "  S b = { 3, 4 };\n"
+            "  bool c = true;\n"
+            "  S s = c ? a : b;\n"
+            "  S[2] arr;\n"
+            "  arr[1] = s;\n"
+            "  arr[0] = a = b;\n"
+            "  return arr[1].a + s.b;\n"
+            "}\n");
+        if (!expect_lowered(
+                lowered,
+                "struct ternary assignments and element stores")) {
+            return;
+        }
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 1);
+        if (module.functions.size() == 1) {
+            // a, b, c, s, arr, and the ternary result temp.
+            CHECK(module.functions[0].local_count == 6);
+            CHECK(all_blocks_terminated(module.functions[0]));
+            CHECK(count_opcode(module.functions[0], rcif::Opcode::Store) >= 8);
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "struct S { int a; }\n"
+            "struct W { S s; int x; }\n"
+            "S make() { S s = { 7 }; return s; }\n"
+            "int main() { W w; w.s = make(); return w.s.a; }\n");
+        if (!expect_lowered(lowered, "struct return into struct field")) {
+            return;
+        }
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 2);
+        if (module.functions.size() == 2) {
+            CHECK(count_opcode(module.functions[1], rcif::Opcode::Call) == 1);
+        }
+    }
+}
+
+void test_nominal_array_and_pointer_storage() {
+    Lowered lowered = lower_source(
+        "type Buffer char[16]\n"
+        "type Callback int(int, int)*\n"
+        "int add(int a, int b) { return a + b; }\n"
+        "Buffer gb;\n"
+        "Callback gcb = (Callback)&add;\n"
+        "int main() {\n"
+        "  Buffer b;\n"
+        "  Callback cb = (Callback)&add;\n"
+        "  Callback zero;\n"
+        "  return (int)(sizeof(Buffer) + sizeof(Callback)) + "
+        "(int)sizeof(b) + (int)sizeof(cb) + (int)sizeof(zero) + "
+        "(int)sizeof((Buffer)b) + (int)sizeof((char[16])b);\n"
+        "}\n");
+    if (!expect_lowered(lowered, "nominal array and pointer storage")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::TypeRecord* buffer_type =
+        named_type_record(types, strings, rcif::TypeKind::Nominal, "Buffer");
+    const rcif::TypeRecord* callback_type =
+        named_type_record(types, strings, rcif::TypeKind::Nominal, "Callback");
+    CHECK(buffer_type && callback_type);
+    if (!buffer_type || !callback_type) return;
+
+    // Nominal records preserve the underlying array/pointer identity.
+    const rcif::TypeRecord* buffer_base = types.find(buffer_type->base_type_id);
+    CHECK(buffer_base && buffer_base->kind == rcif::TypeKind::Array);
+    if (buffer_base) {
+        CHECK(buffer_base->array_bounds.size() == 1);
+        if (buffer_base->array_bounds.size() == 1) {
+            CHECK(buffer_base->array_bounds[0] == 16);
+        }
+        const rcif::TypeRecord* element = types.find(buffer_base->base_type_id);
+        CHECK(element && element->kind == rcif::TypeKind::Char);
+    }
+    const rcif::TypeRecord* callback_base =
+        types.find(callback_type->base_type_id);
+    CHECK(callback_base && callback_base->kind == rcif::TypeKind::Pointer);
+    if (callback_base) {
+        const rcif::TypeRecord* function =
+            types.find(callback_base->base_type_id);
+        CHECK(function && function->kind == rcif::TypeKind::Function);
+        if (function) {
+            CHECK(function->items.size() == 3);
+            if (function->items.size() == 3) {
+                CHECK(function->items[0].role ==
+                      rcif::TypeItemRole::Return);
+                CHECK(function->items[1].role ==
+                      rcif::TypeItemRole::Parameter);
+                CHECK(function->items[2].role ==
+                      rcif::TypeItemRole::Parameter);
+            }
+        }
+    }
+    CHECK(has_u64_constant_value(constants, 16));
+    CHECK(has_u64_constant_value(constants, 8));
+    CHECK(has_null_constant(constants, callback_type->type_id));
+
+    // The global Buffer is zero and the global Callback runs the hidden init
+    // function for its nonzero function-pointer value.
+    CHECK(globals.globals.size() == 2);
+    if (globals.globals.size() == 2) {
+        CHECK(globals.globals[0].type_id == buffer_type->type_id);
+        CHECK(globals.globals[1].type_id == callback_type->type_id);
+        CHECK(globals.globals[0].init_kind ==
+              rcif::GlobalInitKind::Zero);
+        CHECK(globals.globals[1].init_kind ==
+              rcif::GlobalInitKind::Function);
+        CHECK(globals.globals[1].init_ref == 3);
+    }
+    CHECK(module.functions.size() == 3);
+    if (module.functions.size() == 3) {
+        // add, main, hidden init.
+        const rcif::Function& main_function = module.functions[1];
+        CHECK(main_function.local_count == 3);
+        CHECK(count_opcode(main_function, rcif::Opcode::AddrElem) == 16);
+        const rcif::TypeRecord* buffer_pointer =
+            pointer_type_record(types, buffer_type->type_id);
+        CHECK(buffer_pointer != nullptr);
+        // The Buffer local is zeroed element by element through an ADDR_LOCAL
+        // typed as Pointer(Buffer) (never as a pointer to char or a scalar).
+        bool buffer_address = false;
+        for (const rcif::Block& block : main_function.blocks) {
+            for (const rcif::Instruction& instruction : block.instructions) {
+                if (instruction.opcode == op(rcif::Opcode::AddrLocal) &&
+                    buffer_pointer &&
+                    instruction.type_ref == buffer_pointer->type_id) {
+                    buffer_address = true;
+                }
+            }
+        }
+        CHECK(buffer_address);
+    }
+}
+
+void test_nominal_pointer_casts_and_type_table() {
+    Lowered lowered = lower_source(
+        "type P int*\n"
+        "type C int(int)*\n"
+        "int f(int x) { return x + 1; }\n"
+        "int main() {\n"
+        "  int x = 3;\n"
+        "  int* q = &x;\n"
+        "  P p = (P)q;\n"
+        "  int* r = (int*)p;\n"
+        "  C fc = (C)&f;\n"
+        "  int(int)* fp = (int(int)*)fc;\n"
+        "  return (r == q) ? (int)(sizeof(P) + sizeof(C) + sizeof(p)) : 0;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "nominal pointer casts and sizeof")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::TypeRecord* p_type =
+        named_type_record(types, strings, rcif::TypeKind::Nominal, "P");
+    const rcif::TypeRecord* c_type =
+        named_type_record(types, strings, rcif::TypeKind::Nominal, "C");
+    CHECK(p_type && c_type);
+    if (!p_type || !c_type) return;
+    const rcif::TypeRecord* p_base = types.find(p_type->base_type_id);
+    const rcif::TypeRecord* c_base = types.find(c_type->base_type_id);
+    CHECK(p_base && p_base->kind == rcif::TypeKind::Pointer);
+    CHECK(c_base && c_base->kind == rcif::TypeKind::Pointer);
+    if (p_base) {
+        const rcif::TypeRecord* pointee = types.find(p_base->base_type_id);
+        CHECK(pointee && pointee->kind == rcif::TypeKind::Int);
+    }
+    if (c_base) {
+        const rcif::TypeRecord* pointee = types.find(c_base->base_type_id);
+        CHECK(pointee && pointee->kind == rcif::TypeKind::Function);
+    }
+    CHECK(has_u64_constant_value(constants, 8));
+    CHECK(module.functions.size() == 2);
+    if (module.functions.size() == 2) {
+        const rcif::Function& main_function = module.functions[1];
+        bool cast_to_p = false;
+        bool cast_to_c = false;
+        bool cast_to_int_pointer = false;
+        bool cast_to_function_pointer = false;
+        for (const rcif::Block& block : main_function.blocks) {
+            for (const rcif::Instruction& instruction : block.instructions) {
+                if (instruction.opcode != op(rcif::Opcode::Cast)) continue;
+                if (instruction.type_ref == p_type->type_id) cast_to_p = true;
+                if (instruction.type_ref == c_type->type_id) cast_to_c = true;
+                if (p_base && instruction.type_ref == p_base->type_id) {
+                    cast_to_int_pointer = true;
+                }
+                if (c_base && instruction.type_ref == c_base->type_id) {
+                    cast_to_function_pointer = true;
+                }
+            }
+        }
+        CHECK(cast_to_p);
+        CHECK(cast_to_c);
+        CHECK(cast_to_int_pointer);
+        CHECK(cast_to_function_pointer);
+    }
+}
+
+void test_nominal_pointer_parameters_and_nominal_array_pointers() {
+    Lowered lowered = lower_source(
+        "type P int*\n"
+        "type Buffer char[4]\n"
+        "P pass(P p) { return p; }\n"
+        "int main() {\n"
+        "  int x = 1;\n"
+        "  P p = (P)&x;\n"
+        "  P q = pass(p);\n"
+        "  Buffer b;\n"
+        "  Buffer* bp = &b;\n"
+        "  char* cp = (char*)bp;\n"
+        "  return (int)(sizeof(P) + sizeof(Buffer) + sizeof(q) + "
+        "sizeof(bp)) + (cp == nullptr ? 0 : 1);\n"
+        "}\n");
+    if (!expect_lowered(
+            lowered,
+            "nominal pointer parameters and nominal array pointers")) {
+        return;
+    }
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::TypeRecord* p_type =
+        named_type_record(types, strings, rcif::TypeKind::Nominal, "P");
+    const rcif::TypeRecord* buffer_type =
+        named_type_record(types, strings, rcif::TypeKind::Nominal, "Buffer");
+    const rcif::Symbol* pass_symbol = symbol_named(
+        symbols, strings, rcif::SymbolKind::Function, "pass");
+    CHECK(p_type && buffer_type && pass_symbol);
+    if (!p_type || !buffer_type || !pass_symbol) return;
+    CHECK(function_signature_is(
+        types, *pass_symbol, {rcif::TypeKind::Nominal, rcif::TypeKind::Nominal}));
+    CHECK(pointer_type_record(types, buffer_type->type_id) != nullptr);
+    CHECK(module.functions.size() == 2);
+    if (module.functions.size() == 2) {
+        CHECK(module.functions[0].local_count == 1);
+        CHECK(count_opcode(module.functions[1], rcif::Opcode::Call) == 1);
+    }
+}
+
+void test_nominal_array_and_pointer_unsupported_cases() {
+    // Nested nominal-array bases stay unsupported (an array of nominal arrays
+    // has no representable ABI in this pass).
+    expect_rejected("nominal array of nominal-array element base",
+                    "type B char[2]\n"
+                    "type C B[2]\n"
+                    "int main() { C c; return 0; }\n");
+    // A nominal over a function type is not a value type.
+    rc::Program program = manual_main_program(
+        {manual_local_decl(
+            rc::makeNominalType(
+                "F",
+                rc::makeFunctionType(rc::makeScalar(rc::TypeKind::Int),
+                                     {rc::makeScalar(rc::TypeKind::Int)}),
+                true),
+            "f")});
+    auto type_decl = std::make_shared<rc::TypeDecl>();
+    type_decl->name = "F";
+    type_decl->underlying = rc::makeFunctionType(
+        rc::makeScalar(rc::TypeKind::Int),
+        {rc::makeScalar(rc::TypeKind::Int)});
+    type_decl->complete = true;
+    rc::TopDecl type_top;
+    type_top.kind = rc::TopKind::Type;
+    type_top.type_decl = type_decl;
+    program.declarations.push_back(type_top);
+    expect_program_rejected("nominal with function-type base", program);
+
+    // No array ABI for nominal arrays: copies, assignments, parameters and
+    // returns are rejected even though the checker permits the nominal type.
+    expect_rejected("nominal array local copy",
+                    "type A int[2]\n"
+                    "int main() { A a; A b = a; return 0; }\n");
+    expect_rejected("nominal array assignment",
+                    "type A int[2]\n"
+                    "int main() { A a; A b; a = b; return 0; }\n");
+    expect_rejected("nominal array parameter",
+                    "type A int[2]\n"
+                    "int f(A a) { return 0; }\n"
+                    "int main() { return 0; }\n");
+    expect_rejected("nominal array return",
+                    "type A int[2]\n"
+                    "A f() { A a; return a; }\n"
+                    "int main() { return 0; }\n");
+}
+
 } // namespace
 
 int main() {
@@ -8746,6 +9332,14 @@ int main() {
     test_function_value_reference_and_indirect_reference_returns();
     test_function_value_nominal_callback_and_sizeof();
     test_function_value_forward_void_and_nested_returns();
+    test_struct_abi_direct_calls_params_and_returns();
+    test_struct_abi_indirect_calls_and_function_values();
+    test_struct_return_rvalue_member_and_index_access();
+    test_struct_abi_defaults_globals_ternary_and_element_stores();
+    test_nominal_array_and_pointer_storage();
+    test_nominal_pointer_casts_and_type_table();
+    test_nominal_pointer_parameters_and_nominal_array_pointers();
+    test_nominal_array_and_pointer_unsupported_cases();
     test_host_import_lowering();
 
     std::cout << passed << " passed, " << failed << " failed\n";

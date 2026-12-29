@@ -156,6 +156,10 @@ int main() {
                          "int sum_pair(Pair p) { return p.a + p.b; } "
                          "int main() { Pair p = make_pair(3); return sum_pair(p); }",
          true, 7},
+        {"empty_struct_layout", "struct E { } struct O { E e; int x; } "
+                                "int main() { O o = { {}, 5 }; "
+                                "return (int)(sizeof(E) * 100 + sizeof(O)) + o.x; }",
+         true, 113},
         {"void_function", "int g = 0; void set() { g = 5; } "
                           "int main() { set(); return g; }", true, 5},
         {"float_value", "int main() { float f = 1.5; return (int)(f * 2.0); }", true, 3},

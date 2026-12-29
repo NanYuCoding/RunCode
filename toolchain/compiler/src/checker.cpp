@@ -498,7 +498,9 @@ void Checker::compute_struct_layout(StructDeclPtr decl) {
         alignment = std::max(alignment, field_align);
     }
     decl->align = alignment;
-    decl->size = align_to(offset, alignment);
+    // M0 empty-record layout: an empty struct has size 1 and alignment 1.
+    // Non-empty structs keep the existing field-aligned layout.
+    decl->size = decl->fields.empty() ? 1 : align_to(offset, alignment);
 }
 
 TypePtr Checker::resolve_struct(const StructDeclPtr& decl, bool require_complete) {

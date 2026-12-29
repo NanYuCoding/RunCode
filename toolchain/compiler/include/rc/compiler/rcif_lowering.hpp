@@ -39,11 +39,12 @@
 //
 // Supported subset:
 //   * function definitions whose return type and parameters are supported
-//     scalar, enum, nominal-scalar, pointer, lvalue reference or (for
+//     scalar, enum, nominal-scalar, pointer, struct, lvalue reference or (for
 //     parameters and returns only) rvalue reference types (void is allowed as
 //     the return type only), including signed/unsigned char/short/int/long,
 //     bool, float, double, const-qualified scalars, enum types, nominal-scalar
-//     types, pointer types over representable pointees, lvalue references
+//     types, pointer types over representable pointees, struct types passed
+//     and returned by value, lvalue references
 //     (T&) over those types plus structs, fixed arrays and pointers, and
 //     rvalue references (T&&) over scalar, enum, nominal-scalar and pointer
 //     targets. A pointer value is an 8-byte scalar-like value; a function
@@ -53,14 +54,20 @@
 //     8-byte address; an rvalue-reference parameter is part of the function
 //     signature but is passed as the address of a caller-materialized
 //     temporary, and an rvalue-reference return is represented as a value
-//     return (see "Rvalue references" below). Structs and arrays still have no
-//     ABI; function values/pointers may be parameters, returns and arguments;
-//   * scalar, enum, nominal-scalar, pointer, function-value and base-pointer
-//     nominal local declarations, with an initializer or zero-initialized (a
-//     pointer with no initializer or a nullptr initializer becomes a null
-//     pointer constant; an uninitialized function value is the empty function
-//     value represented by Constant::Null typed as the Function record; a
-//     base-pointer nominal uses its underlying pointer's zero);
+//     return (see "Rvalue references" below). Struct values are ordinary
+//     aggregate values carried by ARG/CALL/CALL_INDIRECT/RET (no 8-byte
+//     scalar convention); arrays still have no ABI; function
+//     values/pointers may be parameters, returns and arguments;
+//   * scalar, enum, nominal-scalar, pointer, function-value and nominal
+//     (including nominal pointer) local declarations, with an initializer or
+//     zero-initialized (a pointer with no initializer or a nullptr initializer
+//     becomes a null pointer constant; an uninitialized function value is the
+//     empty function value represented by Constant::Null typed as the Function
+//     record; a base-pointer nominal uses its underlying pointer's zero);
+//   * nominal-array local declarations (`type Buffer char[16]; Buffer b;`):
+//     the local occupies array storage and is default-zeroed like a fixed
+//     array, but it has no whole-value array ABI and cannot be copied, passed
+//     or returned;
 //   * lvalue reference local declarations (`T& r = lvalue;`, including `auto&`
 //     and checker-folded spellings such as `int& &`). A reference local must be
 //     initialized and its initializer must be an lvalue; it never receives a
@@ -79,12 +86,16 @@
 //         representable);
 //       - complete enum definitions with all members and the underlying base
 //         int;
-//       - nominal `type Name Base` when Base is a supported scalar, enum or
-//         nominal-scalar, a struct, or a pointer to function (the M0 Callback
-//         style). Pointer bases other than pointer-to-function, reference/
-//         array/function bases and nominal-composite bases (a nominal whose
-//         base is a nominal struct) are rejected when used. Consequently a
-//         nominal type with a pointer-to-int or array base is rejected;
+//       - nominal `type Name Base` when Base is a supported scalar, enum,
+//         nominal-scalar, struct, pointer (object or function pointer) or
+//         fixed array. The Nominal record's base_type_id keeps the underlying
+//         array/pointer record identity. Nominal pointer bases are 8-byte
+//         pointer values; explicit casts to/from the underlying pointer are
+//         no-op casts. Nominal-array bases have array storage (zeroed local/
+//         global) but no whole-value array ABI. Reference/function bases and
+//         arrays whose element is itself a nominal array are rejected when
+//         used; nominal structs keep their value-only zero/copy behavior and
+//         have no field access or ABI;
 //       - forward declarations: the complete definition is used when present.
 //         An incomplete or unsupported named type is rejected only when it is
 //         used or when its table record is required; no base is invented;
@@ -214,16 +225,17 @@
 //     qualified names) as typed constants; enum variables, fields, parameters
 //     and returns follow the scalar instruction paths;
 //   * explicit casts among scalar, enum, nominal-scalar, pointer, function and
-//     base-pointer nominal types. Every explicit cast expression emits a D17
+//     nominal pointer types. Every explicit cast expression emits a D17
 //     CAST (a pointer cast is a no-op 8-byte conversion that records the target
 //     pointer type; a function value cast is valid only between the same
 //     function type and is also a no-op 8-byte CAST to the Function record); a
 //     nullptr -> pointer cast emits a null pointer constant of the target
 //     pointer type instead. Nominal-scalar types have no implicit conversion to
 //     or from their underlying type; enum-to-scalar implicit conversion mirrors
-//     the checker (int, long, float, double). A base-pointer nominal (Callback)
-//     converts explicitly to exactly its underlying pointer-to-function type
-//     and back (or to the same nominal), not to void* or another signature;
+//     the checker (int, long, float, double). A nominal pointer (Callback) over
+//     a pointer base converts explicitly to exactly its underlying pointer type
+//     and back (or to the same nominal), not to an unrelated pointer type or
+//     another signature;
 //   * scalar and enum arithmetic/comparison where the checker permits it,
 //     using checker-resolved types and enum promotion to int;
 //   * top-level scalar/enum/nominal-scalar/pointer/function-value/base-pointer
@@ -373,13 +385,14 @@
 //     multi-dimensional array syntax; this lowerer additionally guards
 //     hand-built Programs), and arrays whose element type is a reference,
 //     function value, void, unrepresentable named type, nominal struct or
-//     array; nominal types with a pointer base other than pointer-to-function,
-//     or a reference/array/function base (and nominal-composite bases) stay
-//     unsupported when the type is used;
-//   * arrays as function parameters, returns or arguments (no array ABI; the
-//     checker already rejects array parameters). Structs as function
-//     parameters, returns or arguments (no struct ABI); struct casts; structs
-//     in arithmetic or conditions;
+//     array; nominal types whose base is a reference/function, or an array
+//     whose element is a nominal array, and nominal-composite bases (a
+//     nominal whose base is a nominal struct) stay unsupported when the type is
+//     used;
+//   * arrays and nominal arrays as function parameters, returns or arguments
+//     (no array ABI; the checker already rejects plain array parameters);
+//     nominal structs as parameters/returns/arguments (no ABI); struct casts;
+//     structs in arithmetic or conditions;
 //   * pointers to reference, nominal-composite, incomplete or otherwise
 //     unrepresentable types;
 //   * pointer arithmetic and pointer ordering (`+`, `-`, `<`, `<=`, `>`, `>=`
@@ -398,9 +411,10 @@
 //     `p->field = v`, `get(x) = v` used as an expression); the address chain
 //     would have to be evaluated twice. The same assignments are supported as
 //     statements;
-//   * nominal types whose base is a pointer other than pointer-to-function, a
-//     reference, an array or a function, and nominal-composite bases, when the
-//     type is used;
+//   * nominal types whose base is a reference or a function, nominal-composite
+//     bases used where a pointer/value ABI would be required, and nominal arrays
+//     or arrays whose element is a nominal array, when the type is used as an
+//     ABI value;
 //   * `null` used as a pointer value. `null` is the ordinary scalar/aggregate
 //     zero value; it is never a pointer and is rejected for pointer targets
 //     (hand-built Programs are guarded). `nullptr` is the pointer-only null
@@ -805,10 +819,17 @@
 // expression, and emits ADDR_ELEM; the resulting element address feeds LOAD or
 // STORE.
 //
-// There is no struct ABI: struct values cannot be function parameters,
-// returns or call arguments, and no aggregate CALL/RET form is produced.
-// There is no array ABI either: whole arrays are never values, only element
-// addresses are manipulated. Pointer values are 8-byte scalar-like ABI values:
+// Structs use a by-value ABI: a struct parameter or return is part of the
+// Function type and Symbol signature, parameters are copied into local slots
+// with ARG + ADDR_LOCAL + STORE, struct arguments are pushed as aggregate
+// values, CALL/CALL_INDIRECT carry the struct return type, and RET returns the
+// aggregate value. No 8-byte-per-value convention is applied to structs. A
+// member/index chain on a returned temporary materializes the returned value
+// into a hidden local temp and addresses into that temp; the call is evaluated
+// exactly once and the temp's address never escapes. Nominal structs keep
+// their non-ABI value-only representation. There is no array ABI (plain or
+// nominal): whole arrays are never values, only element addresses are
+// manipulated. Pointer values are 8-byte scalar-like ABI values:
 // they may be function parameters, returns and call arguments and use the
 // existing ARG/CALL/RET/LOCAL/GLOBAL paths (a pointer to an array is still a
 // pointer value, not an array ABI). Function values are also 8-byte scalar-like
@@ -972,9 +993,11 @@
 //     EnumValue item has name_ref -> member name and value_bits = the member's
 //     value as a two's-complement u64.
 //   * Nominal: kind Nominal, name_ref -> fully qualified name, base_type_id ->
-//     the underlying scalar/enum/nominal-scalar/struct type, or the underlying
-//     Pointer(Function) record for the Callback-style nominal over a function
-//     pointer; flags 0, no items.
+//     the underlying scalar/enum/nominal-scalar/struct/pointer/fixed-array type
+//     (or the underlying named type for a nominal chain); a nominal over a
+//     pointer keeps the Pointer record (including Pointer(Function) for the
+//     Callback-style nominal), and a nominal over a fixed array keeps the Array
+//     record. flags 0, no items.
 //   * Function: kind Function, name_ref 0, base_type_id 0, flags 0, a Return
 //     item followed by Parameter items in declaration order (the same item
 //     shape as a symbol signature). Function value TypeRecords are 8-byte value
