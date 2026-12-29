@@ -48,6 +48,14 @@ add_executable(rc_d37_jit_tests d37_jit_tests.cpp)
 target_link_libraries(rc_d37_jit_tests PRIVATE RunCodeRunner rc_backend rc_compiler)
 add_test(NAME rc_d37_jit_tests COMMAND rc_d37_jit_tests $<TARGET_FILE:RunCodeCLI>)
 
+add_executable(rc_d37_jit_conformance d37_jit_conformance.cpp)
+target_link_libraries(rc_d37_jit_conformance PRIVATE RunCodeRunner rc_backend rc_compiler)
+add_test(
+    NAME rc_d37_jit_conformance
+    COMMAND rc_d37_jit_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m0/manifest.tsv
+)
+
 add_executable(rc_d37_vm_conformance d37_vm_conformance.cpp)
 target_link_libraries(rc_d37_vm_conformance PRIVATE RunCodeRunner rc_backend rc_compiler)
 add_test(

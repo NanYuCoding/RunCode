@@ -1,22 +1,24 @@
 // D37 JIT tests (stage 1 integer/bool + stage 2A float/double scalars +
-// stage 2B aggregates, arrays, pointers and references).
+// stage 2B aggregates, arrays, pointers and references + stage 2C function
+// values and indirect calls).
 //
 // Self-contained: no test framework.  Real compiler chains (RC source -> D17
 // RCIF1 -> D37 -> RCS1 -> loader/linker -> rc::D37JIT) are compared with the
 // D37 VM and the M0 AST interpreter; hand-built LoadedProgram values cover
 // instructions the current D37 lowering does not emit (aggregate LOAD/STORE
-// of locals/globals, aggregate ABI, FIELD_ADDR/ELEM_ADDR edge cases, empty
-// structs, nominal struct layout, multi-module global addresses, missing type
-// metadata, ...), the floating-point constant/conversion boundary cases,
-// native stack/step/recursion limits, malformed/unsupported programs and the
-// rejection surface (function values, pointer-to-function types, unsupported
-// opcodes/imports, broken control flow, type conflicts, ...).  A CLI smoke
-// test runs the real RunCodeCLI executable for `run-jit-rcs`.
+// of locals/globals, aggregate ABI, function values and CALL_INDIRECT with
+// aggregate arguments/returns, FIELD_ADDR/ELEM_ADDR edge cases, empty structs,
+// nominal struct layout, multi-module global addresses, missing type metadata,
+// ...), the floating-point constant/conversion boundary cases, native
+// stack/step/recursion limits, malformed/unsupported programs and the rejection
+// surface (methods/virtual calls, unsupported opcodes/imports, broken control
+// flow, type conflicts, ...).  A CLI smoke test runs the real RunCodeCLI
+// executable for `run-jit-rcs`.
 //
-// M0 run-fixture acceptance measured by building every manifest `run` row and
-// comparing the JIT with the D37 VM: 78 of 110 run rows are accepted and
-// match; the remaining 32 are function-value fixtures (stage 2C).  Those
-// rejects are intentional and are not hidden by a VM fallback.
+// M0 run-fixture acceptance measured by the rc_d37_jit_conformance target:
+// 110 of 110 manifest `run` rows are accepted by the JIT and match the D37 VM
+// and M0 interpreter (the 32 stage-2C rejects measured at stage 2B are now
+// accepted; the 33 function-value run rows all pass).
 
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/rcs_emitter.hpp"
@@ -1414,31 +1416,423 @@ void test_program_lifetime() {
 }
 
 // ---------------------------------------------------------------------------
-// Source-level rejection surface
+// Stage 2C: function values and indirect calls (source level)
 // ---------------------------------------------------------------------------
+//
+// The M0 function-value conformance fixtures are embedded here so the JIT is
+// compared with the D37 VM and the M0 interpreter for every one of them.  The
+// separate rc_d37_jit_conformance target additionally walks the manifest and
+// every run row (including the same fixtures) through the real compiler
+// pipeline.
+void test_stage2c_source_function_values() {
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int main() {
+    int(int, int) f = add;
+    return f(2, 3);
+}
+)RC",
+        5, {}, "fn_value");
 
-void test_source_rejections() {
-    // Function values and indirect calls remain stage 2C.  The VM runs these
-    // programs; the JIT must reject them without falling back.
-    expect_source_rejected(
-        "int add(int a, int b) { return a + b; }\n"
-        "int main() { int(int, int)* fp = &add; return (*fp)(1, 2); }",
-        rc::D37JIT::kErrUnsupported, "function value");
-    expect_source_rejected(
-        "int add(int a, int b) { return a + b; }\n"
-        "int(int, int) gf = add;\n"
-        "int main() { return gf(1, 2); }",
-        rc::D37JIT::kErrUnsupported, "function value global");
-    expect_source_rejected(
-        "int add(int a, int b) { return a + b; }\n"
-        "struct Ops { int(int, int) f; }\n"
-        "int main() { Ops o = {add}; return o.f(1, 2); }",
-        rc::D37JIT::kErrUnsupported, "function-valued struct field");
-    expect_source_rejected(
-        "int add(int a, int b) { return a + b; }\n"
-        "int apply(int(int, int) f, int a, int b) { return f(a, b); }\n"
-        "int main() { return apply(add, 3, 4); }",
-        rc::D37JIT::kErrUnsupported, "function-valued parameter");
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int main() {
+    int(int, int)* fp = &add;
+    return (*fp)(4, 5);
+}
+)RC",
+        9, {}, "fn_pointer");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int apply(int(int, int)* f, int a, int b) {
+    return (*f)(a, b);
+}
+int main() {
+    return apply(&add, 3, 4);
+}
+)RC",
+        7, {}, "fn_param_pointer");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int apply(int(int, int) f, int a, int b) {
+    return f(a, b);
+}
+int main() {
+    return apply(add, 3, 4);
+}
+)RC",
+        7, {}, "fn_param_value");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int(int, int)* pick() {
+    return &add;
+}
+int main() {
+    return (*pick())(2, 3);
+}
+)RC",
+        5, {}, "fn_return_pointer");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int(int, int) pick() {
+    return add;
+}
+int main() {
+    return pick()(2, 3);
+}
+)RC",
+        5, {}, "fn_return_value");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int(int, int) gf = add;
+int(int, int)* gp = &add;
+int main() {
+    return gf(1, 2) + (*gp)(3, 4);
+}
+)RC",
+        10, {}, "fn_global");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+struct Ops {
+    int(int, int) f;
+    int(int, int)* p;
+}
+Ops gops = { add, &add };
+int main() {
+    Ops ops = { add, &add };
+    return ops.f(1, 2) + (*ops.p)(3, 4) + gops.f(1, 1) + (*gops.p)(2, 2);
+}
+)RC",
+        16, {}, "fn_struct_field");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int main() {
+    int(int, int)* p = &add;
+    int(int, int)* q = &add;
+    int(int, int)* n = nullptr;
+    if (p != q) { return 1; }
+    if (p == n) { return 2; }
+    return 7;
+}
+)RC",
+        7, {}, "fn_pointer_identity");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int main() {
+    int(int, int)* p = &add;
+    void* raw = (void*)p;
+    int(int, int)* q = (int(int, int)*)raw;
+    return (*q)(2, 3);
+}
+)RC",
+        5, {}, "fn_void_pointer_roundtrip");
+
+    expect_source_value(
+        R"RC(int later(int x);
+int(int) g = later;
+int main() {
+    return g(4);
+}
+int later(int x) { return x + 6; }
+)RC",
+        10, {}, "fn_forward");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int sub(int a, int b) { return a - b; }
+int main() {
+    int(int, int)*[2] a = { &add, &sub };
+    return (*a[0])(5, 2) + (*a[1])(5, 2);
+}
+)RC",
+        10, {}, "fn_array_pointer");
+
+    expect_source_value(
+        R"RC(int g = 0;
+void set(int x) { g = x; }
+void(int) vf = set;
+void(int)* vp = &set;
+int main() {
+    vf(3);
+    (*vp)(4);
+    return g;
+}
+)RC",
+        4, {}, "fn_void_return");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int(int, int)* pick(int which) {
+    if (which == 0) { return &add; }
+    return &add;
+}
+int(int, int)*(int) fp = pick;
+int main() {
+    return (*fp(0))(3, 4);
+}
+)RC",
+        7, {}, "fn_nested_return");
+
+    expect_source_value(
+        R"RC(int inc(int& x) { x = x + 1; return x; }
+int add(int a, int b) { return a + b; }
+int sub(int a, int b) { return a - b; }
+int(int&) rv = inc;
+int main() {
+    int x = 4;
+    int n = rv(x);
+    int(int, int)* p = &add;
+    int(int, int)*& r = p;
+    r = &sub;
+    return x * 10 + n + (*p)(5, 3);
+}
+)RC",
+        57, {}, "fn_refs");
+
+    expect_source_value(
+        R"RC(int g = 1;
+int& ref(int x) {
+    g = x;
+    return g;
+}
+int&(int) fv = ref;
+int&(int)* fp = &ref;
+int main() {
+    fv(5) = 7;
+    (*fp)(9) = 4;
+    return g;
+}
+)RC",
+        4, {}, "fn_ref_return");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int f(int x) { return 10 + x; }
+int f(double x) { return 20 + (int)x; }
+int main() {
+    auto g = add;
+    auto p = &add;
+    auto h = (int(int))f;
+    return g(1, 2) + (*p)(3, 4) + h(5);
+}
+)RC",
+        25, {}, "fn_auto");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int(int, int) pick(int which) {
+    return add;
+}
+(int(int, int))(int) fp = pick;
+int main() {
+    return fp(0)(2, 3);
+}
+)RC",
+        5, {}, "fn_grouped_function_return");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+int(int, int)* pick(int which) { return &add; }
+(int(int, int)*)(int) fp = pick;
+int main() {
+    (int(int, int)*)(int) lp = pick;
+    return (*fp(0))(3, 4) + (*lp(0))(1, 2);
+}
+)RC",
+        10, {}, "fn_grouped_return");
+
+    expect_source_value(
+        R"RC(int f(int a = 1, int b = 2) { return a * 10 + b; }
+int main() {
+    int(int, int) g = f;
+    return f() + g(3, 4);
+}
+)RC",
+        46, {}, "fn_defaults");
+
+    expect_source_value(
+        R"RC(namespace N {
+    int f(int x) { return 10 + x; }
+    int f(double x) { return 20 + (int)x; }
+    int(int) g = f;
+    int(int)* p = &f;
+}
+int main() {
+    return N::g(1) + (*N::p)(2);
+}
+)RC",
+        23, {}, "fn_namespace");
+
+    expect_source_value(
+        R"RC(int f(int x) { return 10 + x; }
+int f(double x) { return 20 + (int)x; }
+int(int) g = f;
+int main() {
+    int(int) h = f;
+    return g(5) + h(6);
+}
+)RC",
+        31, {}, "fn_target_initializer");
+
+    expect_source_value(
+        R"RC(int f(int x) { return 10 + x; }
+int f(double x) { return 20 + (int)x; }
+int base(int x) { return x; }
+int main() {
+    int(int) g = base;
+    g = f;
+    return g(5);
+}
+)RC",
+        15, {}, "fn_target_assignment");
+
+    expect_source_value(
+        R"RC(int f(int x) { return 10 + x; }
+int f(double x) { return 20 + (int)x; }
+int(int)* pick() {
+    return &f;
+}
+int main() {
+    return (*pick())(5);
+}
+)RC",
+        15, {}, "fn_target_return");
+
+    expect_source_value(
+        R"RC(int f(int x) { return 10 + x; }
+int f(double x) { return 20 + (int)x; }
+int main() {
+    int(int) a = (int(int))f;
+    int(int)* p = (int(int)*)&f;
+    return a(5) + (*p)(6);
+}
+)RC",
+        31, {}, "fn_target_cast");
+
+    expect_source_value(
+        R"RC(int f(int x) { return 10 + x; }
+int f(double x) { return 20 + (int)x; }
+int apply(int(int) cb) {
+    return cb(5);
+}
+int main() {
+    return apply(f);
+}
+)RC",
+        15, {}, "fn_target_argument");
+
+    expect_source_value(
+        R"RC(int f(int x) { return 10 + x; }
+int f(double x) { return 20 + (int)x; }
+struct S {
+    int(int) cb;
+}
+S gs = { f };
+int main() {
+    S s = { f };
+    return gs.cb(5) + s.cb(6);
+}
+)RC",
+        31, {}, "fn_target_field_init");
+
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+type Callback int(int, int)*
+int main() {
+    Callback cb = (Callback)&add;
+    return sizeof(Callback) == 8 ? 1 : 0;
+}
+)RC",
+        1, {}, "fn_nominal_callback");
+
+    expect_source_value(
+        R"RC(int main() {
+    return sizeof(int(int, int)*) == 8 ? 1 : 0;
+}
+)RC",
+        1, {}, "fn_sizeof_pointer");
+
+    // A nominal over a function pointer used as a callable value (through the
+    // Pointer(Function) record).
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+type Callback int(int, int)*
+int main() {
+    Callback cb = (Callback)&add;
+    int(int, int)* p = (int(int, int)*)cb;
+    return (*p)(1, 2);
+}
+)RC",
+        3, {}, "fn_nominal_pointer_call");
+
+    // Function values whose signature has aggregate, floating-point and
+    // reference parameters/returns.
+    expect_source_value(
+        R"RC(struct Big { long a; long b; long c; }
+Big make(long x) { Big b = null; b.a = x; b.b = x + 1; b.c = x + 2; return b; }
+long sum(Big v) { return v.a + v.b + v.c; }
+double half(double x) { return x / 2.0; }
+int inc(int& x) { x = x + 1; return x; }
+int main() {
+    Big(long) mf = make;
+    long(Big) sf = sum;
+    double(double) hf = half;
+    int(int&) rf = inc;
+    Big b = mf(10);
+    int x = 4;
+    print((int)sf(b));
+    print((int)hf(9.0));
+    print(rf(x));
+    return (int)sf(b);
+}
+)RC",
+        33, {33, 4, 5}, "function values with aggregate/float/reference signatures");
+
+    // Function values inside an aggregate parameter/return ABI.
+    expect_source_value(
+        R"RC(int add(int a, int b) { return a + b; }
+struct Ops { int(int, int) f; int(int, int)* p; }
+Ops pick() { Ops o = { add, &add }; return o; }
+int call(Ops o, int a, int b) { return o.f(a, b) + (*o.p)(a, b); }
+int main() { Ops o = pick(); return call(o, 2, 3); }
+)RC",
+        10, {}, "function values in aggregate ABI");
+
+    // Recursion through a global function value initialized by the hidden
+    // module init function.
+    expect_source_value(
+        R"RC(int fact(int n);
+int(int) g = fact;
+int fact(int n) { if (n <= 1) { return 1; } return n * g(n - 1); }
+int main() { print(g(5)); return g(5); }
+)RC",
+        120, {120}, "recursion through a function value");
+
+    // A default-initialized (null) function value fails with a stable error
+    // instead of calling address zero.  JIT, VM and M0 use their own codes.
+    {
+        Pipeline pipeline = build_pipeline(
+            "int main() { int(int) f; return f(0); }\n");
+        if (pipeline_ready(pipeline, "null function value", "null function value")) {
+            const Outcome jit = run_jit_program(pipeline.loaded);
+            const Outcome vm = run_vm_program(pipeline.loaded);
+            const Outcome m0 = run_m0_program(pipeline);
+            CHECK(!jit.result.ok);
+            CHECK(jit.result.error_code == rc::D37JIT::kErrBadFunction);
+            CHECK(!vm.result.ok);
+            CHECK(vm.result.error_code == "E_D37_VM_BAD_FUNCTION");
+            CHECK(!m0.result.ok);
+            CHECK(m0.result.error_code == "E_RUNTIME_NULL_FUNCTION");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2896,6 +3290,189 @@ void test_runtime_errors() {
 }
 
 // ---------------------------------------------------------------------------
+// Stage 2C: hand-built function values and indirect calls
+// ---------------------------------------------------------------------------
+
+void test_stage2c_hand_built() {
+    // CALL_INDIRECT with an aggregate argument and a non-zero function value
+    // slot: [100, function, aggregate(2 slots)].  The function value slot `a`
+    // and the aggregate slots must match the D37 backend/VM stack model.
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t struct_type =
+            builder.add_struct_type({int_type, int_type});
+        const std::uint32_t ptr_struct = builder.add_pointer_type(struct_type);
+        const std::uint32_t func_type =
+            builder.add_function_type(int_type, {struct_type});
+        const std::uint32_t hundred = builder.add_const_i64(int_type, 100);
+        const std::uint32_t seven = builder.add_const_i64(int_type, 7);
+        builder.add_function(
+            {instr(RCSOpcode::LOCAL_ADDR, 0, ptr_struct),
+             instr(RCSOpcode::FIELD_ADDR, 1, struct_type),
+             instr(RCSOpcode::LOAD_IND, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 1, 1, 1, "callee");
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, hundred, int_type),
+             instr(RCSOpcode::LOAD_FUNC, 0, func_type),
+             instr(RCSOpcode::PUSH_CONST, seven, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_struct),
+             instr(RCSOpcode::FIELD_ADDR, 1, struct_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOAD_LOCAL, 0, struct_type),
+             instr(RCSOpcode::CALL_INDIRECT, 1, 1),
+             signed_instr(RCSOpcode::ADD),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 4, "main");
+        expect_loaded_matches(builder.build_program(), 107, {},
+                              "hand-built indirect aggregate argument");
+    }
+
+    // LOAD_FUNC + CONVERT Function -> Pointer(Function) + CALL_INDIRECT.
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t func_type = builder.add_function_type(int_type, {});
+        const std::uint32_t ptr_func = builder.add_pointer_type(func_type);
+        const std::uint32_t seven = builder.add_const_i64(int_type, 7);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, seven, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "callee");
+        builder.add_function(
+            {instr(RCSOpcode::LOAD_FUNC, 0, func_type),
+             instr(RCSOpcode::CONVERT, ptr_func, func_type),
+             instr(RCSOpcode::CALL_INDIRECT, 0, 0),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_matches(builder.build_program(), 7, {},
+                              "hand-built function value to pointer conversion");
+    }
+
+    // An aggregate return through a function value: the result occupies the
+    // function value's evaluation-stack slots and is written through the
+    // caller-provided retbuf.
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t struct_type =
+            builder.add_struct_type({int_type, int_type, int_type});
+        const std::uint32_t ptr_struct = builder.add_pointer_type(struct_type);
+        const std::uint32_t func_type =
+            builder.add_function_type(struct_type, {});
+        const std::uint32_t one = builder.add_const_i64(int_type, 1);
+        const std::uint32_t two = builder.add_const_i64(int_type, 2);
+        const std::uint32_t three = builder.add_const_i64(int_type, 3);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, struct_type),
+             instr(RCSOpcode::STORE_LOCAL, 0, struct_type),
+             instr(RCSOpcode::PUSH_CONST, one, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_struct),
+             instr(RCSOpcode::FIELD_ADDR, 0, struct_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::PUSH_CONST, two, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_struct),
+             instr(RCSOpcode::FIELD_ADDR, 1, struct_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::PUSH_CONST, three, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_struct),
+             instr(RCSOpcode::FIELD_ADDR, 2, struct_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOAD_LOCAL, 0, struct_type),
+             instr(RCSOpcode::RET, struct_type, 0)},
+            struct_type, 0, 1, 2, "callee");
+        builder.add_function(
+            {instr(RCSOpcode::LOAD_FUNC, 0, func_type),
+             instr(RCSOpcode::CALL_INDIRECT, 0, 0),
+             instr(RCSOpcode::STORE_LOCAL, 0, struct_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, ptr_struct),
+             instr(RCSOpcode::FIELD_ADDR, 2, struct_type),
+             instr(RCSOpcode::LOAD_IND, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 2, "main");
+        expect_loaded_matches(builder.build_program(), 3, {},
+                              "hand-built indirect aggregate return");
+    }
+
+    // A null function value is never callable.
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t func_type = builder.add_function_type(int_type, {});
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, func_type),
+             instr(RCSOpcode::CALL_INDIRECT, 0, 0),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_error(builder.build_program(),
+                            rc::D37JIT::kErrBadFunction,
+                            "E_D37_VM_BAD_FUNCTION", "null indirect call");
+    }
+
+    // The static signature's arity is validated; the VM checks the callee's
+    // declared parameter count at run time.
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t func_type =
+            builder.add_function_type(int_type, {int_type});
+        builder.add_function(
+            {instr(RCSOpcode::LOAD_LOCAL, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 1, 1, 1, "callee", false, func_type);
+        builder.add_function(
+            {instr(RCSOpcode::LOAD_FUNC, 0, func_type),
+             instr(RCSOpcode::CALL_INDIRECT, 0, 0),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_error(builder.build_program(),
+                            rc::D37JIT::kErrCallArity,
+                            "E_D37_VM_CALL_ARITY", "indirect call arity");
+    }
+
+    // A data address is not a function handle, even when its static type is
+    // Pointer(Function).
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t ptr_int = builder.add_pointer_type(int_type);
+        const std::uint32_t func_type = builder.add_function_type(int_type, {});
+        const std::uint32_t ptr_func = builder.add_pointer_type(func_type);
+        builder.add_function(
+            {instr(RCSOpcode::LOCAL_ADDR, 0, ptr_int),
+             instr(RCSOpcode::CONVERT, ptr_func, ptr_int),
+             instr(RCSOpcode::CALL_INDIRECT, 0, 0),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 1, "main");
+        expect_loaded_error(builder.build_program(),
+                            rc::D37JIT::kErrBadFunction,
+                            "E_D37_VM_BAD_FUNCTION",
+                            "data address used as function");
+    }
+
+    // A function value loaded by LOAD_FUNC of a function defined later in the
+    // module is patched after code allocation.
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t func_type = builder.add_function_type(int_type, {});
+        const std::uint32_t nine = builder.add_const_i64(int_type, 9);
+        builder.add_function(
+            {instr(RCSOpcode::LOAD_FUNC, 1, func_type),
+             instr(RCSOpcode::CALL_INDIRECT, 0, 0),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, nine, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "later");
+        expect_loaded_matches(builder.build_program(), 9, {},
+                              "hand-built forward LOAD_FUNC");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Hand-built: malformed and unsupported programs
 // ---------------------------------------------------------------------------
 
@@ -2917,7 +3494,6 @@ void test_hand_built_rejections() {
     // Unsupported opcodes: every explicitly unsupported instruction must be
     // rejected with E_D37_JIT_UNSUPPORTED, never executed or ignored.
     const RCSOpcode unsupported[] = {
-        RCSOpcode::LOAD_FUNC,      RCSOpcode::CALL_INDIRECT,
         RCSOpcode::CALL_METHOD,    RCSOpcode::CALL_VIRTUAL,
         RCSOpcode::NEW_OBJECT,     RCSOpcode::NEW_ARRAY,
         RCSOpcode::LOAD_FIELD,     RCSOpcode::STORE_FIELD,
@@ -3244,35 +3820,34 @@ void test_hand_built_rejections() {
         reject_program(builder, rc::D37JIT::kErrBadType, "local type conflict");
     }
     {
-        // A Function type used as a value type is a stage-2C function value.
+        // Arithmetic on a function value is still rejected.
         ModuleBuilder builder(0);
         const std::uint32_t int_type = builder.add_int_type();
         const std::uint32_t fn_type = builder.add_function_type(int_type, {});
         builder.add_function(
-            {instr(RCSOpcode::PUSH_NULL, 0, fn_type),
+            {instr(RCSOpcode::LOAD_FUNC, 0, fn_type),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 1),
+                   int_type),
+             signed_instr(RCSOpcode::ADD),
              instr(RCSOpcode::POP),
              instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
                    int_type),
              instr(RCSOpcode::RET, int_type, 0)},
-            int_type, 0, 0, 1, "main");
+            int_type, 0, 0, 3, "main");
         reject_program(builder, rc::D37JIT::kErrUnsupported,
-                       "function value type");
+                       "function value arithmetic");
     }
     {
-        // A reference to a function type is also a function value.
+        // LOAD_FUNC requires a Function or Pointer(Function) result/signature
+        // type, exactly like the D37 VM.
         ModuleBuilder builder(0);
         const std::uint32_t int_type = builder.add_int_type();
-        const std::uint32_t fn_type = builder.add_function_type(int_type, {});
-        const std::uint32_t fn_ref = builder.add_reference_type(fn_type);
         builder.add_function(
-            {instr(RCSOpcode::LOCAL_ADDR, 0, fn_ref),
-             instr(RCSOpcode::POP),
-             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
-                   int_type),
+            {instr(RCSOpcode::LOAD_FUNC, 0, int_type),
              instr(RCSOpcode::RET, int_type, 0)},
-            int_type, 0, 1, 1, "main");
-        reject_program(builder, rc::D37JIT::kErrUnsupported,
-                       "reference-to-function type");
+            int_type, 0, 0, 1, "main");
+        reject_program(builder, rc::D37JIT::kErrBadType,
+                       "LOAD_FUNC result type");
     }
     {
         // Returning an address from a function declared to return an integer
@@ -3430,7 +4005,7 @@ void test_hand_built_rejections() {
         const std::uint32_t hidden = builder.add_function(
             {instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
                    int_type),
-             instr(RCSOpcode::LOAD_FUNC, 0, int_type),
+             instr(RCSOpcode::CALL_METHOD, 0, 0),
              instr(RCSOpcode::RET_VOID, 0, 0)},
             0, 0, 0, 1, "");
         builder.module().init_functions.push_back(hidden);
@@ -3512,7 +4087,7 @@ void test_hand_built_rejections() {
                        "recursive by-value struct");
     }
     {
-        // Inheritance (a struct base type) is stage 2C.
+        // Inheritance (a struct base type) remains rejected.
         ModuleBuilder builder(0);
         const std::uint32_t int_type = builder.add_int_type();
         const std::uint32_t derived =
@@ -3545,20 +4120,23 @@ void test_hand_built_rejections() {
                        "aggregate global const initializer");
     }
     {
-        // A pointer-to-function value is stage 2C.
+        // Pointer-to-function arithmetic remains rejected.
         ModuleBuilder builder(0);
         const std::uint32_t int_type = builder.add_int_type();
         const std::uint32_t fn_type = builder.add_function_type(int_type, {});
         const std::uint32_t fn_pointer = builder.add_pointer_type(fn_type);
         builder.add_function(
             {instr(RCSOpcode::PUSH_NULL, 0, fn_pointer),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 1),
+                   int_type),
+             signed_instr(RCSOpcode::ADD),
              instr(RCSOpcode::POP),
              instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
                    int_type),
              instr(RCSOpcode::RET, int_type, 0)},
-            int_type, 0, 0, 1, "main");
+            int_type, 0, 0, 2, "main");
         reject_program(builder, rc::D37JIT::kErrUnsupported,
-                       "pointer-to-function value");
+                       "pointer-to-function arithmetic");
     }
     {
         // A pointer value passed as an argument is pointer arithmetic, not a
@@ -3603,33 +4181,26 @@ void test_hand_built_rejections() {
 
 void test_compile_error_caching() {
     // A compile failure is sticky: every run() returns the same error and no
-    // code executes (here LOAD_FUNC would be a function value the VM supports).
+    // code executes.  The D37 VM ignores a CONVERT source declaration, so it
+    // runs this program; the JIT validates the declaration and stores the
+    // failure for every run() without falling back to the VM.
     ModuleBuilder builder(0);
     const std::uint32_t int_type = builder.add_int_type();
-    const std::uint32_t fn_type = builder.add_function_type(int_type, {});
-    const std::uint32_t fn_ptr = builder.add_pointer_type(fn_type);
+    const std::uint32_t long_type = builder.add_long_type(false);
     builder.add_function(
-        {instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 5),
+        {instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 42),
                int_type),
-         instr(RCSOpcode::RET, int_type, 0)},
-        int_type, 0, 0, 1, "constant");
-    builder.add_function(
-        {instr(RCSOpcode::LOAD_FUNC, 0, fn_ptr),
-         instr(RCSOpcode::POP),
-         instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 42),
-               int_type),
+         instr(RCSOpcode::CONVERT, int_type, long_type),
          instr(RCSOpcode::RET, int_type, 0)},
         int_type, 0, 0, 1, "main");
     const backend::LoadedProgram program = builder.build_program();
-    // The VM can execute LOAD_FUNC/POP; the JIT must reject it without falling
-    // back to the VM, and the failure is reported by every run().
     const Outcome vm = run_vm_program(program);
     CHECK(vm.result.ok);
     rc::D37JIT jit(program);
     for (int round = 0; round < 2; ++round) {
         const rc::ExecutionResult result = jit.run();
         CHECK(!result.ok);
-        CHECK(result.error_code == rc::D37JIT::kErrUnsupported);
+        CHECK(result.error_code == rc::D37JIT::kErrBadType);
     }
 }
 
@@ -3771,6 +4342,7 @@ void test_cli(const std::string& cli_path) {
     const std::filesystem::path runtime_path = directory / "runtime.rcs";
     const std::filesystem::path double_path = directory / "double.rcs";
     const std::filesystem::path float_error_path = directory / "float_error.rcs";
+    const std::filesystem::path function_value_path = directory / "function_value.rcs";
     const std::filesystem::path reject_path = directory / "reject.rcs";
     const std::filesystem::path bad_path = directory / "bad.rcs";
     const std::filesystem::path missing_path = directory / "missing.rcs";
@@ -3784,6 +4356,9 @@ void test_cli(const std::string& cli_path) {
     Pipeline float_error = build_pipeline(
         "int main() { double z = 0.0; double d = 1.0 / z; "
         "return (int)d; }");
+    Pipeline function_value = build_pipeline(
+        "int add(int a, int b) { return a + b; }\n"
+        "int main() { int(int, int) f = add; return f(2, 3); }\n");
     Pipeline reject = build_pipeline(
         "int main() { int x = 1; int* p = &x; return *p; }");
     CHECK(pipeline_ready(ok, "int main() { return 0; }", "CLI ok"));
@@ -3797,11 +4372,17 @@ void test_cli(const std::string& cli_path) {
                          "int main() { double z = 0.0; double d = 1.0 / z; "
                          "return (int)d; }",
                          "CLI float error"));
+    CHECK(pipeline_ready(
+        function_value,
+        "int add(int a, int b) { return a + b; }\n"
+        "int main() { int(int, int) f = add; return f(2, 3); }\n",
+        "CLI function value"));
     CHECK(pipeline_ready(reject,
                          "int main() { int x = 1; int* p = &x; return *p; }",
                          "CLI reject"));
     if (!ok.emit_ok || !seven.emit_ok || !runtime.emit_ok ||
-        !floating.emit_ok || !float_error.emit_ok || !reject.emit_ok) {
+        !floating.emit_ok || !float_error.emit_ok ||
+        !function_value.emit_ok || !reject.emit_ok) {
         std::filesystem::remove_all(directory, error);
         return;
     }
@@ -3811,6 +4392,7 @@ void test_cli(const std::string& cli_path) {
     CHECK(write_bytes(runtime_path, runtime.container));
     CHECK(write_bytes(double_path, floating.container));
     CHECK(write_bytes(float_error_path, float_error.container));
+    CHECK(write_bytes(function_value_path, function_value.container));
     CHECK(write_bytes(reject_path, reject.container));
     CHECK(write_bytes(bad_path, fmt::Bytes{'n', 'o', 't', ' ', 'r', 'c', 's'}));
 
@@ -3818,6 +4400,7 @@ void test_cli(const std::string& cli_path) {
     CHECK(run_process(cli_path, {"run-jit-rcs", ok_path.string()}) == 0);
     CHECK(run_process(cli_path, {"run-jit-rcs", seven_path.string()}) == 7);
     CHECK(run_process(cli_path, {"run-jit-rcs", double_path.string()}) == 3);
+    CHECK(run_process(cli_path, {"run-jit-rcs", function_value_path.string()}) == 5);
     // Loader, JIT-compile and runtime failures are 1.
     CHECK(run_process(cli_path, {"run-jit-rcs", bad_path.string()}) == 1);
     CHECK(run_process(cli_path, {"run-jit-rcs", reject_path.string()}) == 1);
@@ -3852,7 +4435,8 @@ int main(int argc, char** argv) {
     test_stage2b_source_aggregates();
     test_stage2b_source_address_errors();
     test_stage2b_hand_built();
-    test_source_rejections();
+    test_stage2c_hand_built();
+    test_stage2c_source_function_values();
     test_hand_built_locals_stack();
     test_hand_built_float();
     test_hand_built_globals_init();

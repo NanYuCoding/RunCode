@@ -1,7 +1,8 @@
 #ifndef RC_RUNNER_D37_JIT_HPP
 #define RC_RUNNER_D37_JIT_HPP
 
-// D37 JIT stage 1 + stage 2A + stage 2B (self-developed x86-64 backend).
+// D37 JIT stage 1 + stage 2A + stage 2B + stage 2C (self-developed x86-64
+// backend).
 //
 // D37JIT compiles the D37 instruction streams of a LoadedProgram (produced by
 // rc::backend::load_and_link_rcs, or a hand-built LoadedProgram) to x86-64
@@ -13,19 +14,20 @@
 // ---------------------------------------------------------------------------
 // Supported subset
 // ---------------------------------------------------------------------------
-// Stage 2B adds the D37/D17 aggregate, array, pointer and reference model on
-// top of the stage-1 integer/bool and stage-2A float/double scalars:
+// Stages 2B and 2C add the D37/D17 aggregate, array, pointer and reference
+// model plus function values and indirect calls on top of the stage-1
+// integer/bool and stage-2A float/double scalars:
 //
 //   * TypeTable layout: scalar sizes/alignment (bool/char 1, short 2, int/float
 //     4, long/double 8), pointer/reference/rvalue-reference 8 bytes, fixed
 //     arrays (element size * element count), structs/classes (aligned field
 //     offsets, size rounded to the struct alignment, empty struct
 //     size/alignment 1), and enum/nominal underlying types.  Function records
-//     are consumed as function signatures for parameter/return reflection;
-//     Function/Method value types and pointer/reference-to-function types are
-//     function values and are rejected (stage 2C).  Recursive by-value
-//     layouts, zero-sized array values and inheritance (struct/class base
-//     types) are rejected.
+//     are function signatures and Function/Method value types and
+//     pointer/reference-to-function types are 8-byte function values; a
+//     nominal over a function pointer keeps that value type.  Recursive
+//     by-value layouts, zero-sized array values and inheritance (struct/class
+//     base types) are rejected.
 //   * Aggregate values: struct/array locals, parameters, returns, globals and
 //     whole-value copies (LOAD_LOCAL/STORE_LOCAL/LOAD_GLOBAL/STORE_GLOBAL/
 //     LOAD_IND/STORE_IND/RET/CALL), nested struct/array values, aggregate
@@ -42,6 +44,22 @@
 //     equality, reference parameters/locals/returns, and rvalue-reference
 //     returns as value returns (the RET type is the target value type, as in
 //     the D37 VM).  Pointer arithmetic beyond ELEM_ADDR indexing is rejected.
+//   * Function values (stage 2C): Function/Method types and
+//     Pointer/Reference/RvalueReference-to-Function types are 8-byte values
+//     (native code addresses), including a nominal over a function pointer.
+//     They live in locals, parameters, returns, globals, struct fields and
+//     arrays, use the aggregate parameter/return ABI when their signature has
+//     aggregate/float/reference parameters or results, support default/null
+//     values, equality and casts (including void* round trips), and may be
+//     produced by LOAD_FUNC.  LOAD_FUNC names a D37 function id and its
+//     signature type; the value is the native address of the selected function
+//     in this program, patched after code allocation.  CALL_INDIRECT follows
+//     the D37 backend/VM convention: `a` is the 0-based evaluation-stack slot
+//     of the function value and `b` is the argument-value count; the return and
+//     parameter types come from the function value's static signature and the
+//     argument conversions/aggregate slots are emitted exactly like a direct
+//     CALL.  A null function value, a data address or any other address that
+//     is not a compiled function address traps with E_D37_JIT_BAD_FUNCTION.
 //   * Local/global storage is runtime-owned cell storage with M0 cell
 //     lifetime: the address of an addressed local is a heap cell retained for
 //     the whole run, so pointers/references that escape a frame stay valid.
@@ -49,17 +67,23 @@
 //     ids and byte offsets are validated on every dereference; null, foreign,
 //     stale and out-of-range handles fail with E_D37_JIT_BAD_ADDRESS.
 //
-// Stage 2C (not supported here, rejected with E_D37_JIT_UNSUPPORTED): function
-// values (LOAD_FUNC, CALL_INDIRECT, Function/Method and pointer/reference-to-
-// function types), methods/virtual calls (CALL_METHOD/CALL_VIRTUAL), heap and
-// object lifetime (NEW_OBJECT/NEW_ARRAY/DELETE/COPY/MOVE/DESTROY/TEMP_ADDR/
+// Still rejected (E_D37_JIT_UNSUPPORTED): methods/virtual calls
+// (CALL_METHOD/CALL_VIRTUAL; M0 has no method values), heap and object
+// lifetime (NEW_OBJECT/NEW_ARRAY/DELETE/COPY/MOVE/DESTROY/TEMP_ADDR/
 // CHECK_NULL/SIZE_OF), static/TLS storage, exceptions, checked arithmetic,
-// non-print host imports and resolved cross-module function imports.
-// LOAD_FIELD/STORE_FIELD/LOAD_ELEM/STORE_ELEM are rejected: the D17/D37
-// lowering always emits field/element addresses plus LOAD_IND/STORE_IND and
-// never the direct forms.  Global cell ids are unique across all selected
-// modules, so GLOBAL_ADDR handles from different modules cannot collide; the
-// cross-module operations that consume them (imports) remain stage 2C.
+// unresolved host imports other than host::print and resolved cross-module
+// function imports.  LOAD_FUNC reads the current module's function table; the
+// D37 instruction/loader supplies no cross-module provider, so only functions
+// selected in the program can be named by LOAD_FUNC.  Function handles are
+// native addresses valid across the whole selected program, but resolved
+// cross-module function imports are still rejected, so the current surface
+// cannot obtain a cross-module handle.  LOAD_FIELD/STORE_FIELD/LOAD_ELEM/
+// STORE_ELEM are rejected: the
+// D17/D37 lowering always emits field/element addresses plus LOAD_IND/
+// STORE_IND and never the direct forms.  Global cell ids are unique across all
+// selected modules, so GLOBAL_ADDR handles from different modules cannot
+// collide; the cross-module operations that consume them (imports) remain
+// rejected.
 //
 // Scalar integer/bool and floating-point behaviour is unchanged.  Floating
 // values use the D37 VM's canonical 8-byte slot form (the IEEE-754 double bit
@@ -70,34 +94,35 @@
 // when the instruction's result type is float or double; F64 for another
 // result type is rejected.
 //
-// Instructions: NOP, PUSH_NULL (any value type; scalar/address null is zero,
-// aggregate null is the all-zero aggregate), PUSH_CONST (I64/U64 scalar
+// Instructions: NOP, PUSH_NULL (any value type; scalar/address/function null is
+// zero, aggregate null is the all-zero aggregate), PUSH_CONST (I64/U64 scalar
 // constants, Null for any value type, F64 for float/double), LOAD_LOCAL,
 // STORE_LOCAL, LOAD_GLOBAL, STORE_GLOBAL, DUP, POP, SWAP (single-slot values),
 // LOCAL_ADDR, GLOBAL_ADDR, FIELD_ADDR, ELEM_ADDR, LOAD_IND, STORE_IND, ADD,
 // SUB, MUL, DIV, MOD, NEG, BAND, BOR, BXOR, BNOT, SHL, SHR, USHR, EQ, NE, LT,
-// GT, LE, GE, NOT, CONVERT (scalar conversions and pointer/aggregate identity
-// conversions), JMP, JZ, JNZ, RET, RET_VOID, EXIT, CALL (direct same-module
-// function id) and CALL_EXT of the unresolved host import "host::print".
-// Arithmetic on aggregate values is rejected except for pointer equality;
+// GT, LE, GE, NOT, CONVERT (scalar conversions and pointer/function/aggregate
+// identity conversions), JMP, JZ, JNZ, RET, RET_VOID, EXIT, CALL (direct
+// same-module function id), LOAD_FUNC (D37 function id + signature type),
+// CALL_INDIRECT (function value at evaluation-stack slot a, b argument values)
+// and CALL_EXT of the unresolved host import "host::print".  Arithmetic on
+// aggregate values is rejected except for pointer/function equality;
 // host::print accepts one integer/bool argument.
 //
 // Rejected with a compile error (never miscompiled, never VM-fallback):
-//   * function values: LOAD_FUNC, CALL_INDIRECT, Function/Method value types
-//     and pointer/reference-to-function types, non-scalar CALL_EXT;
 //   * CALL_METHOD/CALL_VIRTUAL, NEW_OBJECT/NEW_ARRAY/LOAD_FIELD/STORE_FIELD/
 //     LOAD_ELEM/STORE_ELEM/TEMP_ADDR, static/TLS instructions, COPY/MOVE/
 //     DESTROY/CHECK_NULL/DELETE/SIZE_OF, and every other opcode;
 //   * imports other than an unresolved "host::print"; resolved cross-module
-//     imports are stage 2C; host::print must be called with one integer/bool
+//     imports are rejected; host::print must be called with one integer/bool
 //     argument (float/double/pointer/aggregate arguments are rejected);
 //   * global initializers other than Zero, a scalar I64/U64/Null Const, an
-//     F64 Const for a float/double global, a Null Const for a pointer/
+//     F64 Const for a float/double global, a Null Const for a pointer/function/
 //     aggregate global, or a Function initializer whose hidden init function
-//     is compiled and run; a non-null constant initializer for a pointer or
-//     aggregate global is rejected;
+//     is compiled and run; a non-null constant initializer for a pointer,
+//     function or aggregate global is rejected;
 //   * locals/parameters whose accesses disagree on the scalar type (address
-//     values are interchangeable as in the VM; aggregates agree by size);
+//     and function values are interchangeable handles as in the VM; aggregates
+//     agree by size);
 //   * RET/RET_VOID type mismatches (an rvalue-reference return accepts the
 //     target value type at RET), branch merges whose stacks disagree, stack
 //     underflow/overflow, jumps outside the stream, code that falls off the
@@ -125,10 +150,10 @@
 //     signed-flag (0x01) semantics for DIV/MOD, signed/unsigned comparisons
 //     and shift direction; the checked flag, reserved flag bits and any
 //     non-zero aux operand are rejected;
-//   * EQ/NE accept two bools, two numerics, or two address handles (pointer
-//     equality); relational comparisons require numeric operands; NOT and
-//     branch conditions require bool (branches also accept integers, as the VM
-//     does); aggregates are not comparable;
+//   * EQ/NE accept two bools, two numerics, or two address/function handles
+//     (pointer/function equality); relational comparisons require numeric
+//     operands; NOT and branch conditions require bool (branches also accept
+//     integers, as the VM does); aggregates are not comparable;
 //   * a forward dataflow over the instruction graph assigns each reachable
 //     instruction its incoming value-stack types.  Every jump target and
 //     fall-through must be an instruction boundary; a merge whose stack depth
@@ -158,13 +183,24 @@
 //     rules (signed 64-bit integer bit pattern for integer-to-float, finite
 //     and -2^63 <= x < 2^63 for float-to-integer, otherwise
 //     E_RUNTIME_FLOAT_TO_INT), and comparisons follow IEEE rules.
+//   * a function value's static type carries the Function/Method record that
+//     supplies its signature.  CALL_INDIRECT derives the result type and the
+//     parameter types from that record (an rvalue-reference result becomes a
+//     value result, exactly like a direct call), validates the argument count
+//     and assignability, and converts scalar arguments to the parameter types
+//     at the call site.  Function handles are an interchangeable 8-byte class
+//     with pointers/references, as in the VM; the call target itself is
+//     validated at run time against the compiled function address table.
 //
 // Runtime failures reuse the M0/D37 VM arithmetic codes: E_RUNTIME_DIV_ZERO,
 // E_RUNTIME_OVERFLOW (signed INT_MIN / -1), E_RUNTIME_SHIFT, E_RUNTIME_TYPE,
 // E_RUNTIME_FLOAT_TO_INT, E_RUNTIME_STEP_LIMIT, E_RUNTIME_RECURSION,
 // E_RUNTIME_MAIN_RETURN and E_RUNTIME_INTERNAL.  Invalid/null/stale/out-of-
 // bounds address handles fail with the JIT's own runtime code
-// E_D37_JIT_BAD_ADDRESS (the VM analog is E_D37_VM_BAD_ADDRESS).
+// E_D37_JIT_BAD_ADDRESS (the VM analog is E_D37_VM_BAD_ADDRESS).  A
+// CALL_INDIRECT target that is null, a data address or otherwise not a
+// compiled function address fails with E_D37_JIT_BAD_FUNCTION (the VM analog
+// is E_D37_VM_BAD_FUNCTION).
 //
 // ---------------------------------------------------------------------------
 // Compile errors (stable E_D37_JIT_* codes)
@@ -172,16 +208,19 @@
 // Compilation happens in the constructor.  If it fails, every run() call
 // returns ok=false with the stored compile error and executes nothing.
 //   E_D37_JIT_UNSUPPORTED     program uses a construct outside the supported
-//                             stage-1/2A/2B subset (stage 2C or later)
+//                             stage-1/2A/2B/2C subset
 //   E_D37_JIT_BAD_TYPE        malformed/conflicting type information
 //   E_D37_JIT_BAD_STATE       malformed instruction stream/control flow/stack
 //   E_D37_JIT_BAD_CONSTANT    bad constant index
 //   E_D37_JIT_BAD_LOCAL       bad local index
 //   E_D37_JIT_BAD_GLOBAL      bad global index/type
-//   E_D37_JIT_BAD_FUNCTION    bad function index in CALL
+//   E_D37_JIT_BAD_FUNCTION    bad function index in CALL/LOAD_FUNC, bad
+//                             function signature, or a null/non-function
+//                             CALL_INDIRECT target at run time
 //   E_D37_JIT_BAD_IMPORT      bad import index / unresolved import record
 //   E_D37_JIT_BAD_RETURN      RET/RET_VOID does not match the function header
-//   E_D37_JIT_CALL_ARITY      CALL argument count differs from the callee
+//   E_D37_JIT_CALL_ARITY      CALL/CALL_INDIRECT argument count differs from
+//                             the callee/signature
 //   E_D37_JIT_HOST_UNBOUND    unresolved host import other than host::print
 //   E_D37_JIT_HOST_ARGS       host::print called with other than one argument
 //   E_D37_JIT_GLOBAL_INIT     unsupported/malformed global initializer
@@ -217,7 +256,8 @@
 // Arguments are passed in a contiguous array of 8-byte slots.  A scalar or
 // address parameter occupies one slot holding the canonical value (integers
 // normalized to their type, bool as 0/1, float/double as their 8-byte double
-// bit pattern, pointers as their 8-byte address handle).  An aggregate
+// bit pattern, pointers as their 8-byte address handle, function values as
+// their 8-byte native code address).  An aggregate
 // parameter occupies ceil(size/8) consecutive slots holding the packed
 // TypeTable bytes (little-endian scalars, 4-byte packed floats, 8-byte pointer
 // handles), which is exactly the D37 evaluation-stack slot layout.  The
@@ -238,8 +278,11 @@
 // code to the print callback and to JIT-internal trap helpers obey the host
 // ABI.  The runtime helpers implement only memory/address/aggregate services
 // for the supported instruction set: frame and cell allocation, cell/address
-// validation, bounds checks, TypeTable byte copies and zeroing, and parameter
-// slot copying.  They never interpret D37 opcodes and never dispatch back into
+// validation, bounds checks, TypeTable byte copies and zeroing, parameter
+// slot copying, and validation of a CALL_INDIRECT function target against the
+// compiled function-address table.  Function addresses themselves are patched
+// into LOAD_FUNC immediates by the same post-allocation relocation pass as
+// direct CALL targets.  They never interpret D37 opcodes and never dispatch back into
 // the bytecode VM; all supported scalar/control/address/aggregate operations
 // are emitted as native x86-64 code.  Executable memory is allocated writable, filled, and then made
 // execute-only (VirtualAlloc/VirtualProtect/FlushInstructionCache on Windows,

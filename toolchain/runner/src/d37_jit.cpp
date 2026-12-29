@@ -83,6 +83,7 @@ struct JitRuntime {
     void* cells = nullptr;                 // run-scoped cell/frame store
     void* functions = nullptr;             // FunctionMeta table
     std::uint64_t function_count = 0;
+    std::uint64_t* function_addresses = nullptr;  // native code addresses
     std::uint8_t** global_data = nullptr;  // per-global cell data pointers
     std::uint32_t* global_ids = nullptr;   // per-global cell ids
     std::uint64_t global_count = 0;
@@ -98,9 +99,11 @@ static_assert(offsetof(JitRuntime, error_index) == 48, "JitRuntime layout");
 static_assert(offsetof(JitRuntime, cells) == 56, "JitRuntime layout");
 static_assert(offsetof(JitRuntime, functions) == 64, "JitRuntime layout");
 static_assert(offsetof(JitRuntime, function_count) == 72, "JitRuntime layout");
-static_assert(offsetof(JitRuntime, global_data) == 80, "JitRuntime layout");
-static_assert(offsetof(JitRuntime, global_ids) == 88, "JitRuntime layout");
-static_assert(offsetof(JitRuntime, global_count) == 96, "JitRuntime layout");
+static_assert(offsetof(JitRuntime, function_addresses) == 80,
+              "JitRuntime layout");
+static_assert(offsetof(JitRuntime, global_data) == 88, "JitRuntime layout");
+static_assert(offsetof(JitRuntime, global_ids) == 96, "JitRuntime layout");
+static_assert(offsetof(JitRuntime, global_count) == 104, "JitRuntime layout");
 
 using JitFunction = std::uint64_t (*)(JitRuntime*, const std::uint64_t*,
                                       std::uint64_t, std::uint8_t*);
@@ -155,6 +158,44 @@ extern "C" void rc_d37jit_print(JitRuntime* rt, std::int64_t value) {
     }
 }
 
+// Resolve a function value (a native code address produced by LOAD_FUNC or a
+// patched relocation) to the function table entry it names.  Null, data
+// addresses and anything else that is not a compiled function address fail
+// with the stable E_D37_JIT_BAD_FUNCTION code; generated code then bails out of
+// the run instead of calling an invalid address.  The address table is sorted
+// by construction (functions are emitted in flat order), so the lookup is a
+// binary search.
+extern "C" std::uint64_t rc_d37jit_function_target(JitRuntime* rt,
+                                                   std::uint64_t value) {
+    if (rt == nullptr || rt->stop != 0) return 0;
+    if (value != 0 && rt->function_addresses != nullptr) {
+        std::size_t low = 0;
+        std::size_t high = static_cast<std::size_t>(rt->function_count);
+        while (low < high) {
+            const std::size_t middle = low + (high - low) / 2;
+            const std::uint64_t address = rt->function_addresses[middle];
+            if (address < value) {
+                low = middle + 1;
+            } else if (address > value) {
+                high = middle;
+            } else {
+                return value;
+            }
+        }
+    }
+    if (rt->stop == 0) {
+        rt->stop = 1;
+        rt->error_index = -1;
+        if (rt->context != nullptr) {
+            rt->context->dynamic_code = D37JIT::kErrBadFunction;
+            rt->context->dynamic_message =
+                "CALL_INDIRECT target is null or is not a compiled function "
+                "address";
+        }
+    }
+    return 0;
+}
+
 // ---------------------------------------------------------------------------
 // Semantic types
 // ---------------------------------------------------------------------------
@@ -176,6 +217,7 @@ struct SType {
         Float,
         Double,
         Address,
+        Function,
         Aggregate
     };
 
@@ -191,6 +233,15 @@ struct SType {
     std::uint8_t pointee_width = 0;
     bool pointee_unsigned = false;
     std::uint64_t pointee_size = 0;
+
+    // Function values (Kind::Function) and pointers/references whose target is
+    // a function type (Kind::Address) carry the module-local type id of the
+    // Function/Method record that supplies the signature.  The signature is
+    // resolved lazily by CALL_INDIRECT, so recursive function types are not a
+    // problem for SType itself.
+    bool has_function_signature = false;
+    std::uint32_t function_module = 0;
+    std::uint64_t function_type_id = 0;
 
     static SType make_bool() {
         SType t;
@@ -242,6 +293,22 @@ struct SType {
         t.pointee_width = pointee.width;
         t.pointee_unsigned = pointee.is_unsigned;
         t.pointee_size = pointee.aggregate_size;
+        if (pointee.kind == Kind::Function && pointee.has_function_signature) {
+            t.has_function_signature = true;
+            t.function_module = pointee.function_module;
+            t.function_type_id = pointee.function_type_id;
+        }
+        return t;
+    }
+    static SType make_function(std::uint32_t module_index,
+                               std::uint64_t type_id) {
+        SType t;
+        t.kind = Kind::Function;
+        t.width = 64;
+        t.align = 8;
+        t.has_function_signature = true;
+        t.function_module = module_index;
+        t.function_type_id = type_id;
         return t;
     }
 
@@ -255,11 +322,13 @@ struct SType {
     }
     bool is_numeric() const { return is_int() || is_float(); }
     bool is_address() const { return kind == Kind::Address; }
+    bool is_function() const { return kind == Kind::Function; }
+    bool is_handle() const { return is_address() || is_function(); }
     bool is_aggregate() const { return kind == Kind::Aggregate; }
     bool is_value() const {
-        return is_scalar() || is_address() || is_aggregate();
+        return is_scalar() || is_handle() || is_aggregate();
     }
-    bool is_non_scalar() const { return is_address() || is_aggregate(); }
+    bool is_non_scalar() const { return is_handle() || is_aggregate(); }
 
     // Byte width of the packed TypeTable representation.
     std::uint64_t byte_size() const {
@@ -270,7 +339,8 @@ struct SType {
             return width >= 8 ? width / 8 : 1;
         case Kind::Float: return 4;
         case Kind::Double: return 8;
-        case Kind::Address: return 8;
+        case Kind::Address:
+        case Kind::Function: return 8;
         case Kind::Aggregate: return aggregate_size;
         default: return 0;
         }
@@ -296,6 +366,9 @@ bool same_pointee(const SType& address, const SType& type) {
     if (type.kind == SType::Kind::Float) return true;
     if (type.kind == SType::Kind::Double) return true;
     if (type.kind == SType::Kind::Address) return true;
+    // Function signatures are kept as static metadata; the VM does not check
+    // pointee equality for function handles either.
+    if (type.kind == SType::Kind::Function) return true;
     if (type.kind == SType::Kind::Aggregate) {
         return address.pointee_size == type.aggregate_size;
     }
@@ -303,6 +376,11 @@ bool same_pointee(const SType& address, const SType& type) {
 }
 
 bool same_type(const SType& a, const SType& b) {
+    // The D37 VM's coerce_value() puts pointer/reference and function handles
+    // in one class (either converts to the other); mirror that here so a
+    // Function value and a Pointer(Function) value agree at merges, locals and
+    // CONVERT source declarations.
+    if (a.is_handle() && b.is_handle()) return true;
     if (a.kind != b.kind) return false;
     switch (a.kind) {
     case SType::Kind::Unknown:
@@ -314,8 +392,9 @@ bool same_type(const SType& a, const SType& b) {
     case SType::Kind::Int:
         return a.width == b.width && a.is_unsigned == b.is_unsigned;
     case SType::Kind::Address:
-        // Pointer/reference handles are interchangeable values in the VM;
-        // pointee knowledge is static bookkeeping only.
+    case SType::Kind::Function:
+        // Pointer/reference/function handles are interchangeable values in the
+        // VM; pointee and signature knowledge is static bookkeeping only.
         return true;
     case SType::Kind::Aggregate:
         // The VM's SemType carries only the aggregate byte size.
@@ -329,7 +408,7 @@ bool same_type(const SType& a, const SType& b) {
 // aggregate target accepts an aggregate of the same byte size.
 bool value_assignable(const SType& target, const SType& source) {
     if (target.is_scalar()) return source.is_scalar();
-    if (target.is_address()) return source.is_address();
+    if (target.is_handle()) return source.is_handle();
     if (target.is_aggregate()) {
         return source.is_aggregate() &&
                source.aggregate_size == target.aggregate_size;
@@ -352,6 +431,8 @@ std::string describe_type(const SType& t) {
     case SType::Kind::Int:
         return std::string(t.is_unsigned ? "unsigned int" : "int") +
                std::to_string(t.width);
+    case SType::Kind::Function:
+        return "function";
     case SType::Kind::Address: {
         if (!t.has_pointee) return "pointer/reference";
         SType pointee;
@@ -515,7 +596,8 @@ void write_scalar_bytes(std::uint8_t* destination, const SType& type,
         return;
     }
     case SType::Kind::Double:
-    case SType::Kind::Address: {
+    case SType::Kind::Address:
+    case SType::Kind::Function: {
         std::memcpy(destination, &canonical, sizeof(canonical));
         return;
     }
@@ -1604,7 +1686,7 @@ extern "C" void* rc_d37jit_enter(JitRuntime* rt, std::uint64_t function,
             if (type.is_aggregate()) {
                 std::memcpy(destination, source,
                             static_cast<std::size_t>(type.aggregate_size));
-            } else if (type.is_address()) {
+            } else if (type.is_handle()) {
                 std::memcpy(destination, source, 8);
             } else {
                 const std::uint64_t canonical = argv[slot_offset];
@@ -1746,32 +1828,6 @@ private:
         return type_id;
     }
 
-    // True when a pointer/reference chain ultimately names a Function/Method
-    // type.  Those are function values (stage 2C).
-    bool type_chain_reaches_function(std::uint32_t module_index,
-                                     std::uint64_t type_id) const {
-        const backend::LoadedModule& mod = *modules_[module_index].module;
-        std::uint64_t current = type_id;
-        for (std::size_t guard = 0; guard <= mod.types.types.size() + 4;
-             ++guard) {
-            const rcif::TypeRecord* record = mod.types.find(current);
-            if (record == nullptr) return false;
-            if (record->kind == rcif::TypeKind::Function ||
-                record->kind == rcif::TypeKind::Method) {
-                return true;
-            }
-            if (record->kind == rcif::TypeKind::Pointer ||
-                record->kind == rcif::TypeKind::Reference ||
-                record->kind == rcif::TypeKind::RvalueReference) {
-                current = record->base_type_id;
-                if (current == 0) return false;
-                continue;
-            }
-            return false;
-        }
-        return false;
-    }
-
     Resolved resolve_type(std::uint32_t module_index, std::uint64_t type_id) {
         Resolved result;
         if (type_id == 0 || type_id > 0xFFFFFFFFull) {
@@ -1902,13 +1958,34 @@ private:
                     " has no pointee type record");
                 break;
             }
-            if (type_chain_reaches_function(module_index,
-                                            record->base_type_id)) {
-                unsupported("pointer-to-function values are stage 2C");
-                break;
-            }
             result.kind = Resolved::Kind::Value;
             result.type = SType::make_address();
+            const rcif::TypeRecord* pointee =
+                m.module->types.find(record->base_type_id);
+            if (pointee != nullptr &&
+                (pointee->kind == rcif::TypeKind::Function ||
+                 pointee->kind == rcif::TypeKind::Method)) {
+                // Pointer-to-function values carry the function signature for
+                // CALL_INDIRECT exactly like Function values (the VM maps both
+                // to an 8-byte handle).
+                result.type.has_function_signature = true;
+                result.type.function_module = module_index;
+                result.type.function_type_id = record->base_type_id;
+            } else if (pointee != nullptr &&
+                       pointee->kind == rcif::TypeKind::Nominal) {
+                // A pointer to a nominal over a function type is still a
+                // function pointer value.  Keep the VM's permissive mapping of
+                // any pointer record to Address if the nominal is unusable.
+                Resolved base =
+                    resolve_type(module_index, record->base_type_id);
+                if (base.kind == Resolved::Kind::Value &&
+                    base.type.kind == SType::Kind::Function &&
+                    base.type.has_function_signature) {
+                    result.type.has_function_signature = true;
+                    result.type.function_module = base.type.function_module;
+                    result.type.function_type_id = base.type.function_type_id;
+                }
+            }
             break;
         }
         case rcif::TypeKind::Reference:
@@ -1919,15 +1996,16 @@ private:
                     " has no target type record");
                 break;
             }
-            if (type_chain_reaches_function(module_index,
-                                            record->base_type_id)) {
-                unsupported("reference-to-function values are stage 2C");
-                break;
-            }
             Resolved base = resolve_type(module_index, record->base_type_id);
             if (base.kind == Resolved::Kind::Value) {
                 result.kind = Resolved::Kind::Value;
                 result.type = SType::make_address();
+                if (base.type.kind == SType::Kind::Function &&
+                    base.type.has_function_signature) {
+                    result.type.has_function_signature = true;
+                    result.type.function_module = base.type.function_module;
+                    result.type.function_type_id = base.type.function_type_id;
+                }
             } else if (base.kind == Resolved::Kind::Unsupported ||
                        base.kind == Resolved::Kind::Bad) {
                 result = base;
@@ -2091,7 +2169,12 @@ private:
         }
         case rcif::TypeKind::Function:
         case rcif::TypeKind::Method:
-            unsupported("function values are stage 2C");
+            // Function/Method records are 8-byte function values (handles or
+            // native code pointers).  They do not create Method call semantics:
+            // CALL_METHOD/CALL_VIRTUAL stay rejected.  The signature is resolved
+            // lazily by CALL_INDIRECT.
+            result.kind = Resolved::Kind::Value;
+            result.type = SType::make_function(module_index, type_id);
             break;
         case rcif::TypeKind::TypeParam:
         case rcif::TypeKind::Group:
@@ -2133,6 +2216,99 @@ private:
             raise(D37JIT::kErrBadType, what + ": " + resolved.reason);
         }
         raise(D37JIT::kErrBadType, what + ": unusable type");
+    }
+
+    // The signature of a function value, recovered from the Function/Method
+    // record named by the value's static type.  Function values are native
+    // code addresses at run time; CALL_INDIRECT uses this static signature for
+    // its argument conversions and result stack type, exactly like the D37
+    // backend's own stack analysis.  A value with no signature metadata (for
+    // example a void* cast that was never given a function type) yields an
+    // invalid signature.
+    struct FunctionSignature {
+        bool valid = false;
+        bool is_void = true;
+        SType return_type;
+        std::vector<SType> param_types;
+    };
+
+    FunctionSignature function_signature_of(const SType& value,
+                                            const std::string& what) {
+        FunctionSignature signature;
+        if (!value.has_function_signature) return signature;
+        const std::uint32_t module_index = value.function_module;
+        if (module_index >= modules_.size()) return signature;
+        const backend::LoadedModule& mod =
+            *modules_[module_index].module;
+        const rcif::TypeRecord* record =
+            mod.types.find(value.function_type_id);
+        if (record == nullptr ||
+            (record->kind != rcif::TypeKind::Function &&
+             record->kind != rcif::TypeKind::Method)) {
+            return signature;
+        }
+        std::size_t returns = 0;
+        for (const rcif::TypeItem& item : record->items) {
+            if (item.role == rcif::TypeItemRole::Return) {
+                ++returns;
+                if (returns > 1) {
+                    raise(D37JIT::kErrBadType,
+                          what + ": function signature type id " +
+                              std::to_string(value.function_type_id) +
+                              " carries more than one Return item");
+                }
+                if (item.type_id == 0) {
+                    signature.is_void = true;
+                    signature.return_type = SType{};
+                    continue;
+                }
+                const rcif::TypeRecord* return_record =
+                    mod.types.find(item.type_id);
+                if (return_record != nullptr &&
+                    return_record->kind == rcif::TypeKind::RvalueReference) {
+                    // An rvalue-reference return is an M0 value return: the
+                    // call result has the target value type.
+                    if (return_record->base_type_id == 0) {
+                        raise(D37JIT::kErrBadType,
+                              what + ": rvalue-reference return has no target "
+                                     "type");
+                    }
+                    signature.return_type =
+                        value_type(module_index, return_record->base_type_id,
+                                   what + " return value");
+                    signature.is_void = false;
+                } else {
+                    Resolved resolved =
+                        resolve_type(module_index, item.type_id);
+                    if (resolved.kind == Resolved::Kind::Value) {
+                        signature.is_void = false;
+                        signature.return_type = resolved.type;
+                    } else if (resolved.kind == Resolved::Kind::Void) {
+                        signature.is_void = true;
+                        signature.return_type = SType{};
+                    } else if (resolved.kind == Resolved::Kind::Unsupported) {
+                        raise(D37JIT::kErrUnsupported,
+                              what + ": function return: " + resolved.reason);
+                    } else {
+                        raise(D37JIT::kErrBadType,
+                              what + ": function return: " + resolved.reason);
+                    }
+                }
+            } else if (item.role == rcif::TypeItemRole::Parameter) {
+                signature.param_types.push_back(value_type(
+                    module_index, item.type_id,
+                    what + " parameter " +
+                        std::to_string(signature.param_types.size())));
+            }
+        }
+        if (returns != 1) {
+            raise(D37JIT::kErrBadType,
+                  what + ": function signature type id " +
+                      std::to_string(value.function_type_id) +
+                      " must carry exactly one Return item");
+        }
+        signature.valid = true;
+        return signature;
     }
 
     SType scalar_type(std::uint32_t module_index, std::uint64_t type_id,
@@ -3047,12 +3223,13 @@ private:
                 push_value(stack, SType::make_bool());
             } else if (lhs.is_numeric() && rhs.is_numeric()) {
                 push_value(stack, SType::make_bool());
-            } else if (lhs.is_address() && rhs.is_address()) {
+            } else if (lhs.is_handle() && rhs.is_handle()) {
                 push_value(stack, SType::make_bool());
             } else {
                 raise(D37JIT::kErrBadType,
                       context + ": equality requires two bools, two numeric "
-                                "operands or two pointer/reference operands, got " +
+                                "operands or two pointer/reference/function "
+                                "operands, got " +
                           describe_type(lhs) + " and " + describe_type(rhs));
             }
             next_successor();
@@ -3395,6 +3572,122 @@ private:
             return finish();
         }
 
+        case fmt::RCSOpcode::LOAD_FUNC: {
+            const ModuleData& m = modules_[f.module];
+            const backend::LoadedModule& mod = *m.module;
+            if (ins.a >= mod.functions.size()) {
+                raise(D37JIT::kErrBadFunction,
+                      context + ": LOAD_FUNC refers to function " +
+                          std::to_string(ins.a) + " outside the module");
+            }
+            const rcif::TypeRecord* value_record = mod.types.find(ins.b);
+            bool function_type = false;
+            if (value_record != nullptr) {
+                if (value_record->kind == rcif::TypeKind::Function) {
+                    function_type = true;
+                } else if (value_record->kind == rcif::TypeKind::Pointer &&
+                           value_record->base_type_id != 0) {
+                    const rcif::TypeRecord* pointee =
+                        mod.types.find(value_record->base_type_id);
+                    function_type = pointee != nullptr &&
+                                    pointee->kind == rcif::TypeKind::Function;
+                }
+            }
+            if (!function_type) {
+                // Mirrors the D37 VM's LOAD_FUNC check: only a Function record
+                // or a Pointer(Function) record describes the loaded value.
+                raise(D37JIT::kErrBadType,
+                      context + ": LOAD_FUNC result type id " +
+                          std::to_string(ins.b) +
+                          " is not a Function or Pointer(Function) type");
+            }
+            SType type = value_type(f.module, ins.b, context + " LOAD_FUNC");
+            if (!(type.is_function() || type.is_address())) {
+                raise(D37JIT::kErrBadType,
+                      context + ": LOAD_FUNC result type is " +
+                          describe_type(type));
+            }
+            push_value(stack, type);
+            next_successor();
+            return finish();
+        }
+
+        case fmt::RCSOpcode::CALL_INDIRECT: {
+            // The instruction's `a` operand is the 0-based evaluation-stack
+            // slot of the function value; `b` is the number of argument values
+            // above it.  This is exactly the D37 backend/VM convention.
+            std::size_t slot = 0;
+            std::size_t function_index = stack.size();
+            for (std::size_t i = 0; i < stack.size(); ++i) {
+                if (slot == ins.a) {
+                    function_index = i;
+                    break;
+                }
+                slot += static_cast<std::size_t>(stack[i].slot_count());
+            }
+            if (function_index == stack.size()) {
+                raise(D37JIT::kErrBadState,
+                      context + ": CALL_INDIRECT function value slot " +
+                          std::to_string(ins.a) +
+                          " is not an evaluation-stack slot of the current "
+                          "function");
+            }
+            if (stack[function_index].slot_count() != 1) {
+                raise(D37JIT::kErrBadFunction,
+                      context + ": CALL_INDIRECT function value occupies " +
+                          std::to_string(stack[function_index].slot_count()) +
+                          " slots; expected 1");
+            }
+            if (stack.size() - function_index - 1 != ins.b) {
+                raise(D37JIT::kErrCallArity,
+                      context + ": CALL_INDIRECT passes " +
+                          std::to_string(ins.b) +
+                          " argument value(s) but the stack holds " +
+                          std::to_string(stack.size() - function_index - 1) +
+                          " value(s) above the function value");
+            }
+            const SType& function_type = stack[function_index];
+            if (!function_type.is_handle()) {
+                raise(D37JIT::kErrBadType,
+                      context + ": CALL_INDIRECT found a " +
+                          describe_type(function_type) +
+                          " value where a function value was expected");
+            }
+            FunctionSignature signature =
+                function_signature_of(function_type, context + " CALL_INDIRECT");
+            if (!signature.valid) {
+                raise(D37JIT::kErrBadType,
+                      context + ": CALL_INDIRECT function value type " +
+                          describe_type(function_type) +
+                          " has no function signature");
+            }
+            if (signature.param_types.size() != ins.b) {
+                raise(D37JIT::kErrCallArity,
+                      context + ": CALL_INDIRECT passes " +
+                          std::to_string(ins.b) +
+                          " argument(s) but the function signature expects " +
+                          std::to_string(signature.param_types.size()));
+            }
+            for (std::uint32_t arg = 0; arg < ins.b; ++arg) {
+                const SType& value = stack[function_index + 1 + arg];
+                const SType& target = signature.param_types[arg];
+                if (!value_assignable(target, value)) {
+                    raise(D37JIT::kErrBadType,
+                          context + ": CALL_INDIRECT argument " +
+                              std::to_string(arg) + " is " +
+                              describe_type(value) +
+                              " but the function signature parameter type is " +
+                              describe_type(target));
+                }
+            }
+            stack.resize(function_index);
+            if (!signature.is_void) {
+                push_value(stack, signature.return_type);
+            }
+            next_successor();
+            return finish();
+        }
+
         case fmt::RCSOpcode::FIELD_ADDR: {
             require(1);
             const SType base = pop_value(stack, context + " FIELD_ADDR");
@@ -3469,8 +3762,6 @@ private:
                       "and is not supported by the stage-2B JIT");
         }
 
-        case fmt::RCSOpcode::LOAD_FUNC:
-        case fmt::RCSOpcode::CALL_INDIRECT:
         case fmt::RCSOpcode::CALL_METHOD:
         case fmt::RCSOpcode::CALL_VIRTUAL:
         case fmt::RCSOpcode::NEW_OBJECT:
@@ -4454,6 +4745,92 @@ private:
                 break;
             }
 
+            case fmt::RCSOpcode::LOAD_FUNC: {
+                // The function address is patched after code allocation by the
+                // normal FunctionRelocation pass, exactly like a direct CALL.
+                const FuncData& callee =
+                    functions_[module.function_base + ins.a];
+                a.mov_r64_imm64(RAX, 0);
+                local_relocations.push_back(FunctionRelocation{
+                    a.size() - 8, callee.flat});
+                store_slot(depth);
+                break;
+            }
+
+            case fmt::RCSOpcode::CALL_INDIRECT: {
+                std::size_t function_index = in.size();
+                for (std::size_t i = 0; i < in.size(); ++i) {
+                    if (slot_start[i] == ins.a) {
+                        function_index = i;
+                        break;
+                    }
+                }
+                if (function_index >= in.size()) {
+                    raise(D37JIT::kErrInternal,
+                          context + " instruction " + std::to_string(idx) +
+                              ": CALL_INDIRECT function slot was not validated");
+                }
+                FunctionSignature signature = function_signature_of(
+                    in[function_index],
+                    context + " instruction " + std::to_string(idx) +
+                        " CALL_INDIRECT");
+                if (!signature.valid ||
+                    signature.param_types.size() != ins.b) {
+                    raise(D37JIT::kErrInternal,
+                          context + " instruction " + std::to_string(idx) +
+                              ": CALL_INDIRECT signature was not validated");
+                }
+                const std::uint32_t argc = ins.b;
+                // Convert scalar arguments to the signature's parameter types,
+                // exactly like the direct CALL site.  Aggregates and handles
+                // are passed as canonical slot bytes.
+                for (std::uint32_t arg = 0; arg < argc; ++arg) {
+                    const SType& source = in[function_index + 1 + arg];
+                    const SType& target = signature.param_types[arg];
+                    if (target.kind == SType::Kind::Unknown ||
+                        !target.is_scalar()) {
+                        continue;
+                    }
+                    const std::uint32_t slot =
+                        slot_start[function_index + 1 + arg];
+                    load_slot(slot);
+                    convert_rax(source, target);
+                    store_slot(slot);
+                }
+                // Resolve the function value to its native code address and
+                // validate that it names a compiled function.  Null, data
+                // addresses and stale handles trap through the runtime's
+                // dynamic error path.
+                load_slot_reg(kAbiArg2, ins.a);
+                a.mov_r64_r64(kAbiArg1, RBX);
+                a.mov_r64_imm64(
+                    RAX, static_cast<std::uint64_t>(
+                             reinterpret_cast<std::uintptr_t>(
+                                 &rc_d37jit_function_target)));
+                a.call_r64(RAX);
+                a.test_r64_r64(RAX, RAX);
+                jcc_label(0x84, bail_label);  // je: invalid function value
+                a.mov_r64_r64(R11, RAX);
+                a.mov_r64_r64(kAbiArg1, RBX);
+                if (argc == 0) {
+                    a.xor_r32_r32(kAbiArg2, kAbiArg2);
+                } else {
+                    // The function value occupies slot a; the arguments begin
+                    // at slot a + 1.  The result lands at slot a.
+                    a.lea_rbp(kAbiArg2, -stack_disp(ins.a + 1));
+                }
+                a.mov_r32_imm32(kAbiArg3, argc);
+                a.lea_rbp(kAbiArg4, -stack_disp(ins.a));
+                a.call_r64(R11);
+                a.cmp_mem_imm32(RBX, stop_off, 0);
+                jcc_label(0x85, bail_label);  // jne
+                if (!signature.is_void &&
+                    !signature.return_type.is_aggregate()) {
+                    store_slot(ins.a);
+                }
+                break;
+            }
+
             case fmt::RCSOpcode::LOCAL_ADDR: {
                 a.mov_r64_r64(kAbiArg1, RBX);
                 a.mov_r64_mem(kAbiArg2, RBP, -header_disp(1));
@@ -4736,6 +5113,11 @@ struct D37JIT::Impl {
             program.error_code = D37JIT::kErrAlloc;
             program.error_message =
                 "could not allocate or protect the executable code page";
+        } else {
+            runtime.function_addresses =
+                program.function_addresses.empty()
+                    ? nullptr
+                    : program.function_addresses.data();
         }
     }
 
