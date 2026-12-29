@@ -71,3 +71,16 @@ add_test(
     COMMAND rc_d37_vm_conformance
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m0/manifest.tsv
 )
+
+# AOT stage-1 tests.  The test harness links RunCodeRunner only to compare the
+# native executable against the D37 VM/JIT and the M0 interpreter; the AOT
+# library, RunCodeCompiler and the generated executable never link them.
+add_executable(rc_aot_x64_tests aot_x64_tests.cpp)
+target_link_libraries(rc_aot_x64_tests PRIVATE rc_aot rc_compiler rc_backend RunCodeRunner)
+add_test(
+    NAME rc_aot_x64_tests
+    COMMAND rc_aot_x64_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m0/manifest.tsv
+)

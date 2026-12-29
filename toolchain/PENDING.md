@@ -304,6 +304,7 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
   D37 VM stage 2：M0 正例全集（aggregate/指针/引用/函数值/全局初始化；1516 checks；run-rcs）
   D37 JIT stage 2C：函数值/间接调用；完整 M0 正例 110/110（2769 checks；run-jit-rcs）
   D37 verifier：完整预执行验证（596 checks；111/111 M0 正例；verify-rcs）
+  AOT stage 1：D17→Windows x64 原生 exe（1855 checks；47/110 M0 run）
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E
 ```
 
@@ -314,7 +315,7 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
     数组边界检查（运行时/JIT）；rvalue array/struct targets；named pointee const；
     host reference returns/间接 host；nominal array/整数组 ABI；
     RCS1 真实重定位/跨模块代码改写、debug/异常表；
-    AOT；真实 RELOCS/跨模块代码改写；
+    AOT stage 2（float/aggregate/指针/函数值等）；真实 RELOCS/跨模块代码改写；
     Builder/Debugger；
     named TypeRecord flags/const 与类型符号（TYPES 有记录，但未加 SymbolKind::Type）；
     未使用的不可表示命名类型会被跳过、使用时才拒绝

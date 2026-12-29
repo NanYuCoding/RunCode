@@ -31,6 +31,18 @@ target_include_directories(rc_format PUBLIC
 
 target_link_libraries(rc_compiler PUBLIC rc_format)
 
+# Stage-1 AOT code generator: D17 RCIF1 -> standalone Windows x64 assembly.
+# It deliberately links only the RCIF1 format library; it has no dependency on
+# the runner, the D37 bytecode backend, the VM or the JIT.
+add_library(rc_aot STATIC
+    aot/src/aot_x64.cpp
+)
+target_include_directories(rc_aot PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/aot/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/include
+)
+target_link_libraries(rc_aot PUBLIC rc_format)
+
 add_library(rc_backend STATIC
     backend/src/d37_backend.cpp
     backend/src/d37_verifier.cpp
@@ -61,7 +73,7 @@ target_include_directories(RunCodeDebugger PUBLIC
 )
 
 add_executable(RunCodeCompiler compiler/src/main.cpp)
-target_link_libraries(RunCodeCompiler PRIVATE rc_compiler rc_backend)
+target_link_libraries(RunCodeCompiler PRIVATE rc_compiler rc_backend rc_aot)
 
 add_executable(RunCodeCLI cli/src/main.cpp)
 target_link_libraries(RunCodeCLI PRIVATE rc_compiler RunCodeRunner rc_backend)

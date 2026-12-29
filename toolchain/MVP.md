@@ -1,6 +1,6 @@
 # RunCode Compiler MVP (M0)
 
-> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集（含函数值/间接调用/aggregate/指针/引用/浮点）；D37 预执行 verifier 已覆盖 111/111 M0 正例。后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（96/96）；D37 后端 stage 1、RCS1 容器 stage 1、loader/linker stage 1、D37 verifier、D37 VM stage 2 与 D37 JIT stage 2C 已实现；AOT 尚未实现。
+> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 111/111 M0 正例；AOT stage 1 可原生执行 47/110 M0 run。后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（96/96）；D37 后端 stage 1、RCS1 容器 stage 1、loader/linker stage 1、D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 1 已实现；AOT stage 2 尚未实现。
 > 本文件定义 M0 实现范围；不修改 `language/` 标准，也不定义 FFI/ABI。
 > 冻结规则见 `M0-FREEZE.md`。
 
@@ -121,6 +121,8 @@ ctest --test-dir toolchain/build --output-on-failure
 ./toolchain/build/RunCodeCLI.exe run-rcs <file.rcs>
 ./toolchain/build/RunCodeCLI.exe verify-rcs <file.rcs>
 ./toolchain/build/RunCodeCLI.exe run-jit-rcs <file.rcs>
+./toolchain/build/RunCodeCompiler.exe emit-aot-asm <file.rc> <out.s>
+./toolchain/build/RunCodeCompiler.exe aot <file.rc> <out.exe>
 ```
 
 ## 5. 当前实现边界
@@ -135,6 +137,7 @@ ctest --test-dir toolchain/build --output-on-failure
   RCS1 容器 stage 1（D37→RCSM1/RCS1；1345 项断言；emit-rcs）
   RCS1 loader/linker stage 1（654 项断言；load-rcs）
   D37 verifier（596 项断言；111/111 M0 正例；verify-rcs）
+  AOT stage 1（1855 项断言；47/110 M0 run；emit-aot-asm/aot）
   D37 VM stage 2（1516 项断言；run-rcs；M0 正例 110 run + 1 check 全通过）
   D37 JIT stage 2C（2769 项断言；run-jit-rcs；M0 正例 110/110 全通过）
   宿主 print(int)
@@ -146,7 +149,7 @@ M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 见 language/grammar/core.ebnf；M0 EBNF 只是其子集。
 
 尚未实现：
-  AOT；真实 RELOCS/跨模块代码改写
+  AOT stage 2（float/aggregate/指针/函数值等）；真实 RELOCS/跨模块代码改写
   RCS1 真实 RELOCS/跨模块代码改写、debug/异常表
   数组边界检查（运行时/JIT）；整数组 ABI 边界；rvalue array/struct targets；
   named pointee const；host reference returns/间接 host
