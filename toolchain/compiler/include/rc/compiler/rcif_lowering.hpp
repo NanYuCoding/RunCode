@@ -4,8 +4,9 @@
 #include "rc/compiler/ast.hpp"
 #include "rc/format/rcif.hpp"
 
-// M0 AST -> RCIF1 lowering: straight-line scalar subset, scalar global
-// variables plus structured control flow.
+// M0 AST -> RCIF1 lowering: scalar/control-flow subset extended with the first
+// composite type layer: struct, enum and nominal scalar types, plus explicit
+// scalar/nominal/enum casts.
 //
 // Entry point:
 //   bool lower_to_rcif(const Program&, const HostTable&, RcifFile&, Diagnostics&);
@@ -20,43 +21,85 @@
 //   * true: the output RcifFile holds the complete .rci image description with
 //     header required_features = kFeatureCore, target_id = Portable, and the
 //     IR/STRINGS/CONST/TYPES/SYMBOLS/IMPORTS/DEPENDS/GLOBALS segments set
-//     (IMPORTS/DEPENDS are empty; GLOBALS holds the supported scalar global
-//     variables). EXPORTS, DOCS and all optional segments are absent.
+//     (IMPORTS/DEPENDS are empty; GLOBALS holds the supported globals).
+//     EXPORTS, DOCS and all optional segments are absent.
 //   * false: the output is reset to an empty RcifFile and Diagnostics receives
 //     at least one E_LOWER_UNSUPPORTED diagnostic with a source location.
 //     Every rejection caused by this pass uses exactly that code.
 //
-// Supported M0 subset:
-//   * function definitions whose return and parameters are scalar (void is
-//     allowed as the return type only), including signed/unsigned char/short/
-//     int/long, bool, float and double and const-qualified scalars;
-//   * scalar local declarations, with an initializer or zero-initialized;
-//   * top-level scalar global variable definitions, zero-initialized or with
-//     a supported constant initializer (see "Global variables" below);
+// Supported subset:
+//   * function definitions whose return type and parameters are supported
+//     scalar, enum or nominal-scalar types (void is allowed as the return type
+//     only), including signed/unsigned char/short/int/long, bool, float,
+//     double, const-qualified scalars, enum types and nominal-scalar types;
+//   * scalar, enum and nominal-scalar local declarations, with an initializer
+//     or zero-initialized;
+//   * top-level struct/enum/type declarations, with:
+//       - struct fields that are supported scalars, enums, nominal-scalar types
+//         or other structs, in declaration order (pointer, reference, array,
+//         function and void fields are not representable);
+//       - complete enum definitions with all members and the underlying base
+//         int;
+//       - nominal `type Name Base` only when Base is a supported scalar, enum,
+//         nominal-scalar or struct; pointer/reference/array/function and
+//         nominal-composite bases (a nominal whose base is a nominal struct)
+//         are rejected when used;
+//       - forward declarations: the complete definition is used when present.
+//         An incomplete or unsupported named type is rejected only when it is
+//         used or when its table record is required; no base is invented;
+//   * struct locals: zero-initialized (recursively over every field),
+//     initialized by an initializer list (recursively; missing fields are
+//     zero), or copied from another struct expression;
+//   * struct globals: absent initialization only (GlobalInitKind::Zero);
+//     any struct global initializer is rejected;
+//   * nominal structs (a nominal whose direct base is a struct) are
+//     representable type records; if a Program supplies one, it follows the
+//     aggregate zero/copy/assignment paths but has no field access and no ABI;
+//   * whole-struct copy/assignment and nested struct field read/write via
+//     address chains and LOAD/STORE;
+//   * enum constants in expressions (Color::Green, including namespace-
+//     qualified names) as typed constants; enum variables, fields, parameters
+//     and returns follow the scalar instruction paths;
+//   * explicit casts among scalar, enum and nominal-scalar types. Every
+//     explicit cast expression emits a D17 CAST. Nominal-scalar types have no
+//     implicit conversion to or from their underlying type; enum-to-scalar
+//     implicit conversion mirrors the checker (int, long, float, double);
+//   * scalar and enum arithmetic/comparison where the checker permits it,
+//     using checker-resolved types and enum promotion to int;
+//   * top-level scalar/enum/nominal-scalar global variables, zero-initialized
+//     or with a supported constant initializer (see "Global variables");
 //   * integer, char, bool and floating literals;
 //   * names of local and global variables;
 //   * unary +, -, ! and ~;
 //   * binary +, -, *, /, %, &, |, ^, <<, >>, ==, !=, <, <=, >, >=;
-//   * simple "=" assignment to a local, both as a statement and as an
-//     expression;
+//   * simple "=" assignment to a local, global or struct field, both as a
+//     statement and as an expression;
 //   * direct calls to functions defined in this Program (including recursion
 //     and overloads already selected by the checker), including missing
-//     arguments that have scalar default expressions;
+//     arguments that have supported default expressions;
 //   * if/else, while, do/while, for, switch, break, continue and return;
 //   * statements, blocks, empty statements and expression statements.
 //
 // Explicitly rejected with E_LOWER_UNSUPPORTED:
-//   * top-level struct/enum/type declarations;
-//   * pointer, reference, array, struct, enum, nominal and function-valued
-//     global variables, and global initializers outside the constant subset
-//     described under "Global variables";
+//   * struct fields whose type is a pointer, reference, array, function, void,
+//     or a nominal struct; an unrepresentable struct is skipped while unused
+//     and rejected at the point of use;
+//   * structs as function parameters, returns or arguments (this pass defines
+//     no struct ABI); struct casts; structs in arithmetic, conditions or
+//     indexing; any attempt to initialize a struct global;
+//   * nominal types whose base is a pointer, reference, array or function, and
+//     nominal-composite bases, when the type is used;
+//   * arrow member access (pointers and their member access are rejected);
+//   * pointer, reference, array, function and null types/values, and
+//     address-of/dereference expressions;
 //   * host calls (for example print), calls that do not resolve to a
 //     definition in this Program, and calls to declarations without a body;
-//   * pointer, reference, array, struct, enum, nominal, function and null
-//     types/values, and member/index/address-of/dereference expressions;
-//   * explicit cast expressions ((T)x), sizeof, null, ternary, && and ||,
-//     compound assignment, ++ and --, initializer lists, exit and indirect
-//     calls through function values/pointers.
+//   * sizeof, null, ternary, && and ||, compound assignment, ++ and --, exit
+//     and indirect calls through function values/pointers;
+//   * global initializers outside the supported constant subset, including
+//     explicit casts and nominal global initializers that would need a cast;
+//   * arrays, pointers/references and function values are not part of this
+//     pass.
 //
 // A function declared without a body is skipped. Calls to such a function fail
 // because CALL must name a function defined in this pass. The first top-level
@@ -66,36 +109,46 @@
 // Global variables
 // ----------------
 // Top-level Program Variable declarations whose checked type is a supported
-// scalar become globals. The parser has already qualified a global name with
-// its namespace, and namespaces are flattened into the Program, so "all
-// functions and namespaces can see a global" means the checker resolved the
-// name to that fully qualified global; name resolution inside a function body
-// is: local scopes first (innermost to outermost), then the global resolved by
-// the checker (Expr::resolved_name). A local with the same name shadows the
-// global. Globals never denote functions or enum constants.
+// scalar, enum, nominal-scalar or struct become globals. The parser has already
+// qualified a global name with its namespace, and namespaces are flattened into
+// the Program, so "all functions and namespaces can see a global" means the
+// checker resolved the name to that fully qualified global; name resolution
+// inside a function body is: local scopes first (innermost to outermost), then
+// the global resolved by the checker (Expr::resolved_name). A local with the
+// same name shadows the global. Globals never denote functions or enum
+// constants; an enum constant is considered only after local and global lookup.
 //
 // Globals are processed in top-level declaration order (the Program order,
 // which is source order with namespace bodies flattened). Global ids start at
-// 1 in that order. Only a supported scalar type is accepted; pointer,
-// reference, array, struct, enum, nominal and function-valued globals are
-// rejected with E_LOWER_UNSUPPORTED at the declaration location. (Top-level
-// struct/enum/type declarations are still rejected on their own, as before.)
+// 1 in that order. Only supported value types are accepted; pointer, reference,
+// array, function-valued and unrepresentable named globals are rejected with
+// E_LOWER_UNSUPPORTED at the declaration location. Struct globals are accepted
+// only without an initializer.
 //
 // Initializers:
-//   * an absent initializer is GlobalInitKind::Zero with init_ref 0;
-//   * a scalar literal (integer, char, bool, float, double) or a unary +, -,
-//     !, ~ applied to such a constant is folded at compile time and becomes
-//     GlobalInitKind::Const with init_ref equal to the constant pool id of a
-//     constant typed as the global's declared type. Nested unary operators are
-//     allowed;
-//   * anything else (binary operators, names, calls, casts, sizeof, null,
-//     initializer lists, assignments, ...) is rejected with
+//   * an absent initializer is GlobalInitKind::Zero with init_ref 0 (this is
+//     also the only accepted form for a struct global);
+//   * a scalar literal (integer, char, bool, float, double), an enum constant
+//     name (resolved by the checker) or a unary +, -, !, ~ applied to such a
+//     constant is folded at compile time and becomes GlobalInitKind::Const
+//     with init_ref equal to the constant pool id of a constant typed as the
+//     global's declared type. Nested unary operators are allowed;
+//   * a scalar global may be initialized from an enum constant where the
+//     checker permits the implicit enum conversion (int, long, float, double);
+//     an enum global may be initialized only from an enum constant of the same
+//     enum;
+//   * a nominal-scalar global initializer that requires an explicit cast is
+//     rejected, and explicit casts are still not part of the constant folding
+//     subset;
+//   * anything else (binary operators, variable names, calls, casts, sizeof,
+//     null, initializer lists, assignments, ...) is rejected with
 //     E_LOWER_UNSUPPORTED at that initializer's source location. No runtime
 //     initialization is emitted, and GlobalInitKind::Function is never
 //     produced.
 // The folded value is converted to the global's declared type with the same
-// scalar conversions the checker already allowed (for example an integer
-// literal to an unsigned/char target or an integer literal to Float/Double).
+// conversions the checker already allowed (for example an integer literal to
+// an unsigned/char target, an integer literal to Float/Double, or an enum
+// constant to an integer/floating scalar).
 //
 // Symbols, strings, types and constants:
 //   * symbol ids are unique across functions and globals. Function symbols
@@ -105,12 +158,16 @@
 //     flags are 0, or kSymbolFlagConst when the global's type is const;
 //     signature_ref is the global's type id and definition_ref is its
 //     global_id.
+//   * Named types do not add SYMBOLS entries: the existing format has no
+//     justification for a type symbol here, and function/global symbol id
+//     ordering is unchanged.
 //   * STRINGS lists function symbol names in function order first (unchanged),
-//     then global symbol names in global declaration order, deduplicated.
-//   * global scalar types are interned after all function signature and
-//     function types, in global declaration order; a Pointer type used by
-//     ADDR_GLOBAL is interned only when a function body actually takes the
-//     address of that global.
+//     then global symbol names in global declaration order (unchanged), then,
+//     for each representable named type in Program order of complete
+//     definitions, the type's (fully qualified) name followed by its field
+//     names (struct) or enum member names (enum), deduplicated. Incomplete and
+//     unrepresentable named types contribute no strings. String index 0 may be
+//     a real name.
 //   * global initializer constants are interned in global declaration order
 //     before any function-body constant.
 //   * the GLOBALS table holds one entry per global, in global id order.
@@ -212,16 +269,28 @@
 //   ADDR_GLOBAL  has one SymbolId operand naming a Global symbol; pushes the
 //                global's address. type_ref is a Pointer type whose
 //                base_type_id is the global's declared type.
+//   ADDR_FIELD   has one Immediate operand, the field index in declaration
+//                order. It pops a base address and pushes the field address;
+//                type_ref is a Pointer type whose base_type_id is the field
+//                type. Nested fields are ADDR_FIELD chains over the same base.
+//   LOAD         pops an address and pushes the value at that address or field
+//                path; type_ref is the loaded field/aggregate type. Struct
+//                reads and struct copies load the whole struct with its type.
 //   STORE        pops address then value, stack [value, address]; type_ref 0.
+//                Struct copies and assignments use the same [value, address]
+//                order and store the aggregate with STORE.
 //   POP          discards the top stack value; type_ref 0.
 //   CAST         pops one value, converts it to type_ref and pushes it. This
-//                pass emits CAST only for implicit scalar conversions that the
-//                checker already allowed (including conversions used while
-//                building a switch dispatch comparison). Explicit cast
-//                expressions are rejected.
+//                pass emits CAST for implicit scalar conversions that the
+//                checker already allowed (including enum-to-int promotion and
+//                conversions used while building a switch dispatch comparison)
+//                and for every explicit cast expression over supported
+//                scalar/enum/nominal-scalar types. Structs, arrays, pointers
+//                and function values cannot be cast.
 //   binary       pops rhs then lhs; type_ref is the result type (comparisons
 //                produce bool). Both operands are converted to the operation's
-//                common type first.
+//                common type first. Enum operands are promoted to int by the
+//                checker's rules.
 //   unary NEG/NOT/LNOT
 //                pop one value; type_ref is the result type.
 //   CALL         has one SymbolId operand (no argc operand; the callee's
@@ -234,66 +303,94 @@
 //                across block boundaries.
 //   UNREACHABLE  no stack effect; terminates an unreachable block.
 //
+// Struct values are read and written exclusively through address chains:
+// ADDR_LOCAL / ADDR_GLOBAL for the root object, then ADDR_FIELD for each
+// field, followed by LOAD or STORE. This pass never uses FIELD, EXTRACT or
+// MAKE_RECORD for structs.
+//
+// A struct local with no initializer is zeroed recursively: every leaf field
+// is stored in declaration order with a zero constant of that field's type,
+// and nested structs are traversed recursively. Struct local initializer lists
+// are evaluated in field declaration order; missing fields are zeroed, nested
+// initializer lists recurse, and a struct-typed field may also be copied from
+// a struct expression. Struct globals accept only the absent (Zero)
+// initializer, so no runtime initialization code is emitted for them.
+//
+// There is no struct ABI: struct values cannot be function parameters,
+// returns or call arguments, and no aggregate CALL/RET form is produced.
+// Arrays, pointers/references and function values remain unsupported.
+//
 // Parameters are copied into local slots at entry with ARG + ADDR_LOCAL +
 // STORE, so parameters are assignable locals. Local slots start at 0 and
 // parameters occupy slots 0..parameter_count-1. local_count includes the
 // parameter copies, every reachable local and hidden switch temps. An
-// assignment evaluates the RHS first, then ADDR_LOCAL (local target) or
-// ADDR_GLOBAL (global target) for the left-hand side, then STORE (D05 F62).
-// Assignment used as an expression stores and then reloads the target with
-// LOCAL or GLOBAL to produce its value. POP is emitted only when a
-// non-void expression statement's value has to be discarded (this includes for
-// step expressions).
+// assignment evaluates the RHS first, then ADDR_LOCAL (local target),
+// ADDR_GLOBAL (global target) or an address chain (field target) for the
+// left-hand side, then STORE (D05 F62). Scalar assignment used as an
+// expression stores and then reloads the target with LOCAL or GLOBAL; an
+// aggregate assignment reloads it with ADDR_LOCAL/ADDR_GLOBAL + LOAD using the
+// aggregate type. POP is emitted only when a non-void expression statement's
+// value has to be discarded (this includes for step expressions).
 //
 // Types, symbols and constants
 // ----------------------------
 // TYPES is built with local type IDs starting at 1 (0 is reserved as
 // no-type/none). Type records are interned deterministically in this order:
 //   1. the scalar/void types used by function signatures, in function order
-//      (return type first, then parameters, in declaration order);
-//   2. one Function type per defined function, in function order. The Function
+//      (return type first, then parameters, in declaration order); enum and
+//      nominal-scalar signature types are filled in after step 2 because they
+//      need named type records;
+//   2. named type records, for complete definitions in Program order, with
+//      dependencies interned first (a struct's field types and a nominal's
+//      base type precede the container record); scalar types first needed by
+//      those records are interned when needed. Forward declarations use the
+//      complete definition; incomplete/unrepresentable named types are skipped
+//      unless used;
+//   3. one Function type per defined function, in function order. The Function
 //      record has a Return item followed by Parameter items in declaration
 //      order; all TypeItem flags and default metadata are zero. Parameter
 //      names are not recorded (name_ref is 0) in this pass;
-//   3. the scalar types of global variables, in global declaration order
-//      (types already interned by 1 or 2 are reused);
-//   4. during body lowering, any additional scalar type first needed by a
-//      local/expression/control-flow comparison, and Pointer types for
-//      ADDR_LOCAL/ADDR_GLOBAL.
-// Scalar records carry the const and unsigned flags of the resolved checker
-// types; the Void record has no flags. No canonical TypeId bytes are used for
-// local IR references.
-//
-// STRINGS contains the distinct function symbol names in function order, then
-// the distinct global symbol names in global declaration order. String index 0
-// may be a real name. SYMBOLS contains one Function symbol per defined
-// function first (in function order), then one Global symbol per global (in
-// global declaration order). Function symbols have flags 0, name_ref -> function
-// name, signature_ref -> Function type id and definition_ref -> function id;
-// their symbol ids are 1..Nf, equal to the function ids, exactly as before.
-// Global symbols have flags 0 or kSymbolFlagConst, name_ref -> global name,
-// signature_ref -> the global's type id and definition_ref -> global id.
-// Symbol ids are unique: the global with global id k has symbol id Nf + k.
+//   4. the types of global variables, in global declaration order;
+//   5. during body lowering, any additional type first needed by a local,
+//      expression or control-flow comparison, and Pointer types for
+//      ADDR_LOCAL/ADDR_GLOBAL/ADDR_FIELD.
+// Named records:
+//   * Struct: kind Struct, name_ref -> fully qualified name, base_type_id 0,
+//     flags 0, Field items in declaration order. Each Field item has name_ref
+//     -> field name, type_id -> the field's type, flags 0 and visibility 0.
+//   * Enum: kind Enum, name_ref -> fully qualified name, base_type_id -> the
+//     signed int type, flags 0, EnumValue items in declaration order. Each
+//     EnumValue item has name_ref -> member name and value_bits = the member's
+//     value as a two's-complement u64.
+//   * Nominal: kind Nominal, name_ref -> fully qualified name, base_type_id ->
+//     the underlying scalar/enum/nominal-scalar/struct type, flags 0, no
+//     items.
+// Named records carry flags 0; const qualification on a named value is not
+// encoded as a second named record. Scalar records carry the const and
+// unsigned flags of the resolved checker types; the Void record has no flags.
+// No canonical TypeId bytes are used for local IR references.
 //
 // CONST contains the global initializer constants first (in global
-// declaration order), then literals and zero initializers from function bodies,
-// deduplicated and numbered from 0 in first-use order. Signed integer/bool/char
-// constants are I64, unsigned integer constants are U64 and float/double
-// constants are F64; no string, bytes, type-ref or null constants are produced.
-// type_ref points at the constant's type. A zero-initialized global uses
-// GlobalInitKind::Zero and no constant; an explicitly initialized global uses
+// declaration order), then literals, enum constants and zero initializers from
+// function bodies, deduplicated and numbered from 0 in first-use order. Signed
+// integer/bool/char constants, including enum constants and integral
+// nominal-scalar zero values, are I64, unsigned integer constants are U64 and
+// float/double constants are F64; no string, bytes, type-ref or null constants
+// are produced. type_ref points at the constant's type (an enum or nominal
+// type where applicable). A zero-initialized global uses GlobalInitKind::Zero
+// and no constant; an explicitly initialized global uses
 // GlobalInitKind::Const with a constant typed as the global. Zero
-// initialization of a local uses a zero constant of the local's type. A switch
-// case constant is produced in the case label's resolved type and converted to
-// the comparison type when needed.
+// initialization of a scalar/enum/nominal-scalar local uses a zero constant of
+// the local's type; a switch case constant is produced in the case label's
+// resolved type and converted to the comparison type when needed.
 //
-// This pass never emits NOP, LOAD, field/element ops, LAND/LOR, function-value
-// ops, size pseudo ops, SWITCH, exception ops or TYPEID. The only D17 opcodes
-// it emits are:
-// CONST, ARG, LOCAL, GLOBAL, STORE, ADDR_LOCAL, ADDR_GLOBAL, ADD, SUB, MUL,
-// DIV, MOD, NEG, AND, OR, XOR, NOT, SHL, SHR, EQ, NE, LT, LE, GT, GE, LNOT,
-// CAST, CALL, RET, BR, COND_BR, UNREACHABLE and the D05-permitted pseudo opcode
-// POP (0x3C).
+// This pass never emits NOP, FIELD, EXTRACT, MAKE_RECORD, element operations
+// (ADDR_ELEM/ELEM), LAND/LOR, function-value ops, size pseudo ops, SWITCH,
+// exception ops or TYPEID. The only D17 opcodes it emits are:
+// CONST, ARG, LOCAL, GLOBAL, LOAD, STORE, ADDR_LOCAL, ADDR_GLOBAL, ADDR_FIELD,
+// ADD, SUB, MUL, DIV, MOD, NEG, AND, OR, XOR, NOT, SHL, SHR, EQ, NE, LT, LE,
+// GT, GE, LNOT, CAST, CALL, RET, BR, COND_BR, UNREACHABLE and the
+// D05-permitted pseudo opcode POP (0x3C).
 
 namespace rc {
 

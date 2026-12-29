@@ -41,14 +41,6 @@ bool is_supported_scalar_type(const TypePtr& type) {
     }
 }
 
-bool is_supported_return_type(const TypePtr& type) {
-    if (!type) return false;
-    if (type->kind == TypeKind::Void) {
-        return !type->is_unsigned && !type->is_const;
-    }
-    return is_supported_scalar_type(type);
-}
-
 bool is_numeric_scalar(const TypePtr& type) {
     if (!is_supported_scalar_type(type)) return false;
     return type->kind != TypeKind::Bool;
@@ -64,6 +56,18 @@ bool is_integral_scalar(const TypePtr& type) {
     default:
         return true;
     }
+}
+
+// Enum values are scalar-like integer operands: the checker promotes them to
+// int in arithmetic/comparison contexts, and switch accepts them.
+bool is_numeric_operand_type(const TypePtr& type) {
+    return is_numeric_scalar(type) ||
+           (type && type->kind == TypeKind::Enum);
+}
+
+bool is_integral_value_type(const TypePtr& type) {
+    return is_integral_scalar(type) ||
+           (type && type->kind == TypeKind::Enum);
 }
 
 std::string describe_type(const TypePtr& type) {
@@ -193,7 +197,8 @@ int64_t integer_rank(TypeKind kind) {
 }
 
 TypePtr promote_scalar(const TypePtr& type) {
-    if (type && (type->kind == TypeKind::Char || type->kind == TypeKind::Short)) {
+    if (type && (type->kind == TypeKind::Char || type->kind == TypeKind::Short ||
+                 type->kind == TypeKind::Enum)) {
         return makeScalar(TypeKind::Int);
     }
     return type;
@@ -202,7 +207,7 @@ TypePtr promote_scalar(const TypePtr& type) {
 // Mirrors Checker::common_type for the supported scalar block. Returns nullptr
 // for non-numeric inputs.
 TypePtr common_scalar_type(const TypePtr& a, const TypePtr& b) {
-    if (!is_numeric_scalar(a) || !is_numeric_scalar(b)) return nullptr;
+    if (!is_numeric_operand_type(a) || !is_numeric_operand_type(b)) return nullptr;
     if (a->kind == TypeKind::Double || b->kind == TypeKind::Double) {
         return makeScalar(TypeKind::Double);
     }
@@ -331,6 +336,40 @@ private:
         std::uint64_t continue_target = 0;
     };
 
+    // Composite-type classification. Scalar/Enum/NominalScalar are value types
+    // that follow the scalar instruction paths; Struct/NominalStruct are
+    // aggregate values that only support zero/copy/assignment and field
+    // access for Struct.
+    enum class TypeClass {
+        Unsupported,
+        Scalar,
+        Enum,
+        NominalScalar,
+        Struct,
+        NominalStruct
+    };
+
+    struct NamedTypeEntry {
+        enum class Kind { Struct, Enum, Nominal };
+        Kind kind = Kind::Struct;
+        std::string name;
+        StructDeclPtr struct_decl;
+        EnumDeclPtr enum_decl;
+        TypeDeclPtr type_decl;
+        bool complete = false;
+        int class_state = 0; // 0 unknown, 1 computing, 2 done
+        TypeClass cached_class = TypeClass::Unsupported;
+        std::uint64_t type_id = 0;
+    };
+
+    // The base object for an address chain: a local slot or a global symbol.
+    struct AddressRoot {
+        bool is_global = false;
+        std::uint64_t slot = 0;
+        std::uint64_t symbol_id = 0;
+        TypePtr type;
+    };
+
     // ---- diagnostics -----------------------------------------------------
     bool fail(const SourceLocation& location, const std::string& message) {
         diagnostics_.error(kLowerUnsupportedCode, location, message);
@@ -339,10 +378,49 @@ private:
     }
 
     // ---- top-level collection -------------------------------------------
+    bool collect_named_types();
     bool collect_functions();
     bool collect_globals();
     bool validate_signature(const FunctionDecl& decl);
     const GlobalEntry* find_global(const std::string& name) const;
+
+    // ---- composite type classification / interning ----------------------
+    TypeClass named_type_class(const std::string& name);
+    TypeClass classify_type(const TypePtr& type);
+    bool is_scalar_value_type(const TypePtr& type) {
+        const TypeClass cls = classify_type(type);
+        return cls == TypeClass::Scalar || cls == TypeClass::Enum ||
+               cls == TypeClass::NominalScalar;
+    }
+    bool is_aggregate_value_type(const TypePtr& type) {
+        const TypeClass cls = classify_type(type);
+        return cls == TypeClass::Struct || cls == TypeClass::NominalStruct;
+    }
+    bool is_value_type(const TypePtr& type) {
+        return is_scalar_value_type(type) || is_aggregate_value_type(type);
+    }
+    std::uint64_t intern_named_type(const std::string& name);
+    std::uint64_t value_type_id(const TypePtr& type);
+    std::uint64_t constant_type_id(const TypePtr& type) {
+        return value_type_id(type);
+    }
+    TypePtr storage_scalar_type(const TypePtr& type);
+    bool prepare_named_type_strings();
+    bool intern_all_named_types();
+    const StructDecl* struct_decl_for_type(const TypePtr& type) const;
+    const StructDecl* direct_struct_decl(const TypePtr& type) const;
+    bool find_struct_field(const TypePtr& struct_type, const std::string& name,
+                           std::uint64_t& index, TypePtr& field_type) const;
+    bool emit_lvalue_address(const ExprPtr& expression);
+    bool emit_root_address(const AddressRoot& root);
+    bool emit_path_address(const AddressRoot& root,
+                           const std::vector<std::uint64_t>& path);
+    bool emit_zero_aggregate(const AddressRoot& root, const TypePtr& type,
+                             const std::vector<std::uint64_t>& path,
+                             const SourceLocation& location);
+    bool emit_struct_initializer_list(const AddressRoot& root,
+                                      const TypePtr& type, const ExprPtr& init,
+                                      const std::vector<std::uint64_t>& path);
 
     // ---- global constants -------------------------------------------------
     bool fold_global_initializer(const ExprPtr& expression,
@@ -469,6 +547,12 @@ private:
     std::unordered_map<std::string, std::size_t> global_index_by_name_;
     rcif::GlobalTable global_table_;
 
+    // Named type declarations in complete-definition order (fully qualified
+    // names, as the parser/checker store them).
+    std::vector<std::string> named_order_;
+    std::unordered_map<std::string, NamedTypeEntry> named_types_;
+    std::unordered_map<std::string, std::int64_t> enum_constant_values_;
+
     rcif::StringTable strings_;
     rcif::TypeTable types_;
     rcif::ConstPool constants_;
@@ -491,6 +575,7 @@ private:
 };
 
 bool Lowerer::run() {
+    if (!collect_named_types()) return false;
     if (!collect_functions()) return false;
     if (!collect_globals()) return false;
     if (!build_tables()) return false;
@@ -499,6 +584,527 @@ bool Lowerer::run() {
     }
     return populate_file();
 }
+
+bool Lowerer::collect_named_types() {
+    named_order_.clear();
+    named_types_.clear();
+    enum_constant_values_.clear();
+
+    std::unordered_set<std::string> ordered;
+    for (const TopDecl& top : program_.declarations) {
+        NamedTypeEntry::Kind kind;
+        std::string name;
+        bool complete = false;
+        StructDeclPtr struct_decl;
+        EnumDeclPtr enum_decl;
+        TypeDeclPtr type_decl;
+        if (top.kind == TopKind::Struct && top.struct_decl) {
+            kind = NamedTypeEntry::Kind::Struct;
+            name = top.struct_decl->name;
+            complete = top.struct_decl->complete;
+            struct_decl = top.struct_decl;
+        } else if (top.kind == TopKind::Enum && top.enum_decl) {
+            kind = NamedTypeEntry::Kind::Enum;
+            name = top.enum_decl->name;
+            complete = top.enum_decl->complete;
+            enum_decl = top.enum_decl;
+        } else if (top.kind == TopKind::Type && top.type_decl) {
+            kind = NamedTypeEntry::Kind::Nominal;
+            name = top.type_decl->name;
+            complete = top.type_decl->complete;
+            type_decl = top.type_decl;
+        } else {
+            continue;
+        }
+
+        auto found = named_types_.find(name);
+        if (found == named_types_.end()) {
+            NamedTypeEntry entry;
+            entry.kind = kind;
+            entry.name = name;
+            found = named_types_.emplace(name, std::move(entry)).first;
+        }
+        NamedTypeEntry& entry = found->second;
+        // The checker has already rejected conflicting/redefined names; keep
+        // the first complete definition and remember incomplete declarations
+        // only so that uses can be rejected with a useful diagnostic.
+        if (complete) {
+            entry.complete = true;
+            if (kind == NamedTypeEntry::Kind::Struct) {
+                entry.struct_decl = struct_decl;
+            } else if (kind == NamedTypeEntry::Kind::Enum) {
+                entry.enum_decl = enum_decl;
+            } else {
+                entry.type_decl = type_decl;
+            }
+            if (ordered.insert(name).second) named_order_.push_back(name);
+        }
+    }
+
+    for (const std::string& name : named_order_) {
+        const NamedTypeEntry& entry = named_types_.at(name);
+        if (entry.kind != NamedTypeEntry::Kind::Enum || !entry.enum_decl) continue;
+        for (const EnumMember& member : entry.enum_decl->members) {
+            enum_constant_values_[entry.name + "::" + member.name] = member.value;
+        }
+    }
+    return true;
+}
+
+Lowerer::TypeClass Lowerer::named_type_class(const std::string& name) {
+    auto found = named_types_.find(name);
+    if (found == named_types_.end()) return TypeClass::Unsupported;
+    NamedTypeEntry& entry = found->second;
+    if (entry.class_state == 2) return entry.cached_class;
+    if (entry.class_state == 1) {
+        // A by-value cycle cannot be represented in this pass.
+        return TypeClass::Unsupported;
+    }
+    entry.class_state = 1;
+    TypeClass result = TypeClass::Unsupported;
+    switch (entry.kind) {
+    case NamedTypeEntry::Kind::Enum:
+        if (entry.complete && entry.enum_decl) result = TypeClass::Enum;
+        break;
+    case NamedTypeEntry::Kind::Struct: {
+        if (!entry.complete || !entry.struct_decl) break;
+        result = TypeClass::Struct;
+        for (const Field& field : entry.struct_decl->fields) {
+            const TypeClass field_class = classify_type(field.type);
+            if (field_class != TypeClass::Scalar &&
+                field_class != TypeClass::Enum &&
+                field_class != TypeClass::NominalScalar &&
+                field_class != TypeClass::Struct) {
+                result = TypeClass::Unsupported;
+                break;
+            }
+        }
+        break;
+    }
+    case NamedTypeEntry::Kind::Nominal: {
+        if (!entry.complete || !entry.type_decl || !entry.type_decl->underlying) {
+            break;
+        }
+        const TypeClass base_class = classify_type(entry.type_decl->underlying);
+        if (base_class == TypeClass::Scalar || base_class == TypeClass::Enum ||
+            base_class == TypeClass::NominalScalar) {
+            result = TypeClass::NominalScalar;
+        } else if (base_class == TypeClass::Struct) {
+            result = TypeClass::NominalStruct;
+        }
+        // Pointer/reference/array/function bases and nominal-composite bases
+        // (a nominal whose base is itself a nominal struct) stay unsupported.
+        break;
+    }
+    }
+    entry.cached_class = result;
+    entry.class_state = 2;
+    return result;
+}
+
+Lowerer::TypeClass Lowerer::classify_type(const TypePtr& type) {
+    if (!type) return TypeClass::Unsupported;
+    if (is_supported_scalar_type(type)) return TypeClass::Scalar;
+    switch (type->kind) {
+    case TypeKind::Enum:
+        return named_type_class(type->name) == TypeClass::Enum
+                   ? TypeClass::Enum
+                   : TypeClass::Unsupported;
+    case TypeKind::Struct:
+        return named_type_class(type->name) == TypeClass::Struct
+                   ? TypeClass::Struct
+                   : TypeClass::Unsupported;
+    case TypeKind::Nominal: {
+        const TypeClass named = named_type_class(type->name);
+        if (named == TypeClass::NominalScalar ||
+            named == TypeClass::NominalStruct) {
+            return named;
+        }
+        return TypeClass::Unsupported;
+    }
+    default:
+        return TypeClass::Unsupported;
+    }
+}
+
+bool Lowerer::prepare_named_type_strings() {
+    for (const std::string& name : named_order_) {
+        if (named_type_class(name) == TypeClass::Unsupported) continue;
+        const NamedTypeEntry& entry = named_types_.at(name);
+        string_id(entry.name);
+        if (entry.kind == NamedTypeEntry::Kind::Struct && entry.struct_decl) {
+            for (const Field& field : entry.struct_decl->fields) {
+                string_id(field.name);
+            }
+        } else if (entry.kind == NamedTypeEntry::Kind::Enum && entry.enum_decl) {
+            for (const EnumMember& member : entry.enum_decl->members) {
+                string_id(member.name);
+            }
+        }
+        if (failed_) return false;
+    }
+    return true;
+}
+
+bool Lowerer::intern_all_named_types() {
+    for (const std::string& name : named_order_) {
+        if (named_type_class(name) == TypeClass::Unsupported) continue;
+        if (intern_named_type(name) == 0) return false;
+    }
+    return true;
+}
+
+std::uint64_t Lowerer::intern_named_type(const std::string& name) {
+    auto found = named_types_.find(name);
+    if (found == named_types_.end()) return 0;
+    NamedTypeEntry& entry = found->second;
+    if (entry.type_id != 0) return entry.type_id;
+    const TypeClass type_class = named_type_class(name);
+    if (type_class == TypeClass::Unsupported) return 0;
+
+    rcif::TypeRecord record;
+    TypePtr underlying;
+    switch (type_class) {
+    case TypeClass::Enum: {
+        record.kind = rcif::TypeKind::Enum;
+        record.name_ref = string_id(entry.name);
+        // The enum representation is the signed int base type.
+        record.base_type_id = intern_scalar_type(makeScalar(TypeKind::Int));
+        record.flags = 0;
+        if (entry.enum_decl) {
+            for (const EnumMember& member : entry.enum_decl->members) {
+                rcif::TypeItem item;
+                item.role = rcif::TypeItemRole::EnumValue;
+                item.name_ref = string_id(member.name);
+                item.value_bits = static_cast<std::uint64_t>(member.value);
+                record.items.push_back(item);
+            }
+        }
+        break;
+    }
+    case TypeClass::Struct: {
+        record.kind = rcif::TypeKind::Struct;
+        record.name_ref = string_id(entry.name);
+        record.base_type_id = 0;
+        record.flags = 0;
+        if (entry.struct_decl) {
+            for (const Field& field : entry.struct_decl->fields) {
+                rcif::TypeItem item;
+                item.role = rcif::TypeItemRole::Field;
+                item.name_ref = string_id(field.name);
+                item.type_id = value_type_id(field.type);
+                if (failed_) return 0;
+                record.items.push_back(item);
+            }
+        }
+        break;
+    }
+    case TypeClass::NominalScalar:
+    case TypeClass::NominalStruct: {
+        record.kind = rcif::TypeKind::Nominal;
+        record.name_ref = string_id(entry.name);
+        record.flags = 0;
+        if (!entry.type_decl || !entry.type_decl->underlying) return 0;
+        record.base_type_id = value_type_id(entry.type_decl->underlying);
+        if (failed_) return 0;
+        break;
+    }
+    default:
+        return 0;
+    }
+    if (failed_) return 0;
+
+    std::string key = "N:" + std::to_string(static_cast<int>(record.kind)) + ":" +
+                      entry.name;
+    const std::uint64_t id = add_type(key, std::move(record));
+    entry.type_id = id;
+    return id;
+}
+
+std::uint64_t Lowerer::value_type_id(const TypePtr& type) {
+    if (!type) {
+        diagnostics_.error(kLowerUnsupportedCode, SourceLocation{},
+                           "internal lowering error: missing value type");
+        failed_ = true;
+        return 0;
+    }
+    if (is_supported_scalar_type(type)) return intern_scalar_type(type);
+    if (type->kind == TypeKind::Enum || type->kind == TypeKind::Struct ||
+        type->kind == TypeKind::Nominal) {
+        const TypeClass cls = classify_type(type);
+        if (cls != TypeClass::Unsupported) {
+            const std::uint64_t id = intern_named_type(type->name);
+            if (id != 0) return id;
+        }
+    }
+    diagnostics_.error(kLowerUnsupportedCode, SourceLocation{},
+                       "internal lowering error: type " + describe_type(type) +
+                           " cannot be represented in TYPES");
+    failed_ = true;
+    return 0;
+}
+
+TypePtr Lowerer::storage_scalar_type(const TypePtr& type) {
+    TypePtr current = type;
+    int guard = 0;
+    while (current && current->kind == TypeKind::Nominal) {
+        if (++guard > 64) return nullptr;
+        auto found = named_types_.find(current->name);
+        if (found == named_types_.end() || !found->second.type_decl ||
+            !found->second.type_decl->complete) {
+            return nullptr;
+        }
+        current = found->second.type_decl->underlying;
+    }
+    if (current && current->kind == TypeKind::Enum) {
+        return makeScalar(TypeKind::Int);
+    }
+    if (is_supported_scalar_type(current)) return current;
+    return nullptr;
+}
+
+const StructDecl* Lowerer::direct_struct_decl(const TypePtr& type) const {
+    if (!type || type->kind != TypeKind::Struct) return nullptr;
+    auto found = named_types_.find(type->name);
+    if (found == named_types_.end() || !found->second.struct_decl ||
+        !found->second.complete) {
+        return nullptr;
+    }
+    return found->second.struct_decl.get();
+}
+
+const StructDecl* Lowerer::struct_decl_for_type(const TypePtr& type) const {
+    TypePtr current = type;
+    int guard = 0;
+    while (current && current->kind == TypeKind::Nominal) {
+        if (++guard > 64) return nullptr;
+        auto found = named_types_.find(current->name);
+        if (found == named_types_.end() || !found->second.type_decl) {
+            return nullptr;
+        }
+        current = found->second.type_decl->underlying;
+    }
+    return direct_struct_decl(current);
+}
+
+bool Lowerer::find_struct_field(const TypePtr& struct_type,
+                                const std::string& name, std::uint64_t& index,
+                                TypePtr& field_type) const {
+    const StructDecl* decl = direct_struct_decl(struct_type);
+    if (!decl) return false;
+    for (std::size_t i = 0; i < decl->fields.size(); ++i) {
+        if (decl->fields[i].name == name) {
+            index = static_cast<std::uint64_t>(i);
+            field_type = decl->fields[i].type;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Lowerer::emit_root_address(const AddressRoot& root) {
+    const std::uint64_t type_id = value_type_id(root.type);
+    if (failed_) return false;
+    const std::uint64_t pointer_type_id = intern_pointer_type(type_id);
+    if (failed_) return false;
+    if (root.is_global) {
+        emit(rcif::Opcode::AddrGlobal, pointer_type_id,
+             {rcif::Operand::symbol_id(root.symbol_id)});
+    } else {
+        emit(rcif::Opcode::AddrLocal, pointer_type_id,
+             {rcif::Operand::immediate(root.slot)});
+    }
+    return !failed_;
+}
+
+bool Lowerer::emit_path_address(const AddressRoot& root,
+                                const std::vector<std::uint64_t>& path) {
+    if (!emit_root_address(root)) return false;
+    TypePtr current = root.type;
+    for (std::uint64_t index : path) {
+        const StructDecl* decl = struct_decl_for_type(current);
+        if (!decl || index >= decl->fields.size()) {
+            return fail(SourceLocation{},
+                        "internal lowering error: invalid struct field path");
+        }
+        const TypePtr& field_type = decl->fields[static_cast<std::size_t>(index)].type;
+        const std::uint64_t field_type_id = value_type_id(field_type);
+        if (failed_) return false;
+        const std::uint64_t pointer_type_id = intern_pointer_type(field_type_id);
+        if (failed_) return false;
+        emit(rcif::Opcode::AddrField, pointer_type_id,
+             {rcif::Operand::immediate(index)});
+        current = field_type;
+    }
+    return !failed_;
+}
+
+bool Lowerer::emit_zero_aggregate(const AddressRoot& root, const TypePtr& type,
+                                  const std::vector<std::uint64_t>& path,
+                                  const SourceLocation& location) {
+    const StructDecl* decl = struct_decl_for_type(type);
+    if (!decl) {
+        return fail(location,
+                    "zero initialization of type " + describe_type(type) +
+                        " is not supported by the M0 RCIF lowering subset");
+    }
+    for (std::size_t i = 0; i < decl->fields.size(); ++i) {
+        const TypePtr& field_type = decl->fields[i].type;
+        std::vector<std::uint64_t> field_path = path;
+        field_path.push_back(static_cast<std::uint64_t>(i));
+        const TypeClass field_class = classify_type(field_type);
+        if (field_class == TypeClass::Struct ||
+            field_class == TypeClass::NominalStruct) {
+            if (!emit_zero_aggregate(root, field_type, field_path, location)) {
+                return false;
+            }
+            continue;
+        }
+        if (!is_scalar_value_type(field_type) ||
+            !emit_zero_constant(field_type, location)) {
+            return false;
+        }
+        if (!emit_path_address(root, field_path)) return false;
+        emit(rcif::Opcode::Store, 0);
+        if (failed_) return false;
+    }
+    return true;
+}
+
+bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
+                                           const TypePtr& type,
+                                           const ExprPtr& init,
+                                           const std::vector<std::uint64_t>& path) {
+    const StructDecl* decl = direct_struct_decl(type);
+    if (!decl || !init || init->kind != ExprKind::InitList) {
+        return fail(init ? init->location : SourceLocation{},
+                    "struct initializer list has no complete struct type");
+    }
+    if (init->args.size() > decl->fields.size()) {
+        return fail(init->location,
+                    "initializer list has more fields than struct '" + type->name + "'");
+    }
+    for (std::size_t i = 0; i < decl->fields.size(); ++i) {
+        const TypePtr& field_type = decl->fields[i].type;
+        const ExprPtr value = i < init->args.size() ? init->args[i] : nullptr;
+        std::vector<std::uint64_t> field_path = path;
+        field_path.push_back(static_cast<std::uint64_t>(i));
+        const TypeClass field_class = classify_type(field_type);
+        if (field_class == TypeClass::Struct ||
+            field_class == TypeClass::NominalStruct) {
+            if (value && value->kind == ExprKind::InitList) {
+                if (!emit_struct_initializer_list(root, field_type, value,
+                                                  field_path)) {
+                    return false;
+                }
+            } else if (value) {
+                if (!lower_expression(value)) return false;
+                if (!convert_to(value->type, field_type, value->location)) {
+                    return false;
+                }
+                if (!emit_path_address(root, field_path)) return false;
+                emit(rcif::Opcode::Store, 0);
+                if (failed_) return false;
+            } else {
+                if (!emit_zero_aggregate(root, field_type, field_path,
+                                         init->location)) {
+                    return false;
+                }
+            }
+            continue;
+        }
+        if (field_class == TypeClass::Scalar || field_class == TypeClass::Enum ||
+            field_class == TypeClass::NominalScalar) {
+            if (value) {
+                if (!lower_expression(value)) return false;
+                if (!convert_to(value->type, field_type, value->location)) {
+                    return false;
+                }
+            } else {
+                if (!emit_zero_constant(field_type, init->location)) return false;
+            }
+            if (!emit_path_address(root, field_path)) return false;
+            emit(rcif::Opcode::Store, 0);
+            if (failed_) return false;
+            continue;
+        }
+        return fail(init->location,
+                    "field '" + decl->fields[i].name + "' of struct '" + type->name +
+                        "' has type " + describe_type(field_type) +
+                        ", which cannot be initialized in this pass");
+    }
+    return true;
+}
+
+bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
+    if (!expression) {
+        return fail(SourceLocation{}, "missing lvalue expression");
+    }
+    if (expression->kind == ExprKind::Name) {
+        LocalSlot slot;
+        if (lookup_local(expression->name, slot)) {
+            AddressRoot root;
+            root.is_global = false;
+            root.slot = slot.slot;
+            root.type = slot.type;
+            return emit_root_address(root);
+        }
+        if (expression->function_ref) {
+            return fail(expression->location,
+                        "function value '" + expression->name +
+                            "' cannot be addressed in the M0 RCIF lowering pass");
+        }
+        if (const GlobalEntry* global = find_global(expression->resolved_name)) {
+            AddressRoot root;
+            root.is_global = true;
+            root.symbol_id = global->symbol_id;
+            root.type = global->type;
+            return emit_root_address(root);
+        }
+        return fail(expression->location,
+                    "name '" + expression->name +
+                        "' is not an addressable local or global variable");
+    }
+    if (expression->kind == ExprKind::Member) {
+        if (expression->arrow) {
+            return fail(expression->location,
+                        "pointer member access ('->') is not supported by the M0 "
+                        "RCIF lowering subset");
+        }
+        if (!expression->lhs) {
+            return fail(expression->location,
+                        "member access has no base expression");
+        }
+        const TypePtr& base_type = expression->lhs->type;
+        if (!base_type || base_type->kind != TypeKind::Struct) {
+            return fail(expression->location,
+                        "member access requires a struct value in this pass");
+        }
+        if (!emit_lvalue_address(expression->lhs)) return false;
+        std::uint64_t field_index = 0;
+        TypePtr field_type;
+        if (!find_struct_field(base_type, expression->name, field_index,
+                               field_type)) {
+            return fail(expression->location,
+                        "struct '" + base_type->name + "' has no field '" +
+                            expression->name + "' in the M0 RCIF lowering pass");
+        }
+        const TypePtr& address_type =
+            expression->type ? expression->type : field_type;
+        const std::uint64_t field_type_id = value_type_id(address_type);
+        if (failed_) return false;
+        const std::uint64_t pointer_type_id =
+            intern_pointer_type(field_type_id);
+        if (failed_) return false;
+        emit(rcif::Opcode::AddrField, pointer_type_id,
+             {rcif::Operand::immediate(field_index)});
+        return !failed_;
+    }
+    return fail(expression->location,
+                "only local/global names and struct fields can be addressed in the "
+                "M0 RCIF lowering pass");
+}
+
 
 bool Lowerer::collect_functions() {
     for (const TopDecl& top : program_.declarations) {
@@ -528,45 +1134,8 @@ bool Lowerer::collect_functions() {
             entries_.push_back(std::move(entry));
             continue;
         }
-        if (top.kind == TopKind::Variable) {
-            // Scalar globals are collected by collect_globals(); this pass is
-            // for functions only.
-            continue;
-        }
-
-        std::string what;
-        SourceLocation location = top.location;
-        switch (top.kind) {
-        case TopKind::Variable:
-            break;
-        case TopKind::Struct:
-            what = "top-level struct declaration";
-            if (top.struct_decl) {
-                what += " '" + top.struct_decl->name + "'";
-                location = top.struct_decl->location;
-            }
-            break;
-        case TopKind::Enum:
-            what = "top-level enum declaration";
-            if (top.enum_decl) {
-                what += " '" + top.enum_decl->name + "'";
-                location = top.enum_decl->location;
-            }
-            break;
-        case TopKind::Type:
-            what = "top-level type declaration";
-            if (top.type_decl) {
-                what += " '" + top.type_decl->name + "'";
-                location = top.type_decl->location;
-            }
-            break;
-        case TopKind::Function:
-            break;
-        }
-        if (!what.empty()) {
-            return fail(location,
-                        what + " is not supported by the M0 RCIF lowering subset");
-        }
+        // Struct/enum/type declarations are handled by collect_named_types();
+        // variables are handled by collect_globals().
     }
     return true;
 }
@@ -583,12 +1152,18 @@ bool Lowerer::collect_globals() {
         }
         const VariableDecl& decl = *top.variable;
 
-        if (!is_supported_scalar_type(decl.type)) {
+        if (!is_value_type(decl.type)) {
             return fail(decl.location,
                         "global variable '" + decl.name + "' has type " +
                             describe_type(decl.type) +
-                            ", which is not a supported scalar global type in the "
-                            "M0 RCIF lowering pass");
+                            ", which is not a supported scalar or struct global type "
+                            "in the M0 RCIF lowering pass");
+        }
+        if (is_aggregate_value_type(decl.type) && decl.init) {
+            return fail(decl.init->location,
+                        "struct global '" + decl.name +
+                            "' has an initializer; this pass only supports an absent "
+                            "(zero) struct global initializer");
         }
         if (global_index_by_name_.find(decl.name) != global_index_by_name_.end()) {
             // The checker rejects conflicting names; keep the lowerer safe and
@@ -620,21 +1195,30 @@ auto Lowerer::find_global(const std::string& name) const -> const GlobalEntry* {
 }
 
 bool Lowerer::validate_signature(const FunctionDecl& decl) {
-    if (!is_supported_return_type(decl.return_type)) {
+    if (decl.return_type && decl.return_type->kind == TypeKind::Void) {
+        if (decl.return_type->is_unsigned || decl.return_type->is_const) {
+            return fail(decl.location,
+                        "return type " + describe_type(decl.return_type) +
+                            " of function '" + decl.name + "' is not supported by the "
+                            "M0 RCIF lowering subset");
+        }
+    } else if (!is_scalar_value_type(decl.return_type)) {
         return fail(decl.location,
                     "return type " + describe_type(decl.return_type) +
-                        " of function '" + decl.name + "' is not supported by the "
-                        "M0 RCIF lowering subset");
+                        " of function '" + decl.name +
+                        "' is not a supported scalar, enum or nominal-scalar type in "
+                        "the M0 RCIF lowering subset (structs have no ABI in this pass)");
     }
     for (std::size_t i = 0; i < decl.params.size(); ++i) {
         const Param& param = decl.params[i];
-        if (!is_supported_scalar_type(param.type)) {
+        if (!is_scalar_value_type(param.type)) {
             return fail(param.location,
                         "parameter " + std::to_string(i + 1) + " ('" + param.name +
                             "') of function '" + decl.name + "' has type " +
                             describe_type(param.type) +
-                            ", which is not a supported scalar type in the M0 RCIF "
-                            "lowering pass");
+                            ", which is not a supported scalar, enum or "
+                            "nominal-scalar type in the M0 RCIF lowering pass "
+                            "(structs have no ABI in this pass)");
         }
     }
     return true;
@@ -742,7 +1326,7 @@ std::uint64_t Lowerer::string_id(const std::string& value) {
 }
 
 std::uint64_t Lowerer::intern_i64_constant(const TypePtr& type, std::int64_t value) {
-    const std::uint64_t type_id = intern_scalar_type(type);
+    const std::uint64_t type_id = constant_type_id(type);
     const std::string key = "I:" + std::to_string(type_id) + ":" + std::to_string(value);
     auto found = constant_ids_.find(key);
     if (found != constant_ids_.end()) return found->second;
@@ -754,7 +1338,7 @@ std::uint64_t Lowerer::intern_i64_constant(const TypePtr& type, std::int64_t val
 }
 
 std::uint64_t Lowerer::intern_u64_constant(const TypePtr& type, std::uint64_t value) {
-    const std::uint64_t type_id = intern_scalar_type(type);
+    const std::uint64_t type_id = constant_type_id(type);
     const std::string key = "U:" + std::to_string(type_id) + ":" + std::to_string(value);
     auto found = constant_ids_.find(key);
     if (found != constant_ids_.end()) return found->second;
@@ -766,7 +1350,7 @@ std::uint64_t Lowerer::intern_u64_constant(const TypePtr& type, std::uint64_t va
 }
 
 std::uint64_t Lowerer::intern_f64_constant(const TypePtr& type, double value) {
-    const std::uint64_t type_id = intern_scalar_type(type);
+    const std::uint64_t type_id = constant_type_id(type);
     std::uint64_t bits = 0;
     static_assert(sizeof(bits) == sizeof(value), "double is not 64-bit");
     std::memcpy(&bits, &value, sizeof(bits));
@@ -781,21 +1365,27 @@ std::uint64_t Lowerer::intern_f64_constant(const TypePtr& type, double value) {
 }
 
 bool Lowerer::emit_zero_constant(const TypePtr& type, const SourceLocation& location) {
-    if (!is_supported_scalar_type(type)) {
+    if (!is_scalar_value_type(type)) {
         return fail(location,
                     "zero initialization of type " + describe_type(type) +
                         " is not supported by the M0 RCIF lowering subset");
     }
+    const TypePtr storage = storage_scalar_type(type);
+    if (!storage) {
+        return fail(location,
+                    "zero initialization of type " + describe_type(type) +
+                        " has no supported scalar representation");
+    }
     std::uint64_t constant_id = 0;
-    if (type->kind == TypeKind::Float || type->kind == TypeKind::Double) {
+    if (storage->kind == TypeKind::Float || storage->kind == TypeKind::Double) {
         constant_id = intern_f64_constant(type, 0.0);
-    } else if (is_unsigned_capable(type->kind) && type->is_unsigned) {
+    } else if (is_unsigned_capable(storage->kind) && storage->is_unsigned) {
         constant_id = intern_u64_constant(type, 0);
     } else {
         constant_id = intern_i64_constant(type, 0);
     }
     if (failed_) return false;
-    emit(rcif::Opcode::Const, intern_scalar_type(type),
+    emit(rcif::Opcode::Const, value_type_id(type),
          {rcif::Operand::const_id(constant_id)});
     return !failed_;
 }
@@ -868,6 +1458,25 @@ bool Lowerer::fold_global_initializer(const ExprPtr& expression,
         out.value = expression->float_value;
         return true;
     }
+    case ExprKind::Name: {
+        const std::string& key = expression->resolved_name.empty()
+                                     ? expression->name
+                                     : expression->resolved_name;
+        auto found = enum_constant_values_.find(key);
+        if (found == enum_constant_values_.end() ||
+            classify_type(expression->type) != TypeClass::Enum) {
+            return fail(expression->location,
+                        "initializer of global '" + global_name + "' is not in the "
+                        "supported compile-time constant subset of the M0 RCIF "
+                        "lowering pass (scalar literals, enum constants and unary "
+                        "+, -, !, ~)");
+        }
+        out = FoldedConstant{};
+        out.type = expression->type;
+        out.bits = normalize_integer_bits(
+            static_cast<std::uint64_t>(found->second), makeScalar(TypeKind::Int));
+        return true;
+    }
     case ExprKind::Unary: {
         const std::string& op = expression->op;
         if (op != "+" && op != "-" && op != "!" && op != "~") {
@@ -880,8 +1489,8 @@ bool Lowerer::fold_global_initializer(const ExprPtr& expression,
         if (!fold_global_initializer(expression->lhs, global_name, operand)) {
             return false;
         }
-        if (!is_supported_scalar_type(expression->type) ||
-            !is_supported_scalar_type(operand.type)) {
+        if (!is_scalar_value_type(expression->type) ||
+            !is_scalar_value_type(operand.type)) {
             return fail(expression->location,
                         "unary operator '" + op + "' in the initializer of global '" +
                             global_name + "' has an unsupported type");
@@ -944,12 +1553,36 @@ bool Lowerer::emit_global_initializer_constant(const FoldedConstant& value,
                                                const TypePtr& target,
                                                const SourceLocation& location,
                                                std::uint64_t& constant_id) {
-    if (!is_supported_scalar_type(value.type) ||
-        !is_supported_scalar_type(target)) {
+    const TypeClass value_class = classify_type(value.type);
+    const TypeClass target_class = classify_type(target);
+    if ((value_class != TypeClass::Scalar && value_class != TypeClass::Enum) ||
+        (target_class != TypeClass::Scalar && target_class != TypeClass::Enum &&
+         target_class != TypeClass::NominalScalar)) {
         return fail(location,
                     "global initializer conversion from " +
                         describe_type(value.type) + " to " + describe_type(target) +
                         " is not supported by the M0 RCIF lowering subset");
+    }
+    if (target_class == TypeClass::NominalScalar) {
+        return fail(location,
+                    "global initializer of nominal type " +
+                        describe_type(target) +
+                        " is not supported (a nominal global initializer would "
+                        "require a cast expression)");
+    }
+    if (target_class == TypeClass::Enum) {
+        if (value.is_float || value_class != TypeClass::Enum ||
+            !same_value_type(value.type, target)) {
+            return fail(location,
+                        "global initializer of enum type " + describe_type(target) +
+                            " requires an enum constant of the same enum in the M0 "
+                            "RCIF lowering subset");
+        }
+        const std::uint64_t bits =
+            normalize_integer_bits(value.bits, makeScalar(TypeKind::Int));
+        constant_id =
+            intern_i64_constant(target, static_cast<std::int64_t>(bits));
+        return !failed_;
     }
 
     if (target->kind == TypeKind::Bool) {
@@ -989,32 +1622,71 @@ bool Lowerer::emit_global_initializer_constant(const FoldedConstant& value,
 
 bool Lowerer::build_tables() {
     // Phase 1: scalar/void types used by signatures, in function order.
+    // Enum/nominal-scalar signature types are filled in after Phase 2 because
+    // they require named type records.
     for (FunctionEntry& entry : entries_) {
         entry.return_type = entry.decl->return_type;
-        entry.return_type_id = intern_signature_type(entry.return_type);
+        entry.return_type_id =
+            (entry.return_type && entry.return_type->kind == TypeKind::Void)
+                ? intern_void_type()
+                : (is_supported_scalar_type(entry.return_type)
+                       ? intern_scalar_type(entry.return_type)
+                       : 0);
         entry.param_types.clear();
         entry.param_type_ids.clear();
         for (const Param& param : entry.decl->params) {
             entry.param_types.push_back(param.type);
-            entry.param_type_ids.push_back(intern_scalar_type(param.type));
+            entry.param_type_ids.push_back(
+                is_supported_scalar_type(param.type) ? intern_scalar_type(param.type)
+                                                     : 0);
         }
         if (failed_) return false;
     }
 
-    // Phase 2: one Function type per defined function.
+    // Function symbol names, then global symbol names, keep their existing
+    // positions at the front of STRINGS. Named type/member strings follow.
+    for (FunctionEntry& entry : entries_) {
+        entry.name_ref = string_id(entry.decl->name);
+        if (failed_) return false;
+    }
+    for (GlobalEntry& global : globals_) {
+        global.name_ref = string_id(global.name);
+        if (failed_) return false;
+    }
+
+    // Phase 2: named type strings and records. Records are interned in
+    // Program order of complete definitions, after any dependency records
+    // already interned (field/base types first).
+    if (!prepare_named_type_strings()) return false;
+    if (!intern_all_named_types()) return false;
+
+    // Now that named records exist, resolve deferred signature type ids.
+    for (FunctionEntry& entry : entries_) {
+        if (entry.return_type_id == 0) {
+            entry.return_type_id = value_type_id(entry.return_type);
+        }
+        for (std::size_t i = 0; i < entry.param_types.size(); ++i) {
+            if (entry.param_type_ids[i] == 0) {
+                entry.param_type_ids[i] = value_type_id(entry.param_types[i]);
+            }
+        }
+        if (failed_) return false;
+    }
+
+    // Phase 3: one Function type per defined function.
     for (FunctionEntry& entry : entries_) {
         entry.function_type_id =
             intern_function_type(entry.return_type_id, entry.param_type_ids);
     }
     if (failed_) return false;
 
-    // Phase 3: global scalar types and initializer constants, in global
-    // declaration order. Global initializer constants are interned before any
-    // function-body constant.
+    // Phase 4: global scalar/enum/nominal-scalar/struct types and initializer
+    // constants, in global declaration order. Global initializer constants are
+    // interned before any function-body constant.
     global_table_ = rcif::GlobalTable{};
     for (GlobalEntry& global : globals_) {
         global.type = global.decl->type;
-        global.type_id = intern_scalar_type(global.type);
+        global.type_id = value_type_id(global.type);
         if (failed_) return false;
 
         if (!global.decl->init) {
@@ -1036,16 +1708,6 @@ bool Lowerer::build_tables() {
         global.init_ref = initializer;
     }
 
-    // Function symbol names (deduplicated) and symbols.
-    for (FunctionEntry& entry : entries_) {
-        entry.name_ref = string_id(entry.decl->name);
-        if (failed_) return false;
-    }
-    // Global names follow the function names in STRINGS.
-    for (GlobalEntry& global : globals_) {
-        global.name_ref = string_id(global.name);
-        if (failed_) return false;
-    }
     for (const FunctionEntry& entry : entries_) {
         rcif::Symbol symbol;
         symbol.symbol_id = entry.symbol_id;
@@ -1140,7 +1802,7 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
         emit(rcif::Opcode::Arg, entry.param_type_ids[i],
              {rcif::Operand::immediate(static_cast<std::uint64_t>(i))});
         const std::uint64_t pointer_type_id =
-            intern_pointer_type(intern_scalar_type(entry.param_types[i]));
+            intern_pointer_type(value_type_id(entry.param_types[i]));
         if (failed_) {
             builder_ = nullptr;
             return false;
@@ -1461,7 +2123,7 @@ bool Lowerer::lower_switch(const StmtPtr& statement) {
     }
     if (!lower_expression(statement->cond)) return false;
     const TypePtr switch_type = statement->cond->type;
-    if (!is_integral_scalar(switch_type)) {
+    if (!is_integral_value_type(switch_type)) {
         return fail(statement->cond->location,
                     "switch expression type " + describe_type(switch_type) +
                         " is not a supported scalar integral type in the M0 RCIF "
@@ -1471,7 +2133,7 @@ bool Lowerer::lower_switch(const StmtPtr& statement) {
     // The switch expression is evaluated once into a hidden scalar temp local.
     const std::uint64_t temp_slot = local_count_;
     ++local_count_;
-    const std::uint64_t temp_type_id = intern_scalar_type(switch_type);
+    const std::uint64_t temp_type_id = value_type_id(switch_type);
     const std::uint64_t temp_pointer_type = intern_pointer_type(temp_type_id);
     if (failed_) return false;
     emit(rcif::Opcode::AddrLocal, temp_pointer_type,
@@ -1553,7 +2215,7 @@ bool Lowerer::emit_switch_case_test(const TypePtr& switch_type,
                                     const SwitchCase& entry) {
     const TypePtr label_type =
         (entry.label && entry.label->type) ? entry.label->type : switch_type;
-    if (!is_integral_scalar(label_type)) {
+    if (!is_integral_value_type(label_type)) {
         return fail(entry.location,
                     "case label type " + describe_type(label_type) +
                         " is not a supported scalar integral type in the M0 RCIF "
@@ -1567,7 +2229,7 @@ bool Lowerer::emit_switch_case_test(const TypePtr& switch_type,
                         " is not supported by the M0 RCIF lowering subset");
     }
 
-    const std::uint64_t temp_type_id = intern_scalar_type(switch_type);
+    const std::uint64_t temp_type_id = value_type_id(switch_type);
     emit(rcif::Opcode::Local, temp_type_id,
          {rcif::Operand::immediate(temp_slot)});
     if (!convert_to(switch_type, compare_type, entry.location)) return false;
@@ -1580,7 +2242,7 @@ bool Lowerer::emit_switch_case_test(const TypePtr& switch_type,
         constant_id = intern_i64_constant(label_type, entry.constant_value);
     }
     if (failed_) return false;
-    emit(rcif::Opcode::Const, intern_scalar_type(label_type),
+    emit(rcif::Opcode::Const, value_type_id(label_type),
          {rcif::Operand::const_id(constant_id)});
     if (!convert_to(label_type, compare_type, entry.location)) return false;
 
@@ -1612,21 +2274,62 @@ bool Lowerer::lower_local(const VariableDeclPtr& var) {
     if (!var) {
         return fail(SourceLocation{}, "incomplete local variable declaration");
     }
-    if (!is_supported_scalar_type(var->type)) {
+    const TypeClass type_class = classify_type(var->type);
+    if (type_class != TypeClass::Scalar && type_class != TypeClass::Enum &&
+        type_class != TypeClass::NominalScalar &&
+        type_class != TypeClass::Struct &&
+        type_class != TypeClass::NominalStruct) {
         return fail(var->location,
                     "local variable '" + var->name + "' has type " +
                         describe_type(var->type) +
-                        ", which is not a supported scalar type in the M0 RCIF "
-                        "lowering pass");
+                        ", which is not a supported scalar or struct type in the "
+                        "M0 RCIF lowering pass");
     }
+
+    const std::uint64_t slot = local_count_;
+    ++local_count_;
+    AddressRoot root;
+    root.is_global = false;
+    root.slot = slot;
+    root.type = var->type;
+
+    if (type_class == TypeClass::Struct ||
+        type_class == TypeClass::NominalStruct) {
+        if (!var->init) {
+            if (!emit_zero_aggregate(root, var->type, {}, var->location)) {
+                return false;
+            }
+        } else if (var->init->kind == ExprKind::InitList) {
+            if (type_class != TypeClass::Struct) {
+                return fail(var->init->location,
+                            "initializer list for nominal type " +
+                                describe_type(var->type) +
+                                " is not supported by the M0 RCIF lowering subset");
+            }
+            if (!emit_struct_initializer_list(root, var->type, var->init, {})) {
+                return false;
+            }
+        } else {
+            if (!lower_expression(var->init)) return false;
+            if (!convert_to(var->init->type, var->type, var->init->location)) {
+                return false;
+            }
+            if (!emit_root_address(root)) return false;
+            emit(rcif::Opcode::Store, 0);
+            if (failed_) return false;
+        }
+        LocalSlot local;
+        local.type = var->type;
+        local.slot = slot;
+        declare_local(var->name, local);
+        return true;
+    }
+
     if (var->init && var->init->kind == ExprKind::InitList) {
         return fail(var->init->location,
                     "initializer lists are not supported by the M0 RCIF lowering "
                     "subset");
     }
-
-    const std::uint64_t slot = local_count_;
-    ++local_count_;
 
     if (var->init) {
         if (!lower_expression(var->init)) return false;
@@ -1635,11 +2338,7 @@ bool Lowerer::lower_local(const VariableDeclPtr& var) {
         if (!emit_zero_constant(var->type, var->location)) return false;
     }
 
-    const std::uint64_t pointer_type_id =
-        intern_pointer_type(intern_scalar_type(var->type));
-    if (failed_) return false;
-    emit(rcif::Opcode::AddrLocal, pointer_type_id,
-         {rcif::Operand::immediate(slot)});
+    if (!emit_root_address(root)) return false;
     emit(rcif::Opcode::Store, 0);
 
     LocalSlot local;
@@ -1724,11 +2423,29 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
     case ExprKind::Name: {
         LocalSlot slot;
         if (lookup_local(expression->name, slot)) {
-            const std::uint64_t type_id = intern_scalar_type(slot.type);
-            if (failed_) return false;
-            emit(rcif::Opcode::Local, type_id,
-                 {rcif::Operand::immediate(slot.slot)});
-            return true;
+            const TypeClass local_class = classify_type(slot.type);
+            if (is_scalar_value_type(slot.type)) {
+                const std::uint64_t type_id = value_type_id(slot.type);
+                if (failed_) return false;
+                emit(rcif::Opcode::Local, type_id,
+                     {rcif::Operand::immediate(slot.slot)});
+                return true;
+            }
+            if (local_class == TypeClass::Struct ||
+                local_class == TypeClass::NominalStruct) {
+                AddressRoot root;
+                root.is_global = false;
+                root.slot = slot.slot;
+                root.type = slot.type;
+                if (!emit_root_address(root)) return false;
+                const std::uint64_t type_id = value_type_id(slot.type);
+                if (failed_) return false;
+                emit(rcif::Opcode::Load, type_id);
+                return !failed_;
+            }
+            return fail(expression->location,
+                        "local variable '" + expression->name + "' has unsupported type " +
+                            describe_type(slot.type));
         }
         if (expression->function_ref) {
             return fail(expression->location,
@@ -1737,11 +2454,49 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
         }
         if (const GlobalEntry* global =
                 find_global(expression->resolved_name)) {
-            const std::uint64_t type_id = intern_scalar_type(global->type);
+            if (is_scalar_value_type(global->type)) {
+                const std::uint64_t type_id = value_type_id(global->type);
+                if (failed_) return false;
+                emit(rcif::Opcode::Global, type_id,
+                     {rcif::Operand::symbol_id(global->symbol_id)});
+                return true;
+            }
+            if (is_aggregate_value_type(global->type)) {
+                AddressRoot root;
+                root.is_global = true;
+                root.symbol_id = global->symbol_id;
+                root.type = global->type;
+                if (!emit_root_address(root)) return false;
+                const std::uint64_t type_id = value_type_id(global->type);
+                if (failed_) return false;
+                emit(rcif::Opcode::Load, type_id);
+                return !failed_;
+            }
+            return fail(expression->location,
+                        "global variable '" + expression->name +
+                            "' has unsupported type " +
+                            describe_type(global->type));
+        }
+        const std::string& enum_key = expression->resolved_name.empty()
+                                          ? expression->name
+                                          : expression->resolved_name;
+        auto enum_found = enum_constant_values_.find(enum_key);
+        if (enum_found != enum_constant_values_.end()) {
+            if (classify_type(expression->type) != TypeClass::Enum) {
+                return fail(expression->location,
+                            "enum constant '" + enum_key +
+                                "' has unsupported enum type " +
+                                describe_type(expression->type));
+            }
+            const std::uint64_t bits = normalize_integer_bits(
+                static_cast<std::uint64_t>(enum_found->second),
+                makeScalar(TypeKind::Int));
+            const std::uint64_t constant_id = intern_i64_constant(
+                expression->type, static_cast<std::int64_t>(bits));
             if (failed_) return false;
-            emit(rcif::Opcode::Global, type_id,
-                 {rcif::Operand::symbol_id(global->symbol_id)});
-            return true;
+            emit(rcif::Opcode::Const, value_type_id(expression->type),
+                 {rcif::Operand::const_id(constant_id)});
+            return !failed_;
         }
         if (!expression->resolved_name.empty()) {
             return fail(expression->location,
@@ -1770,13 +2525,46 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
         return fail(expression->location,
                     "indexing expressions are not supported by the M0 RCIF lowering "
                     "subset");
-    case ExprKind::Member:
-        return fail(expression->location,
-                    "member access is not supported by the M0 RCIF lowering subset");
-    case ExprKind::Cast:
-        return fail(expression->location,
-                    "explicit cast expressions are not supported by the M0 RCIF "
-                    "lowering subset");
+    case ExprKind::Member: {
+        if (expression->arrow) {
+            return fail(expression->location,
+                        "pointer member access ('->') is not supported by the M0 "
+                        "RCIF lowering subset");
+        }
+        if (!emit_lvalue_address(expression)) return false;
+        const TypeClass member_class = classify_type(expression->type);
+        if (member_class != TypeClass::Scalar &&
+            member_class != TypeClass::Enum &&
+            member_class != TypeClass::NominalScalar &&
+            member_class != TypeClass::Struct &&
+            member_class != TypeClass::NominalStruct) {
+            return fail(expression->location,
+                        "member access has unsupported type " +
+                            describe_type(expression->type));
+        }
+        const std::uint64_t type_id = value_type_id(expression->type);
+        if (failed_) return false;
+        emit(rcif::Opcode::Load, type_id);
+        return !failed_;
+    }
+    case ExprKind::Cast: {
+        const TypePtr& operand_type =
+            expression->lhs ? expression->lhs->type : nullptr;
+        if (!is_scalar_value_type(operand_type) ||
+            !is_scalar_value_type(expression->type)) {
+            return fail(expression->location,
+                        "explicit cast from " + describe_type(operand_type) + " to " +
+                            describe_type(expression->type) +
+                            " is not supported by the M0 RCIF lowering subset "
+                            "(structs, arrays, pointers and function values cannot be "
+                            "cast)");
+        }
+        if (!lower_expression(expression->lhs)) return false;
+        const std::uint64_t target_type_id = value_type_id(expression->type);
+        if (failed_) return false;
+        emit(rcif::Opcode::Cast, target_type_id);
+        return !failed_;
+    }
     case ExprKind::Sizeof:
         return fail(expression->location,
                     "sizeof expressions are not supported by the M0 RCIF lowering "
@@ -1805,7 +2593,7 @@ bool Lowerer::lower_unary(const ExprPtr& expression) {
     if (op == "+") {
         const TypePtr& result_type = expression->type;
         if (!is_supported_scalar_type(result_type) ||
-            !is_supported_scalar_type(expression->lhs ? expression->lhs->type : nullptr)) {
+            !is_scalar_value_type(expression->lhs ? expression->lhs->type : nullptr)) {
             return fail(expression->location,
                         "unary '+' operand or result type " + describe_type(result_type) +
                             " is not a supported scalar");
@@ -1982,20 +2770,58 @@ bool Lowerer::lower_assignment(const ExprPtr& expression) {
                     "compound assignment '" + expression->op +
                         "' is not supported by the M0 RCIF lowering subset");
     }
-    if (!expression->lhs || expression->lhs->kind != ExprKind::Name) {
+    if (!expression->lhs ||
+        (expression->lhs->kind != ExprKind::Name &&
+         expression->lhs->kind != ExprKind::Member)) {
         return fail(expression->lhs ? expression->lhs->location : expression->location,
-                    "only assignment to a local or global variable is supported by the "
-                    "M0 RCIF lowering subset");
+                    "only assignment to a local, global or struct field is supported by "
+                    "the M0 RCIF lowering subset");
+    }
+
+    if (expression->lhs->kind == ExprKind::Member) {
+        if (expression->lhs->arrow) {
+            return fail(expression->lhs->location,
+                        "pointer member access ('->') is not supported by the M0 "
+                        "RCIF lowering subset");
+        }
+        const TypeClass target_class = classify_type(expression->lhs->type);
+        if (target_class != TypeClass::Scalar &&
+            target_class != TypeClass::Enum &&
+            target_class != TypeClass::NominalScalar &&
+            target_class != TypeClass::Struct &&
+            target_class != TypeClass::NominalStruct) {
+            return fail(expression->lhs->location,
+                        "assignment target has unsupported type " +
+                            describe_type(expression->lhs->type));
+        }
+        if (!lower_expression(expression->rhs)) return false;
+        if (!convert_to(expression->rhs->type, expression->lhs->type,
+                        expression->rhs->location)) {
+            return false;
+        }
+        if (!emit_lvalue_address(expression->lhs)) return false;
+        emit(rcif::Opcode::Store, 0);
+        if (failed_) return false;
+        if (!emit_lvalue_address(expression->lhs)) return false;
+        const std::uint64_t target_type_id = value_type_id(expression->lhs->type);
+        if (failed_) return false;
+        emit(rcif::Opcode::Load, target_type_id);
+        return !failed_;
     }
 
     const std::string& target_name = expression->lhs->name;
     LocalSlot slot;
     if (lookup_local(target_name, slot)) {
-        if (!is_supported_scalar_type(slot.type)) {
+        const TypeClass target_class = classify_type(slot.type);
+        if (target_class != TypeClass::Scalar &&
+            target_class != TypeClass::Enum &&
+            target_class != TypeClass::NominalScalar &&
+            target_class != TypeClass::Struct &&
+            target_class != TypeClass::NominalStruct) {
             return fail(expression->lhs->location,
                         "assignment target '" + target_name + "' has type " +
                             describe_type(slot.type) +
-                            ", which is not a supported scalar");
+                            ", which is not a supported value type");
         }
         if (slot.type->is_const) {
             return fail(expression->lhs->location,
@@ -2009,7 +2835,23 @@ bool Lowerer::lower_assignment(const ExprPtr& expression) {
             return false;
         }
 
-        const std::uint64_t local_type_id = intern_scalar_type(slot.type);
+        if (target_class == TypeClass::Struct ||
+            target_class == TypeClass::NominalStruct) {
+            AddressRoot root;
+            root.is_global = false;
+            root.slot = slot.slot;
+            root.type = slot.type;
+            if (!emit_root_address(root)) return false;
+            emit(rcif::Opcode::Store, 0);
+            if (failed_) return false;
+            if (!emit_root_address(root)) return false;
+            const std::uint64_t type_id = value_type_id(slot.type);
+            if (failed_) return false;
+            emit(rcif::Opcode::Load, type_id);
+            return !failed_;
+        }
+
+        const std::uint64_t local_type_id = value_type_id(slot.type);
         const std::uint64_t pointer_type_id = intern_pointer_type(local_type_id);
         if (failed_) return false;
         emit(rcif::Opcode::AddrLocal, pointer_type_id,
@@ -2026,11 +2868,16 @@ bool Lowerer::lower_assignment(const ExprPtr& expression) {
                     "assignment target '" + target_name +
                         "' is not a supported local or global variable");
     }
-    if (!is_supported_scalar_type(global->type)) {
+    const TypeClass target_class = classify_type(global->type);
+    if (target_class != TypeClass::Scalar &&
+        target_class != TypeClass::Enum &&
+        target_class != TypeClass::NominalScalar &&
+        target_class != TypeClass::Struct &&
+        target_class != TypeClass::NominalStruct) {
         return fail(expression->lhs->location,
                     "assignment target '" + target_name + "' has type " +
                         describe_type(global->type) +
-                        ", which is not a supported scalar");
+                        ", which is not a supported value type");
     }
     if (global->type->is_const) {
         return fail(expression->lhs->location,
@@ -2044,7 +2891,23 @@ bool Lowerer::lower_assignment(const ExprPtr& expression) {
         return false;
     }
 
-    const std::uint64_t global_type_id = intern_scalar_type(global->type);
+    if (target_class == TypeClass::Struct ||
+        target_class == TypeClass::NominalStruct) {
+        AddressRoot root;
+        root.is_global = true;
+        root.symbol_id = global->symbol_id;
+        root.type = global->type;
+        if (!emit_root_address(root)) return false;
+        emit(rcif::Opcode::Store, 0);
+        if (failed_) return false;
+        if (!emit_root_address(root)) return false;
+        const std::uint64_t type_id = value_type_id(global->type);
+        if (failed_) return false;
+        emit(rcif::Opcode::Load, type_id);
+        return !failed_;
+    }
+
+    const std::uint64_t global_type_id = value_type_id(global->type);
     const std::uint64_t pointer_type_id = intern_pointer_type(global_type_id);
     if (failed_) return false;
     emit(rcif::Opcode::AddrGlobal, pointer_type_id,
@@ -2098,6 +2961,11 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
             i < expression->args.size() && expression->args[i] != nullptr &&
             !(i < expression->arg_present.size() && expression->arg_present[i] == 0);
         if (present) {
+            if (is_aggregate_value_type(expression->args[i]->type)) {
+                return fail(expression->args[i]->location,
+                            "struct values cannot be passed as function arguments in "
+                            "the M0 RCIF lowering pass (no struct ABI)");
+            }
             if (!lower_expression(expression->args[i])) return false;
             if (!convert_to(expression->args[i]->type, callee.params[i].type,
                             expression->args[i]->location)) {
@@ -2114,6 +2982,11 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
             return fail(expression->location,
                         "missing argument " + std::to_string(i + 1) + " of '" +
                             name + "' has no default expression to lower");
+        }
+        if (is_aggregate_value_type(default_value->type)) {
+            return fail(default_value->location,
+                        "struct values cannot be used as default function arguments in "
+                        "the M0 RCIF lowering pass (no struct ABI)");
         }
         if (!lower_expression(default_value)) return false;
         if (!convert_to(default_value->type, callee.params[i].type,
@@ -2145,6 +3018,10 @@ bool Lowerer::same_value_type(const TypePtr& a, const TypePtr& b) const {
     case TypeKind::Float:
     case TypeKind::Double:
         return a->is_unsigned == b->is_unsigned;
+    case TypeKind::Enum:
+    case TypeKind::Nominal:
+    case TypeKind::Struct:
+        return a->name == b->name;
     default:
         return false;
     }
@@ -2157,7 +3034,10 @@ bool Lowerer::convert_to(const TypePtr& from, const TypePtr& to,
                     "cannot lower a value with a missing type in the M0 RCIF "
                     "lowering pass");
     }
-    if (!is_supported_scalar_type(from) || !is_supported_scalar_type(to)) {
+    const TypeClass from_class = classify_type(from);
+    const TypeClass to_class = classify_type(to);
+    if (from_class == TypeClass::Unsupported ||
+        to_class == TypeClass::Unsupported) {
         return fail(location,
                     "conversion from " + describe_type(from) + " to " +
                         describe_type(to) +
@@ -2165,10 +3045,43 @@ bool Lowerer::convert_to(const TypePtr& from, const TypePtr& to,
     }
     if (same_value_type(from, to)) return true;
 
-    const std::uint64_t target_type_id = intern_scalar_type(to);
-    if (failed_) return false;
-    emit(rcif::Opcode::Cast, target_type_id);
-    return !failed_;
+    if (to_class == TypeClass::Struct || to_class == TypeClass::NominalStruct ||
+        to_class == TypeClass::Enum || to_class == TypeClass::NominalScalar) {
+        // Named and aggregate types only convert to themselves (handled above);
+        // this pass has no implicit conversion to or from them.
+        return fail(location,
+                    "conversion from " + describe_type(from) + " to " +
+                        describe_type(to) +
+                        " is not supported by the M0 RCIF lowering subset");
+    }
+
+    // Scalar target.
+    if (from_class == TypeClass::Scalar) {
+        if (same_value_type(from, to)) return true;
+        const std::uint64_t target_type_id = intern_scalar_type(to);
+        if (failed_) return false;
+        emit(rcif::Opcode::Cast, target_type_id);
+        return !failed_;
+    }
+    if (from_class == TypeClass::Enum) {
+        // Mirror Checker::can_implicit: an enum degrades implicitly to int,
+        // long, float and double, but not to bool, char or short.
+        if (to->kind == TypeKind::Int || to->kind == TypeKind::Long ||
+            to->kind == TypeKind::Float || to->kind == TypeKind::Double) {
+            const std::uint64_t target_type_id = intern_scalar_type(to);
+            if (failed_) return false;
+            emit(rcif::Opcode::Cast, target_type_id);
+            return !failed_;
+        }
+        return fail(location,
+                    "implicit conversion from " + describe_type(from) + " to " +
+                        describe_type(to) +
+                        " is not supported by the M0 RCIF lowering subset");
+    }
+    return fail(location,
+                "conversion from " + describe_type(from) + " to " +
+                    describe_type(to) +
+                    " is not supported by the M0 RCIF lowering subset");
 }
 
 } // namespace

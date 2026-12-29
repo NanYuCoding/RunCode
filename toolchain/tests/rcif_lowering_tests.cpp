@@ -203,6 +203,73 @@ bool function_signature_is(const rcif::TypeTable& types,
     return true;
 }
 
+const rcif::TypeRecord* named_type_record(const rcif::TypeTable& types,
+                                          const rcif::StringTable& strings,
+                                          rcif::TypeKind kind,
+                                          const std::string& name) {
+    for (const rcif::TypeRecord& record : types.types) {
+        if (record.kind != kind) continue;
+        if (record.name_ref >= strings.size()) continue;
+        if (strings.at(static_cast<std::uint32_t>(record.name_ref)) == name) {
+            return &record;
+        }
+    }
+    return nullptr;
+}
+
+bool field_items_are(const rcif::TypeRecord* record,
+                     const rcif::StringTable& strings,
+                     const std::vector<std::string>& names,
+                     const std::vector<std::uint64_t>& type_ids) {
+    if (!record || record->items.size() != names.size() ||
+        type_ids.size() != names.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const rcif::TypeItem& item = record->items[i];
+        if (item.role != rcif::TypeItemRole::Field) return false;
+        if (item.name_ref >= strings.size()) return false;
+        if (strings.at(static_cast<std::uint32_t>(item.name_ref)) != names[i]) {
+            return false;
+        }
+        if (item.type_id != type_ids[i]) return false;
+        if (item.flags != 0) return false;
+    }
+    return true;
+}
+
+bool enum_items_are(const rcif::TypeRecord* record,
+                    const rcif::StringTable& strings,
+                    const std::vector<std::string>& names,
+                    const std::vector<std::uint64_t>& values) {
+    if (!record || record->items.size() != names.size() ||
+        values.size() != names.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const rcif::TypeItem& item = record->items[i];
+        if (item.role != rcif::TypeItemRole::EnumValue) return false;
+        if (item.name_ref >= strings.size()) return false;
+        if (strings.at(static_cast<std::uint32_t>(item.name_ref)) != names[i]) {
+            return false;
+        }
+        if (item.value_bits != values[i]) return false;
+    }
+    return true;
+}
+
+std::size_t count_opcode(const rcif::Function& function, rcif::Opcode opcode) {
+    std::size_t count = 0;
+    for (const rcif::Block& block : function.blocks) {
+        for (const rcif::Instruction& instruction : block.instructions) {
+            if (instruction.opcode == op(opcode)) ++count;
+        }
+    }
+    return count;
+}
+
+
+
 // ---------------------------------------------------------------------------
 // Basic return and container shape
 // ---------------------------------------------------------------------------
@@ -2213,6 +2280,1034 @@ void test_no_main_required() {
 }
 
 // ---------------------------------------------------------------------------
+// Composite types: struct, enum, nominal scalar
+// ---------------------------------------------------------------------------
+
+void test_composite_type_table() {
+    Lowered lowered = lower_source(
+        "enum Color { Red, Green = 5, Blue }\n"
+        "type UserID long\n"
+        "struct Point { int x; int y; Color color; UserID id; }\n"
+        "struct Box { Point origin; Point corner; }\n"
+        "struct Forward;\n"
+        "struct Forward { int value; }\n"
+        "enum Mode;\n"
+        "enum Mode { Off, On }\n"
+        "type FwdType;\n"
+        "type FwdType int\n"
+        "int main() { return 0; }\n");
+    if (!expect_lowered(lowered, "composite type table")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+
+    // 1 int, 2 Color, 3 long, 4 UserID, 5 Point, 6 Box, 7 Forward, 8 Mode,
+    // 9 FwdType, 10 Function(main).
+    CHECK(types.size() == 10);
+    CHECK(types.find(1) && types.find(1)->kind == rcif::TypeKind::Int);
+    CHECK(types.find(3) && types.find(3)->kind == rcif::TypeKind::Long);
+    CHECK(globals.empty());
+    // Types are not symbols in this pass; only function/global symbols exist.
+    CHECK(symbols.size() == 1);
+    if (symbols.size() == 1) {
+        CHECK(symbols.symbols[0].kind == rcif::SymbolKind::Function);
+        CHECK(symbols.symbols[0].symbol_id == 1);
+    }
+
+    // Function name first, then named type/member names in declaration order.
+    CHECK(strings.size() == 20);
+    if (strings.size() == 20) {
+        CHECK(strings.at(0) == "main");
+        CHECK(strings.at(1) == "Color");
+        CHECK(strings.at(2) == "Red");
+        CHECK(strings.at(3) == "Green");
+        CHECK(strings.at(4) == "Blue");
+        CHECK(strings.at(5) == "UserID");
+        CHECK(strings.at(6) == "Point");
+        CHECK(strings.at(7) == "x");
+        CHECK(strings.at(8) == "y");
+        CHECK(strings.at(9) == "color");
+        CHECK(strings.at(10) == "id");
+        CHECK(strings.at(11) == "Box");
+        CHECK(strings.at(12) == "origin");
+        CHECK(strings.at(13) == "corner");
+        CHECK(strings.at(14) == "Forward");
+        CHECK(strings.at(15) == "value");
+        CHECK(strings.at(16) == "Mode");
+        CHECK(strings.at(17) == "Off");
+        CHECK(strings.at(18) == "On");
+        CHECK(strings.at(19) == "FwdType");
+    }
+
+    const rcif::TypeRecord* color = named_type_record(
+        types, strings, rcif::TypeKind::Enum, "Color");
+    CHECK(color != nullptr);
+    if (color) {
+        CHECK(color->type_id == 2);
+        CHECK(color->base_type_id == 1);
+        CHECK(color->flags == 0);
+        CHECK(enum_items_are(color, strings, {"Red", "Green", "Blue"},
+                             {0, 5, 6}));
+    }
+
+    const rcif::TypeRecord* user_id = named_type_record(
+        types, strings, rcif::TypeKind::Nominal, "UserID");
+    CHECK(user_id != nullptr);
+    if (user_id) {
+        CHECK(user_id->type_id == 4);
+        CHECK(user_id->base_type_id == 3);
+        CHECK(user_id->flags == 0);
+        CHECK(user_id->items.empty());
+    }
+
+    const rcif::TypeRecord* point = named_type_record(
+        types, strings, rcif::TypeKind::Struct, "Point");
+    CHECK(point != nullptr);
+    if (point) {
+        CHECK(point->type_id == 5);
+        CHECK(point->base_type_id == 0);
+        CHECK(point->flags == 0);
+        CHECK(field_items_are(point, strings, {"x", "y", "color", "id"},
+                              {1, 1, 2, 4}));
+    }
+
+    const rcif::TypeRecord* box = named_type_record(
+        types, strings, rcif::TypeKind::Struct, "Box");
+    CHECK(box != nullptr);
+    if (box) {
+        CHECK(box->type_id == 6);
+        CHECK(field_items_are(box, strings, {"origin", "corner"}, {5, 5}));
+    }
+
+    // The complete definition wins over the forward declaration.
+    const rcif::TypeRecord* forward = named_type_record(
+        types, strings, rcif::TypeKind::Struct, "Forward");
+    CHECK(forward != nullptr);
+    if (forward) {
+        CHECK(forward->type_id == 7);
+        CHECK(field_items_are(forward, strings, {"value"}, {1}));
+    }
+
+    const rcif::TypeRecord* mode = named_type_record(
+        types, strings, rcif::TypeKind::Enum, "Mode");
+    CHECK(mode != nullptr);
+    if (mode) {
+        CHECK(mode->type_id == 8);
+        CHECK(mode->base_type_id == 1);
+        CHECK(enum_items_are(mode, strings, {"Off", "On"}, {0, 1}));
+    }
+
+    const rcif::TypeRecord* fwd_type = named_type_record(
+        types, strings, rcif::TypeKind::Nominal, "FwdType");
+    CHECK(fwd_type != nullptr);
+    if (fwd_type) {
+        CHECK(fwd_type->type_id == 9);
+        CHECK(fwd_type->base_type_id == 1);
+        CHECK(fwd_type->items.empty());
+    }
+    CHECK(types.find(10) && types.find(10)->kind == rcif::TypeKind::Function);
+}
+
+void test_unused_unsupported_named_types_are_skipped() {
+    Lowered lowered = lower_source(
+        "struct Bad { int* p; }\n"
+        "struct Only;\n"
+        "struct Good { int x; }\n"
+        "enum UnusedEnum { U1, U2 }\n"
+        "type UnusedNominal int\n"
+        "int main() { return 0; }\n");
+    if (!expect_lowered(lowered, "unused unsupported named types")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+
+    // The unsupported struct and the forward-only struct produce no records or
+    // strings; representable named types are still emitted when unused.
+    CHECK(named_type_record(types, strings, rcif::TypeKind::Struct, "Bad") ==
+          nullptr);
+    CHECK(named_type_record(types, strings, rcif::TypeKind::Struct, "Only") ==
+          nullptr);
+    CHECK(named_type_record(types, strings, rcif::TypeKind::Struct, "Good") !=
+          nullptr);
+    CHECK(named_type_record(types, strings, rcif::TypeKind::Enum,
+                            "UnusedEnum") != nullptr);
+    CHECK(named_type_record(types, strings, rcif::TypeKind::Nominal,
+                            "UnusedNominal") != nullptr);
+    CHECK(types.size() == 5);
+    bool has_bad_string = false;
+    bool has_only_string = false;
+    for (const std::string& entry : strings.entries) {
+        if (entry == "Bad") has_bad_string = true;
+        if (entry == "Only") has_only_string = true;
+    }
+    CHECK(!has_bad_string);
+    CHECK(!has_only_string);
+}
+
+void test_struct_local_initialization_copy_and_fields() {
+    Lowered lowered = lower_source(
+        "struct Inner { int a; int b; }\n"
+        "struct Outer { Inner inner; int z; }\n"
+        "int main() {\n"
+        "  Outer o = { { 1 }, 2 };\n"
+        "  Outer p = o;\n"
+        "  Outer q;\n"
+        "  q = p;\n"
+        "  q.inner.b = 3;\n"
+        "  q.z = q.inner.a;\n"
+        "  return q.inner.b;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "struct local initialization")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 Inner, 3 Outer, 4 Function, then Pointer(Outer),
+    // Pointer(Inner), Pointer(int).
+    CHECK(types.size() == 7);
+    CHECK(types.find(4) && types.find(4)->kind == rcif::TypeKind::Function);
+    CHECK(types.find(5) && types.find(5)->kind == rcif::TypeKind::Pointer &&
+          types.find(5)->base_type_id == 3);
+    CHECK(types.find(6) && types.find(6)->kind == rcif::TypeKind::Pointer &&
+          types.find(6)->base_type_id == 2);
+    CHECK(types.find(7) && types.find(7)->kind == rcif::TypeKind::Pointer &&
+          types.find(7)->base_type_id == 1);
+
+    const rcif::TypeRecord* inner = named_type_record(
+        types, strings, rcif::TypeKind::Struct, "Inner");
+    const rcif::TypeRecord* outer = named_type_record(
+        types, strings, rcif::TypeKind::Struct, "Outer");
+    CHECK(inner && inner->type_id == 2);
+    CHECK(inner && field_items_are(inner, strings, {"a", "b"}, {1, 1}));
+    CHECK(outer && outer->type_id == 3);
+    CHECK(outer && field_items_are(outer, strings, {"inner", "z"}, {2, 1}));
+
+    CHECK(constants.size() == 4);
+    if (constants.size() == 4) {
+        CHECK(constants.constants[0].i64_value == 1);
+        CHECK(constants.constants[1].i64_value == 0);
+        CHECK(constants.constants[2].i64_value == 2);
+        CHECK(constants.constants[3].i64_value == 3);
+        for (const rcif::Constant& constant : constants.constants) {
+            CHECK(constant.type_ref == 1);
+            CHECK(constant.kind == rcif::ConstKind::I64);
+        }
+    }
+
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(main_function.local_count == 3);
+    CHECK(all_blocks_terminated(main_function));
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrField) == 20);
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) == 7);
+    CHECK(count_opcode(main_function, rcif::Opcode::Store) == 10);
+    CHECK(count_opcode(main_function, rcif::Opcode::MakeRecord) == 0);
+    CHECK(count_opcode(main_function, rcif::Opcode::Extract) == 0);
+    CHECK(count_opcode(main_function, rcif::Opcode::Field) == 0);
+
+    // o = { {1}, 2 }: field a=1, missing b zero, then z=2.
+    const rcif::Instruction* c1 = instruction_at(main_function, 0, 0);
+    CHECK(c1 && c1->opcode == op(rcif::Opcode::Const) && c1->type_ref == 1);
+    if (c1 && !c1->operands.empty()) CHECK(c1->operands[0].value == 0);
+    const rcif::Instruction* addr0 = instruction_at(main_function, 0, 1);
+    CHECK(addr0 && addr0->opcode == op(rcif::Opcode::AddrLocal) &&
+          addr0->type_ref == 5);
+    if (addr0 && !addr0->operands.empty()) CHECK(addr0->operands[0].value == 0);
+    const rcif::Instruction* field_a = instruction_at(main_function, 0, 2);
+    CHECK(field_a && field_a->opcode == op(rcif::Opcode::AddrField) &&
+          field_a->type_ref == 6);
+    if (field_a && !field_a->operands.empty()) {
+        CHECK(field_a->operands[0].kind == rcif::OperandKind::Immediate);
+        CHECK(field_a->operands[0].value == 0);
+    }
+    const rcif::Instruction* field_b = instruction_at(main_function, 0, 3);
+    CHECK(field_b && field_b->opcode == op(rcif::Opcode::AddrField) &&
+          field_b->type_ref == 7);
+    if (field_b && !field_b->operands.empty()) CHECK(field_b->operands[0].value == 0);
+    const rcif::Instruction* store0 = instruction_at(main_function, 0, 4);
+    CHECK(store0 && store0->opcode == op(rcif::Opcode::Store) &&
+          store0->type_ref == 0);
+    const rcif::Instruction* zero_b = instruction_at(main_function, 0, 5);
+    CHECK(zero_b && zero_b->opcode == op(rcif::Opcode::Const));
+    if (zero_b && !zero_b->operands.empty()) CHECK(zero_b->operands[0].value == 1);
+    // The struct copy p = o loads the whole aggregate with the struct type.
+    const rcif::Instruction* copy_load = instruction_at(main_function, 0, 15);
+    CHECK(copy_load && copy_load->opcode == op(rcif::Opcode::Load) &&
+          copy_load->type_ref == 3);
+}
+
+void test_struct_global_zero_and_field_access() {
+    Lowered lowered = lower_source(
+        "struct Pair { int a; int b; }\n"
+        "Pair g;\n"
+        "int main() {\n"
+        "  g.a = 4;\n"
+        "  return g.a + g.b;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "struct global zero and field access")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+
+    // 1 int, 2 Pair, 3 Function, 4 Pointer(Pair), 5 Pointer(int).
+    CHECK(types.size() == 5);
+    CHECK(types.find(4) && types.find(4)->kind == rcif::TypeKind::Pointer &&
+          types.find(4)->base_type_id == 2);
+    CHECK(types.find(5) && types.find(5)->kind == rcif::TypeKind::Pointer &&
+          types.find(5)->base_type_id == 1);
+    CHECK(strings.size() == 5);
+    if (strings.size() == 5) {
+        CHECK(strings.at(0) == "main");
+        CHECK(strings.at(1) == "g");
+        CHECK(strings.at(2) == "Pair");
+        CHECK(strings.at(3) == "a");
+        CHECK(strings.at(4) == "b");
+    }
+
+    CHECK(globals.size() == 1);
+    const rcif::Global* global = globals.find(1);
+    CHECK(global != nullptr);
+    if (global) {
+        CHECK(global->type_id == 2);
+        CHECK(global->symbol_id == 2);
+        CHECK(global->init_kind == rcif::GlobalInitKind::Zero);
+        CHECK(global->init_ref == 0);
+    }
+    CHECK(symbols.size() == 2);
+    if (symbols.size() == 2) {
+        CHECK(symbols.symbols[1].kind == rcif::SymbolKind::Global);
+        CHECK(symbols.symbols[1].symbol_id == 2);
+        CHECK(symbols.symbols[1].signature_ref == 2);
+        CHECK(symbols.symbols[1].definition_ref == 1);
+    }
+    CHECK(constants.size() == 1);
+    if (constants.size() == 1) {
+        CHECK(constants.constants[0].i64_value == 4);
+        CHECK(constants.constants[0].type_ref == 1);
+    }
+
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(main_function.local_count == 0);
+    CHECK(all_blocks_terminated(main_function));
+    CHECK(opcodes(main_function) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Const),       op(rcif::Opcode::AddrGlobal),
+              op(rcif::Opcode::AddrField),   op(rcif::Opcode::Store),
+              op(rcif::Opcode::AddrGlobal),  op(rcif::Opcode::AddrField),
+              op(rcif::Opcode::Load),        op(rcif::Opcode::Pop),
+              op(rcif::Opcode::AddrGlobal),  op(rcif::Opcode::AddrField),
+              op(rcif::Opcode::Load),        op(rcif::Opcode::AddrGlobal),
+              op(rcif::Opcode::AddrField),   op(rcif::Opcode::Load),
+              op(rcif::Opcode::Add),         op(rcif::Opcode::Ret)}));
+    CHECK(count_opcode(main_function, rcif::Opcode::MakeRecord) == 0);
+    const rcif::Instruction* first_addr = instruction_at(main_function, 0, 1);
+    CHECK(first_addr && first_addr->opcode == op(rcif::Opcode::AddrGlobal));
+    if (first_addr) {
+        CHECK(first_addr->type_ref == 4);
+        CHECK(first_addr->operands.size() == 1);
+        if (!first_addr->operands.empty()) {
+            CHECK(first_addr->operands[0].kind == rcif::OperandKind::SymbolId);
+            CHECK(first_addr->operands[0].value == 2);
+        }
+    }
+}
+
+void test_struct_initializer_list_missing_nested() {
+    Lowered lowered = lower_source(
+        "struct Inner { int a; int b; }\n"
+        "struct Outer { Inner inner; int z; }\n"
+        "int main() {\n"
+        "  Outer o = { };\n"
+        "  return o.inner.a;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "struct initializer list missing nested")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 Inner, 3 Outer, 4 Function, 5 Pointer(Outer),
+    // 6 Pointer(Inner), 7 Pointer(int).
+    CHECK(types.size() == 7);
+    const rcif::TypeRecord* inner = named_type_record(
+        types, strings, rcif::TypeKind::Struct, "Inner");
+    const rcif::TypeRecord* outer = named_type_record(
+        types, strings, rcif::TypeKind::Struct, "Outer");
+    CHECK(inner && inner->type_id == 2);
+    CHECK(outer && outer->type_id == 3);
+    CHECK(constants.size() == 1);
+    if (constants.size() == 1) {
+        CHECK(constants.constants[0].type_ref == 1);
+        CHECK(constants.constants[0].i64_value == 0);
+    }
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(main_function.local_count == 1);
+    CHECK(opcodes(main_function) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Const),      op(rcif::Opcode::AddrLocal),
+              op(rcif::Opcode::AddrField),  op(rcif::Opcode::AddrField),
+              op(rcif::Opcode::Store),      op(rcif::Opcode::Const),
+              op(rcif::Opcode::AddrLocal),  op(rcif::Opcode::AddrField),
+              op(rcif::Opcode::AddrField),  op(rcif::Opcode::Store),
+              op(rcif::Opcode::Const),      op(rcif::Opcode::AddrLocal),
+              op(rcif::Opcode::AddrField),  op(rcif::Opcode::Store),
+              op(rcif::Opcode::AddrLocal),  op(rcif::Opcode::AddrField),
+              op(rcif::Opcode::AddrField),  op(rcif::Opcode::Load),
+              op(rcif::Opcode::Ret)}));
+}
+
+void test_struct_global_copy_and_read() {
+    Lowered lowered = lower_source(
+        "struct Pair { int a; int b; }\n"
+        "Pair g;\n"
+        "Pair h;\n"
+        "int main() {\n"
+        "  h.a = 7;\n"
+        "  g = h;\n"
+        "  return g.a;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "struct global copy and read")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 Pair, 3 Function, 4 Pointer(Pair), 5 Pointer(int).
+    CHECK(types.size() == 5);
+    CHECK(globals.size() == 2);
+    if (globals.size() == 2) {
+        CHECK(globals.find(1) && globals.find(1)->type_id == 2 &&
+              globals.find(1)->init_kind == rcif::GlobalInitKind::Zero);
+        CHECK(globals.find(2) && globals.find(2)->type_id == 2 &&
+              globals.find(2)->init_kind == rcif::GlobalInitKind::Zero);
+    }
+    CHECK(symbols.size() == 3);
+    if (symbols.size() == 3) {
+        CHECK(symbols.symbols[1].symbol_id == 2);
+        CHECK(symbols.symbols[2].symbol_id == 3);
+    }
+    CHECK(constants.size() == 1);
+    if (constants.size() == 1) CHECK(constants.constants[0].i64_value == 7);
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(all_blocks_terminated(main_function));
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) == 4);
+    CHECK(opcodes(main_function) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Const),       op(rcif::Opcode::AddrGlobal),
+              op(rcif::Opcode::AddrField),   op(rcif::Opcode::Store),
+              op(rcif::Opcode::AddrGlobal),  op(rcif::Opcode::AddrField),
+              op(rcif::Opcode::Load),        op(rcif::Opcode::Pop),
+              op(rcif::Opcode::AddrGlobal),  op(rcif::Opcode::Load),
+              op(rcif::Opcode::AddrGlobal),  op(rcif::Opcode::Store),
+              op(rcif::Opcode::AddrGlobal),  op(rcif::Opcode::Load),
+              op(rcif::Opcode::Pop),         op(rcif::Opcode::AddrGlobal),
+              op(rcif::Opcode::AddrField),   op(rcif::Opcode::Load),
+              op(rcif::Opcode::Ret)}));
+    // g = h loads the whole struct with the struct type, then stores it.
+    const rcif::Instruction* copy_load = instruction_at(main_function, 0, 9);
+    CHECK(copy_load && copy_load->opcode == op(rcif::Opcode::Load) &&
+          copy_load->type_ref == 2);
+    const rcif::Instruction* reload = instruction_at(main_function, 0, 13);
+    CHECK(reload && reload->opcode == op(rcif::Opcode::Load) &&
+          reload->type_ref == 2);
+}
+
+void test_enum_values_fields_params_and_returns() {
+    Lowered lowered = lower_source(
+        "enum Color { Red, Green, Blue }\n"
+        "struct Pixel { Color c; int n; }\n"
+        "Color choose(Color c) {\n"
+        "  if (c == Color::Green) { return Color::Blue; }\n"
+        "  return Color::Red;\n"
+        "}\n"
+        "int main() {\n"
+        "  Color c = Color::Green;\n"
+        "  Pixel p = { c, 2 };\n"
+        "  if (p.c == Color::Green) { c = choose(c); }\n"
+        "  p.c = Color::Red;\n"
+        "  return (int)c + p.n;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "enum values fields params and returns")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 Color, 3 Pixel, 4 Function(choose), 5 Function(main),
+    // 6 Pointer(Color), 7 Bool, 8 Pointer(Pixel), 9 Pointer(int).
+    CHECK(types.size() == 9);
+    CHECK(types.find(7) && types.find(7)->kind == rcif::TypeKind::Bool);
+    CHECK(types.find(6) && types.find(6)->kind == rcif::TypeKind::Pointer &&
+          types.find(6)->base_type_id == 2);
+    CHECK(types.find(8) && types.find(8)->kind == rcif::TypeKind::Pointer &&
+          types.find(8)->base_type_id == 3);
+    CHECK(types.find(9) && types.find(9)->kind == rcif::TypeKind::Pointer &&
+          types.find(9)->base_type_id == 1);
+
+    const rcif::TypeRecord* color = named_type_record(
+        types, strings, rcif::TypeKind::Enum, "Color");
+    CHECK(color && color->type_id == 2 && color->base_type_id == 1);
+    CHECK(color && enum_items_are(color, strings, {"Red", "Green", "Blue"},
+                                  {0, 1, 2}));
+    const rcif::TypeRecord* pixel = named_type_record(
+        types, strings, rcif::TypeKind::Struct, "Pixel");
+    CHECK(pixel && pixel->type_id == 3);
+    CHECK(pixel && field_items_are(pixel, strings, {"c", "n"}, {2, 1}));
+
+    CHECK(strings.size() == 9);
+    if (strings.size() == 9) {
+        CHECK(strings.at(0) == "choose");
+        CHECK(strings.at(1) == "main");
+        CHECK(strings.at(2) == "Color");
+        CHECK(strings.at(3) == "Red");
+        CHECK(strings.at(4) == "Green");
+        CHECK(strings.at(5) == "Blue");
+        CHECK(strings.at(6) == "Pixel");
+        CHECK(strings.at(7) == "c");
+        CHECK(strings.at(8) == "n");
+    }
+
+    // Green (enum), Blue (enum), Red (enum), then the int literal 2.
+    CHECK(constants.size() == 4);
+    if (constants.size() == 4) {
+        CHECK(constants.constants[0].type_ref == 2);
+        CHECK(constants.constants[0].i64_value == 1);
+        CHECK(constants.constants[1].type_ref == 2);
+        CHECK(constants.constants[1].i64_value == 2);
+        CHECK(constants.constants[2].type_ref == 2);
+        CHECK(constants.constants[2].i64_value == 0);
+        CHECK(constants.constants[3].type_ref == 1);
+        CHECK(constants.constants[3].i64_value == 2);
+    }
+
+    CHECK(module.functions.size() == 2);
+    if (module.functions.size() != 2) return;
+    const rcif::Function& choose = module.functions[0];
+    const rcif::Function& main_function = module.functions[1];
+    CHECK(choose.local_count == 1);
+    CHECK(choose.blocks.size() == 3);
+    CHECK(opcodes(choose, 0) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Arg), op(rcif::Opcode::AddrLocal),
+              op(rcif::Opcode::Store), op(rcif::Opcode::Local),
+              op(rcif::Opcode::Cast), op(rcif::Opcode::Const),
+              op(rcif::Opcode::Cast), op(rcif::Opcode::Eq),
+              op(rcif::Opcode::CondBr)}));
+    const rcif::Instruction* enum_local = instruction_at(choose, 0, 3);
+    CHECK(enum_local && enum_local->opcode == op(rcif::Opcode::Local) &&
+          enum_local->type_ref == 2);
+    const rcif::Instruction* enum_cast = instruction_at(choose, 0, 4);
+    CHECK(enum_cast && enum_cast->opcode == op(rcif::Opcode::Cast) &&
+          enum_cast->type_ref == 1);
+    const rcif::Instruction* ret_blue = instruction_at(choose, 1, 1);
+    CHECK(ret_blue && ret_blue->opcode == op(rcif::Opcode::Ret) &&
+          ret_blue->type_ref == 2);
+
+    CHECK(main_function.local_count == 2);
+    CHECK(main_function.blocks.size() == 3);
+    CHECK(all_blocks_terminated(main_function));
+    CHECK(opcodes(main_function, 0) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Const),      op(rcif::Opcode::AddrLocal),
+              op(rcif::Opcode::Store),      op(rcif::Opcode::Local),
+              op(rcif::Opcode::AddrLocal),  op(rcif::Opcode::AddrField),
+              op(rcif::Opcode::Store),      op(rcif::Opcode::Const),
+              op(rcif::Opcode::AddrLocal),  op(rcif::Opcode::AddrField),
+              op(rcif::Opcode::Store),      op(rcif::Opcode::AddrLocal),
+              op(rcif::Opcode::AddrField),  op(rcif::Opcode::Load),
+              op(rcif::Opcode::Cast),       op(rcif::Opcode::Const),
+              op(rcif::Opcode::Cast),       op(rcif::Opcode::Eq),
+              op(rcif::Opcode::CondBr)}));
+    const rcif::Instruction* p_c_read = instruction_at(main_function, 0, 13);
+    CHECK(p_c_read && p_c_read->opcode == op(rcif::Opcode::Load) &&
+          p_c_read->type_ref == 2);
+    CHECK(opcodes(main_function, 1) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Local),     op(rcif::Opcode::Call),
+              op(rcif::Opcode::AddrLocal), op(rcif::Opcode::Store),
+              op(rcif::Opcode::Local),     op(rcif::Opcode::Pop),
+              op(rcif::Opcode::Br)}));
+    const rcif::Instruction* call = instruction_at(main_function, 1, 1);
+    CHECK(call && call->opcode == op(rcif::Opcode::Call) &&
+          call->type_ref == 2);
+    CHECK(opcodes(main_function, 2) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Const),     op(rcif::Opcode::AddrLocal),
+              op(rcif::Opcode::AddrField), op(rcif::Opcode::Store),
+              op(rcif::Opcode::AddrLocal), op(rcif::Opcode::AddrField),
+              op(rcif::Opcode::Load),      op(rcif::Opcode::Pop),
+              op(rcif::Opcode::Local),     op(rcif::Opcode::Cast),
+              op(rcif::Opcode::AddrLocal), op(rcif::Opcode::AddrField),
+              op(rcif::Opcode::Load),      op(rcif::Opcode::Add),
+              op(rcif::Opcode::Ret)}));
+}
+
+void test_enum_globals_and_unary_constants() {
+    Lowered lowered = lower_source(
+        "enum Color { Red, Green, Blue }\n"
+        "Color g = Color::Blue;\n"
+        "int n = Color::Red;\n"
+        "int m = -Color::Green;\n"
+        "Color z;\n"
+        "int main() { return n + m + (int)z; }\n");
+    if (!expect_lowered(lowered, "enum globals and unary constants")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    CHECK(types.size() == 3);
+    CHECK(types.find(1) && types.find(1)->kind == rcif::TypeKind::Int);
+    CHECK(types.find(2) && types.find(2)->kind == rcif::TypeKind::Enum);
+    CHECK(types.find(3) && types.find(3)->kind == rcif::TypeKind::Function);
+    CHECK(strings.size() == 9);
+    if (strings.size() == 9) {
+        CHECK(strings.at(0) == "main");
+        CHECK(strings.at(1) == "g");
+        CHECK(strings.at(2) == "n");
+        CHECK(strings.at(3) == "m");
+        CHECK(strings.at(4) == "z");
+        CHECK(strings.at(5) == "Color");
+        CHECK(strings.at(6) == "Red");
+        CHECK(strings.at(7) == "Green");
+        CHECK(strings.at(8) == "Blue");
+    }
+
+    CHECK(constants.size() == 3);
+    if (constants.size() == 3) {
+        CHECK(constants.constants[0].type_ref == 2);
+        CHECK(constants.constants[0].i64_value == 2);
+        CHECK(constants.constants[1].type_ref == 1);
+        CHECK(constants.constants[1].i64_value == 0);
+        CHECK(constants.constants[2].type_ref == 1);
+        CHECK(constants.constants[2].i64_value == -1);
+    }
+
+    CHECK(globals.size() == 4);
+    if (globals.size() == 4) {
+        const rcif::Global* g = globals.find(1);
+        const rcif::Global* n = globals.find(2);
+        const rcif::Global* m = globals.find(3);
+        const rcif::Global* z = globals.find(4);
+        CHECK(g && g->type_id == 2 && g->init_kind == rcif::GlobalInitKind::Const &&
+              g->init_ref == 0);
+        CHECK(n && n->type_id == 1 && n->init_kind == rcif::GlobalInitKind::Const &&
+              n->init_ref == 1);
+        CHECK(m && m->type_id == 1 && m->init_kind == rcif::GlobalInitKind::Const &&
+              m->init_ref == 2);
+        CHECK(z && z->type_id == 2 && z->init_kind == rcif::GlobalInitKind::Zero &&
+              z->init_ref == 0);
+    }
+    CHECK(symbols.size() == 5);
+    if (symbols.size() == 5) {
+        for (std::size_t i = 1; i < 5; ++i) {
+            CHECK(symbols.symbols[i].kind == rcif::SymbolKind::Global);
+            CHECK(symbols.symbols[i].symbol_id == i + 1);
+        }
+        CHECK(symbols.symbols[1].signature_ref == 2);
+        CHECK(symbols.symbols[2].signature_ref == 1);
+        CHECK(symbols.symbols[3].signature_ref == 1);
+        CHECK(symbols.symbols[4].signature_ref == 2);
+    }
+
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    CHECK(opcodes(module.functions[0]) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Global), op(rcif::Opcode::Global),
+              op(rcif::Opcode::Add), op(rcif::Opcode::Global),
+              op(rcif::Opcode::Cast), op(rcif::Opcode::Add),
+              op(rcif::Opcode::Ret)}));
+}
+
+void test_nominal_scalar_casts_params_and_returns() {
+    Lowered lowered = lower_source(
+        "type UserID int\n"
+        "type Score long\n"
+        "UserID to_user(int x) { return (UserID)x; }\n"
+        "int from_user(UserID u) { return (int)u; }\n"
+        "Score mix(UserID u, Score s) {\n"
+        "  return (Score)((long)(int)u + (long)s);\n"
+        "}\n"
+        "int main() {\n"
+        "  UserID u = (UserID)7;\n"
+        "  u = (UserID)((int)u + 1);\n"
+        "  return from_user(u);\n"
+        "}\n");
+    if (!expect_lowered(lowered, "nominal scalar casts params and returns")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+
+    // 1 int, 2 UserID, 3 long, 4 Score, 5..8 four Function types,
+    // 9 Pointer(int), 10 Pointer(UserID), 11 Pointer(Score).
+    CHECK(types.size() == 11);
+    CHECK(types.find(3) && types.find(3)->kind == rcif::TypeKind::Long);
+    const rcif::TypeRecord* user_id = named_type_record(
+        types, strings, rcif::TypeKind::Nominal, "UserID");
+    const rcif::TypeRecord* score = named_type_record(
+        types, strings, rcif::TypeKind::Nominal, "Score");
+    CHECK(user_id && user_id->type_id == 2 && user_id->base_type_id == 1);
+    CHECK(score && score->type_id == 4 && score->base_type_id == 3);
+    CHECK(user_id && user_id->items.empty());
+    CHECK(score && score->items.empty());
+    CHECK(types.find(9) && types.find(9)->kind == rcif::TypeKind::Pointer &&
+          types.find(9)->base_type_id == 1);
+    CHECK(types.find(10) && types.find(10)->kind == rcif::TypeKind::Pointer &&
+          types.find(10)->base_type_id == 2);
+    CHECK(types.find(11) && types.find(11)->kind == rcif::TypeKind::Pointer &&
+          types.find(11)->base_type_id == 4);
+
+    CHECK(strings.size() == 6);
+    if (strings.size() == 6) {
+        CHECK(strings.at(0) == "to_user");
+        CHECK(strings.at(1) == "from_user");
+        CHECK(strings.at(2) == "mix");
+        CHECK(strings.at(3) == "main");
+        CHECK(strings.at(4) == "UserID");
+        CHECK(strings.at(5) == "Score");
+    }
+    CHECK(constants.size() == 2);
+    if (constants.size() == 2) {
+        CHECK(constants.constants[0].type_ref == 1);
+        CHECK(constants.constants[0].i64_value == 7);
+        CHECK(constants.constants[1].type_ref == 1);
+        CHECK(constants.constants[1].i64_value == 1);
+    }
+    CHECK(symbols.size() == 4);
+    CHECK(module.functions.size() == 4);
+    if (module.functions.size() != 4) return;
+
+    const rcif::Function& to_user = module.functions[0];
+    const rcif::Function& from_user = module.functions[1];
+    const rcif::Function& main_function = module.functions[3];
+    CHECK(opcodes(to_user) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Arg), op(rcif::Opcode::AddrLocal),
+              op(rcif::Opcode::Store), op(rcif::Opcode::Local),
+              op(rcif::Opcode::Cast), op(rcif::Opcode::Ret)}));
+    const rcif::Instruction* to_user_cast = instruction_at(to_user, 0, 4);
+    CHECK(to_user_cast && to_user_cast->opcode == op(rcif::Opcode::Cast) &&
+          to_user_cast->type_ref == 2);
+    const rcif::Instruction* to_user_ret = instruction_at(to_user, 0, 5);
+    CHECK(to_user_ret && to_user_ret->opcode == op(rcif::Opcode::Ret) &&
+          to_user_ret->type_ref == 2);
+    CHECK(opcodes(from_user) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Arg), op(rcif::Opcode::AddrLocal),
+              op(rcif::Opcode::Store), op(rcif::Opcode::Local),
+              op(rcif::Opcode::Cast), op(rcif::Opcode::Ret)}));
+    const rcif::Instruction* from_user_cast = instruction_at(from_user, 0, 4);
+    CHECK(from_user_cast && from_user_cast->opcode == op(rcif::Opcode::Cast) &&
+          from_user_cast->type_ref == 1);
+
+    CHECK(main_function.local_count == 1);
+    CHECK(opcodes(main_function) ==
+          (std::vector<std::uint16_t>{
+              op(rcif::Opcode::Const),     op(rcif::Opcode::Cast),
+              op(rcif::Opcode::AddrLocal), op(rcif::Opcode::Store),
+              op(rcif::Opcode::Local),     op(rcif::Opcode::Cast),
+              op(rcif::Opcode::Const),     op(rcif::Opcode::Add),
+              op(rcif::Opcode::Cast),      op(rcif::Opcode::AddrLocal),
+              op(rcif::Opcode::Store),     op(rcif::Opcode::Local),
+              op(rcif::Opcode::Pop),       op(rcif::Opcode::Local),
+              op(rcif::Opcode::Call),      op(rcif::Opcode::Ret)}));
+    const rcif::Instruction* main_cast = instruction_at(main_function, 0, 1);
+    CHECK(main_cast && main_cast->type_ref == 2);
+    const rcif::Instruction* extra_cast = instruction_at(main_function, 0, 8);
+    CHECK(extra_cast && extra_cast->type_ref == 2);
+}
+
+void test_enum_arithmetic_and_switch() {
+    Lowered lowered = lower_source(
+        "enum Color { Red, Green, Blue }\n"
+        "int describe(Color c) {\n"
+        "  switch (c) {\n"
+        "    case Color::Red: return 1;\n"
+        "    case Color::Green: return 2;\n"
+        "    default: return 3;\n"
+        "  }\n"
+        "  return 4;\n"
+        "}\n"
+        "int main() {\n"
+        "  Color c = Color::Blue;\n"
+        "  int x = c + Color::Green;\n"
+        "  return x + describe(c);\n"
+        "}\n");
+    if (!expect_lowered(lowered, "enum arithmetic and switch")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 Color, 3 Function(describe), 4 Function(main),
+    // 5 Pointer(Color), 6 Bool, 7 Pointer(int).
+    CHECK(types.size() == 7);
+    CHECK(types.find(6) && types.find(6)->kind == rcif::TypeKind::Bool);
+    CHECK(types.find(7) && types.find(7)->kind == rcif::TypeKind::Pointer &&
+          types.find(7)->base_type_id == 1);
+    const rcif::TypeRecord* color = named_type_record(
+        types, strings, rcif::TypeKind::Enum, "Color");
+    CHECK(color && color->type_id == 2);
+
+    // Red, Green, then the four int return constants, then Blue.
+    CHECK(constants.size() == 7);
+    if (constants.size() == 7) {
+        CHECK(constants.constants[0].type_ref == 2);
+        CHECK(constants.constants[0].i64_value == 0);
+        CHECK(constants.constants[1].type_ref == 2);
+        CHECK(constants.constants[1].i64_value == 1);
+        CHECK(constants.constants[2].type_ref == 1);
+        CHECK(constants.constants[2].i64_value == 1);
+        CHECK(constants.constants[3].type_ref == 1);
+        CHECK(constants.constants[3].i64_value == 2);
+        CHECK(constants.constants[4].type_ref == 1);
+        CHECK(constants.constants[4].i64_value == 3);
+        CHECK(constants.constants[5].type_ref == 1);
+        CHECK(constants.constants[5].i64_value == 4);
+        CHECK(constants.constants[6].type_ref == 2);
+        CHECK(constants.constants[6].i64_value == 2);
+    }
+
+    CHECK(module.functions.size() == 2);
+    if (module.functions.size() != 2) return;
+    const rcif::Function& describe = module.functions[0];
+    const rcif::Function& main_function = module.functions[1];
+    CHECK(describe.local_count == 2); // parameter plus hidden switch temp
+    CHECK(all_blocks_terminated(describe));
+    CHECK(count_opcode(describe, rcif::Opcode::Eq) == 2);
+    // The switch expression plus the two dispatch comparisons.
+    CHECK(count_opcode(describe, rcif::Opcode::Local) == 3);
+    CHECK(count_opcode(main_function, rcif::Opcode::Add) == 2);
+    CHECK(count_opcode(main_function, rcif::Opcode::Cast) >= 2);
+}
+
+void test_nominal_scalar_field() {
+    Lowered lowered = lower_source(
+        "type UserID int\n"
+        "struct Record { UserID id; }\n"
+        "int main() {\n"
+        "  Record r = { (UserID)5 };\n"
+        "  r.id = (UserID)((int)r.id + 1);\n"
+        "  return (int)r.id;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "nominal scalar field")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 UserID, 3 Record, 4 Function, 5 Pointer(Record),
+    // 6 Pointer(UserID).
+    CHECK(types.size() == 6);
+    const rcif::TypeRecord* user_id = named_type_record(
+        types, strings, rcif::TypeKind::Nominal, "UserID");
+    const rcif::TypeRecord* record = named_type_record(
+        types, strings, rcif::TypeKind::Struct, "Record");
+    CHECK(user_id && user_id->type_id == 2 && user_id->base_type_id == 1);
+    CHECK(record && record->type_id == 3);
+    CHECK(record && field_items_are(record, strings, {"id"}, {2}));
+    CHECK(types.find(5) && types.find(5)->kind == rcif::TypeKind::Pointer &&
+          types.find(5)->base_type_id == 3);
+    CHECK(types.find(6) && types.find(6)->kind == rcif::TypeKind::Pointer &&
+          types.find(6)->base_type_id == 2);
+
+    CHECK(constants.size() == 2);
+    if (constants.size() == 2) {
+        CHECK(constants.constants[0].type_ref == 1);
+        CHECK(constants.constants[0].i64_value == 5);
+        CHECK(constants.constants[1].type_ref == 1);
+        CHECK(constants.constants[1].i64_value == 1);
+    }
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(main_function.local_count == 1);
+    CHECK(count_opcode(main_function, rcif::Opcode::Cast) == 4);
+    const rcif::Instruction* field_load = instruction_at(main_function, 0, 7);
+    CHECK(field_load && field_load->opcode == op(rcif::Opcode::Load) &&
+          field_load->type_ref == 2);
+}
+
+void test_nominal_scalar_derived_base() {
+    Lowered lowered = lower_source(
+        "type UserID int\n"
+        "type AccountID UserID\n"
+        "AccountID from_user(UserID u) { return (AccountID)u; }\n"
+        "int to_int(AccountID a) { return (int)(UserID)a; }\n"
+        "int main() { return to_int(from_user((UserID)3)); }\n");
+    if (!expect_lowered(lowered, "nominal scalar derived base")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::TypeRecord* user_id = named_type_record(
+        types, strings, rcif::TypeKind::Nominal, "UserID");
+    const rcif::TypeRecord* account_id = named_type_record(
+        types, strings, rcif::TypeKind::Nominal, "AccountID");
+    CHECK(user_id && user_id->type_id == 2 && user_id->base_type_id == 1);
+    CHECK(account_id && account_id->type_id == 3 && account_id->base_type_id == 2);
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 3);
+    if (module.functions.size() == 3) {
+        CHECK(count_opcode(module.functions[0], rcif::Opcode::Cast) == 1);
+        CHECK(count_opcode(module.functions[1], rcif::Opcode::Cast) == 2);
+        CHECK(count_opcode(module.functions[2], rcif::Opcode::Cast) == 1);
+    }
+}
+
+void test_explicit_scalar_cast_expression() {
+    {
+        Lowered lowered = lower_source("int main() { return (int)1; }");
+        if (!expect_lowered(lowered, "explicit scalar cast")) return;
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 1);
+        if (module.functions.size() == 1) {
+            CHECK(opcodes(module.functions[0]) ==
+                  (std::vector<std::uint16_t>{op(rcif::Opcode::Const),
+                                              op(rcif::Opcode::Cast),
+                                              op(rcif::Opcode::Ret)}));
+            const rcif::Instruction* cast = instruction_at(module.functions[0], 0, 1);
+            CHECK(cast && cast->opcode == op(rcif::Opcode::Cast) &&
+                  cast->type_ref == 1);
+        }
+    }
+    {
+        Lowered lowered = lower_source(
+            "int f(int a = (int)1) { return a; } int main() { return f(); }");
+        if (!expect_lowered(lowered, "explicit cast default argument")) return;
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 2);
+        if (module.functions.size() == 2) {
+            // The default expression is lowered at the call site and emits CAST.
+            CHECK(count_opcode(module.functions[1], rcif::Opcode::Cast) == 1);
+        }
+    }
+}
+
+void test_namespaced_enum() {
+    Lowered lowered = lower_source(
+        "namespace N { enum Color { Red, Green } }\n"
+        "int main() {\n"
+        "  N::Color c = N::Color::Green;\n"
+        "  if (c == N::Color::Green) { return 1; }\n"
+        "  return 0;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "namespaced enum")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::TypeRecord* color = named_type_record(
+        types, strings, rcif::TypeKind::Enum, "N::Color");
+    CHECK(color != nullptr);
+    if (color) {
+        CHECK(color->base_type_id == 1);
+        CHECK(enum_items_are(color, strings, {"Red", "Green"}, {0, 1}));
+    }
+    CHECK(strings.size() == 4);
+    if (strings.size() == 4) {
+        CHECK(strings.at(0) == "main");
+        CHECK(strings.at(1) == "N::Color");
+        CHECK(strings.at(2) == "Red");
+        CHECK(strings.at(3) == "Green");
+    }
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() == 1) {
+        const rcif::ConstPool constants = lowered.parsed.constants();
+        CHECK(constants.size() == 3);
+        if (constants.size() == 3) {
+            CHECK(constants.constants[0].type_ref == 2);
+            CHECK(constants.constants[0].i64_value == 1);
+            CHECK(constants.constants[1].type_ref == 1);
+            CHECK(constants.constants[1].i64_value == 1);
+            CHECK(constants.constants[2].type_ref == 1);
+            CHECK(constants.constants[2].i64_value == 0);
+        }
+    }
+}
+
+void test_recursive_struct_zero_initialization() {
+    Lowered lowered = lower_source(
+        "enum E { A }\n"
+        "type N int\n"
+        "struct Leaf { E e; N n; int i; }\n"
+        "struct Mid { Leaf a; Leaf b; }\n"
+        "struct Top { Mid m; }\n"
+        "int main() { Top t; return 0; }\n");
+    if (!expect_lowered(lowered, "recursive struct zero initialization")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::IrModule module = lowered.parsed.ir();
+
+    // 1 int, 2 E, 3 N, 4 Leaf, 5 Mid, 6 Top, 7 Function, then the six
+    // pointer types needed by the field address chains.
+    CHECK(types.size() == 13);
+    const rcif::TypeRecord* leaf = named_type_record(
+        types, strings, rcif::TypeKind::Struct, "Leaf");
+    const rcif::TypeRecord* mid = named_type_record(
+        types, strings, rcif::TypeKind::Struct, "Mid");
+    const rcif::TypeRecord* top = named_type_record(
+        types, strings, rcif::TypeKind::Struct, "Top");
+    CHECK(leaf && leaf->type_id == 4);
+    CHECK(leaf && field_items_are(leaf, strings, {"e", "n", "i"}, {2, 3, 1}));
+    CHECK(mid && mid->type_id == 5);
+    CHECK(mid && field_items_are(mid, strings, {"a", "b"}, {4, 4}));
+    CHECK(top && top->type_id == 6);
+    CHECK(top && field_items_are(top, strings, {"m"}, {5}));
+
+    // Enum zero, nominal zero, int zero, deduplicated across all six leaves.
+    CHECK(constants.size() == 3);
+    if (constants.size() == 3) {
+        CHECK(constants.constants[0].type_ref == 2);
+        CHECK(constants.constants[0].i64_value == 0);
+        CHECK(constants.constants[1].type_ref == 3);
+        CHECK(constants.constants[1].i64_value == 0);
+        CHECK(constants.constants[2].type_ref == 1);
+        CHECK(constants.constants[2].i64_value == 0);
+    }
+    CHECK(module.functions.size() == 1);
+    if (module.functions.size() != 1) return;
+    const rcif::Function& main_function = module.functions[0];
+    CHECK(main_function.local_count == 1);
+    // Six zero constants for the six leaf fields plus the return 0 constant.
+    CHECK(count_opcode(main_function, rcif::Opcode::Const) == 7);
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrLocal) == 6);
+    CHECK(count_opcode(main_function, rcif::Opcode::AddrField) == 18);
+    CHECK(count_opcode(main_function, rcif::Opcode::Store) == 6);
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) == 0);
+}
+
+// ---------------------------------------------------------------------------
 // Global variable rejections
 // ---------------------------------------------------------------------------
 
@@ -2242,15 +3337,50 @@ void test_global_rejections() {
 // Rejections
 // ---------------------------------------------------------------------------
 
+void test_composite_rejections() {
+    expect_rejected("struct with pointer field used",
+                    "struct S { int* p; }\n"
+                    "int main() { S s; return 0; }\n");
+    expect_rejected("struct with array field used",
+                    "struct S { int[2] a; }\n"
+                    "int main() { S s; return 0; }\n");
+    expect_rejected("struct global initializer",
+                    "struct S { int a; }\n"
+                    "S g = { 1 };\n"
+                    "int main() { return 0; }\n");
+    expect_rejected("struct global empty initializer list",
+                    "struct S { int a; }\n"
+                    "S g = { };\n"
+                    "int main() { return 0; }\n");
+    expect_rejected("struct parameter",
+                    "struct S { int a; }\n"
+                    "int take(S s) { return s.a; }\n"
+                    "int main() { return 0; }\n");
+    expect_rejected("struct return",
+                    "struct S { int a; }\n"
+                    "S give() { S s; return s; }\n"
+                    "int main() { return 0; }\n");
+    expect_rejected("struct cast",
+                    "struct S { int a; }\n"
+                    "int main() { S s; S t = (S)s; return 0; }\n");
+    expect_rejected("nominal with pointer base",
+                    "type P int*\n"
+                    "int main() { P p; return 0; }\n");
+    expect_rejected("nominal with array base",
+                    "type A int[2]\n"
+                    "int main() { A a; return 0; }\n");
+    expect_rejected("pointer member access",
+                    "struct S { int x; }\n"
+                    "int main() { S s; return (&s)->x; }\n");
+    expect_rejected("nominal global cast initializer",
+                    "type U int\n"
+                    "U g = (U)1;\n"
+                    "int main() { return 0; }\n");
+}
+
 void test_rejections() {
     expect_rejected("increment in for step",
                     "int main() { for (int i = 0; i < 1; i++) { } return 0; }");
-    expect_rejected("top-level struct",
-                    "struct S { int a; } int main() { return 0; }");
-    expect_rejected("top-level enum",
-                    "enum E { A, B } int main() { return 0; }");
-    expect_rejected("top-level type declaration",
-                    "type UserID int int main() { return 0; }");
     expect_rejected("pointer local",
                     "int main() { int x = 1; int* p = &x; return x; }");
     expect_rejected("reference local",
@@ -2259,8 +3389,6 @@ void test_rejections() {
                     "int main() { int[2] a = {1, 2}; return 0; }");
     expect_rejected("host call",
                     "int main() { print(1); return 0; }");
-    expect_rejected("explicit cast",
-                    "int main() { return (int)1; }");
     expect_rejected("sizeof",
                     "int main() { unsigned long s = sizeof(int); return 0; }");
     expect_rejected("null literal",
@@ -2289,7 +3417,7 @@ void test_rejections() {
         "int f() { } int main() { return 0; }");
     expect_rejected(
         "unsupported default expression",
-        "int f(int a = (int)1) { return a; } int main() { return f(); }");
+        "int f(int a = true ? 1 : 2) { return a; } int main() { return f(); }");
     expect_rejected(
         "unsupported construct location",
         "int main() {\n"
@@ -2344,7 +3472,23 @@ int main() {
     test_void_function();
     test_forward_declaration_is_deduplicated();
     test_no_main_required();
+    test_composite_type_table();
+    test_unused_unsupported_named_types_are_skipped();
+    test_struct_local_initialization_copy_and_fields();
+    test_struct_initializer_list_missing_nested();
+    test_struct_global_zero_and_field_access();
+    test_struct_global_copy_and_read();
+    test_enum_values_fields_params_and_returns();
+    test_enum_globals_and_unary_constants();
+    test_enum_arithmetic_and_switch();
+    test_nominal_scalar_casts_params_and_returns();
+    test_nominal_scalar_field();
+    test_nominal_scalar_derived_base();
+    test_explicit_scalar_cast_expression();
+    test_namespaced_enum();
+    test_recursive_struct_zero_initialization();
     test_global_rejections();
+    test_composite_rejections();
     test_rejections();
 
     std::cout << passed << " passed, " << failed << " failed\n";

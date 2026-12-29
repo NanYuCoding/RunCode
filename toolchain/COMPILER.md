@@ -4,9 +4,11 @@
 > 遵守 `language/` 语言规范版本 1。
 >
 > M0 实现注记：当前实现前端（词法/语法/M0 类型检查）、临时 AST 解释执行，
-> 以及标量 M0 子集的 RCIF1 lowering（RunCodeCompiler emit-rcif），
+> 以及标量/struct/enum/nominal-scalar M0 子集的 RCIF1 lowering（RunCodeCompiler emit-rcif），
 > 现可生成 if/else、while、do/while、for、switch、break/continue 的 CFG，
-> 以及标量全局变量的 GLOBAL / ADDR_GLOBAL + STORE 与 GLOBALS 表。
+> 标量全局变量的 GLOBAL / ADDR_GLOBAL + STORE 与 GLOBALS 表，
+> 以及 struct（字段/初始化/拷贝）、enum、nominal scalar 与显式标量 CAST；
+> 数组、指针/引用、函数值、struct ABI 尚未 lowering。
 > 后端格式库（D37 ISA / D17 RCIF1 / D39 RCS1 的编码与校验）已实现；
 > 其余 M0 结构尚未 lowering，RCS1 产出、JIT/AOT 尚未实现。M0 范围见
 > `MVP.md`，冻结规则见 `M0-FREEZE.md`。
