@@ -314,10 +314,9 @@ magic suffix = 1
   toolchain/tests/{isa,rcif,rcs,rcif_lowering,d37_backend,rcs_emitter}_tests.cpp
 
 未实现：
-  Runner verifier / AOT
+  Runner AOT
   签名块、缓存布局
   RCS1 真实 RELOCS/跨模块代码改写、Debug/异常表、AOT
-  完整 D37 verifier/预校验
 ```
 
 ```text
@@ -370,13 +369,14 @@ D17 RCIF1：
   compound/++--、sizeof、null、exit、host CALL_NATIVE/IMPORTS、运行时全局初始化、
   struct 按值 ABI、nominal array/pointer base、空 struct size=align=1；
   剩余边界：整数组 ABI/边界检查、rvalue array/struct targets、named pointee const；
-  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集（含函数值/间接调用）；AOT 尚未实现
+  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集（含函数值/间接调用）；D37 预执行 verifier 已覆盖 111/111 M0 正例；AOT 尚未实现
   D37 backend stage 1：D17→D37Function 已实现（604 checks；JMP/JZ/JNZ target 放 a、
   CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6）；RCS1 stage 1 已把 D37Function/
   D37Module 编码为 RCSM1 模块与 RCS1 容器（1345 checks；emit-rcs）；RCS1 loader/
   linker stage 1 已实现（654 checks；load-rcs；目标选择/符号/imports/init 顺序）；
   D37 VM stage 2 已实现（1516 checks；run-rcs；M0 正例 110 run + 1 check 全通过）；
-  D37 JIT stage 2C 已实现（2769 checks；run-jit-rcs；M0 正例 110/110 全通过）；仍无 AOT
+  D37 JIT stage 2C 已实现（2769 checks；run-jit-rcs；M0 正例 110/110 全通过）；
+  D37 verifier 已实现（596 checks；111/111 M0 正例；verify-rcs）；仍无 AOT
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
   UNREACHABLE；CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
   init Function symbol_id=0、函数 id=Nf+1）；CFG/stack 约定见 rcif_lowering.hpp
@@ -456,8 +456,19 @@ D37 JIT stage 2C：
 ```
 
 ```text
+D37 预执行 verifier：
+  RunCodeCLI verify-rcs <file.rcs>：load_and_link_rcs -> verify_loaded_program。
+  API：verify_loaded_program(LoadedProgram&, Diagnostics&)，错误码 E_D37_VERIFY。
+  覆盖：全选模块/函数、TypeTable 布局、常量/global/init、完整 CFG/类型/栈
+  dataflow、locals/globals/address、aggregate field/elem/stride、CALL/CALL_EXT/
+  CALL_INDIRECT/LOAD_FUNC/function values、入口候选、flags/aux；不执行代码。
+  仍拒绝：method/virtual、heap、static、checked、未实现 opcode、非 M0 类型/常量；
+  动态索引 bounds 仍由 VM/JIT 运行时检查。
+```
+
+```text
 当前完整链路：format -> D17 lowerer -> D37 backend -> RCS1 emitter ->
-RCS1 loader/linker stage 1 -> D37 VM stage 2 / D37 JIT stage 2C；可产 .rci/.rcs、
-可 load-rcs、run-rcs 与 run-jit-rcs 均可执行完整 M0 正例集。
-仍无 AOT；M0 默认 run 仍走 AST 解释器。
+RCS1 loader/linker stage 1 -> D37 verifier -> D37 VM stage 2 / D37 JIT stage 2C；
+可产 .rci/.rcs、可 load-rcs、verify-rcs、run-rcs 与 run-jit-rcs 均可执行完整
+M0 正例集。仍无 AOT；M0 默认 run 仍走 AST 解释器。
 ```

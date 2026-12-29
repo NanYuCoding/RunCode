@@ -5,7 +5,8 @@
 > 负责 RCS1 模块装载、链接、JIT、执行、缓存。
 >
 > 实现注记：当前有 M0 AST 解释器、D37 VM stage 2（完整 M0 正例集）与
-> D37 JIT stage 2C（x86-64 aggregate/指针/函数值/完整 M0 正例集）；
+> D37 JIT stage 2C（x86-64 aggregate/指针/函数值/完整 M0 正例集）与
+> D37 pre-execution verifier；
 > D37 ISA / D17 RCIF1 / D39 RCS1 的格式编码、RCS1 发射与 loader/linker stage 1
 > 已实现，但 JIT 非 M0 功能、缓存、Worker 调度尚未实现。
 
@@ -51,9 +52,9 @@ JIT
 
 ```text
 当前 stage 1+2：读 RCS1 → target 选择 → 模块/CODE 解析 → 符号/imports →
-init 顺序 → LoadedProgram；随后 D37 VM stage 2 与 D37 JIT stage 2C
-均可执行完整 M0 正例集。
-未做：重定位应用、非 M0 JIT 功能、缓存、Worker、完整 verifier。
+init 顺序 → LoadedProgram；随后 D37 verifier 可预校验，D37 VM stage 2 与
+D37 JIT stage 2C 均可执行完整 M0 正例集。
+未做：重定位应用、非 M0 JIT 功能、缓存、Worker。
 ```
 
 ```text

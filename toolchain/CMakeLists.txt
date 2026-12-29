@@ -33,6 +33,7 @@ target_link_libraries(rc_compiler PUBLIC rc_format)
 
 add_library(rc_backend STATIC
     backend/src/d37_backend.cpp
+    backend/src/d37_verifier.cpp
     backend/src/rcs_emitter.cpp
     backend/src/rcs_loader.cpp
 )

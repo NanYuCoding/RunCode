@@ -1,3 +1,4 @@
+#include "rc/backend/d37_verifier.hpp"
 #include "rc/backend/rcs_loader.hpp"
 #include "rc/compiler/compiler.hpp"
 #include "rc/runner/d37_jit.hpp"
@@ -33,6 +34,7 @@ void print_help() {
               << "  RunCodeCLI run-rcs <file.rcs>\n"
               << "  RunCodeCLI run-jit-rcs <file.rcs>\n"
               << "  RunCodeCLI load-rcs <file.rcs>\n"
+              << "  RunCodeCLI verify-rcs <file.rcs>\n"
               << "  RunCodeCLI --version\n"
               << "  RunCodeCLI --help\n";
 }
@@ -155,6 +157,47 @@ int load_rcs_file(const std::string& path) {
     return 0;
 }
 
+int verify_rcs_file(const std::string& path) {
+    bool read_ok = false;
+    const std::string bytes = read_file(path, read_ok);
+    if (!read_ok) {
+        std::cerr << "RunCodeCLI: cannot open " << path << '\n';
+        return 2;
+    }
+
+    rc::format::Bytes container(
+        reinterpret_cast<const std::uint8_t*>(bytes.data()),
+        reinterpret_cast<const std::uint8_t*>(bytes.data()) + bytes.size());
+    rc::backend::LoadedProgram program;
+    rc::Diagnostics diagnostics;
+    if (!rc::backend::load_and_link_rcs(container, program, diagnostics)) {
+        std::cerr << diagnostics.format(path);
+        return 1;
+    }
+
+    rc::Diagnostics verify_diagnostics;
+    if (!rc::backend::verify_loaded_program(program, verify_diagnostics)) {
+        std::cerr << verify_diagnostics.format(path);
+        return 1;
+    }
+
+    std::size_t function_count = 0;
+    std::size_t global_count = 0;
+    std::size_t import_count = 0;
+    std::size_t init_count = 0;
+    for (const rc::backend::LoadedModule& module : program.modules) {
+        function_count += module.functions.size();
+        global_count += module.globals.size();
+        import_count += module.imports.size();
+        init_count += module.init_functions.size();
+    }
+    std::cout << "RCS1 verify OK: " << program.modules.size()
+              << " module(s), " << function_count << " function(s), "
+              << global_count << " global(s), " << import_count
+              << " import(s), " << init_count << " init function(s)\n";
+    return 0;
+}
+
 int run_rcs_file(const std::string& path) {
     bool read_ok = false;
     const std::string bytes = read_file(path, read_ok);
@@ -247,6 +290,9 @@ int main(int argc, char** argv) {
     }
     if (command == "load-rcs") {
         return load_rcs_file(path);
+    }
+    if (command == "verify-rcs") {
+        return verify_rcs_file(path);
     }
 
     print_help();
