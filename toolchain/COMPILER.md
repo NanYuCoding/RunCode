@@ -12,13 +12,14 @@
 > CALL_NATIVE/IMPORTS、函数值/函数指针、运行时全局初始化、struct 按值 ABI、
 > nominal array/pointer base；M0 正例 fixture 96/96 已可 emit-rcif。
 > D37 后端 stage 1（D17→D37Function，604 checks）、RCS1 容器 stage 1
-> （D37→RCSM1/RCS1，1345 checks，emit-rcs）与 RCS1 loader/linker stage 1
-> （654 checks，load-rcs）已实现；JIT/AOT 尚未实现。
+> （D37→RCSM1/RCS1，1345 checks，emit-rcs）、RCS1 loader/linker stage 1
+> （654 checks，load-rcs）与 D37 VM stage 1（1113 checks，run-rcs）已实现；
+> JIT/AOT 尚未实现。
 > 整数组 ABI/边界检查、rvalue array/struct targets、named pointee const、
 > RCS1 真实重定位/跨模块代码改写尚未实现。
 > 后端格式库（D37 ISA / D17 RCIF1 / D39 RCS1 的编码与校验）已实现；
-> D17 lowering、D37 后端、RCS1 容器 stage 1 与 loader/linker stage 1 已串通；
-> JIT/AOT 尚未实现。M0 范围见
+> D17 lowering、D37 后端、RCS1 容器 stage 1、loader/linker stage 1 与
+> D37 VM stage 1 已串通；JIT/AOT 尚未实现。M0 范围见
 > `MVP.md`，冻结规则见 `M0-FREEZE.md`。
 
 ## 1. 职责

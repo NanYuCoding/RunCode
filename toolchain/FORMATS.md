@@ -317,6 +317,7 @@ magic suffix = 1
   Runner verifier / JIT / AOT
   签名块、缓存布局
   RCS1 真实 RELOCS/跨模块代码改写、Debug/异常表、AOT
+  D37 VM stage 2（struct/数组/指针/函数值/import 完整 ABI）
 ```
 
 ```text
@@ -369,12 +370,12 @@ D17 RCIF1：
   compound/++--、sizeof、null、exit、host CALL_NATIVE/IMPORTS、运行时全局初始化、
   struct 按值 ABI、nominal array/pointer base、空 struct size=align=1；
   剩余边界：整数组 ABI/边界检查、rvalue array/struct targets、named pointee const；
-  运行时执行链 RCS1/D37 JIT 尚未实现
+  运行时执行链 D37 VM stage 1 已可执行标量/控制/直接调用；JIT 尚未实现
   D37 backend stage 1：D17→D37Function 已实现（604 checks；JMP/JZ/JNZ target 放 a、
   CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6）；RCS1 stage 1 已把 D37Function/
   D37Module 编码为 RCSM1 模块与 RCS1 容器（1345 checks；emit-rcs）；RCS1 loader/
   linker stage 1 已实现（654 checks；load-rcs；目标选择/符号/imports/init 顺序）；
-  仍无 JIT
+  D37 VM stage 1 已实现（1113 checks；run-rcs；标量/控制/直接调用）；仍无 JIT
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
   UNREACHABLE；CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
   init Function symbol_id=0、函数 id=Nf+1）；CFG/stack 约定见 rcif_lowering.hpp
@@ -424,7 +425,20 @@ RCS1 loader/linker stage 1：
 ```
 
 ```text
+D37 VM stage 1：
+  RunCodeCLI run-rcs <file.rcs>：load_and_link_rcs -> D37VM -> ExecutionResult。
+  支持：标量/枚举/nominal-scalar/float/double、locals/params/globals、整/浮点
+  算术/位/比较/逻辑、if/while/for、直接 CALL/递归、CALL_EXT host::print 与
+  已解析跨模块 Func import、EXIT、CONVERT、LOCAL_ADDR/GLOBAL_ADDR/LOAD_IND/
+  STORE_IND；模块 init 顺序先跑隐藏 init 函数再跑 entry。
+  未支持（执行到即报错）：LOAD_FUNC/CALL_INDIRECT、struct/数组/指针/函数值、
+  field/elem、NEW/DELETE/COPY/MOVE/DESTROY、异常/static、checked flags。
+  未实现 JIT/AOT；stage 1 不提供完整 D37 §11 verifier。
+```
+
+```text
 当前完整链路：format -> D17 lowerer -> D37 backend -> RCS1 emitter ->
-RCS1 loader/linker stage 1；可产 .rci/.rcs、可 load-rcs 校验/链接，
-但仍不能执行字节码。M0 仍由 AST 解释器执行。
+RCS1 loader/linker stage 1 -> D37 VM stage 1；可产 .rci/.rcs、可 load-rcs
+校验/链接、可 run-rcs 执行标量/控制/直接调用子集。仍不能执行 struct/数组/
+指针/函数值，仍无 JIT/AOT；M0 默认 run 仍走 AST 解释器。
 ```

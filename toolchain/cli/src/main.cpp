@@ -1,5 +1,6 @@
 #include "rc/backend/rcs_loader.hpp"
 #include "rc/compiler/compiler.hpp"
+#include "rc/runner/d37_vm.hpp"
 #include "rc/runner/interpreter.hpp"
 
 #include <cstddef>
@@ -28,6 +29,7 @@ void print_help() {
               << "Usage:\n"
               << "  RunCodeCLI check <file.rc>\n"
               << "  RunCodeCLI run <file.rc>\n"
+              << "  RunCodeCLI run-rcs <file.rcs>\n"
               << "  RunCodeCLI load-rcs <file.rcs>\n"
               << "  RunCodeCLI --version\n"
               << "  RunCodeCLI --help\n";
@@ -151,6 +153,34 @@ int load_rcs_file(const std::string& path) {
     return 0;
 }
 
+int run_rcs_file(const std::string& path) {
+    bool read_ok = false;
+    const std::string bytes = read_file(path, read_ok);
+    if (!read_ok) {
+        std::cerr << "RunCodeCLI: cannot open " << path << '\n';
+        return 2;
+    }
+
+    rc::format::Bytes container(
+        reinterpret_cast<const std::uint8_t*>(bytes.data()),
+        reinterpret_cast<const std::uint8_t*>(bytes.data()) + bytes.size());
+    rc::backend::LoadedProgram program;
+    rc::Diagnostics diagnostics;
+    if (!rc::backend::load_and_link_rcs(container, program, diagnostics)) {
+        std::cerr << diagnostics.format(path);
+        return 1;
+    }
+
+    rc::D37VM vm(program, [](int64_t value) { std::cout << value << '\n'; });
+    const rc::ExecutionResult result = vm.run();
+    if (!result.ok) {
+        std::cerr << "runtime error[" << result.error_code << "]: "
+                  << result.error_message << '\n';
+        return 1;
+    }
+    return result.exit_code;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -178,6 +208,9 @@ int main(int argc, char** argv) {
     }
     if (command == "run") {
         return run_file(path);
+    }
+    if (command == "run-rcs") {
+        return run_rcs_file(path);
     }
     if (command == "load-rcs") {
         return load_rcs_file(path);

@@ -39,3 +39,7 @@ add_test(NAME rc_rcs_emitter_tests COMMAND rc_rcs_emitter_tests $<TARGET_FILE:Ru
 add_executable(rc_rcs_loader_tests rcs_loader_tests.cpp)
 target_link_libraries(rc_rcs_loader_tests PRIVATE rc_backend rc_compiler)
 add_test(NAME rc_rcs_loader_tests COMMAND rc_rcs_loader_tests $<TARGET_FILE:RunCodeCLI>)
+
+add_executable(rc_d37_vm_tests d37_vm_tests.cpp)
+target_link_libraries(rc_d37_vm_tests PRIVATE RunCodeRunner rc_backend rc_compiler)
+add_test(NAME rc_d37_vm_tests COMMAND rc_d37_vm_tests $<TARGET_FILE:RunCodeCLI>)
