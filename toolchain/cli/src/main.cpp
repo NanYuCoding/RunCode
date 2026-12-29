@@ -1,5 +1,6 @@
 #include "rc/backend/rcs_loader.hpp"
 #include "rc/compiler/compiler.hpp"
+#include "rc/runner/d37_jit.hpp"
 #include "rc/runner/d37_vm.hpp"
 #include "rc/runner/interpreter.hpp"
 
@@ -30,6 +31,7 @@ void print_help() {
               << "  RunCodeCLI check <file.rc>\n"
               << "  RunCodeCLI run <file.rc>\n"
               << "  RunCodeCLI run-rcs <file.rcs>\n"
+              << "  RunCodeCLI run-jit-rcs <file.rcs>\n"
               << "  RunCodeCLI load-rcs <file.rcs>\n"
               << "  RunCodeCLI --version\n"
               << "  RunCodeCLI --help\n";
@@ -181,6 +183,34 @@ int run_rcs_file(const std::string& path) {
     return result.exit_code;
 }
 
+int run_jit_rcs_file(const std::string& path) {
+    bool read_ok = false;
+    const std::string bytes = read_file(path, read_ok);
+    if (!read_ok) {
+        std::cerr << "RunCodeCLI: cannot open " << path << '\n';
+        return 2;
+    }
+
+    rc::format::Bytes container(
+        reinterpret_cast<const std::uint8_t*>(bytes.data()),
+        reinterpret_cast<const std::uint8_t*>(bytes.data()) + bytes.size());
+    rc::backend::LoadedProgram program;
+    rc::Diagnostics diagnostics;
+    if (!rc::backend::load_and_link_rcs(container, program, diagnostics)) {
+        std::cerr << diagnostics.format(path);
+        return 1;
+    }
+
+    rc::D37JIT jit(program, [](int64_t value) { std::cout << value << '\n'; });
+    const rc::ExecutionResult result = jit.run();
+    if (!result.ok) {
+        std::cerr << "JIT error[" << result.error_code << "]: "
+                  << result.error_message << '\n';
+        return 1;
+    }
+    return result.exit_code;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -211,6 +241,9 @@ int main(int argc, char** argv) {
     }
     if (command == "run-rcs") {
         return run_rcs_file(path);
+    }
+    if (command == "run-jit-rcs") {
+        return run_jit_rcs_file(path);
     }
     if (command == "load-rcs") {
         return load_rcs_file(path);

@@ -314,7 +314,7 @@ magic suffix = 1
   toolchain/tests/{isa,rcif,rcs,rcif_lowering,d37_backend,rcs_emitter}_tests.cpp
 
 未实现：
-  Runner verifier / JIT / AOT
+  Runner verifier / JIT stage 2 / AOT
   签名块、缓存布局
   RCS1 真实 RELOCS/跨模块代码改写、Debug/异常表、AOT
   完整 D37 verifier/预校验
@@ -370,12 +370,13 @@ D17 RCIF1：
   compound/++--、sizeof、null、exit、host CALL_NATIVE/IMPORTS、运行时全局初始化、
   struct 按值 ABI、nominal array/pointer base、空 struct size=align=1；
   剩余边界：整数组 ABI/边界检查、rvalue array/struct targets、named pointee const；
-  运行时执行链 D37 VM stage 2 已可执行完整 M0 正例集（aggregate/指针/引用/函数值/全局初始化）；JIT 尚未实现
+  运行时执行链 D37 VM stage 2 已可执行完整 M0 正例集；D37 JIT stage 1 已原生执行整数标量/控制子集；JIT stage 2/AOT 尚未实现
   D37 backend stage 1：D17→D37Function 已实现（604 checks；JMP/JZ/JNZ target 放 a、
   CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6）；RCS1 stage 1 已把 D37Function/
   D37Module 编码为 RCSM1 模块与 RCS1 容器（1345 checks；emit-rcs）；RCS1 loader/
   linker stage 1 已实现（654 checks；load-rcs；目标选择/符号/imports/init 顺序）；
-  D37 VM stage 2 已实现（1516 checks；run-rcs；M0 正例 110 run + 1 check 全通过）；仍无 JIT
+  D37 VM stage 2 已实现（1516 checks；run-rcs；M0 正例 110 run + 1 check 全通过）；
+  D37 JIT stage 1 已实现（1138 checks；run-jit-rcs；36/110 M0 run 正例无差异，其余 JIT 拒绝）；仍无 JIT stage 2/AOT
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
   UNREACHABLE；CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
   init Function symbol_id=0、函数 id=Nf+1）；CFG/stack 约定见 rcif_lowering.hpp
@@ -432,13 +433,27 @@ D37 VM stage 2：
   host::print 与已解析跨模块 Func import、EXIT、CONVERT、边界/空指针错误。
   运行时以 cell id + offset 的 8B address handle 表示指针；函数 handle 为
   module+function；cells 在 run 内按 M0 shared_ptr 语义保留。
-  仍不实现：JIT/AOT、部分 D37 验证器/异常/static/checked、heap/new/delete、
+  仍不实现：JIT stage 2/AOT、部分 D37 验证器/异常/static/checked、heap/new/delete、
   方法/虚调用、Type/Const/Global imports、debug/真实 RELOCS 跨模块代码改写。
 ```
 
 ```text
+D37 JIT stage 1：
+  RunCodeCLI run-jit-rcs <file.rcs>：load_and_link_rcs -> D37JIT -> ExecutionResult。
+  自研 x86-64 代码生成（无 LLVM/外部 JIT/无 g++ 运行时），Windows VirtualAlloc
+  RW→RX（POSIX mmap/mprotect 路径已写）；自定义 ABI fn(runtime, argv, argc)，
+  Windows 64 ABI shadow/alignment，RBP/RBX callee-save。
+  支持：整数/布尔标量、locals/params/globals、内部 local/global 地址、算术/位/
+  比较/逻辑、转换、控制流、直接 CALL/递归、host::print、隐藏 init、EXIT；
+  类型/栈静态分析恢复宽度/符号；10M steps、1024 深度、256KiB native stack 限。
+  明确拒绝：float/double、aggregate/数组/指针/引用/函数值/间接调用、field/elem、
+  跨模块 resolved imports、非 print host、heap/static/method/异常/checked 等。
+  整程序任一函数超范围则拒绝（不回退 VM）。
+```
+
+```text
 当前完整链路：format -> D17 lowerer -> D37 backend -> RCS1 emitter ->
-RCS1 loader/linker stage 1 -> D37 VM stage 2；可产 .rci/.rcs、可 load-rcs
-校验/链接、可 run-rcs 执行完整 M0 正例集。仍无 JIT/AOT；M0 默认 run 仍走
-AST 解释器，D37 VM 是独立执行路径。
+RCS1 loader/linker stage 1 -> D37 VM stage 2 / D37 JIT stage 1；可产 .rci/.rcs、
+可 load-rcs、run-rcs 执行完整 M0 正例集、run-jit-rcs 执行整数标量/控制子集。
+仍无 JIT stage 2/AOT；M0 默认 run 仍走 AST 解释器。
 ```

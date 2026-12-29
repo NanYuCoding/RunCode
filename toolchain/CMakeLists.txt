@@ -45,6 +45,7 @@ target_link_libraries(rc_backend PUBLIC rc_format)
 add_library(RunCodeRunner STATIC
     runner/src/interpreter.cpp
     runner/src/d37_vm.cpp
+    runner/src/d37_jit.cpp
 )
 target_include_directories(RunCodeRunner PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/runner/include
