@@ -1997,6 +1997,15 @@ bool Lowerer::collect_globals() {
         const VariableDecl& decl = *top.variable;
 
         if (decl.type && decl.type->kind == TypeKind::Reference) {
+            if (decl.type->is_rvalue) {
+                return fail(decl.location,
+                            "global variable '" + decl.name + "' has type " +
+                                describe_type(decl.type) +
+                                " (an rvalue reference); rvalue reference "
+                                "globals are not supported by the M0 RCIF "
+                                "lowering subset (rvalue references are limited "
+                                "to function parameters and returns)");
+            }
             return fail(decl.location,
                         "global variable '" + decl.name + "' has type " +
                             describe_type(decl.type) +
@@ -2241,12 +2250,7 @@ bool Lowerer::validate_reference_type(const TypePtr& type,
     if (!type || type->kind != TypeKind::Reference) {
         return fail(location, context + " is not a reference type");
     }
-    if (type->is_rvalue) {
-        return fail(location,
-                    context + " is " + describe_type(type) +
-                        " (an rvalue reference); rvalue references are not "
-                        "supported by the M0 RCIF lowering subset");
-    }
+    const bool is_rvalue = type->is_rvalue;
     target = type->element;
     if (!target) {
         return fail(location,
@@ -2284,6 +2288,26 @@ bool Lowerer::validate_reference_type(const TypePtr& type,
                         describe_type(target) +
                         ", which is not supported by the M0 RCIF lowering subset");
     }
+    if (is_rvalue) {
+        // M0 represents an rvalue reference by materializing the caller's
+        // argument into a plain local slot and by returning the target value
+        // directly. Only scalar-like targets (including pointers) have a
+        // value representation that can be copied this way; arrays, structs
+        // and nominal composites have no value ABI in this pass.
+        if (target_class != TypeClass::Scalar &&
+            target_class != TypeClass::Enum &&
+            target_class != TypeClass::NominalScalar &&
+            target_class != TypeClass::Pointer) {
+            return fail(location,
+                        context + " has target type " + describe_type(target) +
+                            ", which is not a representable rvalue-reference "
+                            "target in the M0 RCIF lowering subset (rvalue "
+                            "references are limited to scalar, enum, "
+                            "nominal-scalar and pointer targets; array, struct "
+                            "and nominal-composite targets are rejected)");
+        }
+        return true;
+    }
     if (target_class != TypeClass::Scalar &&
         target_class != TypeClass::Enum &&
         target_class != TypeClass::NominalScalar &&
@@ -2314,13 +2338,19 @@ std::uint64_t Lowerer::intern_reference_type(const TypePtr& type) {
     // in the interning key; the target's constness is carried by the target
     // record (named targets follow the existing no-const-variant rule).
     const bool reference_is_const = type->is_const;
-    std::string key = "R:" + std::to_string(target_type_id);
+    const bool reference_is_rvalue = type->is_rvalue;
+    // RvalueReference records use a separate key namespace so a `T&` and a
+    // `T&&` signature type never alias the same TYPES entry. The lvalue key
+    // stays "R:<target>" to preserve existing type ids and ordering.
+    std::string key =
+        (reference_is_rvalue ? "Rr:" : "R:") + std::to_string(target_type_id);
     if (reference_is_const) key += ":c";
     auto found = type_ids_.find(key);
     if (found != type_ids_.end()) return found->second;
 
     rcif::TypeRecord record;
-    record.kind = rcif::TypeKind::Reference;
+    record.kind = reference_is_rvalue ? rcif::TypeKind::RvalueReference
+                                      : rcif::TypeKind::Reference;
     record.base_type_id = target_type_id;
     if (reference_is_const) record.flags |= rcif::kTypeFlagConst;
     return add_type(key, std::move(record));
@@ -3080,6 +3110,29 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
                             "' returns no value");
         }
         if (return_type && return_type->kind == TypeKind::Reference) {
+            if (return_type->is_rvalue) {
+                // M0 rvalue-reference returns return the target value, not a
+                // persistent address. The Function/signature still records the
+                // RvalueReference return type; RET uses the target value type
+                // and no return temporary or global is created.
+                const TypePtr& target = return_type->element;
+                if (!target) {
+                    return fail(statement->location,
+                                "rvalue-reference return of function '" +
+                                    current_entry_->decl->name +
+                                    "' has no target type in the M0 RCIF "
+                                    "lowering pass");
+                }
+                if (!lower_value_as(statement->expr, target,
+                                    statement->expr->location)) {
+                    return false;
+                }
+                const std::uint64_t target_type_id = value_type_id(target);
+                if (failed_) return false;
+                emit(rcif::Opcode::Ret, target_type_id);
+                terminated_ = true;
+                return true;
+            }
             // A reference return yields the address of the returned lvalue.
             // The checker has already verified that the expression is an
             // lvalue of the target type (and const-correct); this pass only
@@ -3441,6 +3494,15 @@ bool Lowerer::lower_local(const VariableDeclPtr& var) {
         return fail(SourceLocation{}, "incomplete local variable declaration");
     }
     if (var->type && var->type->kind == TypeKind::Reference) {
+        if (var->type->is_rvalue) {
+            return fail(var->location,
+                        "local variable '" + var->name + "' has type " +
+                            describe_type(var->type) +
+                            " (an rvalue reference); rvalue reference locals "
+                            "(including auto&&) are not supported by the M0 RCIF "
+                            "lowering subset (rvalue references are limited to "
+                            "function parameters and returns)");
+        }
         TypePtr target;
         if (!validate_reference_type(
                 var->type, var->location,
@@ -4635,6 +4697,41 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
                                 "(reference parameters have no default value in "
                                 "the M0 RCIF lowering subset)");
             }
+            if (param.type->is_rvalue) {
+                // M0 rvalue-reference argument: evaluate the rvalue argument
+                // value and materialize it in a hidden local temporary in the
+                // caller, then pass that temporary's address. The temporary is
+                // a real local slot (no user-visible name), counts in
+                // local_count and lies at a deterministic slot allocated here.
+                // Mutations through the callee's parameter affect only this
+                // copy, never the caller's original object.
+                if (!target) {
+                    return fail(expression->args[i]->location,
+                                "rvalue-reference argument " +
+                                    std::to_string(i + 1) + " of '" + name +
+                                    "' has no target type in the M0 RCIF "
+                                    "lowering pass");
+                }
+                const std::uint64_t temp_slot = local_count_;
+                ++local_count_;
+                if (!lower_value_as(expression->args[i], target,
+                                    expression->args[i]->location)) {
+                    return false;
+                }
+                const std::uint64_t target_type_id = value_type_id(target);
+                if (failed_) return false;
+                const std::uint64_t pointer_type_id =
+                    intern_pointer_type(target_type_id);
+                if (failed_) return false;
+                emit(rcif::Opcode::AddrLocal, pointer_type_id,
+                     {rcif::Operand::immediate(temp_slot)});
+                emit(rcif::Opcode::Store, 0);
+                if (failed_) return false;
+                emit(rcif::Opcode::AddrLocal, pointer_type_id,
+                     {rcif::Operand::immediate(temp_slot)});
+                if (failed_) return false;
+                continue;
+            }
             if (!emit_lvalue_address(expression->args[i])) return false;
             continue;
         }
@@ -4671,10 +4768,29 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
         }
     }
 
-    const std::uint64_t call_type_id =
-        entry.decl->return_type && entry.decl->return_type->kind == TypeKind::Void
-            ? 0
-            : entry.return_type_id;
+    // An lvalue-reference return keeps the Reference record as the CALL
+    // type_ref and pushes the target address. An rvalue-reference return is a
+    // value return in M0: CALL's type_ref is the target value type and the
+    // stack receives the target value. The Function signature still records
+    // the RvalueReference return type.
+    std::uint64_t call_type_id = 0;
+    const TypePtr& entry_return = entry.decl->return_type;
+    if (entry_return && entry_return->kind == TypeKind::Reference &&
+        entry_return->is_rvalue) {
+        const TypePtr& target = entry_return->element;
+        if (!target) {
+            return fail(expression->location,
+                        "call to rvalue-reference-returning function '" + name +
+                            "' has no resolved target type in the M0 RCIF "
+                            "lowering pass");
+        }
+        call_type_id = value_type_id(target);
+        if (failed_) return false;
+    } else if (entry_return && entry_return->kind == TypeKind::Void) {
+        call_type_id = 0;
+    } else {
+        call_type_id = entry.return_type_id;
+    }
     emit(rcif::Opcode::Call, call_type_id,
          {rcif::Operand::symbol_id(entry.symbol_id)});
     return !failed_;

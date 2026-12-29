@@ -371,8 +371,9 @@ D17 RCIF1：
   struct 数组成员、全局零数组；无边界检查、无整数组拷贝/ABI）；指针（nullptr、
   取址/解引用、->、p[i]、指针转换/比较、struct/数组指针、指针字段；无指针算术、
   bounds、全局非零指针初始化）；lvalue 引用（T& 局部/参数/返回、引用返回调用
-  的 lvalue 用法、const/auto&、引用链/重载）；rvalue 引用、函数值、struct ABI、
-  数组边界检查与全局数组/指针非零初始化尚未 lowering
+  的 lvalue 用法、const/auto&、引用链/重载）；rvalue 引用（T&& 参数临时物化/
+  返回按值、函数签名保留 RvalueReference；无 rvalue 局部/字段/数组）、函数值、
+  struct ABI、数组边界检查与全局数组/指针非零初始化尚未 lowering
   D17 IR 伪指令 Pop=0x3C（D05 允许）；CFG/stack 约定见 rcif_lowering.hpp
 ```
 

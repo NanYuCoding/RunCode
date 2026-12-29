@@ -9,9 +9,11 @@
 // scalar/nominal/enum casts, fixed one-dimensional arrays of supported scalar,
 // enum, nominal-scalar, struct and pointer element types, pointer types/values
 // over supported scalar, enum, nominal-scalar, struct, pointer, void and
-// fixed-array pointee types, and lvalue reference types (T&) over every
+// fixed-array pointee types, lvalue reference types (T&) over every
 // representable non-reference target type (scalar, enum, nominal-scalar,
-// struct, fixed array and pointer).
+// struct, fixed array and pointer), and rvalue reference types (T&&) in
+// function parameters and returns over scalar, enum, nominal-scalar and
+// pointer targets.
 //
 // Entry point:
 //   bool lower_to_rcif(const Program&, const HostTable&, RcifFile&, Diagnostics&);
@@ -34,15 +36,20 @@
 //
 // Supported subset:
 //   * function definitions whose return type and parameters are supported
-//     scalar, enum, nominal-scalar, pointer or lvalue reference types (void is
-//     allowed as the return type only), including signed/unsigned
-//     char/short/int/long, bool, float, double, const-qualified scalars, enum
-//     types, nominal-scalar types, pointer types over representable pointees,
-//     and lvalue references (T&) over those types, structs, fixed arrays and
-//     pointers. A pointer value is an 8-byte scalar-like value; a reference is
-//     part of the Function type and Symbol signature but is passed and returned
-//     as an 8-byte address. Rvalue references (T&&) and function pointers stay
-//     unsupported;
+//     scalar, enum, nominal-scalar, pointer, lvalue reference or (for
+//     parameters and returns only) rvalue reference types (void is allowed as
+//     the return type only), including signed/unsigned char/short/int/long,
+//     bool, float, double, const-qualified scalars, enum types, nominal-scalar
+//     types, pointer types over representable pointees, lvalue references
+//     (T&) over those types plus structs, fixed arrays and pointers, and
+//     rvalue references (T&&) over scalar, enum, nominal-scalar and pointer
+//     targets. A pointer value is an 8-byte scalar-like value; an lvalue
+//     reference is part of the Function type and Symbol signature and is
+//     passed and returned as an 8-byte address; an rvalue-reference parameter
+//     is part of the function signature but is passed as the address of a
+//     caller-materialized temporary, and an rvalue-reference return is
+//     represented as a value return (see "Rvalue references" below).
+//     Function pointers stay unsupported;
 //   * scalar, enum, nominal-scalar and pointer local declarations, with an
 //     initializer or zero-initialized (a pointer with no initializer or a
 //     nullptr initializer becomes a null pointer constant);
@@ -206,9 +213,15 @@
 //   * statements, blocks, empty statements and expression statements.
 //
 // Explicitly rejected with E_LOWER_UNSUPPORTED:
-//   * rvalue references (T&&) in every position, even when a newer or
-//     hand-built checker Program accepted them as parameters, returns or
-//     locals. No RvalueReference record is ever emitted;
+//   * rvalue references outside function parameters and returns. Rvalue
+//     reference locals, globals, struct fields, array elements and `auto&&`
+//     are rejected even if a hand-built checker Program supplies them, and an
+//     rvalue reference is never used as a local binding: only the hidden
+//     caller temporary uses an ordinary local slot. Rvalue references whose
+//     target is an array, struct, nominal-composite (a nominal whose base is a
+//     struct), function, another reference or void are rejected; only scalar,
+//     enum, nominal-scalar and pointer targets are representable. These
+//     checks use explicit diagnostics;
 //   * references whose target is void, function, another reference (an
 //     unfolded `T& &`), a nominal-composite type (a nominal whose base is a
 //     nominal struct), or any target the pass cannot represent. Reference
@@ -516,9 +529,16 @@
 //   CALL         has one SymbolId operand (no argc operand; the callee's
 //                signature lives in Symbols). Arguments are pushed left to
 //                right, then CALL is emitted. A non-void return is pushed;
-//                type_ref is the return type, or 0 for a void return.
+//                type_ref is the return type, or 0 for a void return. For a
+//                function returning an lvalue reference the type_ref is the
+//                Reference record and the pushed value is the target address;
+//                for a function returning an rvalue reference the type_ref is
+//                the target value type and the pushed value is the target
+//                value (the Function signature still records RvalueReference).
 //   RET          pops the return value when the function is non-void (no value
-//                for void); type_ref is the return type, or 0 for void.
+//                for void); type_ref is the return type, or 0 for void. An
+//                rvalue-reference return uses the target value type, not the
+//                RvalueReference signature record.
 //   BR/COND_BR   branch to block ids as described above; the stack is empty
 //                across block boundaries.
 //   UNREACHABLE  no stack effect; terminates an unreachable block.
@@ -580,9 +600,52 @@
 // or pointer type. Reference-to-array names are only usable through indexing,
 // member access, address-of, assignment or argument/return positions: loading
 // the whole array as a value is rejected, like any other whole-array read.
-// Rvalue references, references to void/function/reference, nominal-composite
-// targets, reference globals/fields/arrays, pointer-to-reference, reference
-// casts and reference-parameter defaults are not representable.
+// References to void/function/reference, nominal-composite targets, reference
+// globals/fields/arrays, pointer-to-reference, reference casts and
+// reference-parameter defaults are not representable.
+//
+// Rvalue references
+// -----------------
+// D17/M0 convention: an rvalue-reference type `T&&` is kept as part of the
+// Function type and Symbol signature (TYPES contains an RvalueReference record
+// with base_type_id = the target type and the constness carried by the target
+// record), and it is deliberately distinct from the lvalue Reference record.
+// The representation of a value at run time is different, because M0 has no
+// persistent temporary object model:
+//   * rvalue-reference parameters: the caller evaluates the rvalue argument as
+//     a value of the target type and materializes it in a hidden local
+//     temporary in the caller. The hidden temporary is a real local slot
+//     (local_count includes it; it has no user-visible name and its slot is
+//     allocated deterministically at the call site) and the call passes that
+//     temporary's address. The callee's parameter binding copies the incoming
+//     address into an internal Pointer(target) binding exactly like a `T&`
+//     parameter: reads and writes through the parameter affect only the
+//     temporary, which is a copy and never the caller's original object.
+//     Const rvalue-reference parameters are supported; constness is carried
+//     by the target type and enforced by the checker/lowerer. Rvalue
+//     parameters are never defaulted (the checker rejects defaults; the
+//     lowerer keeps its own explicit guard). Multiple rvalue arguments are
+//     evaluated left to right and each gets its own hidden temporary; nested
+//     and recursive calls, checker-selected overloads and rvalue-returning
+//     calls passed as rvalue arguments all use this path;
+//   * rvalue-reference returns: M0 returns an rvalue by value. The return
+//     expression is lowered to a value of the target type (not an address),
+//     RET uses the target value type, and a caller CALL produces the target
+//     value. The Function type and Symbol signature still record the
+//     RvalueReference return type. No return temporary and no global is
+//     created; the value simply travels on the stack. A call to an
+//     rvalue-reference-returning function is therefore a value, never an
+//     lvalue/address: `value() = v`, `&value()` and member/index chains that
+//     would require the call itself to be an lvalue are rejected (where the
+//     checker permits them at all); a call returning an lvalue reference keeps
+//     the existing address-producing behavior.
+//   * The target of an rvalue reference is limited to a supported scalar,
+//     enum, nominal-scalar or pointer type. Array, struct, nominal-composite,
+//     function, reference and void targets are rejected with
+//     E_LOWER_UNSUPPORTED even for hand-built Programs.
+// Rvalue references are not accepted for locals, globals, struct fields,
+// array elements or `auto&&`; those positions are rejected explicitly. Rvalue
+// reference casts and rvalue-reference-parameter defaults remain rejected.
 //
 // Parameters are copied into local slots at entry with ARG + ADDR_LOCAL +
 // STORE, so parameters are assignable locals. For a `T&` parameter the ARG
@@ -590,7 +653,8 @@
 // prologue stores that address into the binding (ADDR_LOCAL of
 // Pointer(Pointer(target)) + STORE). Local slots start at 0 and
 // parameters occupy slots 0..parameter_count-1. local_count includes the
-// parameter copies, every reachable local and hidden switch temps. An
+// parameter copies, every reachable local, hidden switch temps and hidden
+// rvalue-reference argument temporaries. An
 // assignment evaluates the RHS first, then ADDR_LOCAL (local target),
 // ADDR_GLOBAL (global target) or an address chain (field/element/pointer
 // dereference/pointer member target) for the left-hand side, then STORE (D05
@@ -639,11 +703,14 @@
 //      values. An Array record is interned after its element type;
 //      Pointer(element) and Pointer(array) are interned on first use and are
 //      deduplicated deterministically by their base type id plus the pointer
-//      node's own const flag. Reference(target) records are interned when a
-//      reference signature type is resolved (or for any other reference
-//      metadata); the target record is interned first. Reference locals do not
-//      intern a Reference record: their internal slot is a Pointer(target)
-//      record. No RvalueReference record is ever created.
+//      node's own const flag. Reference(target) and RvalueReference(target)
+//      records are interned when a reference signature type is resolved (or
+//      for any other reference metadata); the target record is interned first.
+//      Reference locals do not intern a Reference record: their internal slot
+//      is a Pointer(target) record. Rvalue-reference function parameters and
+//      returns do intern an RvalueReference record for the Function signature;
+//      their run-time representation is the same Pointer(target) address
+//      binding (parameters) or the target value (returns) described above.
 // Named records:
 //   * Struct: kind Struct, name_ref -> fully qualified name, base_type_id 0,
 //     flags 0, Field items in declaration order. Each Field item has name_ref
@@ -678,8 +745,18 @@
 //     `const int&` is Reference(base = const Int) with the Reference flags
 //     clear, matching the D17 format convention; the target's constness is
 //     carried by the target record. As for pointers, a named target has no
-//     separate const record in this pass. RvalueReference records are never
-//     emitted.
+//     separate const record in this pass.
+//   * RvalueReference: kind RvalueReference, base_type_id -> the target type
+//     (scalar, enum, nominal-scalar or pointer record), name_ref 0, no items,
+//     flags 0 or kTypeFlagConst for the node's own const (normally clear).
+//     Const applies to the node it directly prefixes, so `const int&&` is
+//     RvalueReference(base = const Int) with the node flags clear; the target
+//     record carries the target's constness. Like Reference, an
+//     RvalueReference record is emitted only for function signatures (and any
+//     other reference metadata); it is never used as the type of an ordinary
+//     local slot or a value-producing CALL/RET. The record is interned
+//     separately from Reference so `T&` and `T&&` function types never
+//     collide.
 // Named records carry flags 0; const qualification on a named value is not
 // encoded as a second named record. Scalar records carry the const and
 // unsigned flags of the resolved checker types; the Void record has no flags.

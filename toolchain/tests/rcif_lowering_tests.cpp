@@ -273,6 +273,18 @@ const rcif::TypeRecord* reference_type_record(const rcif::TypeTable& types,
     return nullptr;
 }
 
+const rcif::TypeRecord* rvalue_reference_type_record(
+    const rcif::TypeTable& types, std::uint64_t base_type_id,
+    std::uint16_t flags = 0) {
+    for (const rcif::TypeRecord& record : types.types) {
+        if (record.kind != rcif::TypeKind::RvalueReference) continue;
+        if (record.base_type_id != base_type_id) continue;
+        if (record.flags != flags) continue;
+        return &record;
+    }
+    return nullptr;
+}
+
 std::size_t count_type_kind(const rcif::TypeTable& types,
                             rcif::TypeKind kind) {
     std::size_t count = 0;
@@ -3425,6 +3437,14 @@ rc::StmtPtr manual_local_decl(rc::TypePtr type, const std::string& name,
     return statement;
 }
 
+rc::ExprPtr manual_int_literal(std::int64_t value, rc::TypePtr type) {
+    auto literal = std::make_shared<rc::Expr>();
+    literal->kind = rc::ExprKind::IntLiteral;
+    literal->int_value = value;
+    literal->type = std::move(type);
+    return literal;
+}
+
 void test_local_array_initializers() {
     Lowered lowered = lower_source(
         "int main() {\n"
@@ -5257,10 +5277,30 @@ void test_reference_value_use_assignment_edge_cases() {
         "reference-returning index assignment used as a value",
         "int[2]& get(int[2]& a) { return a; }\n"
         "int main() { int[2] a = { 1, 2 }; int b = (get(a)[0] = 5); return b; }\n");
-    expect_rejected(
-        "rvalue reference return",
-        "int&& give() { return 1; }\n"
-        "int main() { return 0; }\n");
+    {
+        // An rvalue-reference return is now supported: it returns the target
+        // value by value and keeps the RvalueReference signature record.
+        Lowered lowered = lower_source(
+            "int&& give() { return 1; }\n"
+            "int main() { int x = give(); return x; }\n");
+        if (expect_lowered(lowered, "rvalue reference return")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::SymbolTable symbols = lowered.parsed.symbols();
+            CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 1);
+            CHECK(symbols.size() == 2);
+            if (symbols.size() == 2) {
+                const rcif::TypeRecord* give =
+                    types.find(symbols.symbols[0].signature_ref);
+                if (give && give->items.size() == 1) {
+                    const rcif::TypeRecord* ret =
+                        types.find(give->items[0].type_id);
+                    CHECK(ret && ret->kind == rcif::TypeKind::RvalueReference);
+                } else {
+                    CHECK(false);
+                }
+            }
+        }
+    }
 }
 
 void test_reference_handbuilt_rejections() {
@@ -5353,22 +5393,70 @@ void test_reference_handbuilt_rejections() {
         expect_program_rejected("reference to reference", program);
     }
     {
-        // Rvalue reference parameters/returns are rejected even if supplied
-        // directly to the lowerer.
+        // An rvalue reference parameter is accepted when supplied directly to
+        // the lowerer, and its Function signature keeps the RvalueReference
+        // record distinct from Reference.
         rc::Program program = manual_main_program({});
         auto& function = program.declarations[0].function;
         rc::Param param;
         param.type = rc::makeReference(int_type, true);
         param.name = "x";
         function->params.push_back(param);
-        expect_program_rejected("rvalue reference parameter", program);
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        const bool lowered =
+            rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics);
+        CHECK(lowered);
+        if (lowered) {
+            const rcif::TypeTable types = file.types();
+            CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 1);
+            CHECK(count_type_kind(types, rcif::TypeKind::Reference) == 0);
+        }
     }
     {
-        // Rvalue reference return.
-        rc::Program program = manual_main_program({});
+        // An rvalue reference return is accepted when supplied directly to the
+        // lowerer and lowers to a target-value RET.
+        auto literal = std::make_shared<rc::Expr>();
+        literal->kind = rc::ExprKind::IntLiteral;
+        literal->int_value = 1;
+        literal->type = int_type;
+        auto ret = std::make_shared<rc::Stmt>();
+        ret->kind = rc::StmtKind::Return;
+        ret->expr = literal;
+        rc::Program program = manual_main_program({ret});
         program.declarations[0].function->return_type =
             rc::makeReference(int_type, true);
-        expect_program_rejected("rvalue reference return", program);
+        rc::Diagnostics diagnostics;
+        rcif::RcifFile file;
+        const bool lowered =
+            rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics);
+        CHECK(lowered);
+        if (lowered) {
+            const rcif::TypeTable types = file.types();
+            CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 1);
+            const rcif::TypeRecord* int_record = nullptr;
+            for (const rcif::TypeRecord& record : types.types) {
+                if (record.kind == rcif::TypeKind::Int &&
+                    (record.flags & rcif::kTypeFlagConst) == 0) {
+                    int_record = &record;
+                }
+            }
+            CHECK(int_record != nullptr);
+            const rcif::IrModule module = file.ir();
+            CHECK(module.functions.size() == 1);
+            if (module.functions.size() == 1 &&
+                !module.functions[0].blocks.empty()) {
+                const rcif::Block& block = module.functions[0].blocks[0];
+                CHECK(!block.instructions.empty());
+                if (!block.instructions.empty()) {
+                    CHECK(block.instructions.back().opcode ==
+                          op(rcif::Opcode::Ret));
+                    CHECK(int_record != nullptr &&
+                          block.instructions.back().type_ref ==
+                              int_record->type_id);
+                }
+            }
+        }
     }
     {
         // A reference to a nominal-composite type (nominal whose base is a
@@ -5439,6 +5527,752 @@ void test_reference_handbuilt_rejections() {
     }
 }
 
+void test_rvalue_reference_parameter_temporary_lowering() {
+    Lowered lowered = lower_source(
+        "int take(int&& x) { return x; }\n"
+        "int main() { int a = take(5); return a; }\n");
+    if (!expect_lowered(lowered,
+                        "rvalue-reference parameter temporary lowering")) {
+        return;
+    }
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::ConstPool constants = lowered.parsed.constants();
+    const rcif::TypeRecord* int_type = type_record(types, 1);
+    CHECK(int_type && int_type->kind == rcif::TypeKind::Int);
+    if (!int_type) return;
+    const rcif::TypeRecord* rvalue_reference =
+        rvalue_reference_type_record(types, int_type->type_id);
+    const rcif::TypeRecord* int_pointer =
+        pointer_type_record(types, int_type->type_id);
+    const rcif::TypeRecord* pointer_pointer =
+        pointer_type_record(types, int_pointer ? int_pointer->type_id : 0);
+    CHECK(rvalue_reference != nullptr);
+    CHECK(int_pointer != nullptr);
+    CHECK(pointer_pointer != nullptr);
+    if (!rvalue_reference || !int_pointer || !pointer_pointer) return;
+    CHECK(count_type_kind(types, rcif::TypeKind::Reference) == 0);
+    CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 1);
+    CHECK(rvalue_reference->base_type_id == int_type->type_id);
+    CHECK(rvalue_reference->flags == 0);
+    // Only the literal 5 exists; the hidden temp adds no constant of its own.
+    CHECK(constants.constants.size() == 1);
+
+    CHECK(symbols.size() == 2);
+    if (symbols.size() == 2) {
+        const rcif::TypeRecord* take_type =
+            types.find(symbols.symbols[0].signature_ref);
+        CHECK(take_type && take_type->kind == rcif::TypeKind::Function);
+        if (take_type && take_type->items.size() == 2) {
+            CHECK(take_type->items[0].type_id == int_type->type_id);
+            CHECK(take_type->items[1].type_id == rvalue_reference->type_id);
+        } else {
+            CHECK(false);
+        }
+    }
+
+    CHECK(module.functions.size() == 2);
+    if (module.functions.size() != 2) return;
+    const rcif::Function& take = module.functions[0];
+    const rcif::Function& main_function = module.functions[1];
+
+    // Callee: the rvalue parameter is an ordinary reference-style binding whose
+    // slot holds the incoming address; reads load from it.
+    CHECK(take.local_count == 1);
+    CHECK(take.blocks.size() == 1);
+    if (take.blocks.size() == 1) {
+        const rcif::Block& block = take.blocks[0];
+        CHECK(block.instructions.size() == 6);
+        if (block.instructions.size() == 6) {
+            CHECK(block.instructions[0].opcode == op(rcif::Opcode::Arg));
+            CHECK(block.instructions[0].type_ref == rvalue_reference->type_id);
+            CHECK(block.instructions[1].opcode == op(rcif::Opcode::AddrLocal));
+            CHECK(block.instructions[1].type_ref == pointer_pointer->type_id);
+            CHECK(block.instructions[1].operands.size() == 1 &&
+                  block.instructions[1].operands[0].value == 0);
+            CHECK(block.instructions[2].opcode == op(rcif::Opcode::Store));
+            CHECK(block.instructions[3].opcode == op(rcif::Opcode::Local));
+            CHECK(block.instructions[3].type_ref == int_pointer->type_id);
+            CHECK(block.instructions[3].operands.size() == 1 &&
+                  block.instructions[3].operands[0].value == 0);
+            CHECK(block.instructions[4].opcode == op(rcif::Opcode::Load));
+            CHECK(block.instructions[4].type_ref == int_type->type_id);
+            CHECK(block.instructions[5].opcode == op(rcif::Opcode::Ret));
+            CHECK(block.instructions[5].type_ref == int_type->type_id);
+        }
+    }
+
+    // Caller: slot 0 is 'a', slot 1 is the hidden rvalue-argument temporary.
+    CHECK(main_function.local_count == 2);
+    CHECK(main_function.blocks.size() == 1);
+    if (main_function.blocks.size() == 1) {
+        const rcif::Block& block = main_function.blocks[0];
+        CHECK(block.instructions.size() == 9);
+        if (block.instructions.size() == 9) {
+            CHECK(block.instructions[0].opcode == op(rcif::Opcode::Const));
+            CHECK(block.instructions[1].opcode == op(rcif::Opcode::AddrLocal));
+            CHECK(block.instructions[1].type_ref == int_pointer->type_id);
+            CHECK(block.instructions[1].operands.size() == 1 &&
+                  block.instructions[1].operands[0].value == 1);
+            CHECK(block.instructions[2].opcode == op(rcif::Opcode::Store));
+            CHECK(block.instructions[3].opcode == op(rcif::Opcode::AddrLocal));
+            CHECK(block.instructions[3].operands.size() == 1 &&
+                  block.instructions[3].operands[0].value == 1);
+            CHECK(block.instructions[4].opcode == op(rcif::Opcode::Call));
+            CHECK(block.instructions[4].type_ref == int_type->type_id);
+            CHECK(block.instructions[4].operands.size() == 1 &&
+                  block.instructions[4].operands[0].value ==
+                      symbols.symbols[0].symbol_id);
+            CHECK(block.instructions[5].opcode == op(rcif::Opcode::AddrLocal));
+            CHECK(block.instructions[5].operands.size() == 1 &&
+                  block.instructions[5].operands[0].value == 0);
+            CHECK(block.instructions[6].opcode == op(rcif::Opcode::Store));
+            CHECK(block.instructions[7].opcode == op(rcif::Opcode::Local));
+            CHECK(block.instructions[8].opcode == op(rcif::Opcode::Ret));
+        }
+    }
+}
+
+void test_rvalue_reference_parameter_value_forms() {
+    {
+        // Pointer target: the caller materializes the address expression in a
+        // hidden temporary and passes that temporary's address.
+        Lowered lowered = lower_source(
+            "int read(int*&& p) { return *p; }\n"
+            "int main() { int v = 3; return read(&v); }\n");
+        if (expect_lowered(lowered, "rvalue-reference pointer parameter")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::IrModule module = lowered.parsed.ir();
+            const rcif::TypeRecord* int_type = type_record(types, 1);
+            CHECK(int_type && int_type->kind == rcif::TypeKind::Int);
+            if (int_type) {
+                const rcif::TypeRecord* int_pointer =
+                    pointer_type_record(types, int_type->type_id);
+                CHECK(int_pointer != nullptr);
+                if (int_pointer) {
+                    CHECK(rvalue_reference_type_record(
+                              types, int_pointer->type_id) != nullptr);
+                }
+            }
+            CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 1);
+            CHECK(module.functions.size() == 2);
+            if (module.functions.size() == 2) {
+                const rcif::Function& main_function = module.functions[1];
+                CHECK(main_function.local_count == 2);
+                if (!main_function.blocks.empty()) {
+                    const rcif::Block& block = main_function.blocks[0];
+                    const std::size_t call =
+                        opcode_position_in_block(block, rcif::Opcode::Call, 0);
+                    CHECK(call != static_cast<std::size_t>(-1));
+                    if (call != static_cast<std::size_t>(-1) && call > 0) {
+                        const rcif::Instruction& previous =
+                            block.instructions[call - 1];
+                        CHECK(previous.opcode == op(rcif::Opcode::AddrLocal));
+                        CHECK(previous.operands.size() == 1 &&
+                              previous.operands[0].value == 1);
+                    }
+                }
+            }
+        }
+    }
+    {
+        // nullptr (as a pointer cast) is materialized as a null pointer value
+        // in the hidden temporary.
+        Lowered lowered = lower_source(
+            "int is_null(int*&& p) { return (int)(p == nullptr); }\n"
+            "int main() { int r = is_null((int*)nullptr); return r; }\n");
+        if (expect_lowered(lowered, "rvalue-reference nullptr pointer parameter")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::ConstPool constants = lowered.parsed.constants();
+            const rcif::TypeRecord* int_type = type_record(types, 1);
+            CHECK(int_type && int_type->kind == rcif::TypeKind::Int);
+            if (int_type) {
+                const rcif::TypeRecord* int_pointer =
+                    pointer_type_record(types, int_type->type_id);
+                CHECK(int_pointer != nullptr);
+                if (int_pointer) {
+                    CHECK(has_null_constant(constants, int_pointer->type_id));
+                    CHECK(rvalue_reference_type_record(
+                              types, int_pointer->type_id) != nullptr);
+                }
+            }
+            CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 1);
+        }
+    }
+    {
+        // Enum target.
+        Lowered lowered = lower_source(
+            "enum E { A, B }\n"
+            "int read(E&& e) { return (int)e; }\n"
+            "int main() { return read(E::B); }\n");
+        if (expect_lowered(lowered, "rvalue-reference enum parameter")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::TypeRecord* enum_type =
+                named_type_record(types, strings, rcif::TypeKind::Enum, "E");
+            CHECK(enum_type != nullptr);
+            if (enum_type) {
+                CHECK(rvalue_reference_type_record(
+                          types, enum_type->type_id) != nullptr);
+            }
+            CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 1);
+        }
+    }
+    {
+        // Nominal-scalar target.
+        Lowered lowered = lower_source(
+            "type U int\n"
+            "int read(U&& u) { return (int)u; }\n"
+            "int main() { return read((U)3); }\n");
+        if (expect_lowered(lowered, "rvalue-reference nominal-scalar parameter")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::TypeRecord* nominal_type =
+                named_type_record(types, strings, rcif::TypeKind::Nominal, "U");
+            CHECK(nominal_type != nullptr);
+            if (nominal_type) {
+                CHECK(rvalue_reference_type_record(
+                          types, nominal_type->type_id) != nullptr);
+            }
+            CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 1);
+        }
+    }
+    {
+        // const rvalue-reference parameter: const sits on the target.
+        Lowered lowered = lower_source(
+            "int read(const int&& x) { return x; }\n"
+            "int main() { return read(5); }\n");
+        if (expect_lowered(lowered, "const rvalue-reference parameter")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::TypeRecord* const_int = nullptr;
+            for (const rcif::TypeRecord& record : types.types) {
+                if (record.kind == rcif::TypeKind::Int &&
+                    (record.flags & rcif::kTypeFlagConst) != 0) {
+                    const_int = &record;
+                }
+            }
+            CHECK(const_int != nullptr);
+            if (const_int) {
+                const rcif::TypeRecord* rvalue_reference =
+                    rvalue_reference_type_record(types, const_int->type_id);
+                CHECK(rvalue_reference != nullptr);
+                if (rvalue_reference) {
+                    CHECK(rvalue_reference->flags == 0);
+                }
+            }
+            CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 1);
+        }
+    }
+}
+
+void test_rvalue_reference_temporary_copy_and_mutation() {
+    Lowered lowered = lower_source(
+        "int bump(int&& x) { x = x + 1; return x; }\n"
+        "int main() { int v = 5; return bump(v + 0) + v; }\n");
+    if (!expect_lowered(lowered,
+                        "rvalue-reference temporary copy and mutation")) {
+        return;
+    }
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::TypeRecord* int_type = type_record(types, 1);
+    CHECK(int_type && int_type->kind == rcif::TypeKind::Int);
+    if (!int_type) return;
+    CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 1);
+    CHECK(module.functions.size() == 2);
+    if (module.functions.size() != 2) return;
+    const rcif::Function& bump = module.functions[0];
+    const rcif::Function& main_function = module.functions[1];
+    // bump writes through the parameter binding (assignment x = x + 1) and the
+    // prologue stores the incoming address.
+    CHECK(bump.local_count == 1);
+    CHECK(count_opcode(bump, rcif::Opcode::Store) == 2);
+    CHECK(main_function.local_count == 2);
+    if (!main_function.blocks.empty()) {
+        const rcif::Block& block = main_function.blocks[0];
+        const std::size_t call =
+            opcode_position_in_block(block, rcif::Opcode::Call, 0);
+        CHECK(call != static_cast<std::size_t>(-1));
+        if (call != static_cast<std::size_t>(-1) && call > 0) {
+            const rcif::Instruction& previous = block.instructions[call - 1];
+            // The call passes the hidden temporary (slot 1), never v (slot 0);
+            // the callee's mutation therefore cannot touch the caller object.
+            CHECK(previous.opcode == op(rcif::Opcode::AddrLocal));
+            CHECK(previous.operands.size() == 1 &&
+                  previous.operands[0].value == 1);
+        }
+    }
+
+    // The (otherwise lvalue) parameter name may bind an lvalue reference in
+    // the callee; it still names the hidden temporary, so writes stay in it.
+    Lowered named = lower_source(
+        "int f(int&& x) { int& r = x; r = 9; return x; }\n"
+        "int main() { return f(1); }\n");
+    if (expect_lowered(named, "reference bound to an rvalue parameter")) {
+        const rcif::TypeTable types = named.parsed.types();
+        const rcif::IrModule module = named.parsed.ir();
+        CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 1);
+        CHECK(module.functions.size() == 2);
+        if (module.functions.size() == 2) {
+            // Parameter binding slot plus the lvalue-reference local slot.
+            CHECK(module.functions[0].local_count == 2);
+        }
+    }
+}
+
+void test_rvalue_reference_multiple_nested_recursive_calls() {
+    Lowered lowered = lower_source(
+        "int add(int&& a, int&& b) { return a + b; }\n"
+        "int twice(int&& x) { return add(x + 0, x + 0); }\n"
+        "int rec(int&& x, int n) {\n"
+        "  if (n <= 0) { return x; }\n"
+        "  return rec(x + 0, n - 1);\n"
+        "}\n"
+        "int main() {\n"
+        "  int s = add(1, 2);\n"
+        "  int t = twice(3);\n"
+        "  int u = rec(4, 2);\n"
+        "  return s + t + u;\n"
+        "}\n");
+    if (!expect_lowered(lowered,
+                        "rvalue-reference multiple/nested/recursive calls")) {
+        return;
+    }
+
+    const rcif::IrModule module = lowered.parsed.ir();
+    CHECK(module.functions.size() == 4);
+    if (module.functions.size() != 4) return;
+    const rcif::Function& add = module.functions[0];
+    const rcif::Function& twice = module.functions[1];
+    const rcif::Function& rec = module.functions[2];
+    const rcif::Function& main_function = module.functions[3];
+    CHECK(add.local_count == 2);
+    CHECK(twice.local_count == 3);
+    CHECK(rec.local_count == 3);
+    // Slot 0 is s; its initializer's two add(1, 2) temps are slots 1 and 2.
+    // Slot 3 is t plus twice(3)'s temp slot 4. Slot 5 is u plus rec(4, 2)'s
+    // single rvalue argument temp slot 6 (the second parameter is by value).
+    CHECK(main_function.local_count == 7);
+    CHECK(count_opcode(main_function, rcif::Opcode::Call) == 3);
+    CHECK(count_opcode(twice, rcif::Opcode::Call) == 1);
+    CHECK(count_opcode(rec, rcif::Opcode::Call) == 1);
+
+    if (!main_function.blocks.empty()) {
+        const rcif::Block& block = main_function.blocks[0];
+        const std::size_t call =
+            opcode_position_in_block(block, rcif::Opcode::Call, 0);
+        CHECK(call != static_cast<std::size_t>(-1));
+        if (call != static_cast<std::size_t>(-1) && call >= 5) {
+            // Second argument temp is slot 2, first argument temp is slot 1.
+            CHECK(block.instructions[call - 1].opcode ==
+                  op(rcif::Opcode::AddrLocal));
+            CHECK(block.instructions[call - 1].operands.size() == 1 &&
+                  block.instructions[call - 1].operands[0].value == 2);
+            CHECK(block.instructions[call - 5].opcode ==
+                  op(rcif::Opcode::AddrLocal));
+            CHECK(block.instructions[call - 5].operands.size() == 1 &&
+                  block.instructions[call - 5].operands[0].value == 1);
+        }
+    }
+}
+
+void test_rvalue_reference_overloads_and_signature_distinction() {
+    Lowered lowered = lower_source(
+        "int pick(int& x) { return 1; }\n"
+        "int pick(int&& x) { return 2; }\n"
+        "int main() { int v = 1; return pick(v) + pick(3); }\n");
+    if (!expect_lowered(lowered,
+                        "rvalue-reference overloads and T&/T&& distinction")) {
+        return;
+    }
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::TypeRecord* int_type = type_record(types, 1);
+    CHECK(int_type && int_type->kind == rcif::TypeKind::Int);
+    if (!int_type) return;
+    const rcif::TypeRecord* reference =
+        reference_type_record(types, int_type->type_id);
+    const rcif::TypeRecord* rvalue_reference =
+        rvalue_reference_type_record(types, int_type->type_id);
+    CHECK(reference != nullptr);
+    CHECK(rvalue_reference != nullptr);
+    if (!reference || !rvalue_reference) return;
+    CHECK(reference->type_id != rvalue_reference->type_id);
+    CHECK(count_type_kind(types, rcif::TypeKind::Reference) == 1);
+    CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 1);
+
+    CHECK(symbols.size() == 3);
+    if (symbols.size() == 3) {
+        const rcif::TypeRecord* pick_ref =
+            types.find(symbols.symbols[0].signature_ref);
+        const rcif::TypeRecord* pick_rvalue =
+            types.find(symbols.symbols[1].signature_ref);
+        CHECK(pick_ref != nullptr && pick_rvalue != nullptr);
+        if (pick_ref && pick_rvalue) {
+            CHECK(pick_ref->type_id != pick_rvalue->type_id);
+            if (pick_ref->items.size() == 2 && pick_rvalue->items.size() == 2) {
+                CHECK(pick_ref->items[1].type_id == reference->type_id);
+                CHECK(pick_rvalue->items[1].type_id ==
+                      rvalue_reference->type_id);
+            } else {
+                CHECK(false);
+            }
+        }
+    }
+    CHECK(module.functions.size() == 3);
+    if (module.functions.size() != 3) return;
+    const rcif::Function& main_function = module.functions[2];
+    // v (slot 0) plus the hidden temporary for pick(3) (slot 1).
+    CHECK(main_function.local_count == 2);
+    CHECK(count_opcode(main_function, rcif::Opcode::Call) == 2);
+}
+
+void test_rvalue_reference_return_lowering() {
+    Lowered lowered = lower_source(
+        "int&& value() { return 42; }\n"
+        "int take(int&& x) { return x; }\n"
+        "int main() {\n"
+        "  int a = value();\n"
+        "  int b = a + value();\n"
+        "  int c = take(value());\n"
+        "  return value() + b + c;\n"
+        "}\n");
+    if (!expect_lowered(lowered, "rvalue-reference return value lowering")) {
+        return;
+    }
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::TypeRecord* int_type = type_record(types, 1);
+    CHECK(int_type && int_type->kind == rcif::TypeKind::Int);
+    if (!int_type) return;
+    const rcif::TypeRecord* rvalue_reference =
+        rvalue_reference_type_record(types, int_type->type_id);
+    CHECK(rvalue_reference != nullptr);
+    if (!rvalue_reference) return;
+    CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 1);
+    CHECK(module.functions.size() == 3);
+    if (module.functions.size() != 3) return;
+
+    CHECK(symbols.size() == 3);
+    if (symbols.size() == 3) {
+        const rcif::TypeRecord* value_type =
+            types.find(symbols.symbols[0].signature_ref);
+        CHECK(value_type && value_type->items.size() == 1);
+        if (value_type && value_type->items.size() == 1) {
+            const rcif::TypeRecord* ret =
+                types.find(value_type->items[0].type_id);
+            CHECK(ret && ret->kind == rcif::TypeKind::RvalueReference);
+        }
+    }
+
+    const rcif::Function& value = module.functions[0];
+    const rcif::Function& take = module.functions[1];
+    const rcif::Function& main_function = module.functions[2];
+    CHECK(value.local_count == 0);
+    CHECK(take.local_count == 1);
+    CHECK(main_function.local_count == 4);
+    CHECK(count_opcode(main_function, rcif::Opcode::Call) == 5);
+    CHECK(count_opcode(main_function, rcif::Opcode::Load) == 0);
+
+    // The rvalue BODY returns the target value: RET uses the target type, not
+    // the RvalueReference signature record. Caller CALLs likewise produce the
+    // target value.
+    if (!value.blocks.empty()) {
+        const rcif::Block& block = value.blocks[0];
+        CHECK(!block.instructions.empty());
+        if (!block.instructions.empty()) {
+            CHECK(block.instructions.back().opcode == op(rcif::Opcode::Ret));
+            CHECK(block.instructions.back().type_ref == int_type->type_id);
+        }
+    }
+    for (const rcif::Function& function : module.functions) {
+        for (const rcif::Block& block : function.blocks) {
+            for (const rcif::Instruction& instruction : block.instructions) {
+                if (instruction.opcode == op(rcif::Opcode::Call) ||
+                    instruction.opcode == op(rcif::Opcode::Ret)) {
+                    // No CALL/RET uses the RvalueReference signature record as
+                    // its run-time value type.
+                    CHECK(instruction.type_ref != rvalue_reference->type_id);
+                }
+            }
+        }
+    }
+}
+
+void test_rvalue_reference_signature_target_kinds() {
+    Lowered lowered = lower_source(
+        "enum Color { Red, Green }\n"
+        "type User int\n"
+        "int&& f_int() { return 1; }\n"
+        "Color&& f_enum() { return Color::Green; }\n"
+        "User&& f_nominal() { return (User)2; }\n"
+        "int*&& f_ptr() { return (int*)nullptr; }\n"
+        "int main() { return 0; }\n");
+    if (!expect_lowered(lowered, "rvalue-reference signature target kinds")) {
+        return;
+    }
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::SymbolTable symbols = lowered.parsed.symbols();
+    const rcif::TypeRecord* int_type = type_record(types, 1);
+    CHECK(int_type && int_type->kind == rcif::TypeKind::Int);
+    if (!int_type) return;
+    const rcif::TypeRecord* enum_color =
+        named_type_record(types, strings, rcif::TypeKind::Enum, "Color");
+    const rcif::TypeRecord* nominal_user =
+        named_type_record(types, strings, rcif::TypeKind::Nominal, "User");
+    const rcif::TypeRecord* int_pointer =
+        pointer_type_record(types, int_type->type_id);
+    CHECK(enum_color != nullptr);
+    CHECK(nominal_user != nullptr);
+    CHECK(int_pointer != nullptr);
+    if (!enum_color || !nominal_user || !int_pointer) return;
+    CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) == 4);
+    CHECK(count_type_kind(types, rcif::TypeKind::Reference) == 0);
+    CHECK(rvalue_reference_type_record(types, int_type->type_id) != nullptr);
+    CHECK(rvalue_reference_type_record(types, enum_color->type_id) != nullptr);
+    CHECK(rvalue_reference_type_record(types, nominal_user->type_id) != nullptr);
+    CHECK(rvalue_reference_type_record(types, int_pointer->type_id) != nullptr);
+    CHECK(symbols.size() == 5);
+    for (std::size_t i = 0; i < 4 && i < symbols.size(); ++i) {
+        const rcif::TypeRecord* function_type =
+            types.find(symbols.symbols[i].signature_ref);
+        CHECK(function_type && function_type->items.size() == 1);
+        if (function_type && function_type->items.size() == 1) {
+            const rcif::TypeRecord* ret =
+                types.find(function_type->items[0].type_id);
+            CHECK(ret && ret->kind == rcif::TypeKind::RvalueReference);
+        }
+    }
+}
+
+void test_rvalue_reference_rejections() {
+    expect_rejected(
+        "rvalue reference parameter with struct target",
+        "struct S { int v; }\n"
+        "int f(S&& x) { return 0; }\n"
+        "int main() { return 0; }\n");
+    expect_rejected(
+        "rvalue reference parameter with array target",
+        "int f(int[2]&& x) { return 0; }\n"
+        "int main() { return 0; }\n");
+    auto int_type = rc::makeScalar(rc::TypeKind::Int);
+    {
+        rc::Program program = manual_main_program(
+            {manual_local_decl(rc::makeReference(int_type, true), "r",
+                               manual_int_literal(1, int_type))});
+        expect_program_rejected("rvalue reference local", program);
+    }
+    {
+        auto variable = std::make_shared<rc::VariableDecl>();
+        variable->type = rc::makeReference(int_type, true);
+        variable->name = "gr";
+        rc::TopDecl top;
+        top.kind = rc::TopKind::Variable;
+        top.variable = variable;
+        rc::Program program = manual_main_program({});
+        program.declarations.push_back(top);
+        expect_program_rejected("rvalue reference global variable", program);
+    }
+    {
+        auto struct_decl = std::make_shared<rc::StructDecl>();
+        struct_decl->name = "S";
+        struct_decl->complete = true;
+        rc::Field field;
+        field.type = rc::makeReference(int_type, true);
+        field.name = "r";
+        struct_decl->fields.push_back(field);
+        rc::TopDecl top;
+        top.kind = rc::TopKind::Struct;
+        top.struct_decl = struct_decl;
+        rc::Program program = manual_main_program(
+            {manual_local_decl(rc::makeStructType("S"), "s")});
+        program.declarations.push_back(top);
+        expect_program_rejected("struct with an rvalue reference field", program);
+    }
+    {
+        rc::Program program = manual_main_program({manual_local_decl(
+            rc::makeArray(rc::makeReference(int_type, true), 2), "a")});
+        expect_program_rejected("array of rvalue references", program);
+    }
+    {
+        rc::Program program = manual_main_program({manual_local_decl(
+            rc::makeReference(rc::makeAutoType(), true), "r",
+            manual_int_literal(1, int_type))});
+        expect_program_rejected("auto&& local", program);
+    }
+    {
+        // An rvalue-reference parameter cannot have a default (the checker
+        // rejects it; the lowerer keeps its own guard).
+        auto function = std::make_shared<rc::FunctionDecl>();
+        function->name = "f";
+        function->return_type = int_type;
+        function->has_body = true;
+        rc::Param param;
+        param.type = rc::makeReference(int_type, true);
+        param.name = "x";
+        param.default_value = manual_int_literal(1, int_type);
+        function->params.push_back(param);
+        rc::TopDecl top;
+        top.kind = rc::TopKind::Function;
+        top.function = function;
+        rc::Program program = manual_main_program({});
+        program.declarations.push_back(top);
+        expect_program_rejected("rvalue-reference parameter default", program);
+    }
+    {
+        // A cast to an rvalue-reference type is rejected.
+        auto reference_type = rc::makeReference(int_type, true);
+        auto cast = std::make_shared<rc::Expr>();
+        cast->kind = rc::ExprKind::Cast;
+        cast->lhs = manual_int_literal(1, int_type);
+        cast->target_type = reference_type;
+        cast->type = reference_type;
+        rc::Program program = manual_main_program(
+            {manual_local_decl(int_type, "v", cast)});
+        expect_program_rejected("cast to rvalue reference type", program);
+    }
+    {
+        // An rvalue-reference return whose target is an array is rejected.
+        rc::Program program = manual_main_program({});
+        program.declarations[0].function->return_type =
+            rc::makeReference(rc::makeArray(int_type, 2), true);
+        expect_program_rejected("rvalue reference return to array", program);
+    }
+    {
+        // ... and a function target.
+        auto function_type = rc::makeFunctionType(
+            int_type, {rc::makeScalar(rc::TypeKind::Int)});
+        rc::Program program = manual_main_program({});
+        program.declarations[0].function->return_type =
+            rc::makeReference(function_type, true);
+        expect_program_rejected("rvalue reference return to function type",
+                                program);
+    }
+    {
+        // ... and void.
+        rc::Program program = manual_main_program({});
+        program.declarations[0].function->return_type =
+            rc::makeReference(rc::makeScalar(rc::TypeKind::Void), true);
+        expect_program_rejected("rvalue reference return to void", program);
+    }
+    {
+        // An unfolded rvalue reference to a reference.
+        auto inner = rc::makeReference(int_type, false);
+        auto outer = std::make_shared<rc::Type>();
+        outer->kind = rc::TypeKind::Reference;
+        outer->element = inner;
+        outer->is_rvalue = true;
+        outer->is_complete = true;
+        rc::Program program = manual_main_program({});
+        program.declarations[0].function->return_type = outer;
+        expect_program_rejected("rvalue reference to reference", program);
+    }
+    {
+        // An rvalue reference to a nominal-composite type.
+        auto struct_decl = std::make_shared<rc::StructDecl>();
+        struct_decl->name = "S";
+        struct_decl->complete = true;
+        rc::Field field;
+        field.type = int_type;
+        field.name = "v";
+        struct_decl->fields.push_back(field);
+        rc::TopDecl struct_top;
+        struct_top.kind = rc::TopKind::Struct;
+        struct_top.struct_decl = struct_decl;
+        auto type_decl = std::make_shared<rc::TypeDecl>();
+        type_decl->name = "N";
+        type_decl->underlying = rc::makeStructType("S");
+        type_decl->complete = true;
+        rc::TopDecl type_top;
+        type_top.kind = rc::TopKind::Type;
+        type_top.type_decl = type_decl;
+        rc::Program program = manual_main_program({});
+        program.declarations.push_back(struct_top);
+        program.declarations.push_back(type_top);
+        program.declarations[0].function->return_type = rc::makeReference(
+            rc::makeNominalType("N", rc::makeStructType("S"), true), true);
+        expect_program_rejected("rvalue reference to nominal-composite type",
+                                program);
+    }
+
+    auto make_value = [&]() {
+        auto value = std::make_shared<rc::FunctionDecl>();
+        value->name = "value";
+        value->return_type = rc::makeReference(int_type, true);
+        value->has_body = true;
+        auto ret = std::make_shared<rc::Stmt>();
+        ret->kind = rc::StmtKind::Return;
+        ret->expr = manual_int_literal(42, int_type);
+        value->body.push_back(ret);
+        return value;
+    };
+    {
+        // A call returning an rvalue reference is not an lvalue: it cannot be
+        // the target of an assignment.
+        auto value = make_value();
+        rc::TopDecl value_top;
+        value_top.kind = rc::TopKind::Function;
+        value_top.function = value;
+        auto callee_name = std::make_shared<rc::Expr>();
+        callee_name->kind = rc::ExprKind::Name;
+        callee_name->name = "value";
+        auto call = std::make_shared<rc::Expr>();
+        call->kind = rc::ExprKind::Call;
+        call->lhs = callee_name;
+        call->callee = value;
+        call->type = int_type;
+        auto assign = std::make_shared<rc::Expr>();
+        assign->kind = rc::ExprKind::Assign;
+        assign->op = "=";
+        assign->lhs = call;
+        assign->rhs = manual_int_literal(1, int_type);
+        assign->type = int_type;
+        auto stmt = std::make_shared<rc::Stmt>();
+        stmt->kind = rc::StmtKind::Expr;
+        stmt->expr = assign;
+        rc::Program program = manual_main_program({stmt});
+        program.declarations.insert(program.declarations.begin(), value_top);
+        expect_program_rejected(
+            "assignment through rvalue-reference-returning call", program);
+    }
+    {
+        // ... nor addressable.
+        auto value = make_value();
+        rc::TopDecl value_top;
+        value_top.kind = rc::TopKind::Function;
+        value_top.function = value;
+        auto callee_name = std::make_shared<rc::Expr>();
+        callee_name->kind = rc::ExprKind::Name;
+        callee_name->name = "value";
+        auto call = std::make_shared<rc::Expr>();
+        call->kind = rc::ExprKind::Call;
+        call->lhs = callee_name;
+        call->callee = value;
+        call->type = int_type;
+        auto address = std::make_shared<rc::Expr>();
+        address->kind = rc::ExprKind::Unary;
+        address->op = "&";
+        address->lhs = call;
+        address->type = rc::makePointer(int_type);
+        auto stmt = std::make_shared<rc::Stmt>();
+        stmt->kind = rc::StmtKind::Expr;
+        stmt->expr = address;
+        rc::Program program = manual_main_program({stmt});
+        program.declarations.insert(program.declarations.begin(), value_top);
+        expect_program_rejected(
+            "address of rvalue-reference-returning call", program);
+    }
+}
+
 void test_pointer_rejections() {
     {
         // A reference parameter is now supported; verify the Function type
@@ -5463,9 +6297,30 @@ void test_pointer_rejections() {
             }
         }
     }
-    expect_rejected(
-        "rvalue reference parameter",
-        "int f(int&& x) { return x; }\nint main() { return 0; }\n");
+    {
+        // An rvalue-reference parameter is now supported; the Function type
+        // carries an RvalueReference item distinct from a Reference item.
+        Lowered lowered = lower_source(
+            "int f(int&& x) { return x; }\nint main() { return 0; }\n");
+        if (expect_lowered(lowered, "rvalue reference parameter")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::SymbolTable symbols = lowered.parsed.symbols();
+            const rcif::TypeRecord* function_type =
+                symbols.size() > 0
+                    ? types.find(symbols.symbols[0].signature_ref)
+                    : nullptr;
+            CHECK(function_type && function_type->kind ==
+                  rcif::TypeKind::Function);
+            if (function_type && function_type->items.size() == 2) {
+                const rcif::TypeRecord* param = types.find(
+                    function_type->items[1].type_id);
+                CHECK(param && param->kind == rcif::TypeKind::RvalueReference);
+                CHECK(reference_type_record(types, 1) == nullptr);
+            } else {
+                CHECK(false);
+            }
+        }
+    }
     {
         // A reference return is now supported; verify the Function type.
         Lowered lowered = lower_source(
@@ -5943,6 +6798,14 @@ int main() {
     test_reference_call_lvalue_chains();
     test_reference_value_use_assignment_edge_cases();
     test_reference_handbuilt_rejections();
+    test_rvalue_reference_parameter_temporary_lowering();
+    test_rvalue_reference_parameter_value_forms();
+    test_rvalue_reference_temporary_copy_and_mutation();
+    test_rvalue_reference_multiple_nested_recursive_calls();
+    test_rvalue_reference_overloads_and_signature_distinction();
+    test_rvalue_reference_return_lowering();
+    test_rvalue_reference_signature_target_kinds();
+    test_rvalue_reference_rejections();
     test_global_rejections();
     test_composite_rejections();
     test_rejections();
