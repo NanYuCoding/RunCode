@@ -402,8 +402,13 @@ private:
     };
 
     struct LocalSlot {
+        // For an ordinary local this is the declared type. For a reference
+        // binding `type` is the checker-resolved target type and `reference`
+        // is true: the slot itself stores the 8-byte address of the target
+        // (internally a Pointer(target) slot).
         TypePtr type;
         std::uint64_t slot = 0;
+        bool reference = false;
     };
 
     // A breakable control-flow context. Loop contexts carry a continue target;
@@ -575,6 +580,19 @@ private:
     // first and preserves the pointer node's own const flag.
     std::uint64_t intern_pointer_type(const TypePtr& pointer_type);
     std::uint64_t intern_pointer_type(std::uint64_t base_type_id, bool is_const);
+    // Validates an lvalue-reference type (T&) for this pass. `target` receives
+    // the checker-resolved target type. Rvalue references, references to
+    // void/function/reference, nominal-composite targets and targets that the
+    // pass cannot represent are rejected. `context` prefixes the diagnostic.
+    bool validate_reference_type(const TypePtr& type,
+                                 const SourceLocation& location,
+                                 const std::string& context, TypePtr& target);
+    // Interns a TypeKind::Reference record (base_type_id = target). Rvalue
+    // references are rejected before any record is created.
+    std::uint64_t intern_reference_type(const TypePtr& type);
+    // True when a Call expression invokes a function whose declared return
+    // type is a (non-rvalue) reference. Such a CALL produces an address.
+    bool is_reference_returning_call(const ExprPtr& expression) const;
     std::uint64_t intern_function_type(std::uint64_t return_type_id,
                                        const std::vector<std::uint64_t>& param_type_ids);
     std::uint64_t string_id(const std::string& value);
@@ -1289,6 +1307,17 @@ std::uint64_t Lowerer::value_type_id(const TypePtr& type) {
     }
     if (is_supported_scalar_type(type)) return intern_scalar_type(type);
     if (type->kind == TypeKind::Void) return intern_void_type();
+    if (type->kind == TypeKind::Reference) {
+        // Only function signatures (and any future reference metadata) need a
+        // Reference record. A local reference binds through a Pointer(target)
+        // slot and never interns its Reference type for the slot; this branch
+        // makes the signature return/parameter resolution in build_tables work.
+        const std::uint64_t id = intern_reference_type(type);
+        if (id != 0) return id;
+        // intern_reference_type already reported the reason.
+        failed_ = true;
+        return 0;
+    }
     if (type->kind == TypeKind::Pointer) {
         if (classify_pointer_type(type) == TypeClass::Pointer) {
             const std::uint64_t id = intern_pointer_type(type);
@@ -1683,6 +1712,19 @@ bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
     if (expression->kind == ExprKind::Name) {
         LocalSlot slot;
         if (lookup_local(expression->name, slot)) {
+            if (slot.reference) {
+                // The lvalue address of a reference name is the stored target
+                // address (the binding itself is not addressable in this pass).
+                const std::uint64_t target_type_id =
+                    value_type_id(slot.type);
+                if (failed_) return false;
+                const std::uint64_t pointer_type_id =
+                    intern_pointer_type(target_type_id);
+                if (failed_) return false;
+                emit(rcif::Opcode::Local, pointer_type_id,
+                     {rcif::Operand::immediate(slot.slot)});
+                return !failed_;
+            }
             AddressRoot root;
             root.is_global = false;
             root.slot = slot.slot;
@@ -1704,6 +1746,21 @@ bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
         return fail(expression->location,
                     "name '" + expression->name +
                         "' is not an addressable local or global variable");
+    }
+    if (expression->kind == ExprKind::Call) {
+        // A call to a function returning an lvalue reference produces the
+        // target address directly. It is used as an lvalue address (assignment
+        // target, &, indexing, member access, reference argument/return)
+        // without LOAD. Value contexts go through lower_expression, which
+        // emits this CALL and then LOADs the target.
+        if (!is_reference_returning_call(expression)) {
+            return fail(expression->location,
+                        "call expression is not addressable; only a call to a "
+                        "function returning an lvalue reference (T&) can be used "
+                        "as an lvalue in the M0 RCIF lowering subset");
+        }
+        if (!lower_call(expression)) return false;
+        return !failed_;
     }
     if (expression->kind == ExprKind::Unary && expression->op == "*") {
         // Dereference lvalue: the pointer value itself is the address of the
@@ -1882,6 +1939,12 @@ bool Lowerer::lvalue_requires_single_evaluation(
     case ExprKind::Member:
         return expression->arrow ||
                lvalue_requires_single_evaluation(expression->lhs);
+    case ExprKind::Call:
+        // A reference-returning call is a side-effecting address producer: if
+        // it appears anywhere in an lvalue chain, the chain must be evaluated
+        // exactly once (statement-form assignment only). A call in the chain
+        // therefore makes the lvalue a single-evaluation lvalue.
+        return is_reference_returning_call(expression);
     default:
         return false;
     }
@@ -2006,11 +2069,14 @@ bool Lowerer::validate_signature(const FunctionDecl& decl) {
                             "M0 RCIF lowering subset");
         }
     } else if (decl.return_type && decl.return_type->kind == TypeKind::Reference) {
-        return fail(decl.location,
-                    "return type " + describe_type(decl.return_type) +
-                        " of function '" + decl.name +
-                        "' is a reference type, which is not supported by the M0 "
-                        "RCIF lowering subset");
+        TypePtr target;
+        if (!validate_reference_type(
+                decl.return_type, decl.location,
+                "return type " + describe_type(decl.return_type) +
+                    " of function '" + decl.name + "'",
+                target)) {
+            return false;
+        }
     } else if (is_function_pointer_type(decl.return_type)) {
         return fail(decl.location,
                     "return type " + describe_type(decl.return_type) +
@@ -2028,22 +2094,32 @@ bool Lowerer::validate_signature(const FunctionDecl& decl) {
     for (std::size_t i = 0; i < decl.params.size(); ++i) {
         const Param& param = decl.params[i];
         if (param.type && param.type->kind == TypeKind::Reference) {
-            return fail(param.location,
-                        "parameter " + std::to_string(i + 1) + " ('" + param.name +
-                            "') of function '" + decl.name + "' has type " +
-                            describe_type(param.type) +
-                            ", but references are not supported by the M0 RCIF "
-                            "lowering subset");
-        }
-        if (is_function_pointer_type(param.type)) {
+            TypePtr target;
+            if (!validate_reference_type(
+                    param.type, param.location,
+                    "parameter " + std::to_string(i + 1) + " ('" + param.name +
+                        "') of function '" + decl.name + "'",
+                    target)) {
+                return false;
+            }
+            // The checker rejects reference-parameter defaults; keep the
+            // lowerer's own guard so a hand-built Program cannot slip a
+            // default into a reference binding.
+            if (param.default_value) {
+                return fail(param.location,
+                            "parameter " + std::to_string(i + 1) + " ('" +
+                                param.name + "') of function '" + decl.name +
+                                "' is a reference parameter and cannot have a "
+                                "default argument in the M0 RCIF lowering subset");
+            }
+        } else if (is_function_pointer_type(param.type)) {
             return fail(param.location,
                         "parameter " + std::to_string(i + 1) + " ('" + param.name +
                             "') of function '" + decl.name + "' has type " +
                             describe_type(param.type) +
                             ", but function pointers are not supported by the M0 "
                             "RCIF lowering subset");
-        }
-        if (!is_scalar_value_type(param.type)) {
+        } else if (!is_scalar_value_type(param.type)) {
             return fail(param.location,
                         "parameter " + std::to_string(i + 1) + " ('" + param.name +
                             "') of function '" + decl.name + "' has type " +
@@ -2155,6 +2231,107 @@ std::uint64_t Lowerer::intern_pointer_type(const TypePtr& pointer_type) {
     const std::uint64_t base_type_id = value_type_id(pointer_type->element);
     if (failed_) return 0;
     return intern_pointer_type(base_type_id, pointer_type->is_const);
+}
+
+bool Lowerer::validate_reference_type(const TypePtr& type,
+                                      const SourceLocation& location,
+                                      const std::string& context,
+                                      TypePtr& target) {
+    target.reset();
+    if (!type || type->kind != TypeKind::Reference) {
+        return fail(location, context + " is not a reference type");
+    }
+    if (type->is_rvalue) {
+        return fail(location,
+                    context + " is " + describe_type(type) +
+                        " (an rvalue reference); rvalue references are not "
+                        "supported by the M0 RCIF lowering subset");
+    }
+    target = type->element;
+    if (!target) {
+        return fail(location,
+                    context + " has no target type in the M0 RCIF lowering pass");
+    }
+    if (target->kind == TypeKind::Reference) {
+        return fail(location,
+                    context + " is a reference to a reference (" +
+                        describe_type(type) +
+                        "); reference folding must be resolved by the checker "
+                        "before lowering");
+    }
+    if (target->kind == TypeKind::Void) {
+        return fail(location,
+                    context + " is a reference to void, which is not supported by "
+                        "the M0 RCIF lowering subset");
+    }
+    if (target->kind == TypeKind::Function) {
+        return fail(location,
+                    context + " is a reference to a function type, which is not "
+                        "supported by the M0 RCIF lowering subset (use a function "
+                        "pointer)");
+    }
+    if (target->kind == TypeKind::Auto || target->kind == TypeKind::Null ||
+        target->kind == TypeKind::Named) {
+        return fail(location,
+                    context + " has unresolved target type " +
+                        describe_type(target) +
+                        ", which is not supported by the M0 RCIF lowering subset");
+    }
+    const TypeClass target_class = classify_type(target);
+    if (target_class == TypeClass::NominalStruct) {
+        return fail(location,
+                    context + " is a reference to nominal-composite type " +
+                        describe_type(target) +
+                        ", which is not supported by the M0 RCIF lowering subset");
+    }
+    if (target_class != TypeClass::Scalar &&
+        target_class != TypeClass::Enum &&
+        target_class != TypeClass::NominalScalar &&
+        target_class != TypeClass::Pointer &&
+        target_class != TypeClass::Struct &&
+        target_class != TypeClass::Array) {
+        return fail(location,
+                    context + " has target type " + describe_type(target) +
+                        ", which is not a representable scalar, enum, "
+                        "nominal-scalar, struct, fixed-array or pointer type in "
+                        "the M0 RCIF lowering subset");
+    }
+    return true;
+}
+
+std::uint64_t Lowerer::intern_reference_type(const TypePtr& type) {
+    TypePtr target;
+    if (!validate_reference_type(type, SourceLocation{}, "reference type",
+                                 target)) {
+        return 0;
+    }
+    const std::uint64_t target_type_id = value_type_id(target);
+    if (failed_) return 0;
+    // Match the D17/format convention: const applies to the node it directly
+    // prefixes, so `const int&` is Reference(base = const Int) with the
+    // Reference record's own flags clear. The reference node's own const flag
+    // (normally absent for checker-resolved T&) is preserved in the record and
+    // in the interning key; the target's constness is carried by the target
+    // record (named targets follow the existing no-const-variant rule).
+    const bool reference_is_const = type->is_const;
+    std::string key = "R:" + std::to_string(target_type_id);
+    if (reference_is_const) key += ":c";
+    auto found = type_ids_.find(key);
+    if (found != type_ids_.end()) return found->second;
+
+    rcif::TypeRecord record;
+    record.kind = rcif::TypeKind::Reference;
+    record.base_type_id = target_type_id;
+    if (reference_is_const) record.flags |= rcif::kTypeFlagConst;
+    return add_type(key, std::move(record));
+}
+
+bool Lowerer::is_reference_returning_call(const ExprPtr& expression) const {
+    if (!expression || expression->kind != ExprKind::Call) return false;
+    if (expression->indirect_call) return false;
+    return expression->callee && expression->callee->return_type &&
+           expression->callee->return_type->kind == TypeKind::Reference &&
+           !expression->callee->return_type->is_rvalue;
 }
 
 std::uint64_t Lowerer::intern_function_type(
@@ -2722,13 +2899,44 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
     for (std::size_t i = 0; i < entry.decl->params.size(); ++i) {
         const Param& param = entry.decl->params[i];
         LocalSlot slot;
-        slot.type = entry.param_types[i];
+        const bool reference_param =
+            param.type && param.type->kind == TypeKind::Reference;
+        slot.type = reference_param ? param.type->element : entry.param_types[i];
         slot.slot = static_cast<std::uint64_t>(i);
+        slot.reference = reference_param;
         declare_local(param.name, slot);
         ++local_count_;
 
         emit(rcif::Opcode::Arg, entry.param_type_ids[i],
              {rcif::Operand::immediate(static_cast<std::uint64_t>(i))});
+        if (reference_param) {
+            // The incoming reference argument is the target address (the
+            // ARG/CALL convention for a 'T&' parameter). The local binding
+            // stores that address in a Pointer(target) slot, so the slot's own
+            // address has type Pointer(Pointer(target)).
+            const std::uint64_t target_type_id =
+                value_type_id(slot.type);
+            if (failed_) {
+                builder_ = nullptr;
+                return false;
+            }
+            const std::uint64_t target_pointer_id =
+                intern_pointer_type(target_type_id);
+            if (failed_) {
+                builder_ = nullptr;
+                return false;
+            }
+            const std::uint64_t slot_pointer_id =
+                intern_pointer_type(target_pointer_id);
+            if (failed_) {
+                builder_ = nullptr;
+                return false;
+            }
+            emit(rcif::Opcode::AddrLocal, slot_pointer_id,
+                 {rcif::Operand::immediate(static_cast<std::uint64_t>(i))});
+            emit(rcif::Opcode::Store, 0);
+            continue;
+        }
         const std::uint64_t pointer_type_id =
             intern_pointer_type(value_type_id(entry.param_types[i]));
         if (failed_) {
@@ -2754,6 +2962,13 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
         if (return_type && return_type->kind == TypeKind::Void) {
             emit(rcif::Opcode::Ret, 0);
             terminated_ = true;
+        } else if (return_type && return_type->kind == TypeKind::Reference) {
+            builder_ = nullptr;
+            return fail(entry.decl->location,
+                        "reference-returning function '" + entry.decl->name +
+                            "' can reach the end of its body without returning; a "
+                            "reference return has no zero value in the M0 RCIF "
+                            "lowering subset");
         } else if (entry.decl->name == "main") {
             if (!emit_zero_constant(return_type, entry.decl->location)) {
                 builder_ = nullptr;
@@ -2789,6 +3004,14 @@ bool Lowerer::lower_discarded_expression(const ExprPtr& expression) {
         // any index/pointer expressions) is emitted once and no result value
         // is materialized.
         return lower_assignment(expression, false);
+    }
+    if (is_reference_returning_call(expression)) {
+        // A discarded reference-returning call still produces its address;
+        // discard the address without LOADing the target (this also permits
+        // discarding a reference to an array, which has no whole-array value).
+        if (!lower_call(expression)) return false;
+        emit(rcif::Opcode::Pop, 0);
+        return true;
     }
     if (!lower_expression(expression)) return false;
     if (!expression->type) {
@@ -2855,6 +3078,16 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
             return fail(statement->location,
                         "non-void function '" + current_entry_->decl->name +
                             "' returns no value");
+        }
+        if (return_type && return_type->kind == TypeKind::Reference) {
+            // A reference return yields the address of the returned lvalue.
+            // The checker has already verified that the expression is an
+            // lvalue of the target type (and const-correct); this pass only
+            // emits the address chain.
+            if (!emit_lvalue_address(statement->expr)) return false;
+            emit(rcif::Opcode::Ret, current_entry_->return_type_id);
+            terminated_ = true;
+            return true;
         }
         if (!lower_value_as(statement->expr, return_type,
                             statement->expr->location)) {
@@ -3208,11 +3441,51 @@ bool Lowerer::lower_local(const VariableDeclPtr& var) {
         return fail(SourceLocation{}, "incomplete local variable declaration");
     }
     if (var->type && var->type->kind == TypeKind::Reference) {
-        return fail(var->location,
-                    "local variable '" + var->name + "' has type " +
-                        describe_type(var->type) +
-                        ", but references are not supported by the M0 RCIF "
-                        "lowering subset");
+        TypePtr target;
+        if (!validate_reference_type(
+                var->type, var->location,
+                "local variable '" + var->name + "' has type " +
+                    describe_type(var->type),
+                target)) {
+            return false;
+        }
+        if (!var->init) {
+            return fail(var->location,
+                        "reference local '" + var->name +
+                            "' must be initialized by an lvalue; reference "
+                            "zero-initialization is not supported in the M0 RCIF "
+                            "lowering subset");
+        }
+        if (var->init->kind == ExprKind::InitList) {
+            return fail(var->init->location,
+                        "reference local '" + var->name +
+                            "' cannot be initialized by an initializer list in "
+                            "the M0 RCIF lowering subset");
+        }
+        // Bind the reference before declaring it visible in the scope. The
+        // binding slot stores the target's address, never a copy of the target
+        // value; a non-lvalue initializer is rejected by emit_lvalue_address.
+        const std::uint64_t slot = local_count_;
+        ++local_count_;
+        if (!emit_lvalue_address(var->init)) return false;
+        const std::uint64_t target_type_id = value_type_id(target);
+        if (failed_) return false;
+        const std::uint64_t target_pointer_id =
+            intern_pointer_type(target_type_id);
+        if (failed_) return false;
+        const std::uint64_t slot_pointer_id =
+            intern_pointer_type(target_pointer_id);
+        if (failed_) return false;
+        emit(rcif::Opcode::AddrLocal, slot_pointer_id,
+             {rcif::Operand::immediate(slot)});
+        emit(rcif::Opcode::Store, 0);
+        if (failed_) return false;
+        LocalSlot local;
+        local.type = target;
+        local.slot = slot;
+        local.reference = true;
+        declare_local(var->name, local);
+        return true;
     }
     if (is_function_pointer_type(var->type)) {
         return fail(var->location,
@@ -3426,6 +3699,33 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
     case ExprKind::Name: {
         LocalSlot slot;
         if (lookup_local(expression->name, slot)) {
+            if (slot.reference) {
+                // Reading a reference name yields the target value: the slot
+                // holds the target address (Pointer(target)), so LOAD from it.
+                if (slot.type && slot.type->kind == TypeKind::Array) {
+                    return fail(expression->location,
+                                "local reference '" + expression->name +
+                                    "' refers to an array; reading the whole array "
+                                    "as a value is not supported by the M0 RCIF "
+                                    "lowering subset (use indexing or address-of)");
+                }
+                if (!is_value_type(slot.type)) {
+                    return fail(expression->location,
+                                "local reference '" + expression->name +
+                                    "' has unsupported target type " +
+                                    describe_type(slot.type));
+                }
+                const std::uint64_t target_type_id =
+                    value_type_id(slot.type);
+                if (failed_) return false;
+                const std::uint64_t pointer_type_id =
+                    intern_pointer_type(target_type_id);
+                if (failed_) return false;
+                emit(rcif::Opcode::Local, pointer_type_id,
+                     {rcif::Operand::immediate(slot.slot)});
+                emit(rcif::Opcode::Load, target_type_id);
+                return !failed_;
+            }
             const TypeClass local_class = classify_type(slot.type);
             if (is_scalar_value_type(slot.type)) {
                 const std::uint64_t type_id = value_type_id(slot.type);
@@ -3519,7 +3819,38 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
     case ExprKind::Assign:
         return lower_assignment(expression);
     case ExprKind::Call:
-        return lower_call(expression);
+        if (!lower_call(expression)) return false;
+        if (is_reference_returning_call(expression)) {
+            // The CALL pushed the target address. As a value, load the target.
+            // Lvalue contexts (assignment target, &, indexing, member access,
+            // reference arguments, reference returns) use the address directly
+            // through emit_lvalue_address and never take this branch.
+            const TypePtr& target = expression->type;
+            if (!target) {
+                return fail(expression->location,
+                            "reference-returning call has no resolved target "
+                            "type in the M0 RCIF lowering pass");
+            }
+            if (target->kind == TypeKind::Array) {
+                return fail(expression->location,
+                            "reference-returning call returns a reference to an "
+                            "array; reading the whole array as a value is not "
+                            "supported by the M0 RCIF lowering subset (use "
+                            "indexing or address-of)");
+            }
+            if (!is_value_type(target)) {
+                return fail(expression->location,
+                            "reference-returning call target type " +
+                                describe_type(target) +
+                                " is not a supported value type in the M0 RCIF "
+                                "lowering pass");
+            }
+            const std::uint64_t type_id = value_type_id(target);
+            if (failed_) return false;
+            emit(rcif::Opcode::Load, type_id);
+            return !failed_;
+        }
+        return true;
     case ExprKind::Ternary:
         return fail(expression->location,
                     "ternary expressions are not supported by the M0 RCIF lowering "
@@ -4012,12 +4343,19 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
         (expression->lhs->kind != ExprKind::Name &&
          expression->lhs->kind != ExprKind::Member &&
          expression->lhs->kind != ExprKind::Index &&
+         expression->lhs->kind != ExprKind::Call &&
          !(expression->lhs->kind == ExprKind::Unary &&
            expression->lhs->op == "*"))) {
         return fail(expression->lhs ? expression->lhs->location : expression->location,
                     "only assignment to a local, global, struct field, array "
-                    "element or pointer dereference is supported by the M0 RCIF "
-                    "lowering subset");
+                    "element, pointer dereference or a call returning an lvalue "
+                    "reference is supported by the M0 RCIF lowering subset");
+    }
+    if (expression->lhs->kind == ExprKind::Call &&
+        !is_reference_returning_call(expression->lhs)) {
+        return fail(expression->lhs->location,
+                    "assignment target call does not return an lvalue reference "
+                    "in the M0 RCIF lowering subset");
     }
 
     if (lvalue_requires_single_evaluation(expression->lhs)) {
@@ -4084,6 +4422,47 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
     const std::string& target_name = expression->lhs->name;
     LocalSlot slot;
     if (lookup_local(target_name, slot)) {
+        if (slot.reference) {
+            // Assignment through a reference writes the referenced object, not
+            // the binding: evaluate the RHS, read the stored target address,
+            // and STORE into it. The reload for the expression value uses the
+            // same address; neither side has a side effect.
+            const TypePtr& target = slot.type;
+            if (!target) {
+                return fail(expression->lhs->location,
+                            "assignment target reference '" + target_name +
+                                "' has no resolved target type");
+            }
+            if (target->is_const) {
+                return fail(expression->lhs->location,
+                            "assignment through const reference '" + target_name +
+                                "' is not supported");
+            }
+            const TypeClass target_class = classify_type(target);
+            if (target_class != TypeClass::Scalar &&
+                target_class != TypeClass::Enum &&
+                target_class != TypeClass::NominalScalar &&
+                target_class != TypeClass::Pointer &&
+                target_class != TypeClass::Struct &&
+                target_class != TypeClass::NominalStruct) {
+                return fail(expression->lhs->location,
+                            "assignment target '" + target_name + "' refers to " +
+                                describe_type(target) +
+                                ", which is not a supported value type");
+            }
+            if (!lower_value_as(expression->rhs, target,
+                                expression->rhs->location)) {
+                return false;
+            }
+            if (!emit_lvalue_address(expression->lhs)) return false;
+            emit(rcif::Opcode::Store, 0);
+            if (failed_) return false;
+            if (!emit_lvalue_address(expression->lhs)) return false;
+            const std::uint64_t type_id = value_type_id(target);
+            if (failed_) return false;
+            emit(rcif::Opcode::Load, type_id);
+            return !failed_;
+        }
         const TypeClass target_class = classify_type(slot.type);
         if (target_class != TypeClass::Scalar &&
             target_class != TypeClass::Enum &&
@@ -4232,6 +4611,33 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
         const bool present =
             i < expression->args.size() && expression->args[i] != nullptr &&
             !(i < expression->arg_present.size() && expression->arg_present[i] == 0);
+        const Param& param = callee.params[i];
+        const bool reference_param =
+            param.type && param.type->kind == TypeKind::Reference;
+        if (reference_param) {
+            // A T& argument is passed as the lvalue's address. The checker has
+            // already enforced lvalue binding and const rules; no value
+            // conversion is performed. Rvalue references and defaults are
+            // rejected explicitly even if a hand-built or newer checker
+            // Program supplies them.
+            TypePtr target;
+            if (!validate_reference_type(
+                    param.type, param.location,
+                    "parameter " + std::to_string(i + 1) + " ('" + param.name +
+                        "') of function '" + name + "'",
+                    target)) {
+                return false;
+            }
+            if (!present) {
+                return fail(expression->location,
+                            "argument " + std::to_string(i + 1) + " of '" + name +
+                                "' is a reference parameter and cannot be omitted "
+                                "(reference parameters have no default value in "
+                                "the M0 RCIF lowering subset)");
+            }
+            if (!emit_lvalue_address(expression->args[i])) return false;
+            continue;
+        }
         if (present) {
             if (is_aggregate_value_type(expression->args[i]->type)) {
                 return fail(expression->args[i]->location,

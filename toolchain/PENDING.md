@@ -289,13 +289,14 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
   M0 struct/enum/nominal-scalar 与显式标量 CAST
   M0 1D 定长数组（局部零/init-list、元素地址/读写、结构体数组成员、全局零数组）
   M0 指针（nullptr、&/*/->、p[i]、转换/比较、struct/数组/void/递归指针、指针字段）
+  M0 lvalue 引用（T& 局部/参数/返回、引用返回调用、const/auto&、引用链/重载）
   D17 IR 伪指令 Pop=0x3C
 ```
 
 ```text
 仍需实现：
   M0 lowering 的其余结构：
-    引用（局部/参数/返回/全局）、函数值/函数指针、ternary/&&/||/compound/++--/
+    rvalue 引用（T&& 参数/返回）、函数值/函数指针、ternary/&&/||/compound/++--/
     exit；struct ABI（参数/返回/调用）、数组 ABI/整数组值/拷贝、数组边界检查、
     sizeof；host print 需要 import/ABI 支持；全局数组/指针/struct 非零初始化；
     named TypeRecord flags/const 与类型符号（TYPES 有记录，但未加 SymbolKind::Type）；

@@ -7,9 +7,11 @@
 // M0 AST -> RCIF1 lowering: scalar/control-flow subset extended with the first
 // composite type layer (struct, enum and nominal scalar types), explicit
 // scalar/nominal/enum casts, fixed one-dimensional arrays of supported scalar,
-// enum, nominal-scalar, struct and pointer element types, and pointer
-// types/values over supported scalar, enum, nominal-scalar, struct, pointer,
-// void and fixed-array pointee types.
+// enum, nominal-scalar, struct and pointer element types, pointer types/values
+// over supported scalar, enum, nominal-scalar, struct, pointer, void and
+// fixed-array pointee types, and lvalue reference types (T&) over every
+// representable non-reference target type (scalar, enum, nominal-scalar,
+// struct, fixed array and pointer).
 //
 // Entry point:
 //   bool lower_to_rcif(const Program&, const HostTable&, RcifFile&, Diagnostics&);
@@ -32,15 +34,25 @@
 //
 // Supported subset:
 //   * function definitions whose return type and parameters are supported
-//     scalar, enum, nominal-scalar or pointer types (void is allowed as the
-//     return type only), including signed/unsigned char/short/int/long, bool,
-//     float, double, const-qualified scalars, enum types, nominal-scalar types
-//     and pointer types over representable pointees. A pointer value is an
-//     8-byte scalar-like value; references and function pointers stay
+//     scalar, enum, nominal-scalar, pointer or lvalue reference types (void is
+//     allowed as the return type only), including signed/unsigned
+//     char/short/int/long, bool, float, double, const-qualified scalars, enum
+//     types, nominal-scalar types, pointer types over representable pointees,
+//     and lvalue references (T&) over those types, structs, fixed arrays and
+//     pointers. A pointer value is an 8-byte scalar-like value; a reference is
+//     part of the Function type and Symbol signature but is passed and returned
+//     as an 8-byte address. Rvalue references (T&&) and function pointers stay
 //     unsupported;
 //   * scalar, enum, nominal-scalar and pointer local declarations, with an
 //     initializer or zero-initialized (a pointer with no initializer or a
 //     nullptr initializer becomes a null pointer constant);
+//   * lvalue reference local declarations (`T& r = lvalue;`, including `auto&`
+//     and checker-folded spellings such as `int& &`). A reference local must be
+//     initialized and its initializer must be an lvalue; it never receives a
+//     zero value. The binding stores the target address and every read,
+//     write, `&r`, index, member and call use goes through that address. The
+//     checker-resolved target type is used for the target value; the internal
+//     local slot is a Pointer(target) binding. See "Lvalue references" below;
 //   * top-level struct/enum/type declarations, with:
 //       - struct fields that are supported scalars, enums, nominal-scalar
 //         types, other structs, pointers to representable pointees, or fixed
@@ -141,6 +153,20 @@
 //     edge combined with a pointer back-edge). Pointer-to-array values support
 //     `&array`, copies, parameters/returns and dereference/indexing
 //     (`(*p)[i]`, `p[i][j]`) via address chains;
+//   * lvalue references (T&) over every representable scalar, enum,
+//     nominal-scalar, struct, fixed-array and pointer target type. Supported
+//     forms include reference locals (`int& r = x;`, `auto&`, checker-folded
+//     `int& &`), reference parameters/returns (including reference-to-struct
+//     and reference-to-array signatures), pass-by-reference calls, recursive
+//     reference-parameter functions, reference-returning calls used as lvalues
+//     (`get(x) = v;`, `get(x)[i]`, `get(x).field`, `&get(x)`) or as values
+//     (`int y = get(x);` loads the target), chained reference calls
+//     (`get(get(x))`) and reference calls passed to another `T&` parameter.
+//     Reading a reference name yields the target value through its binding
+//     address; assigning through a reference writes the target, not the
+//     binding. References are also accepted to array elements and struct
+//     fields (`int& r = a[i];`, `int& r = s.field;`) because those are lvalues.
+//     See "Lvalue references" below for the representation and ABI rules;
 //   * enum constants in expressions (Color::Green, including namespace-
 //     qualified names) as typed constants; enum variables, fields, parameters
 //     and returns follow the scalar instruction paths;
@@ -164,11 +190,15 @@
 //   * unary +, -, ! and ~;
 //   * binary +, -, *, /, %, &, |, ^, <<, >>, ==, !=, <, <=, >, >=;
 //   * simple "=" assignment to a local, global, struct field or array/pointer
-//     element, and through a pointer dereference or pointer member. Simple
-//     local/global/plain-struct-field assignment works as a statement and as an
-//     expression (the expression form stores and reloads); assignments through
-//     an index, pointer dereference or pointer member are supported only as a
-//     statement (using their value is rejected);
+//     element, through a pointer dereference or pointer member, through a
+//     reference name, and through an lvalue produced by a reference-returning
+//     call (`get(x) = v;`, `get(x).field = v;`, `get(x)[i] = v;`). Simple
+//     local/global/plain-struct-field assignment and reference-name assignment
+//     work as a statement and as an expression (the expression form stores and
+//     reloads); assignments through an index, pointer dereference, pointer
+//     member, or any lvalue chain containing a reference-returning call are
+//     supported only as a statement (using their value is rejected because the
+//     address chain would have to be evaluated twice);
 //   * direct calls to functions defined in this Program (including recursion
 //     and overloads already selected by the checker), including missing
 //     arguments that have supported default expressions;
@@ -176,11 +206,20 @@
 //   * statements, blocks, empty statements and expression statements.
 //
 // Explicitly rejected with E_LOWER_UNSUPPORTED:
-//   * references (T&/T&&) in every position: reference locals, parameters,
-//     returns, fields and reference types;
+//   * rvalue references (T&&) in every position, even when a newer or
+//     hand-built checker Program accepted them as parameters, returns or
+//     locals. No RvalueReference record is ever emitted;
+//   * references whose target is void, function, another reference (an
+//     unfolded `T& &`), a nominal-composite type (a nominal whose base is a
+//     nominal struct), or any target the pass cannot represent. Reference
+//     globals, reference struct fields, arrays of references, pointers to
+//     references, casts to/from reference types and reference-parameter
+//     defaults are rejected with explicit diagnostics. The checker also
+//     rejects most of these; the lowerer keeps its own guards for hand-built
+//     Programs;
 //   * function values and function pointers (including indirect calls,
-//     `&function`, function-pointer locals/parameters/returns and fields). The
-//     reference and function-pointer rejections keep explicit diagnostics;
+//     `&function`, function-pointer locals/parameters/returns and fields).
+//     Function-pointer rejections keep explicit diagnostics;
 //   * struct fields whose type is a reference, function, void, an unsupported
 //     pointer (pointer to function/reference/nominal-composite/unsupported
 //     array), an array of an unsupported element type, an array of arrays, or a
@@ -213,10 +252,11 @@
 //     from another array expression;
 //   * array globals with a non-zero initializer list (or any initializer that
 //     is not an all-zero literal list, `null`, `nullptr`, or absent);
-//   * assignments through an index, pointer dereference or pointer member
-//     whose value is used (`*p = v`, `p[i] = v`, `p->field = v` used as an
-//     expression); the address chain would have to be evaluated twice. The
-//     same assignments are supported as statements;
+//   * assignments through an index, pointer dereference, pointer member or
+//     reference-returning call whose value is used (`*p = v`, `p[i] = v`,
+//     `p->field = v`, `get(x) = v` used as an expression); the address chain
+//     would have to be evaluated twice. The same assignments are supported as
+//     statements;
 //   * nominal types whose base is a pointer, reference, array or function, and
 //     nominal-composite bases, when the type is used;
 //   * `null` used as a pointer value. `null` is the ordinary zero/aggregate-zero
@@ -517,11 +557,38 @@
 // existing ARG/CALL/RET/LOCAL/GLOBAL paths (a pointer to an array is still a
 // pointer value, not an array ABI). Address-of pushes the address of the
 // addressed object; `ADDR_ELEM`/`ADDR_FIELD` consume pointer values as their
-// base for pointer indexing/member access as described above. References and
-// function values remain unsupported.
+// base for pointer indexing/member access as described above. Function values
+// remain unsupported.
+//
+// Lvalue references
+// -----------------
+// A `T&` parameter or return is part of the Function type and the Symbol
+// signature: TYPES contains a Reference record (base_type_id = the target type)
+// and ARG/CALL/RET use that Reference type. The ABI is an 8-byte address, not a
+// copy of T: the caller passes the address of the lvalue argument (the checker
+// has already verified the binding), and the callee's parameter binding stores
+// that address. A call to a reference-returning function produces the target
+// address; a value context LOADs the target, while an lvalue context consumes
+// the address directly. A reference-returning call in a discarded expression
+// statement discards the produced address with POP (no target LOAD is needed).
+// A reference local's internal slot is a
+// Pointer(target) binding and it is never zero-initialized; it requires an
+// lvalue initializer. Reading a reference name emits LOCAL(pointer target) +
+// LOAD(target); the lvalue address of a reference name is the stored target
+// address, so `&r` yields that address and assignment through `r` writes the
+// target. `T&` may target a scalar, enum, nominal-scalar, struct, fixed array
+// or pointer type. Reference-to-array names are only usable through indexing,
+// member access, address-of, assignment or argument/return positions: loading
+// the whole array as a value is rejected, like any other whole-array read.
+// Rvalue references, references to void/function/reference, nominal-composite
+// targets, reference globals/fields/arrays, pointer-to-reference, reference
+// casts and reference-parameter defaults are not representable.
 //
 // Parameters are copied into local slots at entry with ARG + ADDR_LOCAL +
-// STORE, so parameters are assignable locals. Local slots start at 0 and
+// STORE, so parameters are assignable locals. For a `T&` parameter the ARG
+// value is the address and the binding slot is a Pointer(target) slot: the
+// prologue stores that address into the binding (ADDR_LOCAL of
+// Pointer(Pointer(target)) + STORE). Local slots start at 0 and
 // parameters occupy slots 0..parameter_count-1. local_count includes the
 // parameter copies, every reachable local and hidden switch temps. An
 // assignment evaluates the RHS first, then ADDR_LOCAL (local target),
@@ -530,13 +597,15 @@
 // F62). Simple local/global/plain-struct-field assignment used as an expression
 // stores and then reloads the target with LOCAL or GLOBAL; an aggregate
 // assignment reloads it with ADDR_LOCAL/ADDR_GLOBAL + LOAD using the aggregate
-// type. Assignments whose address chain contains an index, pointer dereference
-// or pointer member are supported only as statements (including array element
-// assignment): the chain (including any index/pointer expression) is evaluated
-// once and no result value is produced. POP is emitted only when a non-void
-// expression statement's value has to be discarded (this includes for step
-// expressions), except for the statement-form index/dereference/member
-// assignment, which produces no value.
+// type. Assignments whose address chain contains an index, pointer dereference,
+// pointer member or reference-returning call are supported only as statements
+// (including array element assignment and `get(x) = v;`): the chain (including
+// any index/pointer/call expression) is evaluated once and no result value is
+// produced. POP is emitted only when a non-void expression statement's value
+// has to be discarded (this includes for step expressions), except for the
+// statement-form index/dereference/member/call assignment, which produces no
+// value. A reference-name assignment is a simple assignment: it stores through
+// the binding address and reloads the target for its expression value.
 //
 // Types, symbols and constants
 // ----------------------------
@@ -544,9 +613,9 @@
 // no-type/none). Type records are interned deterministically in this order:
 //   1. the scalar/void types used by function signatures, in function order
 //      (return type first, then parameters, in declaration order); enum,
-//      nominal-scalar and pointer signature types are filled in after step 2
-//      because they can need named type records (a pointer signature type is
-//      deferred to the same place as enum/nominal-scalar types);
+//      nominal-scalar, pointer and Reference signature types are filled in
+//      after step 2 because they can need named type records (a Reference
+//      type may target a named type or array);
 //   2. named type records, for complete definitions in Program order, with
 //      dependencies interned first (a struct's field types, including array and
 //      pointer types, and a nominal's base type precede the container record);
@@ -570,7 +639,11 @@
 //      values. An Array record is interned after its element type;
 //      Pointer(element) and Pointer(array) are interned on first use and are
 //      deduplicated deterministically by their base type id plus the pointer
-//      node's own const flag.
+//      node's own const flag. Reference(target) records are interned when a
+//      reference signature type is resolved (or for any other reference
+//      metadata); the target record is interned first. Reference locals do not
+//      intern a Reference record: their internal slot is a Pointer(target)
+//      record. No RvalueReference record is ever created.
 // Named records:
 //   * Struct: kind Struct, name_ref -> fully qualified name, base_type_id 0,
 //     flags 0, Field items in declaration order. Each Field item has name_ref
@@ -598,6 +671,15 @@
 //     not encoded by a second TYPES record. A pointer record's own const flag
 //     is not part of its value type (object constness), matching the checker's
 //     same_type rule.
+//   * Reference: kind Reference, base_type_id -> the target type (scalar, enum,
+//     nominal-scalar, struct, fixed array or pointer record), name_ref 0, no
+//     items, flags 0 or kTypeFlagConst for the reference node's own const
+//     (normally clear). Const applies to the node it directly prefixes, so
+//     `const int&` is Reference(base = const Int) with the Reference flags
+//     clear, matching the D17 format convention; the target's constness is
+//     carried by the target record. As for pointers, a named target has no
+//     separate const record in this pass. RvalueReference records are never
+//     emitted.
 // Named records carry flags 0; const qualification on a named value is not
 // encoded as a second named record. Scalar records carry the const and
 // unsigned flags of the resolved checker types; the Void record has no flags.
