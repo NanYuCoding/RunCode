@@ -1,6 +1,6 @@
 # RunCode Compiler MVP (M0)
 
-> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（96/96）；D37 后端 stage 1 与 RCS1 容器 stage 1 已实现（可 emit-rcs）；RCS1 loader/linker、JIT/AOT 尚未实现。
+> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（96/96）；D37 后端 stage 1、RCS1 容器 stage 1 与 RCS1 loader/linker stage 1 已实现；JIT/AOT 尚未实现。
 > 本文件定义 M0 实现范围；不修改 `language/` 标准，也不定义 FFI/ABI。
 > 冻结规则见 `M0-FREEZE.md`。
 
@@ -117,6 +117,7 @@ ctest --test-dir toolchain/build --output-on-failure
 ./toolchain/build/RunCodeCompiler.exe check toolchain/tests/conformance/m0/basic.rc
 ./toolchain/build/RunCodeCompiler.exe emit-rcif <直线标量 .rc> <out.rci>
 ./toolchain/build/RunCodeCompiler.exe emit-rcs <源文件 .rc> <out.rcs>
+./toolchain/build/RunCodeCLI.exe load-rcs <file.rcs>
 ```
 
 ## 5. 当前实现边界
@@ -128,7 +129,8 @@ ctest --test-dir toolchain/build --output-on-failure
   AST 解释执行
   RCIF1 lowering（全部 M0 正例 fixture 96/96；emit-rcif）
   D37 后端 stage 1（D17→D37Function；604 项断言）
-  RCS1 容器 stage 1（D37→RCSM1/RCS1；1345 项断言；emit-rcs；无 loader）
+  RCS1 容器 stage 1（D37→RCSM1/RCS1；1345 项断言；emit-rcs）
+  RCS1 loader/linker stage 1（654 项断言；load-rcs；无 JIT）
   宿主 print(int)
   264 个 M0 回归测试
   202 个 M0 conformance 条目（rule → fixture 映射）
@@ -138,8 +140,8 @@ M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 见 language/grammar/core.ebnf；M0 EBNF 只是其子集。
 
 尚未实现：
-  RCS1 loader/linker、Runner JIT/VM、AOT
-  RCS1 真实 RELOCS/跨模块绑定、debug/异常表、loader 侧 CODE 解析
+  Runner JIT/VM、AOT
+  RCS1 真实 RELOCS/跨模块代码改写、debug/异常表
   数组边界检查（运行时/JIT）；整数组 ABI 边界；rvalue array/struct targets；
   named pointee const；host reference returns/间接 host
   Builder、Debugger 的真实功能
@@ -169,7 +171,7 @@ M0 是标准核心的语言子集，不是完整语言版本 1：
   不支持方法值/方法指针、calling convention、C varargs、
   返回数组的函数类型、显式函数值转 void*、nominal 函数指针调用
   class / template / lambda / exception 未实现
-  RCIF1 与 RCS1 stage 1 产物链已存在（emit-rcif / emit-rcs）；D37 stage 1 已是 RCS1 产物的输入；仍没有 loader/linker/ABI 执行模块、JIT、AOT
+  RCIF1 与 RCS1 stage 1 产物链、loader/linker stage 1 已存在（emit-rcif / emit-rcs / load-rcs）；仍没有 JIT/AOT 执行
   print(int) 是宿主符号，不是标准库
 ```
 

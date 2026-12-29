@@ -314,10 +314,9 @@ magic suffix = 1
   toolchain/tests/{isa,rcif,rcs,rcif_lowering,d37_backend,rcs_emitter}_tests.cpp
 
 未实现：
-  RCS1 装载、链接、target 选择
   Runner verifier / JIT / AOT
   签名块、缓存布局
-  RCS1 真实 RELOCS/跨模块绑定、Debug/异常表、AOT
+  RCS1 真实 RELOCS/跨模块代码改写、Debug/异常表、AOT
 ```
 
 ```text
@@ -373,8 +372,9 @@ D17 RCIF1：
   运行时执行链 RCS1/D37 JIT 尚未实现
   D37 backend stage 1：D17→D37Function 已实现（604 checks；JMP/JZ/JNZ target 放 a、
   CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6）；RCS1 stage 1 已把 D37Function/
-  D37Module 编码为 RCSM1 模块与 RCS1 容器（1345 checks；emit-rcs）；仍无 loader/
-  linker/JIT
+  D37Module 编码为 RCSM1 模块与 RCS1 容器（1345 checks；emit-rcs）；RCS1 loader/
+  linker stage 1 已实现（654 checks；load-rcs；目标选择/符号/imports/init 顺序）；
+  仍无 JIT
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
   UNREACHABLE；CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
   init Function symbol_id=0、函数 id=Nf+1）；CFG/stack 约定见 rcif_lowering.hpp
@@ -387,7 +387,8 @@ D39 RCS1/RCSM1：
   裁决：4B magic "RCSM" + format_version=1；模块段表为 D39 §7 省略处的实现补充；
   checksum 计算时校验和字段置零；isa_version=0x00010000；
   writer 只写 codec 0，reader 对 codec 1/2 仅结构接受、不解压
-  未做 loader 侧 target 选择、链接、符号解析、重定位应用、JIT
+  未做 JIT/重定位应用（loader stage 1 已做 target 选择、符号解析、imports 解析、
+  init 顺序；非空 RELOCS 拒绝）
 ```
 
 ```text
@@ -405,10 +406,25 @@ RCS1 stage 1（编译器产物链，中间阶段）：
   CONST/TYPES/GLOBALS 复用 D17 编码；NAMES 为 D17 strings 原样拼接 + 限定 import
   名；SYMBOLS 为 D39 SymbolEntry（函数 def_offset 指向函数头；global/type/const
   def_offset 暂为 0）；IMPORTS 名 provider::name；D39 模块/容器由格式库重校验。
-  仍未实现：loader/linker/RELOCS/跨模块绑定、debug、异常表、JIT/AOT。
+  仍未实现：JIT/AOT、debug、异常表、真实 RELOCS/跨模块代码改写。
 ```
 
 ```text
-这些实现已形成 format -> D17 lowerer -> D37 backend -> RCS1 container 的产物链；
-RCS1 仍不能加载/链接/执行。M0 仍由 AST 解释器执行。
+RCS1 loader/linker stage 1：
+  RunCodeCLI load-rcs <file.rcs>：decodeRcsContainer -> target 选择（common +
+  指定 exact）-> decodeRcsModule -> 解析 CODE/NAMES/SYMBOLS/IMPORTS/CONST/TYPES/
+  GLOBALS -> 全局符号表 -> import 按名解析 -> 模块 init 拓扑排序 → LoadedProgram。
+  CODE 解析严格匹配 stage 1 布局；D37 流 decode+verify；函数 def_offset 校验。
+  host 未解析 import 可由 LoaderOptions.allow_unresolved_host_imports 放过并记录；
+  其他未解析 import 报错；重复强符号/循环依赖报错；非空 RELOCS 拒绝。
+  初始化顺序：manifest 依赖拓扑，ready 时按 (init_rank, module_id) 稳定选择；
+  每个模块收集 GLOBALS init_kind=Function 的 init_ref（D37 函数 id）。
+  未做：JIT/代码执行、真实 relocs/跨模块 CALL_EXT 改写、类型布局/ABI 运行时、
+  debug/异常表。
+```
+
+```text
+当前完整链路：format -> D17 lowerer -> D37 backend -> RCS1 emitter ->
+RCS1 loader/linker stage 1；可产 .rci/.rcs、可 load-rcs 校验/链接，
+但仍不能执行字节码。M0 仍由 AST 解释器执行。
 ```

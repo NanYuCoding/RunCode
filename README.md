@@ -97,8 +97,8 @@ code cache  RCC1
 工具链：
   M0 前端/类型检查/AST 解释器已实现并冻结
   RCIF1 / RCS1 后端格式库已实现（toolchain/format）
-  编译器可把 M0 正例全集（96/96）降为 RCIF1 并产出 .rci；D37 后端 stage 1 与 RCS1 容器 stage 1 已实现，可产 .rcs；RCS1 loader/linker/JIT 尚未开始
-  RCS1 stage 1 产物已可生成；loader / linker / JIT / AOT 未实现
+  编译器可把 M0 正例全集（96/96）降为 RCIF1 并产出 .rci；D37 后端 stage 1、RCS1 容器 stage 1 与 RCS1 loader/linker stage 1 已实现，可产/装载 .rcs；JIT 尚未开始
+  RCS1 stage 1 产物与 loader/linker stage 1 已实现；JIT / AOT 未实现
   Builder / Debugger 仅有占位
 
 标准库：

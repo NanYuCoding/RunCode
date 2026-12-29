@@ -52,11 +52,11 @@ toolchain/
   common/       诊断模型
   compiler/     词法/语法/类型检查 + RunCodeCompiler（含标量 RCIF1 lowering）
   runner/       M0 AST 解释器（RunCodeRunner 库）
-  format/       D37 ISA / D17 RCIF1 / D39 RCS1 格式库（尚无 RCS1 编译器产物集成）
-  backend/      D17→D37 stage 1 + RCS1 stage 1（D37Function/D37Module → RCS1 容器）
+  format/       D37 ISA / D17 RCIF1 / D39 RCS1 格式库（产物/装载 stage 1 已接入）
+  backend/      D17→D37 stage 1 + RCS1 stage 1 + loader/linker stage 1
   builder/      RunCodeBuilder 占位
   debugger/     RunCodeDebugger 占位库
-  cli/          RunCodeCLI check/run
+  cli/          RunCodeCLI check/run/load-rcs
   tests/        M0 回归、一致性用例、格式库测试
 ```
 
@@ -68,19 +68,21 @@ M0 范围、命令和限制见 MVP.md
 当前已实现：
   RunCodeCompiler check
   RunCodeCompiler emit-rcif（M0 当前后端覆盖：标量/控制/全局/struct/enum/nominal/数组/指针/引用/函数值/函数指针/ternary/短接/compound/sizeof/host -> .rci）
-  RunCodeCompiler emit-rcs（D17→D37→RCS1 stage 1 -> .rcs；尚不可装载执行）
-  RunCodeCLI check / run
+  RunCodeCompiler emit-rcs（D17→D37→RCS1 stage 1 -> .rcs；尚不可执行）
+  RunCodeCLI load-rcs（RCS1 loader/linker stage 1；目标选择/符号/imports/init 顺序；无 JIT）
+  RunCodeCLI check / run / load-rcs
   M0 类型检查与 AST 解释执行
   M0 测试（264 回归 / 202 conformance）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
   RCIF1 lowering 测试（3653 项断言；M0 唯一正例 fixture 96/96 可 emit-rcif）
   D37 后端测试（604 项断言；D17 当前全部发射 opcode 已映射）
-  RCS1 发射测试（1345 项断言；D37Function/D37Module → RCSM1 模块/RCS1 容器；无 loader）
+  RCS1 发射测试（1345 项断言；D37Function/D37Module → RCSM1 模块/RCS1 容器）
+  RCS1 loader/linker 测试（654 项断言；目标选择/符号/imports/init 顺序）
 
 尚未实现：
-  其余 M0 执行后端（RCS1 loader/linker、Runner JIT/VM、AOT）；数组边界检查等运行时语义
-  RCS1 loader/linker/重定位（产物生成已到 stage 1）
-  Runner 的 loader/linker/verifier/JIT/AOT
+  其余 M0 执行后端（Runner JIT/VM、AOT）；数组边界检查等运行时语义
+  RCS1 真实 RELOCS/跨模块代码改写；JIT
+  Runner 的 verifier/JIT/AOT
   Builder / Debugger 的实际功能
   C ABI / #cmd / 标准库
 ```
