@@ -1,16 +1,22 @@
-// D37 JIT tests (stage 1 integer/bool + stage 2A float/double scalars).
+// D37 JIT tests (stage 1 integer/bool + stage 2A float/double scalars +
+// stage 2B aggregates, arrays, pointers and references).
 //
 // Self-contained: no test framework.  Real compiler chains (RC source -> D17
 // RCIF1 -> D37 -> RCS1 -> loader/linker -> rc::D37JIT) are compared with the
 // D37 VM and the M0 AST interpreter; hand-built LoadedProgram values cover
-// instructions the current D37 lowering does not emit (STORE_LOCAL, SWAP,
-// JNZ, USHR, PUSH_NULL/PUSH_CONST Null, hand-built globals/init functions),
-// the floating-point constant/conversion boundary cases, native
-// stack/step/recursion limits, malformed/unsupported programs and the
-// rejection surface (floating aggregates/pointers, aggregates, pointers,
-// function values, unsupported opcodes/imports, broken control flow, type
-// conflicts, ...).  A CLI smoke test runs the real RunCodeCLI executable for
-// `run-jit-rcs`.
+// instructions the current D37 lowering does not emit (aggregate LOAD/STORE
+// of locals/globals, aggregate ABI, FIELD_ADDR/ELEM_ADDR edge cases, empty
+// structs, nominal struct layout, multi-module global addresses, missing type
+// metadata, ...), the floating-point constant/conversion boundary cases,
+// native stack/step/recursion limits, malformed/unsupported programs and the
+// rejection surface (function values, pointer-to-function types, unsupported
+// opcodes/imports, broken control flow, type conflicts, ...).  A CLI smoke
+// test runs the real RunCodeCLI executable for `run-jit-rcs`.
+//
+// M0 run-fixture acceptance measured by building every manifest `run` row and
+// comparing the JIT with the D37 VM: 78 of 110 run rows are accepted and
+// match; the remaining 32 are function-value fixtures (stage 2C).  Those
+// rejects are intentional and are not hidden by a VM fallback.
 
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/rcs_emitter.hpp"
@@ -328,7 +334,28 @@ void expect_source_runtime_error(const std::string& source,
     }
 }
 
-// Source program that is valid M0/VM but outside the stage-1 JIT subset.
+// Source program that must fail at run time with a null/stale/out-of-bounds
+// address.  The JIT has its own stable runtime code while the VM uses
+// E_D37_VM_BAD_ADDRESS; prints before the failure must match.
+void expect_source_address_error(const std::string& source, const char* label) {
+    Pipeline pipeline = build_pipeline(source);
+    if (!pipeline_ready(pipeline, source, label)) return;
+    const Outcome jit = run_jit_program(pipeline.loaded);
+    const Outcome vm = run_vm_program(pipeline.loaded);
+    CHECK(!jit.result.ok);
+    CHECK(jit.result.error_code == rc::D37JIT::kErrBadAddress);
+    if (!jit.result.ok && jit.result.error_code != rc::D37JIT::kErrBadAddress) {
+        std::cerr << label << ": expected JIT error "
+                  << rc::D37JIT::kErrBadAddress << ", got "
+                  << jit.result.error_code << ": " << jit.result.error_message
+                  << '\n';
+    }
+    CHECK(!vm.result.ok);
+    CHECK(vm.result.error_code == "E_D37_VM_BAD_ADDRESS");
+    CHECK(jit.prints == vm.prints);
+}
+
+// Source program that is valid M0/VM but outside the supported JIT subset.
 void expect_source_rejected(const std::string& source,
                             const std::string& expected_code,
                             const char* label) {
@@ -460,6 +487,58 @@ public:
         module_.types.add(record);
         return static_cast<std::uint32_t>(record.type_id);
     }
+    std::uint32_t add_rvalue_reference_type(std::uint64_t pointee_type_id) {
+        rcif::TypeRecord record;
+        record.type_id = static_cast<std::uint64_t>(module_.types.types.size()) + 1;
+        record.kind = rcif::TypeKind::RvalueReference;
+        record.base_type_id = pointee_type_id;
+        module_.types.add(record);
+        return static_cast<std::uint32_t>(record.type_id);
+    }
+    std::uint32_t add_array_type(std::uint64_t element_type_id,
+                                 std::uint64_t bound) {
+        rcif::TypeRecord record;
+        record.type_id = static_cast<std::uint64_t>(module_.types.types.size()) + 1;
+        record.kind = rcif::TypeKind::Array;
+        record.base_type_id = element_type_id;
+        record.array_bounds.push_back(bound);
+        module_.types.add(record);
+        return static_cast<std::uint32_t>(record.type_id);
+    }
+    std::uint32_t add_struct_type(const std::vector<std::uint64_t>& field_types,
+                                  bool is_class = false,
+                                  std::uint64_t base_type_id = 0) {
+        rcif::TypeRecord record;
+        record.type_id = static_cast<std::uint64_t>(module_.types.types.size()) + 1;
+        record.kind = is_class ? rcif::TypeKind::Class : rcif::TypeKind::Struct;
+        record.base_type_id = base_type_id;
+        for (std::uint64_t field_type : field_types) {
+            rcif::TypeItem field;
+            field.role = rcif::TypeItemRole::Field;
+            field.type_id = field_type;
+            record.items.push_back(field);
+        }
+        module_.types.add(record);
+        return static_cast<std::uint32_t>(record.type_id);
+    }
+    std::uint32_t add_enum_type(std::uint64_t base_type_id = 0,
+                                std::uint16_t flags = 0) {
+        rcif::TypeRecord record;
+        record.type_id = static_cast<std::uint64_t>(module_.types.types.size()) + 1;
+        record.kind = rcif::TypeKind::Enum;
+        record.base_type_id = base_type_id;
+        record.flags = flags;
+        module_.types.add(record);
+        return static_cast<std::uint32_t>(record.type_id);
+    }
+    std::uint32_t add_nominal_type(std::uint64_t base_type_id) {
+        rcif::TypeRecord record;
+        record.type_id = static_cast<std::uint64_t>(module_.types.types.size()) + 1;
+        record.kind = rcif::TypeKind::Nominal;
+        record.base_type_id = base_type_id;
+        module_.types.add(record);
+        return static_cast<std::uint32_t>(record.type_id);
+    }
     std::uint32_t add_function_type(std::uint64_t return_type_id,
                                     const std::vector<std::uint64_t>& param_types) {
         rcif::TypeRecord record;
@@ -533,7 +612,8 @@ public:
                                std::uint32_t max_locals,
                                std::uint32_t max_stack,
                                const std::string& name,
-                               bool local_symbol = false) {
+                               bool local_symbol = false,
+                               std::uint32_t signature_type_id = 0) {
         const std::uint32_t index =
             static_cast<std::uint32_t>(module_.functions.size());
         backend::LoadedFunction function;
@@ -560,6 +640,7 @@ public:
                                           : fmt::RcsSymbolBinding::Global;
             symbol.has_definition = true;
             symbol.definition_index = index;
+            symbol.type_id = signature_type_id;
             module_.symbols.push_back(std::move(symbol));
         }
         return index;
@@ -1337,49 +1418,631 @@ void test_program_lifetime() {
 // ---------------------------------------------------------------------------
 
 void test_source_rejections() {
-    // Floating-point scalars are supported in stage 2A, but float/double
-    // aggregates and pointers are still rejected like their integer versions.
-    expect_source_rejected(
-        "int main() { float[2] a = {1.5, 2.5}; return (int)a[0]; }",
-        rc::D37JIT::kErrUnsupported, "float array value");
-    expect_source_rejected(
-        "int main() { double x = 1.5; double* p = &x; return (int)*p; }",
-        rc::D37JIT::kErrUnsupported, "double pointer local");
-    expect_source_rejected(
-        "struct F { double d; }\n"
-        "int main() { F f = {1.5}; return (int)f.d; }",
-        rc::D37JIT::kErrUnsupported, "float struct value");
-    expect_source_rejected(
-        "struct Pair { int a; int b; }\n"
-        "int main() { Pair p = {3, 4}; p.a = p.a + p.b; return p.a; }",
-        rc::D37JIT::kErrUnsupported, "struct value");
-    expect_source_rejected(
-        "int main() { int[3] a = {1, 2, 3}; return a[0]; }",
-        rc::D37JIT::kErrUnsupported, "array value");
-    expect_source_rejected(
-        "int main() { int x = 1; int* p = &x; return *p; }",
-        rc::D37JIT::kErrUnsupported, "pointer local");
-    expect_source_rejected(
-        "int read(int* p) { return *p; }\nint main() { int x = 1; return read(&x); }",
-        rc::D37JIT::kErrUnsupported, "pointer parameter");
-    expect_source_rejected(
-        "int* pick(int* p) { return p; }\n"
-        "int main() { int x = 1; return *pick(&x); }",
-        rc::D37JIT::kErrUnsupported, "pointer return");
-    expect_source_rejected(
-        "int main() { int[3] a = {4, 5, 6}; int* p = &a[1]; p[1] = 9; "
-        "return a[2]; }",
-        rc::D37JIT::kErrUnsupported, "element address");
-    expect_source_rejected(
-        "enum Color { Red, Green, Blue }\n"
-        "struct Holder { Color c; }\n"
-        "int main() { Holder h = {Color::Red}; return (int)h.c; }",
-        rc::D37JIT::kErrUnsupported, "struct field address");
-    // Function values and indirect calls: the VM runs this, the JIT rejects.
+    // Function values and indirect calls remain stage 2C.  The VM runs these
+    // programs; the JIT must reject them without falling back.
     expect_source_rejected(
         "int add(int a, int b) { return a + b; }\n"
         "int main() { int(int, int)* fp = &add; return (*fp)(1, 2); }",
         rc::D37JIT::kErrUnsupported, "function value");
+    expect_source_rejected(
+        "int add(int a, int b) { return a + b; }\n"
+        "int(int, int) gf = add;\n"
+        "int main() { return gf(1, 2); }",
+        rc::D37JIT::kErrUnsupported, "function value global");
+    expect_source_rejected(
+        "int add(int a, int b) { return a + b; }\n"
+        "struct Ops { int(int, int) f; }\n"
+        "int main() { Ops o = {add}; return o.f(1, 2); }",
+        rc::D37JIT::kErrUnsupported, "function-valued struct field");
+    expect_source_rejected(
+        "int add(int a, int b) { return a + b; }\n"
+        "int apply(int(int, int) f, int a, int b) { return f(a, b); }\n"
+        "int main() { return apply(add, 3, 4); }",
+        rc::D37JIT::kErrUnsupported, "function-valued parameter");
+}
+
+// ---------------------------------------------------------------------------
+// Stage 2B: aggregates, arrays, pointers and references (source level)
+// ---------------------------------------------------------------------------
+
+void test_stage2b_source_aggregates() {
+    // The stage-2A rejection surface for aggregates/pointers is now supported.
+    expect_source_matches(
+        "int main() { float[2] a = {1.5, 2.5}; return (int)a[0]; }",
+        "float array value");
+    expect_source_matches(
+        "int main() { double x = 1.5; double* p = &x; return (int)*p; }",
+        "double pointer local");
+    expect_source_matches(
+        "struct F { double d; }\n"
+        "int main() { F f = {1.5}; return (int)f.d; }",
+        "float struct value");
+    expect_source_matches(
+        "struct Pair { int a; int b; }\n"
+        "int main() { Pair p = {3, 4}; p.a = p.a + p.b; return p.a; }",
+        "struct value");
+    expect_source_matches(
+        "int main() { int[3] a = {1, 2, 3}; return a[0]; }",
+        "array value");
+    expect_source_matches(
+        "int main() { int x = 1; int* p = &x; return *p; }",
+        "pointer local");
+    expect_source_matches(
+        "int read(int* p) { return *p; }\n"
+        "int main() { int x = 1; return read(&x); }",
+        "pointer parameter");
+    expect_source_matches(
+        "int* pick(int* p) { return p; }\n"
+        "int main() { int x = 1; return *pick(&x); }",
+        "pointer return");
+    expect_source_matches(
+        "int main() { int[3] a = {4, 5, 6}; int* p = &a[1]; p[1] = 9; "
+        "return a[2]; }",
+        "element address");
+    expect_source_matches(
+        "enum Color { Red, Green, Blue }\n"
+        "struct Holder { Color c; }\n"
+        "int main() { Holder h = {Color::Red}; return (int)h.c; }",
+        "struct field address");
+
+    // Recursive aggregate calls: a struct parameter/return by value.
+    expect_source_value(
+        "struct Box { int v; }\n"
+        "Box rec(Box b, int n) {\n"
+        "    if (n == 0) { return b; }\n"
+        "    Box c = null;\n"
+        "    c.v = b.v + n;\n"
+        "    return rec(c, n - 1);\n"
+        "}\n"
+        "int main() { Box b = {0}; Box r = rec(b, 5); print(r.v); return r.v; }\n",
+        15, {15}, "recursive struct value ABI");
+
+    // Multi-slot aggregate ABI: a 24-byte struct is passed and returned by
+    // value (three evaluation-stack slots).
+    expect_source_value(
+        "struct Big { long a; long b; long c; }\n"
+        "Big make(long x) {\n"
+        "    Big b = null;\n"
+        "    b.a = x; b.b = x + 1; b.c = x + 2;\n"
+        "    return b;\n"
+        "}\n"
+        "long sum(Big v) { return v.a + v.b + v.c; }\n"
+        "int main() {\n"
+        "    Big b = make(10);\n"
+        "    Big c = b;\n"
+        "    c.b = 100;\n"
+        "    print((int)sum(b));\n"
+        "    print((int)sum(c));\n"
+        "    return (int)sum(b);\n"
+        "}\n",
+        33, {33, 122}, "multi-slot struct ABI");
+
+    // An aggregate return used directly as the next call's aggregate
+    // argument (the caller's result buffer and argument slots overlap).
+    expect_source_matches(
+        "struct Big { long a; long b; long c; }\n"
+        "Big make(long x) { Big b = null; b.a = x; b.b = x+1; b.c = x+2; "
+        "return b; }\n"
+        "long sum(Big v) { return v.a + v.b + v.c; }\n"
+        "int main() { print((int)sum(make(10))); return (int)sum(make(1)); }",
+        "nested aggregate return into argument");
+
+    // A multi-slot aggregate return from a zero-argument function.
+    expect_source_matches(
+        "struct Big { long a; long b; long c; }\n"
+        "Big make() { Big b = null; b.a = 1; b.b = 2; b.c = 3; return b; }\n"
+        "long sum(Big v) { return v.a + v.b + v.c; }\n"
+        "int main() { return (int)sum(make()); }",
+        "zero-argument aggregate return");
+
+    // An aggregate argument after a scalar argument (packed parameter slot
+    // offsets).
+    expect_source_value(
+        "struct Big { long a; long b; long c; }\n"
+        "int f(int n, Big v) { return n + (int)v.a + (int)v.c; }\n"
+        "int main() {\n"
+        "    Big b = null;\n"
+        "    b.a = 2; b.c = 4;\n"
+        "    print(f(5, b));\n"
+        "    return f(5, b);\n"
+        "}\n",
+        11, {11}, "scalar then aggregate ABI");
+
+    // Nested struct/array fields plus a pointer member and -> chains.
+    expect_source_value(
+        "struct Inner { int x; int[2] y; }\n"
+        "struct Outer { Inner inner; int* p; }\n"
+        "int main() {\n"
+        "    Outer o = null;\n"
+        "    o.inner.x = 3;\n"
+        "    o.inner.y[0] = 4;\n"
+        "    o.inner.y[1] = 5;\n"
+        "    int z = 9;\n"
+        "    o.p = &z;\n"
+        "    print(o.inner.x);\n"
+        "    print(o.inner.y[0] + o.inner.y[1]);\n"
+        "    print(*o.p);\n"
+        "    *o.p = 11;\n"
+        "    print(z);\n"
+        "    return o.inner.y[1] + z;\n"
+        "}\n",
+        16, {3, 9, 9, 11}, "nested struct/array/pointer member chain");
+
+    // Array of structs: ELEM_ADDR stride = sizeof(struct), then FIELD_ADDR.
+    expect_source_value(
+        "struct P { int a; int b; }\n"
+        "int main() {\n"
+        "    P[2] ps = { {1,2}, {3,4} };\n"
+        "    ps[1].a = ps[0].b + ps[1].b;\n"
+        "    print(ps[1].a);\n"
+        "    return ps[1].a;\n"
+        "}\n",
+        6, {6}, "array of structs");
+
+    // Struct/array values containing doubles, floats and arrays.
+    expect_source_value(
+        "struct F { double d; float f; int[2] a; }\n"
+        "int main() {\n"
+        "    F v = null;\n"
+        "    v.d = 1.5; v.f = 0.5; v.a[0] = 7; v.a[1] = 8;\n"
+        "    F w = v;\n"
+        "    w.d = 9.5;\n"
+        "    print((int)v.d); print((int)w.d); print((int)w.f);\n"
+        "    print(w.a[0] + w.a[1]);\n"
+        "    double* p = &v.d;\n"
+        "    *p = 2.5;\n"
+        "    print((int)v.d);\n"
+        "    return v.a[0];\n"
+        "}\n",
+        7, {1, 9, 0, 15, 2}, "float/double aggregate layout and copy");
+
+    // Empty struct: size/alignment 1.
+    expect_source_value(
+        "struct E { }\n"
+        "int main() { E e = null; print((int)sizeof(E)); "
+        "return (int)sizeof(E); }\n",
+        1, {1}, "empty struct size/alignment");
+
+    // Padding/alignment: char at 0, long at 8, int at 16, size 24.
+    expect_source_value(
+        "struct Pad { char c; long l; int i; }\n"
+        "int main() {\n"
+        "    Pad p = null;\n"
+        "    p.c = 1; p.l = 2; p.i = 3;\n"
+        "    print((int)sizeof(Pad));\n"
+        "    print((int)p.c + (int)p.l + p.i);\n"
+        "    return (int)p.l;\n"
+        "}\n",
+        2, {24, 6}, "struct padding/alignment");
+
+    // Pointers/references escaping their frames stay valid for the run.
+    expect_source_value(
+        "int* leak() { int x = 41; int* p = &x; return p; }\n"
+        "int& leakref() { int y = 42; int& r = y; return r; }\n"
+        "int main() {\n"
+        "    int* p = leak();\n"
+        "    int& r = leakref();\n"
+        "    print(*p); print(r);\n"
+        "    *p = 5; r = 6;\n"
+        "    print(*p); print(r);\n"
+        "    return *p + r;\n"
+        "}\n",
+        11, {41, 42, 5, 6}, "escaped local pointer/reference");
+
+    // An escaping local address stored through a global pointer.
+    expect_source_value(
+        "int* gp;\n"
+        "int* f() { int x = 5; gp = &x; return &x; }\n"
+        "int main() {\n"
+        "    int* p = f();\n"
+        "    print(*p); print(*gp);\n"
+        "    *gp = 8;\n"
+        "    print(*p);\n"
+        "    return *p + *gp;\n"
+        "}\n",
+        16, {5, 5, 8}, "escaped local address through a global pointer");
+
+    // void* round trip, pointer equality and nullptr.
+    expect_source_value(
+        "int main() {\n"
+        "    int x = 7;\n"
+        "    int* p = &x;\n"
+        "    void* raw = (void*)p;\n"
+        "    int* q = (int*)raw;\n"
+        "    print(*q);\n"
+        "    if (p == q) { print(1); } else { print(0); }\n"
+        "    p = nullptr;\n"
+        "    if (p == nullptr) { print(2); }\n"
+        "    return *q;\n"
+        "}\n",
+        7, {7, 1, 2}, "pointer cast/equality/null");
+
+    // Arrays of pointers and pointer member chains.
+    expect_source_value(
+        "int main() {\n"
+        "    int x = 1; int y = 2;\n"
+        "    int*[2] ps = { &x, &y };\n"
+        "    *ps[0] = 7;\n"
+        "    print(*ps[1]);\n"
+        "    return x;\n"
+        "}\n",
+        7, {2}, "array of pointers");
+    expect_source_matches(
+        "int main() {\n"
+        "    int x = 1;\n"
+        "    int* p = &x;\n"
+        "    int** pp = &p;\n"
+        "    **pp = 5;\n"
+        "    return **pp;\n"
+        "}\n",
+        "pointer-to-pointer chain");
+    expect_source_value(
+        "struct P { int a; int b; }\n"
+        "int main() {\n"
+        "    P[2] ps = { {1,2}, {3,4} };\n"
+        "    P* p = &ps[0];\n"
+        "    p[1].a = p[0].b + p[1].b;\n"
+        "    print(p[1].a);\n"
+        "    return p[1].a;\n"
+        "}\n",
+        6, {6}, "pointer to struct array element member chain");
+
+    // References: local, parameter, return, aggregate reference, rvalue
+    // returns and rvalue parameters.
+    expect_source_matches(
+        "int main() { int x = 1; int& r = x; r = 2; return x; }",
+        "reference local");
+    expect_source_matches(
+        "void inc(int& v) { v = v + 1; }\n"
+        "int main() { int x = 4; inc(x); return x; }",
+        "reference parameter");
+    expect_source_matches(
+        "int& get(int& x) { return x; }\n"
+        "int main() { int x = 1; get(x) = 5; return x; }",
+        "reference return");
+    expect_source_matches(
+        "int main() { int[3] a = {1, 2, 3}; int[3]& r = a; r[1] = 7; "
+        "return a[1]; }",
+        "array reference");
+    expect_source_matches(
+        "int[3]& pick(int[3]& a) { return a; }\n"
+        "int main() { int[3] a = {1,2,3}; pick(a)[1] = 9; return a[1]; }",
+        "aggregate reference parameter/return");
+    expect_source_matches(
+        "struct P { int a; int b; }\n"
+        "int f(P& v) { v.a = 7; return v.b; }\n"
+        "int main() { P p = {1, 2}; int r = f(p); return p.a + r; }",
+        "struct reference parameter");
+    expect_source_matches(
+        "int&& value() { return 42; }\n"
+        "int take(int&& x) { x = x + 1; return x; }\n"
+        "int main() { int n = value(); int m = take(4); return n + m; }",
+        "rvalue-reference return/parameter");
+
+    // A second run must rebuild aggregate globals and the cell store.
+    {
+        Pipeline pipeline = build_pipeline(
+            "struct P { int a; int b; }\n"
+            "P g = {1, 2};\n"
+            "int main() {\n"
+            "    g.a = g.a + 1;\n"
+            "    int x = 9;\n"
+            "    int* q = &x;\n"
+            "    *q = *q + 1;\n"
+            "    print(g.a);\n"
+            "    print(*q);\n"
+            "    return g.a;\n"
+            "}\n");
+        if (!pipeline_ready(pipeline, "aggregate repeat", "aggregate repeat")) {
+            return;
+        }
+        std::vector<std::int64_t> prints;
+        rc::D37JIT jit(pipeline.loaded, [&prints](std::int64_t value) {
+            prints.push_back(value);
+        });
+        for (int round = 0; round < 2; ++round) {
+            const rc::ExecutionResult result = jit.run();
+            CHECK(result.ok);
+            CHECK(result.exit_code == 2);
+        }
+        CHECK(prints ==
+              (std::vector<std::int64_t>{2, 10, 2, 10}));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stage 2B: pointer/aggregate runtime address failures and hand-built ABI
+// ---------------------------------------------------------------------------
+
+void test_stage2b_source_address_errors() {
+    expect_source_address_error(
+        "int main() { int[3] a = {1, 2, 3}; int* p = &a[0]; return p[3]; }",
+        "out-of-bounds pointer index");
+    expect_source_address_error(
+        "int main() { int[3] a = {1, 2, 3}; int* p = &a[0]; return p[-1]; }",
+        "negative pointer index");
+    expect_source_address_error(
+        "int main() { int* p = nullptr; return *p; }",
+        "null pointer dereference");
+}
+
+void test_stage2b_hand_built() {
+    // struct Pair { int a; int b; } (8 bytes, fields at 0 and 4).
+    // id(Pair) returns its argument after an aggregate local copy; its
+    // parameter and local are never addressed (inline frame storage).
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t pair_type = builder.add_struct_type({int_type, int_type});
+        const std::uint32_t pair_ptr = builder.add_pointer_type(pair_type);
+        const std::uint32_t id_sig =
+            builder.add_function_type(pair_type, {pair_type});
+        const std::uint32_t first_sig =
+            builder.add_function_type(int_type, {pair_type});
+        const std::uint32_t c3 = builder.add_const_i64(int_type, 3);
+        const std::uint32_t c4 = builder.add_const_i64(int_type, 4);
+        builder.add_function(
+            {instr(RCSOpcode::LOAD_LOCAL, 0, pair_type),
+             instr(RCSOpcode::STORE_LOCAL, 1, pair_type),
+             instr(RCSOpcode::LOAD_LOCAL, 1, pair_type),
+             instr(RCSOpcode::RET, pair_type, 0)},
+            pair_type, 1, 2, 1, "id", false, id_sig);
+        builder.add_function(
+            {instr(RCSOpcode::LOCAL_ADDR, 0, pair_ptr),
+             instr(RCSOpcode::FIELD_ADDR, 0, pair_type),
+             instr(RCSOpcode::LOAD_IND, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 1, 1, 1, "first", false, first_sig);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, pair_type),
+             instr(RCSOpcode::STORE_LOCAL, 0, pair_type),
+             instr(RCSOpcode::PUSH_CONST, c3, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, pair_ptr),
+             instr(RCSOpcode::FIELD_ADDR, 0, pair_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::PUSH_CONST, c4, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, pair_ptr),
+             instr(RCSOpcode::FIELD_ADDR, 1, pair_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOAD_LOCAL, 0, pair_type),
+             instr(RCSOpcode::CALL, 0, 1),
+             instr(RCSOpcode::CALL, 1, 1),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 2, "main");
+        expect_loaded_matches(builder.build_program(), 3, {},
+                              "hand-built aggregate value ABI");
+    }
+
+    // int[2] array parameter/return ABI (array values are 8-byte aggregates).
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t array_type = builder.add_array_type(int_type, 2);
+        const std::uint32_t array_ptr = builder.add_pointer_type(array_type);
+        const std::uint32_t sum_sig =
+            builder.add_function_type(int_type, {array_type});
+        const std::uint32_t c0 = builder.add_const_i64(int_type, 0);
+        const std::uint32_t c1 = builder.add_const_i64(int_type, 1);
+        const std::uint32_t c5 = builder.add_const_i64(int_type, 5);
+        const std::uint32_t c7 = builder.add_const_i64(int_type, 7);
+        builder.add_function(
+            {instr(RCSOpcode::LOCAL_ADDR, 0, array_ptr),
+             instr(RCSOpcode::PUSH_CONST, c0, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::LOAD_IND, 0, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, array_ptr),
+             instr(RCSOpcode::PUSH_CONST, c1, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::LOAD_IND, 0, int_type),
+             signed_instr(RCSOpcode::ADD),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 1, 1, 3, "sum2", false, sum_sig);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, array_type),
+             instr(RCSOpcode::STORE_LOCAL, 0, array_type),
+             instr(RCSOpcode::PUSH_CONST, c5, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, array_ptr),
+             instr(RCSOpcode::PUSH_CONST, c0, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::PUSH_CONST, c7, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, array_ptr),
+             instr(RCSOpcode::PUSH_CONST, c1, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 4, int_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOAD_LOCAL, 0, array_type),
+             instr(RCSOpcode::CALL, 0, 1),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 4, "main");
+        expect_loaded_matches(builder.build_program(), 12, {},
+                              "hand-built array value ABI");
+    }
+
+    // Aggregate LOAD_GLOBAL/STORE_GLOBAL (whole-value global access).
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t pair_type =
+            builder.add_struct_type({int_type, int_type});
+        const std::uint32_t pair_ptr = builder.add_pointer_type(pair_type);
+        const std::uint32_t first_sig =
+            builder.add_function_type(int_type, {pair_type});
+        const std::uint32_t c6 = builder.add_const_i64(int_type, 6);
+        const std::uint32_t c7 = builder.add_const_i64(int_type, 7);
+        builder.add_global(pair_type);
+        builder.add_function(
+            {instr(RCSOpcode::LOCAL_ADDR, 0, pair_ptr),
+             instr(RCSOpcode::FIELD_ADDR, 0, pair_type),
+             instr(RCSOpcode::LOAD_IND, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 1, 1, 1, "first", false, first_sig);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, pair_type),
+             instr(RCSOpcode::STORE_LOCAL, 0, pair_type),
+             instr(RCSOpcode::PUSH_CONST, c6, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, pair_ptr),
+             instr(RCSOpcode::FIELD_ADDR, 0, pair_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::PUSH_CONST, c7, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, pair_ptr),
+             instr(RCSOpcode::FIELD_ADDR, 1, pair_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOAD_LOCAL, 0, pair_type),
+             instr(RCSOpcode::STORE_GLOBAL, 0, pair_type),
+             instr(RCSOpcode::LOAD_GLOBAL, 0, pair_type),
+             instr(RCSOpcode::CALL, 0, 1),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 2, "main");
+        expect_loaded_matches(builder.build_program(), 6, {},
+                              "hand-built aggregate global load/store");
+    }
+
+    // Empty struct: size/alignment 1, aggregate return by value.
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t empty_type = builder.add_struct_type({});
+        const std::uint32_t make_sig =
+            builder.add_function_type(empty_type, {});
+        const std::uint32_t c7 = builder.add_const_i64(int_type, 7);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, empty_type),
+             instr(RCSOpcode::RET, empty_type, 0)},
+            empty_type, 0, 0, 1, "make", false, make_sig);
+        builder.add_function(
+            {instr(RCSOpcode::CALL, 0, 0),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::PUSH_CONST, c7, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        expect_loaded_matches(builder.build_program(), 7, {},
+                              "hand-built empty struct ABI");
+    }
+
+    // Nominal over struct: FIELD_ADDR owner nominal keeps the field layout.
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t pair_type = builder.add_struct_type({int_type, int_type});
+        const std::uint32_t nominal_type = builder.add_nominal_type(pair_type);
+        const std::uint32_t nominal_ptr = builder.add_pointer_type(nominal_type);
+        const std::uint32_t read_sig =
+            builder.add_function_type(int_type, {nominal_type});
+        const std::uint32_t c11 = builder.add_const_i64(int_type, 11);
+        const std::uint32_t c22 = builder.add_const_i64(int_type, 22);
+        builder.add_function(
+            {instr(RCSOpcode::LOCAL_ADDR, 0, nominal_ptr),
+             instr(RCSOpcode::FIELD_ADDR, 0, nominal_type),
+             instr(RCSOpcode::LOAD_IND, 0, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 1, 1, 1, "nomread", false, read_sig);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, nominal_type),
+             instr(RCSOpcode::STORE_LOCAL, 0, nominal_type),
+             instr(RCSOpcode::PUSH_CONST, c11, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, nominal_ptr),
+             instr(RCSOpcode::FIELD_ADDR, 0, nominal_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::PUSH_CONST, c22, int_type),
+             instr(RCSOpcode::LOCAL_ADDR, 0, nominal_ptr),
+             instr(RCSOpcode::FIELD_ADDR, 1, nominal_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOAD_LOCAL, 0, nominal_type),
+             instr(RCSOpcode::CALL, 0, 1),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 2, "main");
+        expect_loaded_matches(builder.build_program(), 11, {},
+                              "hand-built nominal struct layout");
+    }
+
+    // ELEM_ADDR with a zero stride and FIELD_ADDR on an undersized cell are
+    // runtime address failures (the VM analog is E_D37_VM_BAD_ADDRESS).
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t ptr_type = builder.add_pointer_type(int_type);
+        const std::uint32_t zero = builder.add_const_i64(int_type, 0);
+        builder.add_function(
+            {instr(RCSOpcode::LOCAL_ADDR, 0, ptr_type),
+             instr(RCSOpcode::PUSH_CONST, zero, int_type),
+             instr(RCSOpcode::ELEM_ADDR, 0, int_type),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::PUSH_CONST, zero, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 2, "main");
+        const backend::LoadedProgram program = builder.build_program();
+        const Outcome jit = run_jit_program(program);
+        const Outcome vm = run_vm_program(program);
+        CHECK(!jit.result.ok);
+        CHECK(jit.result.error_code == rc::D37JIT::kErrBadAddress);
+        CHECK(!vm.result.ok);
+        CHECK(vm.result.error_code == "E_D37_VM_BAD_ADDRESS");
+    }
+    {
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t pair_type =
+            builder.add_struct_type({int_type, int_type});
+        const std::uint32_t ptr_type = builder.add_pointer_type(int_type);
+        const std::uint32_t zero = builder.add_const_i64(int_type, 0);
+        builder.add_function(
+            {instr(RCSOpcode::LOCAL_ADDR, 0, ptr_type),
+             instr(RCSOpcode::FIELD_ADDR, 0, pair_type),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::PUSH_CONST, zero, int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 1, 2, "main");
+        const backend::LoadedProgram program = builder.build_program();
+        const Outcome jit = run_jit_program(program);
+        const Outcome vm = run_vm_program(program);
+        CHECK(!jit.result.ok);
+        CHECK(jit.result.error_code == rc::D37JIT::kErrBadAddress);
+        CHECK(!vm.result.ok);
+        CHECK(vm.result.error_code == "E_D37_VM_BAD_ADDRESS");
+    }
+
+    // Global addresses across two modules: each module's globals own distinct
+    // run-scoped cells.  Cross-module imports remain stage 2C, so each module
+    // only addresses its own globals here.
+    {
+        ModuleBuilder first_module(0);
+        const std::uint32_t int_type = first_module.add_int_type();
+        const std::uint32_t ptr_type = first_module.add_pointer_type(int_type);
+        const std::uint32_t c5 = first_module.add_const_i64(int_type, 5);
+        first_module.add_global(int_type);
+        first_module.add_import("host::print",
+                                backend::LoadedImportResolution::UnresolvedHost);
+        const std::uint32_t hidden = first_module.add_function(
+            {instr(RCSOpcode::PUSH_CONST, c5, int_type),
+             instr(RCSOpcode::GLOBAL_ADDR, 0, ptr_type),
+             instr(RCSOpcode::STORE_IND, 0, int_type),
+             instr(RCSOpcode::LOAD_GLOBAL, 0, int_type),
+             instr(RCSOpcode::CALL_EXT, 0, 1),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::RET_VOID, 0, 0)},
+            0, 0, 0, 2, "");
+        first_module.module().init_functions.push_back(hidden);
+
+        ModuleBuilder second_module(1);
+        const std::uint32_t second_int = second_module.add_int_type();
+        const std::uint32_t second_ptr =
+            second_module.add_pointer_type(second_int);
+        const std::uint32_t c9 = second_module.add_const_i64(second_int, 9);
+        second_module.add_global(second_int);
+        second_module.add_function(
+            {instr(RCSOpcode::PUSH_CONST, c9, second_int),
+             instr(RCSOpcode::GLOBAL_ADDR, 0, second_ptr),
+             instr(RCSOpcode::STORE_IND, 0, second_int),
+             instr(RCSOpcode::LOAD_GLOBAL, 0, second_int),
+             instr(RCSOpcode::RET, second_int, 0)},
+            second_int, 0, 0, 2, "m1main");
+        const backend::LoadedProgram program =
+            make_program({first_module.take_module(),
+                          second_module.take_module()},
+                         {0, 1});
+        expect_loaded_matches(program, 9, {5},
+                              "global addresses in two modules", "m1main");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2259,8 +2922,7 @@ void test_hand_built_rejections() {
         RCSOpcode::NEW_OBJECT,     RCSOpcode::NEW_ARRAY,
         RCSOpcode::LOAD_FIELD,     RCSOpcode::STORE_FIELD,
         RCSOpcode::LOAD_ELEM,      RCSOpcode::STORE_ELEM,
-        RCSOpcode::TEMP_ADDR,      RCSOpcode::FIELD_ADDR,
-        RCSOpcode::ELEM_ADDR,      RCSOpcode::LOAD_STATIC,
+        RCSOpcode::TEMP_ADDR,      RCSOpcode::LOAD_STATIC,
         RCSOpcode::STORE_STATIC,   RCSOpcode::STATIC_ADDR,
         RCSOpcode::STATIC_GUARD,   RCSOpcode::STATIC_DONE,
         RCSOpcode::STATIC_FAIL,    RCSOpcode::COPY,
@@ -2582,33 +3244,39 @@ void test_hand_built_rejections() {
         reject_program(builder, rc::D37JIT::kErrBadType, "local type conflict");
     }
     {
-        // Pointer-typed local value: language pointer values are stage 2.
+        // A Function type used as a value type is a stage-2C function value.
         ModuleBuilder builder(0);
         const std::uint32_t int_type = builder.add_int_type();
-        const std::uint32_t ptr_type = builder.add_pointer_type(int_type);
+        const std::uint32_t fn_type = builder.add_function_type(int_type, {});
         builder.add_function(
-            {instr(RCSOpcode::PUSH_NULL, 0, ptr_type),
-             instr(RCSOpcode::LOAD_LOCAL, 0, ptr_type),
+            {instr(RCSOpcode::PUSH_NULL, 0, fn_type),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
              instr(RCSOpcode::RET, int_type, 0)},
-            int_type, 0, 1, 1, "main");
-        reject_program(builder, rc::D37JIT::kErrUnsupported, "pointer local value");
+            int_type, 0, 0, 1, "main");
+        reject_program(builder, rc::D37JIT::kErrUnsupported,
+                       "function value type");
     }
     {
-        // LOCAL_ADDR with a reference type (only plain pointers are internal
-        // local/global addresses).
+        // A reference to a function type is also a function value.
         ModuleBuilder builder(0);
         const std::uint32_t int_type = builder.add_int_type();
-        const std::uint32_t ref_type = builder.add_reference_type(int_type);
+        const std::uint32_t fn_type = builder.add_function_type(int_type, {});
+        const std::uint32_t fn_ref = builder.add_reference_type(fn_type);
         builder.add_function(
-            {instr(RCSOpcode::LOCAL_ADDR, 0, ref_type),
-             instr(RCSOpcode::LOAD_IND, 0, int_type),
+            {instr(RCSOpcode::LOCAL_ADDR, 0, fn_ref),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
              instr(RCSOpcode::RET, int_type, 0)},
             int_type, 0, 1, 1, "main");
         reject_program(builder, rc::D37JIT::kErrUnsupported,
-                       "LOCAL_ADDR reference type");
+                       "reference-to-function type");
     }
     {
-        // Returning an internal address is not a scalar return.
+        // Returning an address from a function declared to return an integer
+        // is a type conflict (the VM would fail the conversion at run time).
         ModuleBuilder builder(0);
         const std::uint32_t int_type = builder.add_int_type();
         const std::uint32_t ptr_type = builder.add_pointer_type(int_type);
@@ -2616,8 +3284,8 @@ void test_hand_built_rejections() {
             {instr(RCSOpcode::LOCAL_ADDR, 0, ptr_type),
              instr(RCSOpcode::RET, int_type, 0)},
             int_type, 0, 1, 1, "main");
-        reject_program(builder, rc::D37JIT::kErrUnsupported,
-                       "return internal address");
+        reject_program(builder, rc::D37JIT::kErrBadType,
+                       "return address from integer function");
     }
     {
         // LOAD_IND type doesn't match the addressed local type.
@@ -2636,10 +3304,10 @@ void test_hand_built_rejections() {
         reject_program(builder, rc::D37JIT::kErrBadType, "LOAD_IND type mismatch");
     }
     {
-        // Pointer PUSH_NULL.
+        // A pointer type whose pointee metadata is missing is rejected.
         ModuleBuilder builder(0);
         const std::uint32_t int_type = builder.add_int_type();
-        const std::uint32_t ptr_type = builder.add_pointer_type(int_type);
+        const std::uint32_t ptr_type = builder.add_pointer_type(0);
         builder.add_function(
             {instr(RCSOpcode::PUSH_NULL, 0, ptr_type),
              instr(RCSOpcode::POP),
@@ -2647,7 +3315,8 @@ void test_hand_built_rejections() {
                    int_type),
              instr(RCSOpcode::RET, int_type, 0)},
             int_type, 0, 0, 1, "main");
-        reject_program(builder, rc::D37JIT::kErrUnsupported, "PUSH_NULL pointer");
+        reject_program(builder, rc::D37JIT::kErrBadType,
+                       "pointer without pointee metadata");
     }
     {
         // Float constant pushed with an integer type.
@@ -2785,6 +3454,150 @@ void test_hand_built_rejections() {
              instr(RCSOpcode::RET, int_type, 0)},
             int_type, 0, 0, 1, "main");
         reject_program(builder, rc::D37JIT::kErrModuleInit, "init with params");
+    }
+    {
+        // SWAP of aggregate values is not emitted by the lowering and needs a
+        // multi-slot swap; reject it rather than miscompiling.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t pair_type =
+            builder.add_struct_type({int_type, int_type});
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, pair_type),
+             instr(RCSOpcode::PUSH_NULL, 0, pair_type),
+             instr(RCSOpcode::SWAP),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 2, "main");
+        reject_program(builder, rc::D37JIT::kErrUnsupported,
+                       "SWAP aggregate");
+    }
+    {
+        // A zero-sized array value has no aggregate representation.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t array_type = builder.add_array_type(int_type, 0);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, array_type),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        reject_program(builder, rc::D37JIT::kErrBadType, "zero-sized array");
+    }
+    {
+        // A struct that contains itself by value is not a value type.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        rcif::TypeRecord record;
+        record.type_id = 2;
+        record.kind = rcif::TypeKind::Struct;
+        rcif::TypeItem field;
+        field.role = rcif::TypeItemRole::Field;
+        field.type_id = 2;
+        record.items.push_back(field);
+        builder.module().types.add(record);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, 2),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        reject_program(builder, rc::D37JIT::kErrBadType,
+                       "recursive by-value struct");
+    }
+    {
+        // Inheritance (a struct base type) is stage 2C.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t derived =
+            builder.add_struct_type({}, false, int_type);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, derived),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        reject_program(builder, rc::D37JIT::kErrUnsupported,
+                       "struct inheritance");
+    }
+    {
+        // A non-null constant initializer for an aggregate global is not a
+        // supported initializer (the VM rejects it too).
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t pair_type =
+            builder.add_struct_type({int_type, int_type});
+        const std::uint32_t constant = builder.add_const_i64(int_type, 5);
+        builder.add_global(pair_type, rcif::GlobalInitKind::Const, constant);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        reject_program(builder, rc::D37JIT::kErrUnsupported,
+                       "aggregate global const initializer");
+    }
+    {
+        // A pointer-to-function value is stage 2C.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t fn_type = builder.add_function_type(int_type, {});
+        const std::uint32_t fn_pointer = builder.add_pointer_type(fn_type);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, fn_pointer),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        reject_program(builder, rc::D37JIT::kErrUnsupported,
+                       "pointer-to-function value");
+    }
+    {
+        // A pointer value passed as an argument is pointer arithmetic, not a
+        // supported operation.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t ptr_type = builder.add_pointer_type(int_type);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, ptr_type),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 1),
+                   int_type),
+             signed_instr(RCSOpcode::ADD),
+             instr(RCSOpcode::POP),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 2, "main");
+        reject_program(builder, rc::D37JIT::kErrUnsupported,
+                       "pointer arithmetic");
+    }
+    {
+        // An aggregate argument needs a declared/recovered parameter type for
+        // the packed-slot ABI.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        const std::uint32_t pair_type =
+            builder.add_struct_type({int_type, int_type});
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 1, 1, 1, "callee");
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, pair_type),
+             instr(RCSOpcode::CALL, 0, 1),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 2, "main");
+        reject_program(builder, rc::D37JIT::kErrBadType,
+                       "aggregate parameter without type metadata");
     }
 }
 
@@ -3036,6 +3849,9 @@ int main(int argc, char** argv) {
     test_host_print();
     test_repeat_runs();
     test_program_lifetime();
+    test_stage2b_source_aggregates();
+    test_stage2b_source_address_errors();
+    test_stage2b_hand_built();
     test_source_rejections();
     test_hand_built_locals_stack();
     test_hand_built_float();

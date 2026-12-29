@@ -1,6 +1,6 @@
 # RunCode Compiler MVP (M0)
 
-> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；D37 VM stage 2 已可执行完整 M0 正例集；D37 JIT stage 2A 已可原生执行整数/浮点标量/控制子集。后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（96/96）；D37 后端 stage 1、RCS1 容器 stage 1、loader/linker stage 1、D37 VM stage 2 与 D37 JIT stage 2A 已实现；JIT stage 2B/AOT 尚未实现。
+> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；D37 VM stage 2 已可执行完整 M0 正例集；D37 JIT stage 2B 已可原生执行 aggregate/数组/指针/引用/标量/浮点子集。后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（96/96）；D37 后端 stage 1、RCS1 容器 stage 1、loader/linker stage 1、D37 VM stage 2 与 D37 JIT stage 2B 已实现；JIT stage 2C/AOT 尚未实现。
 > 本文件定义 M0 实现范围；不修改 `language/` 标准，也不定义 FFI/ABI。
 > 冻结规则见 `M0-FREEZE.md`。
 
@@ -134,7 +134,7 @@ ctest --test-dir toolchain/build --output-on-failure
   RCS1 容器 stage 1（D37→RCSM1/RCS1；1345 项断言；emit-rcs）
   RCS1 loader/linker stage 1（654 项断言；load-rcs）
   D37 VM stage 2（1516 项断言；run-rcs；M0 正例 110 run + 1 check 全通过）
-  D37 JIT stage 2A（1826 项断言；run-jit-rcs；42/110 M0 run 正例无差异）
+  D37 JIT stage 2B（2288 项断言；run-jit-rcs；78/110 M0 run 正例无差异）
   宿主 print(int)
   264 个 M0 回归测试
   202 个 M0 conformance 条目（rule → fixture 映射）
@@ -144,7 +144,7 @@ M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 见 language/grammar/core.ebnf；M0 EBNF 只是其子集。
 
 尚未实现：
-  JIT stage 2B（aggregate/指针/函数值/完整 ABI）、AOT；完整 D37 verifier/预校验
+  JIT stage 2C（函数值/间接调用）、AOT；完整 D37 verifier/预校验
   RCS1 真实 RELOCS/跨模块代码改写、debug/异常表
   数组边界检查（运行时/JIT）；整数组 ABI 边界；rvalue array/struct targets；
   named pointee const；host reference returns/间接 host
@@ -175,7 +175,7 @@ M0 是标准核心的语言子集，不是完整语言版本 1：
   不支持方法值/方法指针、calling convention、C varargs、
   返回数组的函数类型、显式函数值转 void*、nominal 函数指针调用
   class / template / lambda / exception 未实现
-  RCIF1 与 RCS1 stage 1 产物链、loader/linker stage 1、D37 VM stage 2、D37 JIT stage 2A 已存在（emit-rcif / emit-rcs / load-rcs / run-rcs / run-jit-rcs）；JIT 仅标量/控制子集，AOT 未开始
+  RCIF1 与 RCS1 stage 1 产物链、loader/linker stage 1、D37 VM stage 2、D37 JIT stage 2B 已存在（emit-rcif / emit-rcs / load-rcs / run-rcs / run-jit-rcs）；JIT 仅缺函数值/间接调用子集，AOT 未开始
   print(int) 是宿主符号，不是标准库
 ```
 
