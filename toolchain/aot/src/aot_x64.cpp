@@ -1,7 +1,9 @@
 #include "rc/aot/aot_x64.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -159,18 +161,55 @@ std::string hex64(U64 value) {
 }
 
 bool is_stage1_value(const TypeInfo& info) {
-    return info.cat == Cat::Bool || info.cat == Cat::Int;
+    return info.cat == Cat::Bool || info.cat == Cat::Int ||
+           info.cat == Cat::Float;
 }
 
-// Internal address storage may hold either a scalar value or another internal
-// address.  D17's scalar lowering materializes hidden pointer-typed locals for
-// compound assignment and ++/-- (and reference locals use the same shape); the
-// IR carries no local declaration table, so these pointer-typed slots are
-// accepted as internal addresses.  Pointer types in signatures, globals,
-// constants, casts, comparisons, function values and indirect calls remain
-// rejected.
+// Internal address storage may hold a scalar value (including float/double) or
+// another internal address.  D17's scalar lowering materializes hidden
+// pointer-typed locals for compound assignment and ++/-- (and reference locals
+// use the same shape); the IR carries no local declaration table, so these
+// pointer-typed slots are accepted as internal addresses, including pointers
+// to scalar float/double.  Pointer types in signatures, globals, constants,
+// casts, comparisons, function values and indirect calls remain rejected.
 bool is_stage1_internal_value(const TypeInfo& info) {
     return is_stage1_value(info) || info.cat == Cat::Pointer;
+}
+
+// ---------------------------------------------------------------------------
+// Compile-time float helpers (shared with the D37 VM/JIT slot convention)
+// ---------------------------------------------------------------------------
+
+double double_from_bits(U64 bits) {
+    double value = 0.0;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+U64 bits_from_double(double value) {
+    U64 bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+// Canonical 8-byte slot bits of an F32 value: round to single precision and
+// widen the rounded value back to double, exactly like the D37 VM's
+// make_float_value() / the M0 interpreter's make_float().
+U64 canonical_f32_bits(double value) {
+    return bits_from_double(static_cast<double>(static_cast<float>(value)));
+}
+
+// Normalize integer bits to a width/signedness (mirrors D37 make_int_value).
+U64 normalize_int_bits(const TypeInfo& type, U64 bits) {
+    if (type.cat != Cat::Int) return bits;
+    if (type.bits == 0 || type.bits >= 64) return bits;
+    const U64 mask = (U64{1} << type.bits) - 1;
+    U64 masked = bits & mask;
+    if (!type.is_unsigned) {
+        const U64 sign = U64{1} << (type.bits - 1);
+        if ((masked & sign) != 0) masked |= ~mask;
+    }
+    return masked;
 }
 
 bool same_value_type(const TypeInfo& a, const TypeInfo& b) {
@@ -243,6 +282,10 @@ private:
                                     const char* role);
     bool same_internal_type(const TypeInfo& a, const TypeInfo& b);
     bool same_internal_type_id(U64 a, U64 b);
+    bool constant_bits_for_scalar(const rcif::Constant& constant,
+                                  const TypeInfo& target,
+                                  const std::string& context,
+                                  const std::string& subject, U64& out_bits);
     bool global_for_symbol(U64 symbol_id, U64& global_id,
                            std::string& context) const;
     std::string function_context(const FunctionPlan& plan, U64 block_id,
@@ -299,7 +342,7 @@ bool Generator::decode_and_validate() {
         return unsupported(
             "RCIF1 requires feature bits 0x" + hex64(file_.header.required_features &
                                                    ~rcif::kFeatureCore) +
-            " that AOT stage 1 does not implement");
+            " that AOT stage 2A does not implement");
     }
     if (file_.header.target_id !=
             static_cast<std::uint16_t>(rcif::TargetId::Portable) &&
@@ -307,7 +350,7 @@ bool Generator::decode_and_validate() {
             static_cast<std::uint16_t>(rcif::TargetId::WindowsX64)) {
         return unsupported("RCIF1 target id " +
                            std::to_string(file_.header.target_id) +
-                           " is not Portable/WindowsX64; AOT stage 1 emits "
+                           " is not Portable/WindowsX64; AOT stage 2A emits "
                            "Windows x64 only");
     }
     for (const rcif::Segment& segment : file_.segments) {
@@ -317,11 +360,11 @@ bool Generator::decode_and_validate() {
             segment.id == rcif::SegmentId::Aliases) {
             return unsupported(std::string("RCIF1 segment ") +
                                rcif::segment_name(segment.id) +
-                               " is not supported by AOT stage 1");
+                               " is not supported by AOT stage 2A");
         }
     }
     if (!depends_.depends.empty()) {
-        return unsupported("RCIF1 DEPENDS tables are not supported by AOT stage 1 "
+        return unsupported("RCIF1 DEPENDS tables are not supported by AOT stage 2A "
                            "(no cross-module linking)");
     }
 
@@ -332,7 +375,7 @@ bool Generator::decode_and_validate() {
               rcif::kTypeFlagVtable)) != 0) {
             return unsupported("type id " + std::to_string(record.type_id) +
                                " carries virtual/override/final/thread-local/"
-                               "vtable flags, which AOT stage 1 does not "
+                               "vtable flags, which AOT stage 2A does not "
                                "support");
         }
     }
@@ -422,7 +465,7 @@ bool Generator::prepare_imports() {
         if (name != "print" || provider != "host") {
             return unsupported("host import '" + name + "' (provider '" +
                                provider +
-                               "') is not supported by AOT stage 1; the only "
+                               "') is not supported by AOT stage 2A; the only "
                                "supported host import is host::print");
         }
         FunctionSig sig;
@@ -445,7 +488,9 @@ bool Generator::prepare_imports() {
             !(param.cat == Cat::Int && param.bits == 32 &&
               !param.is_unsigned)) {
             return unsupported("host::print must have the signature "
-                               "int print(int); other host signatures are stage 2");
+                               "int print(int); host print remains integer/"
+                               "bool-only and floating-point print signatures "
+                               "are rejected by AOT stage 2A");
         }
         ImportInfo info;
         info.id = import.import_id;
@@ -465,26 +510,25 @@ bool Generator::stage1_value_type(U64 type_id, TypeInfo& out,
     }
     if (!type_info(type_id, out)) return false;
     if (is_stage1_value(out)) return true;
-    if (out.cat == Cat::Float) {
-        return unsupported(context + ": floating-point " + role +
-                           " type (" + out.text +
-                           ") is not implemented in AOT stage 1");
-    }
     if (out.cat == Cat::Pointer) {
         return unsupported(context + ": pointer " + std::string(role) +
-                           " types are not supported in AOT stage 1");
+                           " types are not supported in AOT stage 2A "
+                           "(pointer values are stage 2B)");
     }
     if (out.cat == Cat::Reference) {
         return unsupported(context + ": reference " + std::string(role) +
-                           " types are not supported in AOT stage 1");
+                           " types are not supported in AOT stage 2A "
+                           "(reference values are stage 2B)");
     }
     if (out.cat == Cat::Function) {
         return unsupported(context + ": function-value " + std::string(role) +
-                           " types are not supported in AOT stage 1");
+                           " types are not supported in AOT stage 2A "
+                           "(function values are stage 2B)");
     }
     if (out.cat == Cat::Aggregate) {
         return unsupported(context + ": aggregate/array " + std::string(role) +
-                           " types are not supported in AOT stage 1");
+                           " types are not supported in AOT stage 2A "
+                           "(aggregates are stage 2B)");
     }
     if (out.cat == Cat::Void) {
         return unsupported(context + ": void is not a value " + std::string(role) +
@@ -492,7 +536,7 @@ bool Generator::stage1_value_type(U64 type_id, TypeInfo& out,
     }
     return unsupported(context + ": " + std::string(role) +
                        " type id " + std::to_string(type_id) +
-                       " is not supported in AOT stage 1");
+                       " is not supported in AOT stage 2A");
 }
 
 bool Generator::stage1_internal_value_type(U64 type_id, TypeInfo& out,
@@ -503,22 +547,20 @@ bool Generator::stage1_internal_value_type(U64 type_id, TypeInfo& out,
     }
     if (!type_info(type_id, out)) return false;
     if (is_stage1_internal_value(out)) return true;
-    if (out.cat == Cat::Float) {
-        return unsupported(context + ": floating-point " + role +
-                           " type (" + out.text +
-                           ") is not implemented in AOT stage 1");
-    }
     if (out.cat == Cat::Reference) {
         return unsupported(context + ": reference " + std::string(role) +
-                           " types are not supported in AOT stage 1");
+                           " types are not supported in AOT stage 2A "
+                           "(reference values are stage 2B)");
     }
     if (out.cat == Cat::Function) {
         return unsupported(context + ": function-value " + std::string(role) +
-                           " types are not supported in AOT stage 1");
+                           " types are not supported in AOT stage 2A "
+                           "(function values are stage 2B)");
     }
     if (out.cat == Cat::Aggregate) {
         return unsupported(context + ": aggregate/array " + std::string(role) +
-                           " types are not supported in AOT stage 1");
+                           " types are not supported in AOT stage 2A "
+                           "(aggregates are stage 2B)");
     }
     if (out.cat == Cat::Void) {
         return unsupported(context + ": void is not a value " + std::string(role) +
@@ -526,7 +568,7 @@ bool Generator::stage1_internal_value_type(U64 type_id, TypeInfo& out,
     }
     return unsupported(context + ": " + std::string(role) +
                        " type id " + std::to_string(type_id) +
-                       " is not supported in AOT stage 1");
+                       " is not supported in AOT stage 2A");
 }
 
 bool Generator::same_internal_type(const TypeInfo& a, const TypeInfo& b) {
@@ -547,6 +589,102 @@ bool Generator::same_internal_type_id(U64 a, U64 b) {
     return same_internal_type(first, second);
 }
 
+// Canonical AOT slot bits for a scalar constant under a stage-2A target type.
+// The conversions mirror the D37 VM's PUSH_CONST/initial_global_value rules:
+// F64 constants use the target float/double representation (F32 is rounded
+// through single precision), an integer constant for a floating target is
+// interpreted through the constant's declared bool/integer type (or as a
+// signed 64-bit integer), and an F64 constant for a non-floating target is
+// rounded to F32 first and then converted with the D37 scalar rules.
+bool Generator::constant_bits_for_scalar(const rcif::Constant& constant,
+                                         const TypeInfo& target,
+                                         const std::string& context,
+                                         const std::string& subject,
+                                         U64& out_bits) {
+    switch (constant.kind) {
+    case rcif::ConstKind::Null:
+        out_bits = 0;
+        return true;
+    case rcif::ConstKind::I64:
+    case rcif::ConstKind::U64: {
+        const U64 raw = constant.kind == rcif::ConstKind::I64
+                            ? static_cast<U64>(constant.i64_value)
+                            : constant.u64_value;
+        if (target.cat == Cat::Bool) {
+            out_bits = raw != 0 ? 1 : 0;
+            return true;
+        }
+        if (target.cat == Cat::Int) {
+            out_bits = normalize_int_bits(target, raw);
+            return true;
+        }
+        if (target.cat == Cat::Float) {
+            TypeInfo source;
+            bool have_source = false;
+            if (constant.type_ref != 0) {
+                if (!type_info(constant.type_ref, source)) return false;
+                have_source = source.cat == Cat::Bool || source.cat == Cat::Int;
+            }
+            double value = 0.0;
+            if (have_source && source.cat == Cat::Bool) {
+                value = raw != 0 ? 1.0 : 0.0;
+            } else {
+                const U64 normalized =
+                    have_source ? normalize_int_bits(source, raw) : raw;
+                value = static_cast<double>(
+                    static_cast<std::int64_t>(normalized));
+            }
+            out_bits = target.bits == 32 ? canonical_f32_bits(value)
+                                         : bits_from_double(value);
+            return true;
+        }
+        return unsupported(context + ": " + subject +
+                           " integer CONST cannot target " + target.text);
+    }
+    case rcif::ConstKind::F64: {
+        const double value = constant.f64_value;
+        if (target.cat == Cat::Float) {
+            out_bits = target.bits == 32 ? canonical_f32_bits(value)
+                                         : bits_from_double(value);
+            return true;
+        }
+        // The D37 VM rounds an F64 constant to F32 before converting it to a
+        // non-floating target.
+        const U64 rounded = canonical_f32_bits(value);
+        if (target.cat == Cat::Bool) {
+            out_bits = double_from_bits(rounded) != 0.0 ? 1 : 0;
+            return true;
+        }
+        if (target.cat == Cat::Int) {
+            const double number = double_from_bits(rounded);
+            if (!std::isfinite(number) ||
+                number < -9223372036854775808.0 ||
+                number >= 9223372036854775808.0) {
+                return unsupported(context + ": " + subject +
+                                   " floating-point CONST cannot be converted "
+                                   "to " +
+                                   target.text + " (out of range)");
+            }
+            out_bits = normalize_int_bits(
+                target, static_cast<U64>(static_cast<std::int64_t>(number)));
+            return true;
+        }
+        return unsupported(context + ": " + subject + " F64 CONST cannot target " +
+                           target.text);
+    }
+    case rcif::ConstKind::String:
+    case rcif::ConstKind::Bytes:
+    case rcif::ConstKind::TypeRef:
+        return unsupported(context + ": " + subject +
+                           " uses a string/bytes/type-ref CONST, which AOT "
+                           "stage 2A does not support");
+    default:
+        return malformed(context + ": " + subject +
+                         " uses an unknown CONST kind " +
+                         std::to_string(static_cast<unsigned>(constant.kind)));
+    }
+}
+
 bool Generator::parse_function_type(U64 type_id, FunctionSig& out,
                                     const std::string& context) {
     if (type_id == 0) {
@@ -561,7 +699,7 @@ bool Generator::parse_function_type(U64 type_id, FunctionSig& out,
     if (record.kind == rcif::TypeKind::Method) {
         return unsupported(context +
                            ": method signatures are not supported in AOT "
-                           "stage 1");
+                           "stage 2A");
     }
     if (record.kind != rcif::TypeKind::Function) {
         return malformed(context + ": type id " + std::to_string(type_id) +
@@ -585,32 +723,31 @@ bool Generator::parse_function_type(U64 type_id, FunctionSig& out,
                 out.return_type = item.type_id;
                 continue;
             }
-            if (info.cat == Cat::Float) {
-                return unsupported(context +
-                                   ": floating-point return types are not "
-                                   "implemented in AOT stage 1");
-            }
             if (info.cat == Cat::Pointer) {
                 return unsupported(context + ": pointer return types are not "
-                                              "supported in AOT stage 1");
+                                              "supported in AOT stage 2A "
+                                              "(pointer values are stage 2B)");
             }
             if (info.cat == Cat::Reference) {
                 return unsupported(context + ": reference return types are not "
-                                              "supported in AOT stage 1");
+                                              "supported in AOT stage 2A "
+                                              "(reference values are stage 2B)");
             }
             if (info.cat == Cat::Function) {
                 return unsupported(context +
                                    ": function-value return types are not "
-                                   "supported in AOT stage 1");
+                                   "supported in AOT stage 2A (function "
+                                   "values are stage 2B)");
             }
             if (info.cat == Cat::Aggregate) {
                 return unsupported(context +
                                    ": aggregate/array return types are not "
-                                   "supported in AOT stage 1");
+                                   "supported in AOT stage 2A (aggregates "
+                                   "are stage 2B)");
             }
             return unsupported(context + ": return type id " +
                                std::to_string(item.type_id) +
-                               " is not supported in AOT stage 1");
+                               " is not supported in AOT stage 2A");
         }
         if (item.role == rcif::TypeItemRole::Parameter) {
             if (item.type_id == 0) {
@@ -628,7 +765,7 @@ bool Generator::parse_function_type(U64 type_id, FunctionSig& out,
                            ": Function type contains a type item (role " +
                            std::to_string(
                                static_cast<unsigned>(item.role)) +
-                           ") which AOT stage 1 does not support");
+                           ") which AOT stage 2A does not support");
     }
     if (!have_return) {
         return malformed(context + ": Function type has no Return item");
@@ -646,7 +783,7 @@ bool Generator::prepare_functions() {
     if (init_refs.size() > 1) {
         return unsupported("the program has " +
                            std::to_string(init_refs.size()) +
-                           " distinct hidden global-init functions; AOT stage 1 "
+                           " distinct hidden global-init functions; AOT stage 2A "
                            "supports at most one");
     }
     if (!init_refs.empty()) init_func_id_ = *init_refs.begin();
@@ -656,12 +793,12 @@ bool Generator::prepare_functions() {
             return unsupported("function " +
                                std::to_string(function.func_id) +
                                " uses D17 function flags/template bodies, which "
-                               "AOT stage 1 does not support");
+                               "AOT stage 2A does not support");
         }
         if (!function.exceptions.empty()) {
             return unsupported("function " +
                                std::to_string(function.func_id) +
-                               " has exception regions, which AOT stage 1 does "
+                               " has exception regions, which AOT stage 2A does "
                                "not support");
         }
         if (function.target_id !=
@@ -672,14 +809,14 @@ bool Generator::prepare_functions() {
                                std::to_string(function.func_id) +
                                " targets id " +
                                std::to_string(function.target_id) +
-                               "; AOT stage 1 emits Windows x64 and supports "
+                               "; AOT stage 2A emits Windows x64 and supports "
                                "Portable/WindowsX64 functions only");
         }
         if (function.local_count > kMaxSlots) {
             return malformed("function " + std::to_string(function.func_id) +
                              " declares " +
                              std::to_string(function.local_count) +
-                             " locals, beyond the AOT stage-1 limit");
+                             " locals, beyond the AOT stage-2A limit");
         }
 
         FunctionPlan plan;
@@ -728,7 +865,7 @@ bool Generator::prepare_functions() {
                 return unsupported("function symbol " +
                                    std::to_string(function.symbol_id) +
                                    " carries template/static/method flags that "
-                                   "AOT stage 1 does not support");
+                                   "AOT stage 2A does not support");
             }
             if (!string_at(symbol.name_ref, plan.name)) {
                 return malformed("function symbol " +
@@ -773,7 +910,7 @@ bool Generator::prepare_globals() {
             return unsupported("global " + std::to_string(global.global_id) +
                                " has static-local/thread-local/init-guard flags "
                                "(0x" + hex64(global.flags) +
-                               "), which AOT stage 1 does not support");
+                               "), which AOT stage 2A does not support");
         }
         auto symbol_found = symbol_by_id_.find(global.symbol_id);
         if (symbol_found == symbol_by_id_.end()) {
@@ -803,7 +940,7 @@ bool Generator::prepare_globals() {
             return unsupported("global symbol " +
                                std::to_string(global.symbol_id) +
                                " carries thread-local/static/template/method "
-                               "flags that AOT stage 1 does not support");
+                               "flags that AOT stage 2A does not support");
         }
         std::string name;
         if (!string_at(symbol.name_ref, name)) {
@@ -833,32 +970,12 @@ bool Generator::prepare_globals() {
                                  " is not in CONST");
             }
             U64 bits = 0;
-            switch (constant->kind) {
-            case rcif::ConstKind::I64:
-                bits = static_cast<U64>(constant->i64_value);
-                break;
-            case rcif::ConstKind::U64:
-                bits = constant->u64_value;
-                break;
-            case rcif::ConstKind::Null:
-                bits = 0;
-                break;
-            case rcif::ConstKind::F64:
-                return unsupported("global '" + name +
-                                   "' uses a floating-point CONST; "
-                                   "float/double are not implemented in AOT "
-                                   "stage 1");
-            case rcif::ConstKind::String:
-            case rcif::ConstKind::Bytes:
-            case rcif::ConstKind::TypeRef:
-                return unsupported("global '" + name +
-                                   "' uses a string/bytes/type-ref CONST, which "
-                                   "AOT stage 1 does not support");
-            default:
-                return malformed("global '" + name +
-                                 "' uses an unknown CONST kind " +
-                                 std::to_string(static_cast<unsigned>(
-                                     constant->kind)));
+            if (!constant_bits_for_scalar(
+                    *constant, plan.type,
+                    "global '" + name + "' (global_id " +
+                        std::to_string(global.global_id) + ")",
+                    "initializer", bits)) {
+                return false;
             }
             if (constant->type_ref != 0) {
                 TypeInfo const_type;
@@ -933,7 +1050,7 @@ bool Generator::prepare_symbols() {
             return unsupported("symbol " + std::to_string(symbol.symbol_id) +
                                " has kind " +
                                std::to_string(static_cast<unsigned>(symbol.kind)) +
-                               ", which AOT stage 1 does not support");
+                               ", which AOT stage 2A does not support");
         }
         if ((symbol.flags &
              (rcif::kSymbolFlagTemplateMember | rcif::kSymbolFlagStaticLocal |
@@ -941,7 +1058,7 @@ bool Generator::prepare_symbols() {
             return unsupported("function symbol " +
                                std::to_string(symbol.symbol_id) +
                                " carries template/static/method flags that AOT "
-                               "stage 1 does not support");
+                               "stage 2A does not support");
         }
         auto function = function_by_id_.find(symbol.definition_ref);
         if (function == function_by_id_.end()) {
@@ -972,7 +1089,7 @@ bool Generator::prepare_symbols() {
                  .second) {
             return unsupported("multiple target variants for function symbol " +
                                std::to_string(symbol.symbol_id) +
-                               " are not supported by AOT stage 1");
+                               " are not supported by AOT stage 2A");
         }
     }
     return true;
@@ -993,24 +1110,24 @@ bool Generator::prepare_entry() {
         }
     }
     if (candidates.empty()) {
-        return unsupported("entry function 'main' is not defined; AOT stage 1 "
+        return unsupported("entry function 'main' is not defined; AOT stage 2A "
                            "requires a user main function");
     }
     if (candidates.size() > 1) {
         return unsupported("entry function 'main' is ambiguous (" +
                            std::to_string(candidates.size()) +
-                           " definitions); AOT stage 1 needs exactly one");
+                           " definitions); AOT stage 2A needs exactly one");
     }
     main_func_id_ = candidates.front();
     FunctionPlan& plan = plans_.at(main_func_id_);
     plan.is_main = true;
     if (!plan.sig.params.empty()) {
-        return unsupported("stage-1 AOT entry main() must take no parameters");
+        return unsupported("stage-2A AOT entry main() must take no parameters");
     }
     TypeInfo result;
     if (!type_info(plan.sig.return_type, result)) return false;
     if (result.cat != Cat::Int) {
-        return unsupported("stage-1 AOT entry main() must return an integer "
+        return unsupported("stage-2A AOT entry main() must return an integer "
                            "scalar type (got " +
                            result.text + ")");
     }
@@ -1255,7 +1372,7 @@ bool Generator::compute_stack(const rcif::Function& function,
                                    ": D17 instruction flags (0x" +
                                    hex64(instruction.flags) +
                                    ") indicate checked/other semantics that "
-                                   "AOT stage 1 does not implement");
+                                   "AOT stage 2A does not implement");
             }
             if (is_terminator && index + 1 != block.instructions.size()) {
                 return malformed(context +
@@ -1378,13 +1495,13 @@ bool Generator::compute_stack(const rcif::Function& function,
             default:
                 return unsupported(context + ": D17 opcode " +
                                    opcode_name(instruction.opcode) +
-                                   " is not supported by AOT stage 1");
+                                   " is not supported by AOT stage 2A");
             }
             if (depth > max_depth) max_depth = depth;
             if (depth > kMaxSlots) {
                 return malformed(context +
                                  ": evaluation stack depth exceeds the AOT "
-                                 "stage-1 limit");
+                                 "stage-2A limit");
             }
             if (is_terminator && depth != 0) {
                 return malformed(context +
@@ -1403,7 +1520,7 @@ bool Generator::compute_stack(const rcif::Function& function,
     if (plan.local_count > kMaxSlots ||
         plan.max_stack > kMaxSlots - plan.local_count) {
         return malformed("function '" + plan.name +
-                         "' frame exceeds the AOT stage-1 slot limit");
+                         "' frame exceeds the AOT stage-2A slot limit");
     }
     return true;
 }
@@ -1449,7 +1566,7 @@ bool Generator::emit_function(const rcif::Function& function,
     const U64 slots = plan.local_count + plan.max_stack;
     if (slots > kMaxSlots) {
         return malformed("function '" + plan.name +
-                         "' frame is too large for AOT stage 1");
+                         "' frame is too large for AOT stage 2A");
     }
     const U64 slot_bytes = slots * 8;
     const U64 aligned_bytes = (slot_bytes + 15) & ~U64{15};
@@ -1512,6 +1629,11 @@ bool Generator::emit_function(const rcif::Function& function,
             default:
                 break;
             }
+        } else if (info.cat == Cat::Float) {
+            // Canonical float/double slot form: the 8-byte IEEE-754 double
+            // bit pattern (F32 values are already rounded to single and
+            // widened).
+            line("mov rax, qword ptr " + mem);
         } else {
             line("mov rax, qword ptr " + mem);
         }
@@ -1534,6 +1656,9 @@ bool Generator::emit_function(const rcif::Function& function,
                 line("mov qword ptr " + mem + ", rax");
                 break;
             }
+        } else if (info.cat == Cat::Float) {
+            // Store the canonical 8-byte double bit pattern (see load above).
+            line("mov qword ptr " + mem + ", rax");
         } else {
             line("mov qword ptr " + mem + ", rax");
         }
@@ -1615,47 +1740,25 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 TypeInfo info;
                 if (!type_info(type_id, info)) return false;
-                if (info.cat == Cat::Float) {
-                    return unsupported(context +
-                                       ": floating-point CONST is not "
-                                       "implemented in AOT stage 1");
-                }
                 if (!is_stage1_value(info)) {
                     if (info.cat == Cat::Pointer ||
                         info.cat == Cat::Function) {
                         return unsupported(
                             context +
                             ": pointer/function CONST values are not "
-                            "supported in AOT stage 1");
+                            "supported in AOT stage 2A (pointer/function "
+                            "values are stage 2B)");
                     }
                     return unsupported(context + ": CONST type " + info.text +
-                                       " is not supported in AOT stage 1");
+                                       " is not supported in AOT stage 2A");
                 }
                 U64 bits = 0;
-                switch (constant->kind) {
-                case rcif::ConstKind::I64:
-                    bits = static_cast<U64>(constant->i64_value);
-                    break;
-                case rcif::ConstKind::U64:
-                    bits = constant->u64_value;
-                    break;
-                case rcif::ConstKind::Null:
-                    bits = 0;
-                    break;
-                case rcif::ConstKind::F64:
-                    return unsupported(context +
-                                       ": floating-point CONST is not "
-                                       "implemented in AOT stage 1");
-                case rcif::ConstKind::String:
-                case rcif::ConstKind::Bytes:
-                case rcif::ConstKind::TypeRef:
-                    return unsupported(context +
-                                       ": string/bytes/type-ref CONST values "
-                                       "are not supported in AOT stage 1");
-                default:
-                    return malformed(context + ": unknown CONST kind " +
-                                     std::to_string(static_cast<unsigned>(
-                                         constant->kind)));
+                if (!constant_bits_for_scalar(
+                        *constant, info, context,
+                        "constant id " +
+                            std::to_string(instruction.operands[0].value),
+                        bits)) {
+                    return false;
                 }
                 line("movabs rax, 0x" + hex64(bits));
                 emit_normalize(info);
@@ -1774,14 +1877,14 @@ bool Generator::emit_function(const rcif::Function& function,
                 if (address_info.cat != Cat::Pointer) {
                     return unsupported(context + ": LOAD of a " +
                                        address_info.text +
-                                       " value is not supported in AOT stage 1");
+                                       " value is not supported in AOT stage 2A");
                 }
                 TypeInfo pointee;
                 if (!type_info(address_info.pointee, pointee)) return false;
                 if (!is_stage1_internal_value(pointee)) {
                     return unsupported(context + ": LOAD of " + pointee.text +
                                        " through a pointer is not supported in "
-                                       "AOT stage 1");
+                                       "AOT stage 2A");
                 }
                 TypeInfo result;
                 if (!stage1_internal_value_type(instruction.type_ref, result,
@@ -1810,7 +1913,7 @@ bool Generator::emit_function(const rcif::Function& function,
                 if (address_info.cat != Cat::Pointer) {
                     return unsupported(context + ": STORE through a " +
                                        address_info.text +
-                                       " value is not supported in AOT stage 1");
+                                       " value is not supported in AOT stage 2A");
                 }
                 TypeInfo pointee;
                 if (!type_info(address_info.pointee, pointee)) return false;
@@ -1821,7 +1924,7 @@ bool Generator::emit_function(const rcif::Function& function,
                 if (!is_stage1_internal_value(value_info)) {
                     return unsupported(context + ": STORE of a " +
                                        value_info.text +
-                                       " value is not supported in AOT stage 1");
+                                       " value is not supported in AOT stage 2A");
                 }
                 if (!is_stage1_internal_value(pointee) ||
                     !same_internal_type(pointee, value_info)) {
@@ -1865,7 +1968,7 @@ bool Generator::emit_function(const rcif::Function& function,
                 if (!type_info(pointer.pointee, pointee)) return false;
                 if (!is_stage1_internal_value(pointee)) {
                     return unsupported(context + ": address of " + pointee.text +
-                                       " is not supported in AOT stage 1");
+                                       " is not supported in AOT stage 2A");
                 }
                 line("lea rax, [rbp - " + std::to_string(local_disp(slot)) +
                      "]");
@@ -1902,7 +2005,7 @@ bool Generator::emit_function(const rcif::Function& function,
                     !same_value_type(pointee, global.type)) {
                     return unsupported(context + ": address of global '" +
                                        global.name +
-                                       "' is not supported in AOT stage 1");
+                                       "' is not supported in AOT stage 2A");
                 }
                 line("lea rax, [rip + " + global_label(global_id) + "]");
                 if (!push_result(instruction.type_ref, pointer)) return false;
@@ -1964,12 +2067,13 @@ bool Generator::emit_function(const rcif::Function& function,
                             rhs_info.cat == Cat::Pointer) {
                             return unsupported(context +
                                                ": pointer comparison is not "
-                                               "supported in AOT stage 1");
+                                               "supported in AOT stage 2A "
+                                               "(pointer values are stage 2B)");
                         }
                         return unsupported(context + ": comparison of " +
                                            lhs_info.text + " and " +
                                            rhs_info.text +
-                                           " is not supported in AOT stage 1");
+                                           " is not supported in AOT stage 2A");
                     }
                     if (!same_value_type(lhs_info, rhs_info)) {
                         return malformed(context +
@@ -1979,19 +2083,38 @@ bool Generator::emit_function(const rcif::Function& function,
                     signed_operation =
                         lhs_info.cat == Cat::Int && !lhs_info.is_unsigned;
                 } else {
-                    if (lhs_info.cat != Cat::Int ||
-                        rhs_info.cat != Cat::Int) {
+                    const bool integer_operands =
+                        lhs_info.cat == Cat::Int && rhs_info.cat == Cat::Int;
+                    const bool float_operands =
+                        lhs_info.cat == Cat::Float &&
+                        rhs_info.cat == Cat::Float;
+                    if (!integer_operands && !float_operands) {
                         return unsupported(context +
                                            ": non-integer " +
                                            lhs_info.text +
                                            " operand in arithmetic/bitwise "
                                            "instruction is not supported in "
-                                           "AOT stage 1");
+                                           "AOT stage 2A");
                     }
                     if (!same_value_type(lhs_info, rhs_info)) {
                         return malformed(context +
                                          ": binary operands have different "
                                          "types");
+                    }
+                    if (float_operands) {
+                        // D17 floating arithmetic is ADD/SUB/MUL/DIV only
+                        // (the lowering rejects floating MOD and bitwise
+                        // operators).
+                        if (op != rcif::Opcode::Add &&
+                            op != rcif::Opcode::Sub &&
+                            op != rcif::Opcode::Mul &&
+                            op != rcif::Opcode::Div) {
+                            return unsupported(
+                                context + ": floating-point " +
+                                lhs_info.text + " operand is not supported by "
+                                "the " + opcode_name(instruction.opcode) +
+                                " instruction in AOT stage 2A");
+                        }
                     }
                     if (result_type_id == 0 ||
                         !type_info(result_type_id, result_info)) {
@@ -2010,6 +2133,43 @@ bool Generator::emit_function(const rcif::Function& function,
                 line("mov rcx, qword ptr [rbp - " +
                      std::to_string(stack_disp(rhs.depth)) + "]");
                 if (comparison) {
+                    if (lhs_info.cat == Cat::Float) {
+                        // IEEE-754 comparisons on the canonical double slot
+                        // form.  ucomisd sets ZF=PF=CF=1 for unordered (NaN):
+                        // EQ/NE combine the parity flag, and LT/LE/GT/GE use
+                        // seta/setae with the operands ordered so unordered
+                        // yields false.
+                        line("movq xmm0, rax");
+                        line("movq xmm1, rcx");
+                        if (op == rcif::Opcode::Eq) {
+                            line("ucomisd xmm0, xmm1");
+                            line("sete al");
+                            line("setnp dl");
+                            line("and al, dl");
+                        } else if (op == rcif::Opcode::Ne) {
+                            line("ucomisd xmm0, xmm1");
+                            line("setne al");
+                            line("setp dl");
+                            line("or al, dl");
+                        } else if (op == rcif::Opcode::Lt) {
+                            line("ucomisd xmm1, xmm0");
+                            line("seta al");
+                        } else if (op == rcif::Opcode::Le) {
+                            line("ucomisd xmm1, xmm0");
+                            line("setae al");
+                        } else if (op == rcif::Opcode::Gt) {
+                            line("ucomisd xmm0, xmm1");
+                            line("seta al");
+                        } else {
+                            line("ucomisd xmm0, xmm1");
+                            line("setae al");
+                        }
+                        line("movzx eax, al");
+                        if (!push_result(result_type_id, result_info)) {
+                            return false;
+                        }
+                        break;
+                    }
                     const char* condition = "e";
                     if (op == rcif::Opcode::Ne) condition = "ne";
                     else if (op == rcif::Opcode::Lt) {
@@ -2024,6 +2184,33 @@ bool Generator::emit_function(const rcif::Function& function,
                     line("cmp rax, rcx");
                     line(std::string("set") + condition + " al");
                     line("movzx eax, al");
+                    if (!push_result(result_type_id, result_info)) {
+                        return false;
+                    }
+                    break;
+                }
+
+                if (lhs_info.cat == Cat::Float) {
+                    // D37 semantics: both operands already hold the canonical
+                    // double representation of the (rounded) float/double
+                    // value; compute in double precision like the VM/JIT and
+                    // re-round an F32 result through single precision.
+                    line("movq xmm0, rax");
+                    line("movq xmm1, rcx");
+                    if (op == rcif::Opcode::Add) {
+                        line("addsd xmm0, xmm1");
+                    } else if (op == rcif::Opcode::Sub) {
+                        line("subsd xmm0, xmm1");
+                    } else if (op == rcif::Opcode::Mul) {
+                        line("mulsd xmm0, xmm1");
+                    } else {
+                        line("divsd xmm0, xmm1");
+                    }
+                    if (result_info.bits == 32) {
+                        line("cvtsd2ss xmm0, xmm0");
+                        line("cvtss2sd xmm0, xmm0");
+                    }
+                    line("movq rax, xmm0");
                     if (!push_result(result_type_id, result_info)) {
                         return false;
                     }
@@ -2109,6 +2296,20 @@ bool Generator::emit_function(const rcif::Function& function,
                                          ": LNOT requires bool operand and "
                                          "result types");
                     }
+                } else if (op == rcif::Opcode::Neg) {
+                    const bool integer_operands =
+                        operand_info.cat == Cat::Int &&
+                        result_info.cat == Cat::Int;
+                    const bool float_operands =
+                        operand_info.cat == Cat::Float &&
+                        result_info.cat == Cat::Float;
+                    if ((!integer_operands && !float_operands) ||
+                        !same_value_type(operand_info, result_info)) {
+                        return unsupported(context +
+                                           ": NEG on " + operand_info.text +
+                                           " is not supported in AOT stage "
+                                           "2A");
+                    }
                 } else {
                     if (operand_info.cat != Cat::Int ||
                         result_info.cat != Cat::Int ||
@@ -2116,13 +2317,27 @@ bool Generator::emit_function(const rcif::Function& function,
                         return unsupported(context + ": " + opcode_name(
                                                                 instruction.opcode) +
                                            " on " + operand_info.text +
-                                           " is not supported in AOT stage 1");
+                                           " is not supported in AOT stage 2A");
                     }
                 }
                 line("mov rax, qword ptr [rbp - " +
                      std::to_string(stack_disp(operand.depth)) + "]");
                 if (op == rcif::Opcode::Neg) {
-                    line("neg rax");
+                    if (operand_info.cat == Cat::Float) {
+                        // IEEE negation flips the sign bit (NaN and signed
+                        // zeros included), then an F32 result is re-rounded
+                        // through single precision like the D37 VM.
+                        line("movabs rdx, 0x8000000000000000");
+                        line("xor rax, rdx");
+                        if (result_info.bits == 32) {
+                            line("movq xmm0, rax");
+                            line("cvtsd2ss xmm0, xmm0");
+                            line("cvtss2sd xmm0, xmm0");
+                            line("movq rax, xmm0");
+                        }
+                    } else {
+                        line("neg rax");
+                    }
                 } else if (op == rcif::Opcode::Not) {
                     line("not rax");
                 } else {
@@ -2149,33 +2364,80 @@ bool Generator::emit_function(const rcif::Function& function,
                     !type_info(instruction.type_ref, target_info)) {
                     return false;
                 }
-                if (source_info.cat == Cat::Float ||
-                    target_info.cat == Cat::Float) {
-                    return unsupported(context +
-                                       ": floating-point CAST is not "
-                                       "implemented in AOT stage 1");
-                }
                 if (source_info.cat == Cat::Pointer ||
                     target_info.cat == Cat::Pointer) {
                     return unsupported(context +
                                        ": pointer CAST is not supported in AOT "
-                                       "stage 1");
+                                       "stage 2A (pointer values are stage "
+                                       "2B)");
+                }
+                if (source_info.cat == Cat::Function ||
+                    target_info.cat == Cat::Function) {
+                    return unsupported(context +
+                                       ": function-value CAST is not supported "
+                                       "in AOT stage 2A (function values are "
+                                       "stage 2B)");
                 }
                 if (!is_stage1_value(source_info) ||
                     !is_stage1_value(target_info)) {
                     return unsupported(context + ": CAST from " +
                                        source_info.text + " to " +
                                        target_info.text +
-                                       " is not supported in AOT stage 1");
+                                       " is not supported in AOT stage 2A");
                 }
                 line("mov rax, qword ptr [rbp - " +
                      std::to_string(stack_disp(source.depth)) + "]");
+                const bool source_float = source_info.cat == Cat::Float;
+                const bool target_float = target_info.cat == Cat::Float;
                 if (target_info.cat == Cat::Bool) {
+                    if (source_float) {
+                        // double != 0.0 with the sign bit cleared, so -0.0 is
+                        // false and NaN is true like the D37 VM.
+                        line("movabs rdx, 0x7fffffffffffffff");
+                        line("and rax, rdx");
+                    }
                     line("test rax, rax");
                     line("setne al");
                     line("movzx eax, al");
-                } else {
+                } else if (target_info.cat == Cat::Int) {
+                    if (source_float) {
+                        // The D37 VM rejects NaN, infinities and values
+                        // outside [-2^63, 2^63) with E_RUNTIME_FLOAT_TO_INT;
+                        // the native program traps instead of producing the
+                        // undefined cvttsd2si result for those inputs.
+                        line("movq xmm0, rax");
+                        line("movabs rdx, 0x43e0000000000000"); // 2^63
+                        line("movq xmm1, rdx");
+                        line("ucomisd xmm1, xmm0");
+                        line("jbe .Lrc_trap"); // 2^63 <= value, or NaN
+                        line("movabs rdx, 0xc3e0000000000000"); // -2^63
+                        line("movq xmm1, rdx");
+                        line("ucomisd xmm0, xmm1");
+                        line("jb .Lrc_trap"); // value < -2^63, or NaN
+                        line("cvttsd2si rax, xmm0");
+                    }
                     emit_normalize(target_info);
+                } else if (target_float) {
+                    if (source_float) {
+                        if (target_info.bits == 32) {
+                            line("movq xmm0, rax");
+                            line("cvtsd2ss xmm0, xmm0");
+                            line("cvtss2sd xmm0, xmm0");
+                            line("movq rax, xmm0");
+                        }
+                        // float -> double: the canonical 8-byte slot is
+                        // already the widened double bit pattern.
+                    } else {
+                        // The D37 VM converts the stored integer bit pattern
+                        // as a signed 64-bit integer (even for unsigned source
+                        // types).
+                        line("cvtsi2sd xmm0, rax");
+                        if (target_info.bits == 32) {
+                            line("cvtsd2ss xmm0, xmm0");
+                            line("cvtss2sd xmm0, xmm0");
+                        }
+                        line("movq rax, xmm0");
+                    }
                 }
                 if (!push_result(instruction.type_ref, target_info)) {
                     return false;
@@ -2442,7 +2704,7 @@ bool Generator::emit_function(const rcif::Function& function,
                 if (!type_info(value.type_id, info)) return false;
                 if (!is_stage1_internal_value(info)) {
                     return unsupported(context + ": POP of a " + info.text +
-                                       " value is not supported in AOT stage 1");
+                                       " value is not supported in AOT stage 2A");
                 }
                 break;
             }
@@ -2504,11 +2766,11 @@ bool Generator::emit_function(const rcif::Function& function,
             case rcif::Opcode::MakeArray:
                 return unsupported(context + ": D17 opcode " +
                                    opcode_name(instruction.opcode) +
-                                   " is not supported by AOT stage 1");
+                                   " is not supported by AOT stage 2A");
             default:
                 return unsupported(context + ": unknown D17 opcode 0x" +
                                    hex64(instruction.opcode) +
-                                   " is not supported by AOT stage 1");
+                                   " is not supported by AOT stage 2A");
             }
         }
         if (!stack.empty()) {

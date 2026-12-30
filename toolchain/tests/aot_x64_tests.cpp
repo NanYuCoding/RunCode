@@ -1,10 +1,12 @@
-// D17 RCIF1 -> native Windows x64 AOT stage-1 tests.
+// D17 RCIF1 -> native Windows x64 AOT stage-2A tests.
 //
 // The real compiler chain (RC source -> D17 RCIF1 -> AOT x64 assembly -> system
 // gcc assemble/link) feeds a standalone native executable.  Its exit code and
 // captured stdout are compared with the D37 VM, the D37 JIT and the M0 AST
-// interpreter.  Rejection tests cover unsupported D17 opcodes/features and
-// malformed RCIF1, and CLI tests cover `emit-aot-asm` and `aot` exit codes.
+// interpreter.  Stage 2A adds scalar float/double (SSE2) coverage on top of the
+// stage-1 integer subset.  Rejection tests cover unsupported D17 opcodes/
+// features and malformed RCIF1, and CLI tests cover `emit-aot-asm` and `aot`
+// exit codes.
 //
 // The executable/CLI tests need a Windows x64 host and a gcc-compatible
 // assembler/link driver (w64devkit).  The test receives RunCodeCompiler,
@@ -29,6 +31,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -724,6 +727,244 @@ int main() {
     return x;
 }
 )RC"},
+        {"float_arithmetic_and_f32_rounding",
+         R"RC(int main() {
+    float a = 0.1;
+    float b = 0.2;
+    float c = 0.3;
+    float ten = 10.0;
+    float hundred = 100.0;
+    print((int)(a + b == c));
+    print((int)((a + b) * ten));
+    print((int)(a * b * hundred));
+    double x = 0.1;
+    double y = 0.2;
+    double z = 0.3;
+    double dten = 10.0;
+    double dhundred = 100.0;
+    print((int)(x + y == z));
+    print((int)((x + y) * dten));
+    print((int)(x * y * dhundred));
+    float big = 16777216.0;
+    float one = 1.0;
+    big = big + one;
+    print((int)(big == 16777216.0));
+    double dbig = 16777216.0;
+    dbig = dbig + 1.0;
+    print((int)(dbig == 16777217.0));
+    return (int)((a + b) * ten);
+}
+)RC"},
+        {"float_negation_and_signed_zero",
+         R"RC(int main() {
+    double z = 0.0;
+    double nz = -z;
+    print((int)(nz == 0.0));
+    print((int)(1.0 / nz < 0.0));
+    print((int)nz);
+    float fz = 0.0;
+    float fnz = -fz;
+    print((int)(fnz == 0.0));
+    print((int)(1.0 / fnz < 0.0));
+    double x = 1.25;
+    print((int)(-x == -1.25));
+    return (int)(-nz * 2.0);
+}
+)RC"},
+        {"float_nan_and_infinity_comparisons",
+         R"RC(int main() {
+    double z = 0.0;
+    double nan = z / z;
+    double inf = 1.0 / z;
+    double ninf = -1.0 / z;
+    print((int)(nan == nan));
+    print((int)(nan != nan));
+    print((int)(nan < 1.0));
+    print((int)(nan <= 1.0));
+    print((int)(nan > 1.0));
+    print((int)(nan >= 1.0));
+    print((int)(nan == 0.0));
+    print((int)(inf > 1.0));
+    print((int)(inf == inf));
+    print((int)(ninf < 0.0));
+    print((int)(inf > ninf));
+    print((int)(inf == ninf));
+    float fz = 0.0;
+    float fnan = fz / fz;
+    float finf = (float)1.0 / fz;
+    print((int)(fnan != fnan));
+    print((int)(fnan < 1.0));
+    print((int)(finf > 0.0));
+    return (int)(inf > inf);
+}
+)RC"},
+        {"float_conversions_between_types",
+         R"RC(int main() {
+    int i = -7;
+    print((int)(double)i);
+    print((int)(float)i);
+    long l = 1000000000000;
+    print((int)((double)l / 1000000000.0));
+    unsigned int u = 4000000000;
+    print((int)((double)u / 1000000000.0));
+    unsigned long ul = 9223372036854775808;
+    print((int)((double)ul < 0.0));
+    print((int)(float)16.9);
+    print((int)(double)16.9);
+    print((int)(long)(float)16777217.0);
+    print((int)((float)16777217.0 == 16777216.0));
+    double d = -3.99;
+    print((int)d);
+    print((int)(long)d);
+    float f = 2.5;
+    double back = (double)f;
+    print((int)(back * 2.0));
+    char c = 65;
+    print((int)(double)c);
+    double nd = -1.5;
+    print((int)(unsigned int)nd);
+    print((int)(sizeof(float) + sizeof(double)));
+    return 0;
+}
+)RC"},
+        {"float_globals_zero_const_function_init",
+         R"RC(float gf = 0.1;
+double gd = 0.2;
+float gzero;
+double gzerod;
+double gsum = 0.1 + 0.2;
+double gproduct = 2.5;
+float gfnegzero = -0.0;
+double gdnegzero = -0.0;
+int gcount = 0;
+double measure(double x) { gcount = gcount + 1; return x * 2.0; }
+float gfinit = (float)measure(1.25);
+double gdinit = measure(2.5);
+int main() {
+    float* pg = &gf;
+    *pg = (float)((double)*pg + 0.1);
+    double* pd = &gd;
+    *pd = *pd + 0.1;
+    print((int)(gf * 1000.0));
+    print((int)(gd * 1000.0));
+    print((int)gzero);
+    print((int)gzerod);
+    print((int)(gsum * 100.0));
+    print((int)(gproduct * 2.0));
+    print((int)(gfinit * 100.0));
+    print((int)(gdinit * 100.0));
+    print(gcount);
+    print((int)(gfnegzero == 0.0));
+    print((int)(1.0 / gfnegzero < 0.0));
+    print((int)(gdnegzero == 0.0));
+    print((int)(1.0 / gdnegzero < 0.0));
+    gf += (float)0.1;
+    gd += 0.1;
+    gf++;
+    gd--;
+    print((int)(gf * 1000.0));
+    print((int)(gd * 1000.0));
+    return (int)(gd * 10.0);
+}
+)RC"},
+        {"float_parameters_returns_and_recursion",
+         R"RC(double distance(double x, double y) { return x * x + y * y; }
+float scale(float v, int k) { return (float)((double)v * (double)k); }
+double mix(int a, double b, long c, float d, int e, double f, float g, long h) {
+    return (double)a + b + (double)c + (double)d + (double)e + f + (double)g + (double)h;
+}
+double factorial(int n) {
+    if (n <= 1) { return 1.0; }
+    return (double)n * factorial(n - 1);
+}
+float harmonic(int n) {
+    if (n <= 0) { return 0.0; }
+    return (float)(1.0 / (double)n + (double)harmonic(n - 1));
+}
+void emit(double v) { print((int)(v * 100.0)); }
+int main() {
+    emit(distance(3.0, 4.0));
+    print((int)((double)scale((float)1.5, 4) * 10.0));
+    print((int)mix(1, 2.5, 3, (float)4.5, 5, 6.25, (float)7.5, 8));
+    print((int)factorial(6));
+    print((int)((double)harmonic(4) * 100.0));
+    return (int)scale((float)2.0, 3);
+}
+)RC"},
+        {"float_control_flow_cfg_merges",
+         R"RC(double classify(double x) {
+    if (x < 0.0) { return -1.0; }
+    if (x == 0.0) { return 0.0; }
+    return 1.0;
+}
+int main() {
+    double acc = 0.0;
+    int i = 0;
+    while (i < 10) {
+        acc = acc + (double)i * 0.5;
+        if (i % 2 == 0) { acc = acc - 0.25; } else { acc = acc + 0.125; }
+        i = i + 1;
+    }
+    print((int)(acc * 1000.0));
+    print((int)classify(-2.5));
+    print((int)classify(0.0));
+    print((int)classify(3.5));
+    double r = 0.0;
+    for (i = 0; i < 4; i = i + 1) {
+        switch (i) {
+            case 0: r = r + 1.5; break;
+            case 1: r = r * 2.0; break;
+            default: r = r - 0.5; break;
+        }
+    }
+    print((int)(r * 100.0));
+    return (int)(acc + r);
+}
+)RC"},
+        {"float_compound_assignment_and_incdec",
+         R"RC(int main() {
+    double x = 1.0;
+    double half = 0.5;
+    x += 2.0;
+    x -= half;
+    x *= 3.0;
+    x /= 2.0;
+    x++;
+    ++x;
+    x--;
+    --x;
+    print((int)(x * 100.0));
+    float f = 0.5;
+    float q = 0.25;
+    f += q;
+    f -= (float)0.125;
+    f *= (float)2.0;
+    f /= (float)4.0;
+    f++;
+    ++f;
+    f--;
+    --f;
+    print((int)(f * 1000.0));
+    return (int)(x + (double)f);
+}
+)RC"},
+        {"float_local_pointer_and_reference",
+         R"RC(int main() {
+    double x = 1.5;
+    double* p = &x;
+    *p = *p + 0.25;
+    double& r = x;
+    r = r * 2.0;
+    print((int)(x * 100.0));
+    float f = 0.5;
+    float* fp = &f;
+    *fp = (float)((double)*fp * 3.0);
+    float& fr = f;
+    fr = fr + (float)0.25;
+    print((int)(f * 100.0));
+    return (int)(x + (double)f);
+}
+)RC"},
     };
 
     for (const auto& entry : cases) {
@@ -763,14 +1004,18 @@ void expect_aot_unsupported_source(const std::string& label,
 }
 
 void test_aot_source_rejections() {
+    // Stage-2A scalar float/double is accepted; stage-2B aggregate/pointer/
+    // function-value features stay rejected with no fallback.
     expect_aot_unsupported_source(
-        "float_local", "int main() { double d = 3.5; return (int)d; }\n",
-        "floating-point");
+        "float_pointer_parameter",
+        "int read(float* p) { return (int)*p; }\n"
+        "int main() { float x = 1.0; return read(&x); }\n",
+        "pointer");
     expect_aot_unsupported_source(
-        "float_signature",
-        "double f(double x) { return x + 1.0; }\n"
-        "int main() { return (int)f(2.0); }\n",
-        "floating-point");
+        "float_reference_parameter",
+        "int inc(float& x) { x = (float)((double)x + 1.0); return (int)x; }\n"
+        "int main() { float a = 1.0; return inc(a); }\n",
+        "reference");
     expect_aot_unsupported_source(
         "pointer_parameter",
         "int read(int* p) { return *p; }\n"
@@ -785,12 +1030,29 @@ void test_aot_source_rejections() {
         "pointer_global",
         "int* gp = nullptr;\nint main() { return 0; }\n", "pointer");
     expect_aot_unsupported_source(
+        "pointer_cast",
+        "int main() { int x = 1; int* p = &x; char* q = (char*)p; return 0; }\n",
+        "pointer CAST");
+    expect_aot_unsupported_source(
+        "pointer_comparison",
+        "int main() { int x = 1; int* p = &x; int* q = &x; "
+        "return (int)(p == q); }\n",
+        "pointer comparison");
+    expect_aot_unsupported_source(
+        "pointer_constant_local",
+        "int main() { int* p = nullptr; return (int)(p == nullptr); }\n",
+        "pointer/function CONST");
+    expect_aot_unsupported_source(
         "array_local",
         "int main() { int[3] a = {1, 2, 3}; return a[1]; }\n",
         "ADDR_ELEM");
     expect_aot_unsupported_source(
         "array_global",
         "int[3] ga = {1, 2, 3};\nint main() { return ga[1]; }\n",
+        "aggregate");
+    expect_aot_unsupported_source(
+        "float_array_global",
+        "float[3] ga = {1.0, 2.0, 3.0};\nint main() { return (int)ga[1]; }\n",
         "aggregate");
     expect_aot_unsupported_source(
         "struct_local",
@@ -817,6 +1079,12 @@ void test_aot_source_rejections() {
         "int main() { int(int, int) f = add; return f(2, 3); }\n",
         "LOAD_FUNC");
     expect_aot_unsupported_source(
+        "function_value_global",
+        "int add(int a, int b) { return a + b; }\n"
+        "int(int, int) g = add;\n"
+        "int main() { return 0; }\n",
+        "function-value");
+    expect_aot_unsupported_source(
         "function_pointer_parameter",
         "int add(int a, int b) { return a + b; }\n"
         "int apply(int(int, int)* f, int a, int b) { return (*f)(a, b); }\n"
@@ -824,9 +1092,9 @@ void test_aot_source_rejections() {
         "pointer");
     expect_aot_unsupported_source(
         "whole_program_unsupported_function",
-        "int unused(double d) { return (int)d; }\n"
+        "int unused(float* p) { return (int)*p; }\n"
         "int main() { return 0; }\n",
-        "floating-point");
+        "pointer");
 }
 
 rcif::RcifFile lower_ok_source(const std::string& source, const char* label) {
@@ -871,6 +1139,213 @@ void expect_unsupported_file(rcif::RcifFile file, const char* label) {
     } else {
         std::cerr << "  [" << label << "] no diagnostics\n";
     }
+}
+
+// Hand-built D17: scalar bool <-> float/double casts are representable in
+// RCIF1 (and accepted by the D37 VM/JIT), but the current M0 front end does not
+// spell them in source.  These tests mutate a lowered body so the AOT's
+// D17-Cast source/target typing is exercised end to end against D37.
+std::uint64_t find_scalar_type_id(const rcif::RcifFile& file,
+                                  rcif::TypeKind kind) {
+    const rcif::TypeTable types = file.types();
+    for (const rcif::TypeRecord& record : types.types) {
+        if (record.kind != kind) continue;
+        if (kind == rcif::TypeKind::Int &&
+            (record.flags & rcif::kTypeFlagUnsigned) != 0) {
+            continue;
+        }
+        return record.type_id;
+    }
+    return 0;
+}
+
+bool replace_function_cast_target(rcif::RcifFile& file,
+                                  const std::string& function_name,
+                                  std::uint64_t from_type,
+                                  std::uint64_t to_type) {
+    const rcif::StringTable strings = file.strings();
+    const rcif::SymbolTable symbols = file.symbols();
+    rcif::IrModule ir = file.ir();
+    bool changed = false;
+    for (rcif::Function& function : ir.functions) {
+        std::string name;
+        for (const rcif::Symbol& symbol : symbols.symbols) {
+            if (symbol.symbol_id != function.symbol_id) continue;
+            if (symbol.name_ref < strings.entries.size()) {
+                name = strings.entries[symbol.name_ref];
+            }
+        }
+        if (name != function_name) continue;
+        for (rcif::Block& block : function.blocks) {
+            for (rcif::Instruction& instruction : block.instructions) {
+                if (instruction.opcode ==
+                        static_cast<std::uint16_t>(rcif::Opcode::Cast) &&
+                    instruction.type_ref == from_type) {
+                    instruction.type_ref = to_type;
+                    changed = true;
+                }
+            }
+        }
+    }
+    if (changed) file.set_ir(ir);
+    return changed;
+}
+
+void check_aot_mutated_file(
+    const std::string& label, const std::string& source,
+    const std::function<void(rcif::RcifFile&)>& mutate) {
+    SourcePipeline pipeline = build_pipeline(source, true);
+    CHECK(pipeline.ok);
+    if (!pipeline.ok) {
+        std::cerr << label << ": pipeline failed\n"
+                  << pipeline.compile_diagnostics.format("<test>")
+                  << pipeline.lowering_diagnostics.format("<test>")
+                  << "source:\n" << source << '\n';
+        return;
+    }
+    rcif::RcifFile file = pipeline.file;
+    mutate(file);
+
+    rc::Diagnostics backend_diagnostics;
+    backend::D37Module module;
+    if (!backend::lower_to_d37(file, module, backend_diagnostics)) {
+        CHECK(false);
+        std::cerr << label << ": D37 lowering of the hand-built IR failed:\n"
+                  << backend_diagnostics.format("<test>") << '\n';
+        return;
+    }
+    fmt::Bytes container;
+    rc::Diagnostics emitter_diagnostics;
+    if (!backend::emit_rcs_container(module, container,
+                                     emitter_diagnostics)) {
+        CHECK(false);
+        std::cerr << label << ": D37 emission failed:\n"
+                  << emitter_diagnostics.format("<test>") << '\n';
+        return;
+    }
+    backend::LoadedProgram loaded;
+    rc::Diagnostics loader_diagnostics;
+    if (!backend::load_and_link_rcs(container, loaded, loader_diagnostics)) {
+        CHECK(false);
+        std::cerr << label << ": D37 load failed:\n"
+                  << loader_diagnostics.format("<test>") << '\n';
+        return;
+    }
+    const Outcome vm = run_vm(loaded);
+    const Outcome jit = run_jit(loaded);
+    const Outcome m0 = run_m0(pipeline);
+    CHECK(vm.result.ok);
+    CHECK(jit.result.ok);
+    CHECK(m0.result.ok);
+    if (!vm.result.ok || !jit.result.ok || !m0.result.ok) {
+        std::cerr << label << ": runtime failure vm["
+                  << vm.result.error_code << ":" << vm.result.error_message
+                  << "] jit[" << jit.result.error_code << ":"
+                  << jit.result.error_message << "] m0["
+                  << m0.result.error_code << ":" << m0.result.error_message
+                  << "]\nsource:\n" << source << '\n';
+        return;
+    }
+    CHECK(vm.result.exit_code == jit.result.exit_code);
+    CHECK(vm.result.exit_code == m0.result.exit_code);
+    CHECK(vm.prints == jit.prints);
+    CHECK(vm.prints == m0.prints);
+
+    rc::Diagnostics aot_diagnostics;
+    std::string assembly;
+    const bool aot_emitted =
+        rc::aot::emit_aot_x64_assembly(file, assembly, aot_diagnostics);
+    CHECK(aot_emitted);
+    if (!aot_emitted) {
+        std::cerr << label << ": AOT rejected the hand-built IR:\n"
+                  << aot_diagnostics.format("<test>") << '\n';
+        return;
+    }
+    if (g_gcc.empty()) return;
+    const std::filesystem::path asm_path = g_root / (label + "_mutated.s");
+    {
+        std::ofstream output(asm_path, std::ios::binary | std::ios::trunc);
+        CHECK(static_cast<bool>(output));
+        if (!output) return;
+        output << assembly;
+    }
+    const std::filesystem::path exe_path = g_root / (label + "_mutated.exe");
+    const ProcessResult build =
+        run_capture(g_gcc, {"-o", exe_path.string(), asm_path.string()});
+    CHECK(build.started);
+    CHECK(build.exit_code == 0);
+    if (!build.started || build.exit_code != 0) {
+        std::cerr << label << ": gcc failed:\n" << build.output << '\n';
+        return;
+    }
+    const ProcessResult run = run_capture(exe_path.string(), {});
+    CHECK(run.started);
+    if (!run.started) return;
+    std::vector<std::int64_t> prints;
+    CHECK(parse_prints(run.output, prints));
+    CHECK(run.exit_code == static_cast<unsigned long>(vm.result.exit_code));
+    CHECK(prints == vm.prints);
+    if (run.exit_code != static_cast<unsigned long>(vm.result.exit_code) ||
+        prints != vm.prints) {
+        std::cerr << label << ": hand-built AOT mismatch\nsource:\n"
+                  << source << '\n';
+    }
+}
+
+void test_handbuilt_float_casts() {
+    check_aot_mutated_file(
+        "bool_to_double_cast",
+        "double f(bool b) { return (double)(int)b; }\n"
+        "int main() { print((int)f(true)); return 0; }\n",
+        [](rcif::RcifFile& file) {
+            const std::uint64_t int_type =
+                find_scalar_type_id(file, rcif::TypeKind::Int);
+            const std::uint64_t double_type =
+                find_scalar_type_id(file, rcif::TypeKind::Double);
+            CHECK(int_type != 0 && double_type != 0);
+            CHECK(replace_function_cast_target(file, "f", int_type,
+                                               double_type));
+        });
+    check_aot_mutated_file(
+        "bool_to_float_cast",
+        "float k(bool b) { return (float)(int)b; }\n"
+        "int main() { print((int)k(true)); return 0; }\n",
+        [](rcif::RcifFile& file) {
+            const std::uint64_t int_type =
+                find_scalar_type_id(file, rcif::TypeKind::Int);
+            const std::uint64_t float_type =
+                find_scalar_type_id(file, rcif::TypeKind::Float);
+            CHECK(int_type != 0 && float_type != 0);
+            CHECK(replace_function_cast_target(file, "k", int_type,
+                                               float_type));
+        });
+    check_aot_mutated_file(
+        "double_to_bool_cast",
+        "bool g(double d) { return (bool)(int)d; }\n"
+        "int main() { print((int)g(2.5)); print((int)g(0.0)); return 0; }\n",
+        [](rcif::RcifFile& file) {
+            const std::uint64_t int_type =
+                find_scalar_type_id(file, rcif::TypeKind::Int);
+            const std::uint64_t bool_type =
+                find_scalar_type_id(file, rcif::TypeKind::Bool);
+            CHECK(int_type != 0 && bool_type != 0);
+            CHECK(replace_function_cast_target(file, "g", int_type,
+                                               bool_type));
+        });
+    check_aot_mutated_file(
+        "float_to_bool_cast",
+        "bool h(float d) { return (bool)(int)d; }\n"
+        "int main() { print((int)h((float)2.5)); print((int)h((float)0.0)); "
+        "return 0; }\n",
+        [](rcif::RcifFile& file) {
+            const std::uint64_t int_type =
+                find_scalar_type_id(file, rcif::TypeKind::Int);
+            const std::uint64_t bool_type =
+                find_scalar_type_id(file, rcif::TypeKind::Bool);
+            CHECK(int_type != 0 && bool_type != 0);
+            CHECK(replace_function_cast_target(file, "h", int_type,
+                                               bool_type));
+        });
 }
 
 void test_unsupported_opcodes() {
@@ -951,7 +1426,7 @@ void test_unsupported_features() {
                          rcif::kSegmentFlagOptional);
         expect_unsupported_file(file, "templates segment");
     }
-    // DEPENDS records (no cross-module linking in AOT stage 1).
+    // DEPENDS records (no cross-module linking in AOT stage 1/2A).
     {
         rcif::RcifFile file =
             lower_ok_source("int main() { return 0; }\n", "depends base");
@@ -1070,6 +1545,40 @@ void test_unsupported_features() {
         imports.imports[0].kind = 1;
         file.set_imports(imports);
         expect_unsupported_file(file, "import kind");
+    }
+    // host::print stays integer-only: an int print(double) signature is
+    // rejected even though scalar double is a stage-2A value type.
+    {
+        rcif::RcifFile file =
+            lower_ok_source("int main() { double d = 1.5; print(1); "
+                            "return (int)d; }\n",
+                            "float print base");
+        rcif::TypeTable types = file.types();
+        std::uint64_t double_type = 0;
+        for (const rcif::TypeRecord& record : types.types) {
+            if (record.kind == rcif::TypeKind::Double) {
+                double_type = record.type_id;
+            }
+        }
+        CHECK(double_type != 0);
+        const rcif::ImportTable imports = file.imports();
+        CHECK(!imports.imports.empty());
+        const std::uint64_t signature =
+            imports.imports.empty() ? 0 : imports.imports[0].signature_ref;
+        CHECK(signature != 0);
+        bool mutated = false;
+        for (rcif::TypeRecord& record : types.types) {
+            if (record.type_id != signature) continue;
+            for (rcif::TypeItem& item : record.items) {
+                if (item.role == rcif::TypeItemRole::Parameter) {
+                    item.type_id = double_type;
+                    mutated = true;
+                }
+            }
+        }
+        CHECK(mutated);
+        file.set_types(types);
+        expect_unsupported_file(file, "float print signature");
     }
     // Unsupported symbol kinds and method signatures.
     {
@@ -1429,6 +1938,51 @@ void test_generated_code_surface() {
     CHECK(prints == (std::vector<std::int64_t>{40, 3}));
 }
 
+// Stage-2A SSE2 surface: F64 constants, F32 rounding, IEEE comparisons and the
+// float-to-integer range trap must be emitted as plain SSE2 (no fast-math, no
+// bytecode/JIT/VM payload) and the f32 global initializer must use the
+// canonical rounded-then-widened double slot bits.
+void test_generated_float_code_surface() {
+    const std::string source =
+        "float gf = 0.1;\n"
+        "double gd = 0.1;\n"
+        "int main() {\n"
+        "    float f = (float)((double)gf + (double)gd);\n"
+        "    double d = (double)gf == gd ? 1.0 : 0.0;\n"
+        "    return (int)(f * 100.0) + (int)d;\n"
+        "}\n";
+    rcif::RcifFile file;
+    rc::Diagnostics diagnostics;
+    CHECK(lower_for_aot(source, file, diagnostics, "float surface"));
+    std::string assembly;
+    const bool emitted =
+        rc::aot::emit_aot_x64_assembly(file, assembly, diagnostics);
+    CHECK(emitted);
+    if (!emitted) {
+        std::cerr << diagnostics.format("<test>");
+        return;
+    }
+    // float(0.1) rounds to the single-precision value 0x3dcccccd and its
+    // canonical double slot form is 0x3fb99999a0000000; double 0.1 keeps the
+    // exact F64 bits 0x3fb999999999999a.
+    CHECK(assembly.find(".quad 0x3fb99999a0000000") != std::string::npos);
+    CHECK(assembly.find(".quad 0x3fb999999999999a") != std::string::npos);
+    for (const char* marker : {"cvtsd2ss", "cvtss2sd", "addsd", "ucomisd",
+                               "cvttsd2si", "jbe .Lrc_trap", "jb .Lrc_trap"}) {
+        CHECK(assembly.find(marker) != std::string::npos);
+    }
+    for (const char* marker : {"RCS1", "D37", "RCIF", "rc_vm", "rc_jit",
+                               "bytecode", "RCSOpcode"}) {
+        CHECK(assembly.find(marker) == std::string::npos);
+    }
+    const std::vector<std::string> targets = extract_call_targets(assembly);
+    for (const std::string& target : targets) {
+        const bool internal = target.rfind(".Lrc_", 0) == 0;
+        CHECK(internal || target == "printf" || target == "exit" ||
+              target == "abort");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // CLI tests
 // ---------------------------------------------------------------------------
@@ -1441,8 +1995,11 @@ void test_cli() {
     }
     const std::string valid_source =
         "int main() { int x = 40; print(x + 2); return 7; }\n";
+    // Stage 2A accepts scalar float/double; stage-2B pointer values are the
+    // unsupported whole-program case for the CLI exit-code matrix.
     const std::string unsupported_source =
-        "int main() { double d = 1.5; return (int)d; }\n";
+        "int read(float* p) { return (int)*p; }\n"
+        "int main() { float x = 1.0; return read(&x); }\n";
     const std::filesystem::path valid_path =
         new_source_path("cli_valid", valid_source);
     const std::filesystem::path unsupported_path =
@@ -1587,6 +2144,47 @@ void test_cli() {
         CHECK(parse_prints(run.output, prints));
         CHECK(prints == (std::vector<std::int64_t>{42}));
     }
+    // Stage-2A float/double source: emit-aot-asm succeeds with SSE2 code and
+    // the aot command links and runs a scalar-float program natively.
+    {
+        const std::string float_source =
+            "double twice(double x) { return x * 2.0; }\n"
+            "float gf = 0.5;\n"
+            "int main() {\n"
+            "    float f = (float)(twice(1.5) + (double)gf);\n"
+            "    print((int)(f * 10.0));\n"
+            "    return 7;\n"
+            "}\n";
+        const std::filesystem::path float_path =
+            new_source_path("cli_float", float_source);
+        const std::string asm_path =
+            new_output_path("cli_float_asm", ".s").string();
+        const ProcessResult asm_result =
+            run_cli({"emit-aot-asm", float_path.string(), asm_path});
+        CHECK(asm_result.started);
+        CHECK(asm_result.exit_code == 0);
+        bool read_ok = false;
+        const std::string assembly = read_file(asm_path, read_ok);
+        CHECK(read_ok);
+        if (read_ok) {
+            CHECK(assembly.find(".intel_syntax noprefix") !=
+                  std::string::npos);
+            CHECK(assembly.find("cvtsd2ss") != std::string::npos);
+        }
+        const std::filesystem::path exe_path =
+            new_output_path("cli_float", ".exe");
+        const ProcessResult result =
+            run_cli({"aot", float_path.string(), exe_path.string()});
+        CHECK(result.started);
+        CHECK(result.exit_code == 0);
+        CHECK(std::filesystem::exists(exe_path));
+        const ProcessResult run = run_capture(exe_path.string(), {});
+        CHECK(run.started);
+        CHECK(run.exit_code == 7);
+        std::vector<std::int64_t> prints;
+        CHECK(parse_prints(run.output, prints));
+        CHECK(prints == (std::vector<std::int64_t>{35}));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1707,7 +2305,7 @@ void test_m0_manifest_acceptance() {
     }
 
     // Compare every distinct accepted fixture against VM/JIT/M0 and compare
-    // rejected fixtures against the stage-1 rejection policy.
+    // rejected fixtures against the stage-1/2A rejection policy.
     for (const auto& entry : cache) {
         const std::string& filename = entry.first;
         const FileAotResult& result = entry.second;
@@ -1788,6 +2386,8 @@ int main(int argc, char** argv) {
     test_unsupported_features();
     test_malformed_ir();
     test_generated_code_surface();
+    test_generated_float_code_surface();
+    test_handbuilt_float_casts();
     test_cli();
     test_m0_manifest_acceptance();
 

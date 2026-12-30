@@ -6,7 +6,7 @@
 
 #include <string>
 
-// D17 RCIF1 -> native Windows x64 AOT code generator, stage 1.
+// D17 RCIF1 -> native Windows x64 AOT code generator, stage 2A.
 //
 // The input is the D17 RCIF1 file produced by Compiler ->
 // lower_to_rcif (format::rcif::RcifFile), never an RCS1/D37 image.  The output
@@ -15,35 +15,63 @@
 // mingw-w64) gcc driver.  The generated executable calls only libc for printf,
 // exit and abort; it embeds no bytecode, no dispatch loop, no JIT and no VM.
 //
-// Stage-1 coverage (everything else is rejected with E_AOT_UNSUPPORTED):
-//   * functions whose parameters and return are stage-1 scalars: bool and
-//     signed/unsigned char/short/int/long, enum and nominal-scalar types
-//     (resolved through the D17 TYPES table); void returns;
-//   * local/global scalar storage and the module-hidden global-init function
-//     (Zero/Const/Function global initialization);
+// Stage-2A coverage (everything else is rejected with E_AOT_UNSUPPORTED):
+//   * functions whose parameters and return are stage-1/2A scalars: bool,
+//     signed/unsigned char/short/int/long, float and double, enum and
+//     nominal-scalar types (resolved through the D17 TYPES table); void
+//     returns;
+//   * local/global scalar storage (including float/double) and the
+//     module-hidden global-init function (Zero/Const/Function global
+//     initialization, F64 constants for float/double globals);
 //   * internal local/global addresses: Nop, Const, Arg, Local, Global, Load,
 //     Store, AddrLocal, AddrGlobal, Add, Sub, Mul, Div, Mod, Neg, And, Or, Xor,
 //     Not, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge, Lnot, Cast, Call, CallNative
 //     (host::print only), Ret, Br, CondBr, Pop, Exit and Unreachable;
-//   * direct calls (including recursion) with any number of scalar arguments,
-//     and global initialization that calls user functions or print.
+//   * direct calls (including recursion) with any number of int/bool/float/
+//     double arguments and results, and global initialization that calls user
+//     functions or print.
 //
-// Stage-1 rejections include float/double, aggregates/arrays, pointers and
-// references in function signatures and globals, function values and function
-// pointers, indirect calls, CallNative imports other than host::print,
-// exception regions, templates, thread-local/static-local/guarded globals and
-// every other D17 opcode.
+// Float/double semantics match the D37 VM/JIT and the M0 interpreter:
+//   * a scalar float value occupies the same 8-byte canonical slot form the
+//     D37 VM/JIT use: the IEEE-754 bit pattern of the double representation of
+//     the value rounded to single precision (F32).  Every F32 producer (F64
+//     constant/global, cast, +/-/*/ division, negation, int/bool conversion)
+//     rounds to single precision (compile-time constants through the host
+//     float conversion, generated code through cvtsd2ss/cvtss2sd), so
+//     arithmetic is never carried out in float precision and fast-math is
+//     never assumed;
+//   * comparisons use IEEE-754 unordered semantics (NaN is unequal to
+//     everything, including itself, and is not ordered), signed zeros compare
+//     equal, and negation flips the sign bit (so -0.0 and NaN signs survive);
+//   * float/double -> bool tests the value against 0.0 (-0.0 is false, NaN is
+//     true); float/double -> integer rejects NaN, infinities and values
+//     outside [-2^63, 2^63), then truncates toward zero and normalizes to the
+//     target width/signedness, trapping with abort on failure (the native
+//     result has no error surface, and no fallback path is generated);
+//   * integer/bool -> float/double interprets the stored 64-bit integer bit
+//     pattern as signed (matching the D37 VM's convert_scalar, even for
+//     unsigned source types), then rounds to F32 for a float target.
+//
+// Stage-2A rejections include aggregates/arrays, pointers and references in
+// function signatures and globals, pointer/function constants and casts,
+// function values and function pointers, indirect calls, CallNative imports
+// other than host::print, exception regions, templates, thread-local/
+// static-local/guarded globals and every other D17 opcode.  Host::print
+// remains integer-only (a floating-point print signature is rejected) and the
+// user entry function remains integer-returning.
 //
 // Internal address storage: RCIF1 has no local declaration table, so the
 // pointer-typed local slots D17 creates for ++/-- and compound-assignment
 // address temporaries cannot be distinguished from source-level local pointer
-// or reference variables.  Stage 1 therefore carries pointer-typed local slots
-// and their 8-byte address values through AddrLocal/Local/Store/Load/Pop (the
-// operations those temporaries need).  A local pointer/reference variable that
-// only uses address-chain operations is consequently also accepted and gets
-// correct native code; pointer/reference types in signatures and globals,
-// pointer constants, pointer casts/comparisons, function values, indirect
-// calls and all aggregate accesses still fail with E_AOT_UNSUPPORTED.
+// or reference variables.  The generator therefore carries pointer-typed
+// local slots and their 8-byte address values through
+// AddrLocal/Local/Store/Load/Pop (the operations those temporaries need),
+// including pointers to scalar float/double locals and globals.  A local
+// pointer/reference variable that only uses address-chain operations is
+// consequently also accepted and gets correct native code; pointer/reference
+// types in signatures and globals, pointer constants, pointer casts/
+// comparisons, function values, indirect calls and all aggregate accesses
+// still fail with E_AOT_UNSUPPORTED.
 //
 // Generated program ABI:
 //   * the exported C symbol main runs the hidden init function (when one
@@ -54,14 +82,16 @@
 //   * generated functions use a private internal ABI: scalar arguments are
 //     pushed right-to-left on the machine stack as 8-byte slots (any number of
 //     arguments, so there is no 4-register limit), the callee reads them at
-//     [rbp+16+8*i], the scalar result is returned in RAX, and a call site
-//     reserves the 32-byte Windows x64 shadow space in its frame.  Only the C
-//     main entry follows the Windows x64 ABI so the CRT can call it.
-//   * arrays/structs, pointers-as-values and floating point are absent, so
-//     their layouts and ABI are not emitted.
+//     [rbp+16+8*i], and the scalar result is returned in RAX.  Float/double
+//     arguments and results travel as their canonical 8-byte slot bits (the
+//     double bit pattern above), NOT in XMM registers; only the C main entry
+//     follows the Windows x64 ABI so the CRT can call it, and every call site
+//     reserves the 32-byte Windows x64 shadow space in its frame;
+//   * arrays/structs and pointers-as-values are still absent, so their
+//     layouts and ABI are not emitted (AOT stage 2B).
 //
 // Diagnostics:
-//   * E_AOT_UNSUPPORTED: a valid D17 feature outside stage 1 (the whole
+//   * E_AOT_UNSUPPORTED: a valid D17 feature outside stage 2A (the whole
 //     program fails; there is no fallback);
 //   * E_AOT_MALFORMED: the RCIF1 tables/IR are structurally inconsistent
 //     (duplicate ids, missing references, stack underflow, type mismatch, ...).
