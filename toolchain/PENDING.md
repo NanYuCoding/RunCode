@@ -262,7 +262,7 @@ ISA 数值表：已冻结（见 §3）
 ```text
 标准库另见 stdlib/PENDING.md
 M0 前端、类型检查与 AST 解释器已实现并冻结（见 MVP.md、M0-FREEZE.md）；
-RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Builder/Debugger 仍待完成
+RCIF1/RCS1 格式库已实现；AOT object/Builder link/build 已实现；编译器 lowering、模块装载与真实 Debugger 仍待完成
 ```
 
 ## 12. RCIF1 类型/IR 剩余缺口
@@ -321,7 +321,7 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
     host reference returns 明确排除；host aggregate 参数/返回值不在 M0 host 面
     RCS1 真实重定位/跨模块代码改写、debug/异常表；
     AOT 非 M0 功能；真实 RELOCS/跨模块代码改写；
-    Builder/Debugger；
+    Debugger；
     named TypeRecord 的其余 flags/visibility 语义；TypeSymbol 等 TYPES 元数据未完成
   未使用的不可表示命名类型会被跳过、使用时才拒绝
   TYPES/跨表引用的解析/校验

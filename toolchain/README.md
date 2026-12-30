@@ -56,7 +56,7 @@ toolchain/
   backend/      D17→D37 stage 1 + RCS1 stage 1 + loader/linker stage 1 + D37 verifier
   aot/          D17→Windows x64 原生 AOT stage 2C（系统 gcc 组装/链接；无 JIT/VM）
   runner/       AST 解释器 + D37 VM stage 2（完整 M0 正例集）+ D37 JIT stage 2C（完整 M0 正例集）
-  builder/      RunCodeBuilder 占位
+  builder/      RunCodeBuilder：AOT object/link/build 编排（系统 gcc 链接；无 JIT/VM）
   debugger/     RunCodeDebugger 占位库
   cli/          RunCodeCLI check/run/load-rcs/verify-rcs/run-rcs/run-jit-rcs
   tests/        M0 回归、一致性用例、格式库测试
@@ -71,8 +71,11 @@ M0 范围、命令和限制见 MVP.md
   RunCodeCompiler check
   RunCodeCompiler emit-rcif（M0 当前后端覆盖：标量/控制/全局/struct/enum/nominal/数组/指针/引用/函数值/函数指针/ternary/短接/compound/sizeof/host -> .rci）
   RunCodeCompiler emit-rcs（D17→D37→RCS1 stage 1 -> .rcs）
+  RunCodeCompiler emit-aot-obj（D17→Windows x64 COFF .obj；系统 gcc -c；AOT stage 2C）
   RunCodeCompiler emit-aot-asm（D17→Windows x64 汇编；AOT stage 2C）
-  RunCodeCompiler aot（D17→Windows x64 原生 exe；系统 gcc 组装/链接；AOT stage 2C）
+  RunCodeCompiler aot（D17→Windows x64 原生 exe；系统 gcc 组装/链接；便利路径）
+  RunCodeBuilder link / build（AOT object 系统链接、端到端编排）
+  RunCodeBuilder --help / --version
   RunCodeCLI load-rcs（RCS1 loader/linker stage 1；目标选择/符号/imports/init 顺序）
   RunCodeCLI verify-rcs（完整 D37 预执行 verifier）
   RunCodeCLI run-rcs（RCS1 loader + D37 VM stage 2；完整 M0 正例集可执行）
@@ -90,13 +93,14 @@ M0 范围、命令和限制见 MVP.md
   D37 VM 测试（1527 项断言；M0 正例 115 run + 1 check 全通过）
   D37 JIT 测试（2781 项断言；x86-64 M0 正例 115/115；含函数值/间接调用）
   D37 JIT conformance（115 run + 1 check，115/115 通过；function-value 33/33）
+  Builder 测试（420 项断言；COFF object、link/build、原生 exe、退出码、临时文件清理）
 
 尚未实现：
   其余 M0 执行后端（AOT 非 M0 功能）；真实 RELOCS/跨模块代码改写
   固定数组越界按 language spec 属 UB；AOT 对静态数组类型做范围诊断，
   VM/JIT 只做 enclosing-cell 范围诊断，raw T* 无 extent 信息
   Runner 的 AOT 非 M0 功能
-  Builder / Debugger 的实际功能
+  Debugger 的实际功能
   C ABI / #cmd / 标准库
 ```
 

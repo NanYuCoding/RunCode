@@ -81,7 +81,7 @@ Runner 的装载/链接/JIT/缓存路径不得违反 ARCHITECTURE.md / RUNNER.md
   还没有 RCIF1 产物
   还没有 RCS1 容器产物
   还没有 loader/linker/verifier/JIT/AOT
-  Builder/Debugger 仍为占位
+  Builder 已实现 AOT object/link/build；Debugger 仍为占位
 ```
 
 ## 4. 解除冻结

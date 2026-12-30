@@ -471,8 +471,10 @@ D37 预执行 verifier：
 
 ```text
 AOT stage 2C：
+  RunCodeCompiler emit-aot-obj <src> <out.obj>：D17→汇编→系统 gcc -c 输出 COFF 对象。
   RunCodeCompiler emit-aot-asm <src> <out.s>：D17 RCIF1 -> Windows x64 汇编。
-  RunCodeCompiler aot <src> <out.exe>：D17 -> 汇编 -> 系统 gcc 驱动组装/链接。
+  RunCodeCompiler aot <src> <out.exe>：D17 -> 汇编 -> 系统 gcc 驱动组装/链接（便利路径）。
+  RunCodeBuilder link <obj>... -o <exe> / build <src> -o <exe>：系统链接/端到端编排。
   自研 D17→x64 代码生成；生成 exe 无 JIT/VM/字节码；只依赖 libc
   printf/exit/write/calloc；C main 包装运行隐藏 init 后调用用户 main。
   支持 M0 正例全集：整数/布尔/float/double、struct/class/array、指针/引用/

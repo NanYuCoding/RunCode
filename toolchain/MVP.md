@@ -12,7 +12,7 @@ toolchain/
   common/        诊断模型
   compiler/      词法、语法、M0 类型检查、RunCodeCompiler
   runner/        M0 AST 解释器，构建为 RunCodeRunner 库
-  builder/       RunCodeBuilder 占位
+  builder/       RunCodeBuilder：AOT object/link/build 编排（系统 gcc 链接）
   debugger/      RunCodeDebugger 占位库
   cli/           RunCodeCLI：check / run
   tests/         M0 回归与一致性用例
@@ -21,9 +21,10 @@ toolchain/
 M0 产物：
 
 ```text
-RunCodeCompiler.exe   check <file.rc> | emit-rcif <file.rc> <out.rci>
+RunCodeCompiler.exe   check <file.rc> | emit-rcif <file.rc> <out.rci> |
+                      emit-aot-obj <file.rc> <out.obj> | emit-aot-asm | aot
 RunCodeCLI.exe        check <file.rc> | run <file.rc>
-RunCodeBuilder.exe    占位，未实现
+RunCodeBuilder.exe    link <obj>... -o <exe> | build <file.rc> -o <exe>
 libRunCodeRunner.a    解释器静态库
 libRunCodeDebugger.a  占位静态库
 ```
@@ -137,9 +138,10 @@ ctest --test-dir toolchain/build --output-on-failure
   RCS1 容器 stage 1（D37→RCSM1/RCS1；1345 项断言；emit-rcs）
   RCS1 loader/linker stage 1（654 项断言；load-rcs）
   D37 verifier（596 项断言；116/116 M0 正例；verify-rcs）
-  AOT stage 2C（3751 项断言；115/115 M0 run；emit-aot-asm/aot）
+  AOT stage 2C（3751 项断言；115/115 M0 run；emit-aot-obj/emit-aot-asm/aot；Builder link/build）
   D37 VM stage 2（1527 项断言；run-rcs；M0 正例 115 run + 1 check 全通过）
   D37 JIT stage 2C（2781 项断言；run-jit-rcs；M0 正例 115/115 全通过）
+  Builder 测试（420 项断言；AOT COFF object、link/build、原生 exe、退出码/临时清理）
   宿主 print(int)
   M0.1：named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、
     host print 函数值、AOT 地址可逃逸 local 生命周期、结构化 runtime error
@@ -157,7 +159,8 @@ M0 语法子集：language/grammar/m0.ebnf
   VM/JIT 只做 enclosing-cell 范围诊断，raw T* 无 extent/pointer provenance
   数组 of nominal arrays（Buf[2]）按多维数组边界拒绝；plain array 仍无值 ABI
   host reference returns 明确排除；host aggregate 参数/返回值不在 M0 host 面
-  Builder、Debugger 的真实功能
+  Builder 已实现 AOT object 系统链接和 build 编排；尚未做模块/包输出、RCS1 链接
+  Debugger 仍为占位
   C ABI 扩展和标准库
 ```
 

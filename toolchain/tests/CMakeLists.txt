@@ -84,3 +84,17 @@ add_test(
             ${CMAKE_CXX_COMPILER}
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m0/manifest.tsv
 )
+
+# Builder orchestration tests: RunCodeCompiler emit-aot-obj -> native object,
+# RunCodeBuilder link/build -> standalone native exe.  The Builder executable
+# stays standalone; the test links rc_compiler/rc_backend/RunCodeRunner only
+# to obtain the VM/JIT/M0 reference results for the generated executables.
+add_executable(rc_builder_tests builder_tests.cpp)
+target_link_libraries(rc_builder_tests PRIVATE rc_compiler rc_backend RunCodeRunner)
+add_test(
+    NAME rc_builder_tests
+    COMMAND rc_builder_tests
+            $<TARGET_FILE:RunCodeBuilder>
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+)
