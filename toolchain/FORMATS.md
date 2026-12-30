@@ -314,7 +314,7 @@ magic suffix = 1
   toolchain/tests/{isa,rcif,rcs,rcif_lowering,d37_backend,rcs_emitter}_tests.cpp
 
 未实现：
-  AOT stage 2C（函数值/间接调用）
+  AOT 非 M0 功能（method/虚调用/heap/异常/static/checked 等）
   签名块、缓存布局
   RCS1 真实 RELOCS/跨模块代码改写、Debug/异常表
 ```
@@ -369,7 +369,7 @@ D17 RCIF1：
   compound/++--、sizeof、null、exit、host CALL_NATIVE/IMPORTS、运行时全局初始化、
   struct 按值 ABI、nominal array/pointer base、空 struct size=align=1；
   剩余边界：整数组 ABI/边界检查、rvalue array/struct targets、named pointee const；
-  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 111/111 M0 正例；AOT stage 1 已可生成 47/110 M0 run 的原生 exe，AOT stage 2A 已覆盖 53/110（整数/浮点标量），AOT stage 2B 已覆盖 78/110（aggregate/数组/指针/引用），AOT stage 2C 尚未实现
+  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 111/111 M0 正例；AOT stage 1 已可生成 47/110 M0 run 的原生 exe，AOT stage 2A 已覆盖 53/110（整数/浮点标量），AOT stage 2C 已覆盖 110/110 M0 run（函数值/间接调用完成），AOT 非 M0 功能尚未实现
   D37 backend stage 1：D17→D37Function 已实现（604 checks；JMP/JZ/JNZ target 放 a、
   CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6）；RCS1 stage 1 已把 D37Function/
   D37Module 编码为 RCSM1 模块与 RCS1 容器（1345 checks；emit-rcs）；RCS1 loader/
@@ -377,7 +377,7 @@ D17 RCIF1：
   D37 VM stage 2 已实现（1516 checks；run-rcs；M0 正例 110 run + 1 check 全通过）；
   D37 JIT stage 2C 已实现（2769 checks；run-jit-rcs；M0 正例 110/110 全通过）；
   D37 verifier 已实现（596 checks；111/111 M0 正例；verify-rcs）；
-  AOT stage 2B 已实现（2828 checks；emit-aot-asm/aot；78/110 M0 run 原生）；AOT stage 2C 未实现
+  AOT stage 2C 已实现（3201 checks；emit-aot-asm/aot；110/110 M0 run 原生）；AOT 非 M0 功能未实现
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
   UNREACHABLE；CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
   init Function symbol_id=0、函数 id=Nf+1）；CFG/stack 约定见 rcif_lowering.hpp
@@ -468,27 +468,27 @@ D37 预执行 verifier：
 ```
 
 ```text
-AOT stage 2B：
+AOT stage 2C：
   RunCodeCompiler emit-aot-asm <src> <out.s>：D17 RCIF1 -> Windows x64 汇编。
   RunCodeCompiler aot <src> <out.exe>：D17 -> 汇编 -> 系统 gcc 驱动组装/链接。
   自研 D17→x64 代码生成；生成 exe 无 JIT/VM/字节码；只依赖 libc printf/exit/
   abort；C main 包装运行隐藏 init 后调用用户 main。
-  支持整数/布尔/float/double、struct/class/array/指针/引用/rvalue-ref、locals/
-  params/returns/globals、内部地址、FIELD/ELEM 原生布局、aggregate ABI、
-  直接 CALL/递归、host::print、EXIT、隐藏 init；C main 保持 Windows x64 ABI。
-  D17 原生 layout：float=4B, double=8B, pointer/ref=8B；aggregate 参数 inline
-  roundUp(size,8)，aggregate 返回经隐藏 caller destination；scalar/address 返回 RAX。
-  运行时：null trap、负索引 trap、静态数组范围 trap。
-  指针/引用指向调用者 local 可用；被调用函数返回自身 local 的地址在帧弹出后
-  失效（文档化，AOT 不生成堆 local/胖指针）。
-  仍拒绝：函数值/函数指针/LOAD_FUNC/CALL_INDIRECT、methods/virtual、heap/static/
-  checked/异常、非 print imports 等；D17 无局部类型声明表的地址临时量沿用既有规则。
+  支持 M0 正例全集：整数/布尔/float/double、struct/class/array、指针/引用/
+  rvalue-ref、函数值/函数指针/LOAD_FUNC/CALL_INDIRECT、aggregate/float/ref 签名、
+  locals/params/returns/globals、字段/元素布局、直接/间接 CALL/递归、host::print、
+  EXIT、隐藏 init。
+  函数值是 native code address；LOAD_FUNC 解析函数符号并 lea code label；
+  CALL_INDIRECT 由函数值静态签名校验 argc/参数/返回，复用内部 ABI；运行时
+  校验函数目标（null/数据/内部地址 trap）。
+  仍拒绝（非 M0）：CALL_METHOD、method/nested/virtual/inheritance、heap、异常、
+  static/TLS、checked、非 print imports 等；AOT 指针指向被调函数自身 local
+  在帧弹出后悬空（文档化）。
 ```
 
 ```text
 当前完整链路：format -> D17 lowerer -> D37 backend -> RCS1 emitter ->
 RCS1 loader/linker stage 1 -> D37 verifier -> D37 VM stage 2 / D37 JIT stage 2C；
-另有 D17 -> AOT stage 2B 原生 x64 exe。可产 .rci/.rcs、load/verify/run-rcs、
-run-jit-rcs 执行完整 M0 正例集；AOT 可执行 78/110 M0 run。M0 默认 run 仍走
-AST 解释器。
+另有 D17 -> AOT stage 2C 原生 x64 exe。可产 .rci/.rcs、load/verify/run-rcs、
+run-jit-rcs 执行完整 M0 正例集；AOT 也可原生执行 110/110 M0 run。M0 默认 run
+仍走 AST 解释器。
 ```

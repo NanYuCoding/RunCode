@@ -1,4 +1,4 @@
-// D17 RCIF1 -> native Windows x64 AOT stage-2B tests.
+// D17 RCIF1 -> native Windows x64 AOT stage-2B/2C tests.
 //
 // The real compiler chain (RC source -> D17 RCIF1 -> AOT x64 assembly -> system
 // gcc assemble/link) feeds a standalone native executable.  Its exit code and
@@ -7,9 +7,16 @@
 // references (including the D17 memory layout, pointer casts/equality/null,
 // reference/rvalue-reference shapes, hidden global initialization and runtime
 // bounds/null traps) on top of the stage-1 integer and stage-2A float/double
-// subsets.  Rejection tests cover unsupported D17 opcodes/features (function
-// values/indirect calls are AOT stage 2C) and malformed RCIF1, and CLI tests
-// cover `emit-aot-asm` and `aot` exit codes.
+// subsets.  Stage 2C adds function values and function pointers as 8-byte
+// native function-code addresses: LOAD_FUNC, CALL_INDIRECT with the static
+// signature from the function-value type, function values in locals, params,
+// returns, globals, struct fields and arrays, equality/casts/void* round
+// trips, aggregate/float/reference signatures through indirect calls, and the
+// null function-target trap.  Rejection tests cover the D17 opcodes/features
+// that remain outside M0 (methods, virtual flags/inheritance, heap, static,
+// checked flags, zero-length arrays, ...) and malformed RCIF1 (including
+// indirect-call argc/signature validation); CLI tests cover `emit-aot-asm` and
+// `aot` exit codes.
 //
 // The executable/CLI tests need a Windows x64 host and a gcc-compatible
 // assembler/link driver (w64devkit).  The test receives RunCodeCompiler,
@@ -622,6 +629,49 @@ void test_aot_stage2b_traps() {
         "    return v + 77;\n"
         "}\n",
         "111", "222", "jz .Lrc_trap");
+}
+
+void test_aot_stage2c_traps() {
+    // An uninitialized function value is the empty/null function value; calling
+    // it traps before the indirect call (the D37 VM/JIT and M0 fail too).
+    check_aot_runtime_trap(
+        "stage2c_null_function_value_call",
+        "int main() {\n"
+        "    int(int) fp;\n"
+        "    print(111);\n"
+        "    int v = fp(1);\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "test r11, r11");
+    // Calling through a null function pointer takes the same runtime check.
+    check_aot_runtime_trap(
+        "stage2c_null_function_pointer_call",
+        "int add(int a, int b) { return a + b; }\n"
+        "int main() {\n"
+        "    int(int, int)* p = nullptr;\n"
+        "    print(111);\n"
+        "    int v = (*p)(1, 2);\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "test r11, r11");
+    // A data address smuggled into a function pointer through the allowed
+    // explicit pointer cast is rejected by the generated function-entry
+    // validation helper (the D37 VM/JIT carry handle provenance and fail too);
+    // the native executable must not call the data address.
+    check_aot_runtime_trap(
+        "stage2c_data_pointer_function_target",
+        "int main() {\n"
+        "    int x = 1;\n"
+        "    void* raw = (void*)&x;\n"
+        "    int(int)* p = (int(int)*)raw;\n"
+        "    print(111);\n"
+        "    int v = (*p)(5);\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "call .Lrc_validate_fn");
 }
 
 // ---------------------------------------------------------------------------
@@ -1500,6 +1550,154 @@ int main() {
 }
 
 // ---------------------------------------------------------------------------
+// AOT stage-2C source acceptance cases: function values and indirect calls
+// ---------------------------------------------------------------------------
+
+void test_aot_stage2c_cases() {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"stage2c_function_value_local_and_indirect_call",
+         R"RC(int add(int a, int b) { return a + b; }
+int mul(int a, int b) { return a * b; }
+int main() {
+    int(int, int) f = add;
+    int(int, int) g = mul;
+    int(int, int)* p = &add;
+    print(f(2, 3));
+    print(g(4, 5));
+    print((*p)(6, 7));
+    f = mul;
+    print(f(3, 3));
+    return f(2, 3) + g(1, 1);
+}
+)RC"},
+        {"stage2c_function_pointer_equality_casts_void_roundtrip",
+         R"RC(int add(int a, int b) { return a + b; }
+int main() {
+    int(int, int)* p = &add;
+    int(int, int)* q = &add;
+    int(int, int)* n = nullptr;
+    print((int)(p == q));
+    print((int)(p != n));
+    print((int)(n == nullptr));
+    void* raw = (void*)p;
+    int(int, int)* back = (int(int, int)*)raw;
+    print((int)(back == p));
+    print((*back)(8, 9));
+    int(int, int) f = add;
+    f = *back;
+    print(f(1, 2));
+    return (int)(p == q) + (int)(n != p);
+}
+)RC"},
+        {"stage2c_function_values_in_globals_structs_arrays",
+         R"RC(int add(int a, int b) { return a + b; }
+int sub(int a, int b) { return a - b; }
+struct Ops { int(int, int) f; int(int, int)* p; int bias; }
+int(int, int) gf = add;
+int(int, int)* gp = &sub;
+Ops gops = { add, &sub, 5 };
+int(int, int)*[2] garr = { &add, &sub };
+int main() {
+    Ops ops = { sub, &add, 7 };
+    int(int, int)*[2] arr = { &sub, &add };
+    print(gf(1, 2));
+    print((*gp)(9, 4));
+    print(gops.f(2, 3));
+    print((*gops.p)(10, 4));
+    print(gops.bias);
+    print(ops.f(5, 2));
+    print((*ops.p)(6, 6));
+    print(ops.bias);
+    print((*garr[0])(3, 4));
+    print((*garr[1])(8, 2));
+    print((*arr[0])(7, 1));
+    print((*arr[1])(5, 5));
+    return (*gops.p)(20, 5) + ops.bias;
+}
+)RC"},
+        {"stage2c_function_values_params_returns",
+         R"RC(int add(int a, int b) { return a + b; }
+int(int, int) pick(int which) {
+    if (which == 0) { return add; }
+    return add;
+}
+int(int, int)* pickp() { return &add; }
+int apply(int(int, int) f, int a, int b) { return f(a, b); }
+int applyp(int(int, int)* f, int a, int b) { return (*f)(a, b); }
+int(int, int)(int) pickfn = pick;
+int main() {
+    int(int, int) f = pick(1);
+    print(f(2, 3));
+    print(pickfn(0)(4, 5));
+    print(apply(add, 5, 6));
+    print(applyp(&add, 7, 8));
+    print((*pickp())(9, 10));
+    return f(1, 2) + pick(0)(3, 4);
+}
+)RC"},
+        {"stage2c_aggregate_signature_indirect_calls",
+         R"RC(struct Pair { int a; int b; }
+Pair make(int x) { Pair p = {x, x + 1}; return p; }
+Pair add(Pair p, Pair q) { Pair r = {p.a + q.a, p.b + q.b}; return r; }
+long sum(Pair p, long scale) { return (long)(p.a + p.b) * scale; }
+int main() {
+    Pair(int) mk = make;
+    Pair(Pair, Pair) ap = add;
+    long(Pair, long) sm = sum;
+    Pair x = mk(5);
+    Pair y = mk(10);
+    Pair z = ap(x, y);
+    print(z.a); print(z.b);
+    print((int)sm(z, 3));
+    print((int)sm(ap(mk(1), mk(2)), 10));
+    return z.a + z.b;
+}
+)RC"},
+        {"stage2c_float_signature_indirect_calls",
+         R"RC(float scale(float x) { return x * (float)2.0; }
+double mix(double a, float b, int c) { return a + (double)b + (double)c; }
+double(double, float, int) m = mix;
+float(float) s = scale;
+int main() {
+    print((int)(s((float)1.5) * 10.0));
+    print((int)(s((float)2.25) * 100.0));
+    print((int)(m(1.5, (float)2.25, 3) * 100.0));
+    print((int)(m((double)s((float)0.5), (float)0.25, 4) * 100.0));
+    return (int)(s((float)3.0));
+}
+)RC"},
+        {"stage2c_reference_signature_indirect_calls",
+         R"RC(int g = 1;
+int inc(int& x) { x = x + 1; return x; }
+int& ref(int x) { g = x; return g; }
+int(int&) fv = inc;
+int&(int) rf = ref;
+int main() {
+    int x = 4;
+    int n = fv(x);
+    print(x); print(n);
+    rf(9) = 7;
+    print(g);
+    int&(int)* rp = &ref;
+    (*rp)(3) = 5;
+    print(g);
+    return x + g;
+}
+)RC"},
+        {"stage2c_forward_and_recursive_function_value",
+         R"RC(int down(int n);
+int(int) self = down;
+int down(int n) { if (n <= 0) { return 0; } return 1 + self(n - 1); }
+int main() { return self(5) + down(3); }
+)RC"},
+    };
+
+    for (const auto& entry : cases) {
+        check_aot_source(entry.first, entry.second);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Rejection tests
 // ---------------------------------------------------------------------------
 
@@ -1531,58 +1729,23 @@ void expect_aot_unsupported_source(const std::string& label,
 }
 
 void test_aot_source_rejections() {
-    // Stage 2B accepts aggregates, arrays, pointers and references; the
-    // remaining stage-2A rejection surface is function values, function
-    // pointers and indirect calls (AOT stage 2C), which must stay rejected
-    // with no fallback.
+    // Function values and indirect calls are accepted since stage 2C (see
+    // test_aot_stage2c_cases).  The remaining source-reachable AOT rejection
+    // is the zero-length array, which the M0 front end still lets through as
+    // an empty fixed-array type; a used local array is elided by the lowering,
+    // so the global/field spellings are the reachable whole-program cases.
+    // Every rejection stays whole-program E_AOT_UNSUPPORTED with no fallback.
     expect_aot_unsupported_source(
-        "function_value_local",
-        "int add(int a, int b) { return a + b; }\n"
-        "int main() { int(int, int) f = add; return f(2, 3); }\n",
-        "function-value");
-    expect_aot_unsupported_source(
-        "function_value_global",
-        "int add(int a, int b) { return a + b; }\n"
-        "int(int, int) g = add;\n"
+        "zero_length_global_array",
+        "int[0] ga;\n"
         "int main() { return 0; }\n",
-        "function-value");
+        "zero length");
     expect_aot_unsupported_source(
-        "function_pointer_parameter",
-        "int add(int a, int b) { return a + b; }\n"
-        "int apply(int(int, int)* f, int a, int b) { return (*f)(a, b); }\n"
-        "int main() { return apply(&add, 2, 3); }\n",
-        "function-value");
-    expect_aot_unsupported_source(
-        "function_value_return",
-        "int add(int a, int b) { return a + b; }\n"
-        "int(int, int) pick() { return add; }\n"
-        "int main() { return pick()(2, 3); }\n",
-        "function-value");
-    expect_aot_unsupported_source(
-        "function_value_parameter",
-        "int add(int a, int b) { return a + b; }\n"
-        "int apply(int(int, int) f, int a, int b) { return f(a, b); }\n"
-        "int main() { return apply(add, 3, 4); }\n",
-        "function-value");
-    expect_aot_unsupported_source(
-        "function_value_in_struct",
-        "int add(int a, int b) { return a + b; }\n"
-        "struct Ops { int(int, int) f; }\n"
-        "Ops g = { add };\n"
+        "zero_length_array_field",
+        "struct S { int[0] a; }\n"
+        "S gs;\n"
         "int main() { return 0; }\n",
-        "function-value");
-    expect_aot_unsupported_source(
-        "function_pointer_array",
-        "int add(int a, int b) { return a + b; }\n"
-        "int sub(int a, int b) { return a - b; }\n"
-        "int main() { int(int, int)*[2] a = { &add, &sub }; "
-        "return (*a[0])(5, 2); }\n",
-        "function-value");
-    expect_aot_unsupported_source(
-        "whole_program_unsupported_function",
-        "int unused(int(int, int) f) { return 0; }\n"
-        "int main() { return 0; }\n",
-        "function-value");
+        "zero length");
 }
 
 rcif::RcifFile lower_ok_source(const std::string& source, const char* label) {
@@ -1880,11 +2043,11 @@ void test_unsupported_opcodes() {
         static_cast<std::uint16_t>(rcif::Opcode::Field),
         static_cast<std::uint16_t>(rcif::Opcode::Elem),
         static_cast<std::uint16_t>(rcif::Opcode::Bitcast),
-        static_cast<std::uint16_t>(rcif::Opcode::CallIndirect),
+        // CALL_INDIRECT and LOAD_FUNC are covered by the stage-2C tests;
+        // CALL_METHOD (methods/virtual dispatch) stays rejected.
         static_cast<std::uint16_t>(rcif::Opcode::CallMethod),
         static_cast<std::uint16_t>(rcif::Opcode::Land),
         static_cast<std::uint16_t>(rcif::Opcode::Lor),
-        static_cast<std::uint16_t>(rcif::Opcode::LoadFunc),
         static_cast<std::uint16_t>(rcif::Opcode::New),
         static_cast<std::uint16_t>(rcif::Opcode::Delete),
         static_cast<std::uint16_t>(rcif::Opcode::Construct),
@@ -2139,6 +2302,67 @@ void test_unsupported_features() {
         file.set_types(types);
         expect_unsupported_file(file, "method signature");
     }
+    // Stage 2C accepts function values but not methods or inheritance: a used
+    // struct with a base type and a Method-typed function-value surface stay
+    // rejected with no fallback.
+    {
+        rcif::RcifFile file = lower_ok_source(
+            "struct S { int x; }\n"
+            "int main() { S s = {1}; print(s.x); return 0; }\n",
+            "inheritance base");
+        rcif::TypeTable types = file.types();
+        std::uint64_t int_type = 0;
+        std::uint64_t struct_type = 0;
+        for (const rcif::TypeRecord& record : types.types) {
+            if (record.kind == rcif::TypeKind::Int && int_type == 0) {
+                int_type = record.type_id;
+            }
+            if (record.kind == rcif::TypeKind::Struct) {
+                struct_type = record.type_id;
+            }
+        }
+        CHECK(int_type != 0 && struct_type != 0);
+        bool mutated = false;
+        for (rcif::TypeRecord& record : types.types) {
+            if (record.type_id == struct_type) {
+                record.base_type_id = int_type;
+                mutated = true;
+            }
+        }
+        CHECK(mutated);
+        file.set_types(types);
+        expect_unsupported_file(file, "struct inheritance");
+    }
+    {
+        rcif::RcifFile file = lower_ok_source(
+            "int f(int x) { return x + 1; }\n"
+            "int main() { int(int) g = f; return g(1); }\n",
+            "method function value base");
+        rcif::TypeTable types = file.types();
+        std::uint64_t function_type = 0;
+        for (const rcif::TypeRecord& record : types.types) {
+            if (record.kind != rcif::TypeKind::Function) continue;
+            std::size_t params = 0;
+            for (const rcif::TypeItem& item : record.items) {
+                if (item.role == rcif::TypeItemRole::Parameter) ++params;
+            }
+            if (params == 1) {
+                function_type = record.type_id;
+                break;
+            }
+        }
+        CHECK(function_type != 0);
+        bool mutated = false;
+        for (rcif::TypeRecord& record : types.types) {
+            if (record.type_id == function_type) {
+                record.kind = rcif::TypeKind::Method;
+                mutated = true;
+            }
+        }
+        CHECK(mutated);
+        file.set_types(types);
+        expect_unsupported_file(file, "method function value");
+    }
 }
 
 void test_malformed_ir() {
@@ -2321,6 +2545,251 @@ void test_malformed_ir() {
     }
 }
 
+// Function type record with the requested parameter count (and a Return item).
+std::uint64_t find_function_type_for_params(const rcif::RcifFile& file,
+                                            std::size_t param_count,
+                                            std::uint64_t skip_id = 0) {
+    const rcif::TypeTable types = file.types();
+    for (const rcif::TypeRecord& record : types.types) {
+        if (record.kind != rcif::TypeKind::Function) continue;
+        if (record.type_id == skip_id) continue;
+        std::size_t params = 0;
+        bool has_return = false;
+        for (const rcif::TypeItem& item : record.items) {
+            if (item.role == rcif::TypeItemRole::Parameter) ++params;
+            if (item.role == rcif::TypeItemRole::Return) has_return = true;
+        }
+        if (params == param_count && has_return) return record.type_id;
+    }
+    return 0;
+}
+
+// Stage-2C validation: LOAD_FUNC's symbol/result-type/signature checks and
+// CALL_INDIRECT's argc, argument type, target and result-type checks reject
+// inconsistent hand-built IR with E_AOT_MALFORMED instead of emitting a call
+// with an invalid or mismatched target.
+void test_aot_stage2c_malformed_ir() {
+    const std::string source =
+        "int add(int a, int b) { return a + b; }\n"
+        "int main() { int(int, int) f = add; return f(2, 3); }\n";
+    // LOAD_FUNC with an unknown function symbol.
+    {
+        rcif::RcifFile file = lower_ok_source(source, "load_func symbol base");
+        rcif::IrModule ir = file.ir();
+        bool changed = false;
+        for (rcif::Function& function : ir.functions) {
+            for (rcif::Block& block : function.blocks) {
+                for (rcif::Instruction& instruction : block.instructions) {
+                    if (instruction.opcode ==
+                            static_cast<std::uint16_t>(rcif::Opcode::LoadFunc) &&
+                        !instruction.operands.empty()) {
+                        instruction.operands[0].value = 999999;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        CHECK(changed);
+        file.set_ir(ir);
+        expect_malformed(file, "load_func unknown symbol");
+    }
+    // LOAD_FUNC result type that is not Function/Pointer(Function).
+    {
+        rcif::RcifFile file = lower_ok_source(source, "load_func type base");
+        const std::uint64_t int_type =
+            find_scalar_type_id(file, rcif::TypeKind::Int);
+        CHECK(int_type != 0);
+        rcif::IrModule ir = file.ir();
+        bool changed = false;
+        for (rcif::Function& function : ir.functions) {
+            for (rcif::Block& block : function.blocks) {
+                for (rcif::Instruction& instruction : block.instructions) {
+                    if (instruction.opcode ==
+                        static_cast<std::uint16_t>(rcif::Opcode::LoadFunc)) {
+                        instruction.type_ref = int_type;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        CHECK(changed);
+        file.set_ir(ir);
+        expect_malformed(file, "load_func non-function type");
+    }
+    // LOAD_FUNC whose Function type does not match the loaded function's
+    // signature (main's int() instead of add's int(int, int)).
+    {
+        rcif::RcifFile file =
+            lower_ok_source(source, "load_func signature base");
+        const std::uint64_t wrong_type =
+            find_function_type_for_params(file, 0);
+        CHECK(wrong_type != 0);
+        rcif::IrModule ir = file.ir();
+        bool changed = false;
+        for (rcif::Function& function : ir.functions) {
+            for (rcif::Block& block : function.blocks) {
+                for (rcif::Instruction& instruction : block.instructions) {
+                    if (instruction.opcode ==
+                        static_cast<std::uint16_t>(rcif::Opcode::LoadFunc)) {
+                        instruction.type_ref = wrong_type;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        CHECK(changed);
+        file.set_ir(ir);
+        expect_malformed(file, "load_func signature mismatch");
+    }
+    // CALL_INDIRECT argc mismatch: drop one argument and lower argc to 1 while
+    // the function-value type still declares two parameters.
+    {
+        rcif::RcifFile file =
+            lower_ok_source(source, "call_indirect argc base");
+        rcif::IrModule ir = file.ir();
+        bool changed = false;
+        for (rcif::Function& function : ir.functions) {
+            for (rcif::Block& block : function.blocks) {
+                for (std::size_t i = 1; i < block.instructions.size(); ++i) {
+                    if (block.instructions[i].opcode !=
+                        static_cast<std::uint16_t>(
+                            rcif::Opcode::CallIndirect)) {
+                        continue;
+                    }
+                    if (block.instructions[i].operands.empty()) continue;
+                    block.instructions[i].operands[0].value = 1;
+                    block.instructions.erase(
+                        block.instructions.begin() +
+                        static_cast<std::ptrdiff_t>(i - 1));
+                    changed = true;
+                    break;
+                }
+                if (changed) break;
+            }
+            if (changed) break;
+        }
+        CHECK(changed);
+        file.set_ir(ir);
+        expect_malformed(file, "call_indirect argc mismatch");
+    }
+    // CALL_INDIRECT argument type mismatch: replace the second int argument
+    // with a function value (the Local instruction becomes a copy of the
+    // LOAD_FUNC initializer and the last argument becomes a LOAD_FUNC).
+    {
+        rcif::RcifFile file =
+            lower_ok_source(source, "call_indirect argument base");
+        rcif::IrModule ir = file.ir();
+        bool changed = false;
+        for (rcif::Function& function : ir.functions) {
+            for (rcif::Block& block : function.blocks) {
+                std::size_t call_index = block.instructions.size();
+                for (std::size_t i = 0; i < block.instructions.size(); ++i) {
+                    if (block.instructions[i].opcode ==
+                        static_cast<std::uint16_t>(
+                            rcif::Opcode::CallIndirect)) {
+                        call_index = i;
+                        break;
+                    }
+                }
+                if (call_index == block.instructions.size() ||
+                    call_index == 0) {
+                    continue;
+                }
+                rcif::Instruction load_func;
+                bool have_load = false;
+                for (const rcif::Instruction& candidate :
+                     block.instructions) {
+                    if (candidate.opcode ==
+                        static_cast<std::uint16_t>(rcif::Opcode::LoadFunc)) {
+                        load_func = candidate;
+                        have_load = true;
+                        break;
+                    }
+                }
+                if (!have_load) continue;
+                block.instructions[call_index - 1] = load_func;
+                changed = true;
+                break;
+            }
+            if (changed) break;
+        }
+        CHECK(changed);
+        file.set_ir(ir);
+        expect_malformed(file, "call_indirect argument type mismatch");
+    }
+    // CALL_INDIRECT result type mismatch: the function returns int but the
+    // instruction claims a Function result type.
+    {
+        rcif::RcifFile file =
+            lower_ok_source(source, "call_indirect result base");
+        const std::uint64_t wrong_type =
+            find_function_type_for_params(file, 0);
+        CHECK(wrong_type != 0);
+        rcif::IrModule ir = file.ir();
+        bool changed = false;
+        for (rcif::Function& function : ir.functions) {
+            for (rcif::Block& block : function.blocks) {
+                for (rcif::Instruction& instruction : block.instructions) {
+                    if (instruction.opcode ==
+                        static_cast<std::uint16_t>(
+                            rcif::Opcode::CallIndirect)) {
+                        instruction.type_ref = wrong_type;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        CHECK(changed);
+        file.set_ir(ir);
+        expect_malformed(file, "call_indirect result type mismatch");
+    }
+    // CALL_INDIRECT target type is not a function value: the Local that loads
+    // the function value is replaced by an int CONST of the same stack depth.
+    {
+        rcif::RcifFile file =
+            lower_ok_source(source, "call_indirect target base");
+        rcif::IrModule ir = file.ir();
+        bool changed = false;
+        for (rcif::Function& function : ir.functions) {
+            for (rcif::Block& block : function.blocks) {
+                std::size_t call_index = block.instructions.size();
+                for (std::size_t i = 0; i < block.instructions.size(); ++i) {
+                    if (block.instructions[i].opcode ==
+                        static_cast<std::uint16_t>(
+                            rcif::Opcode::CallIndirect)) {
+                        call_index = i;
+                        break;
+                    }
+                }
+                if (call_index == block.instructions.size()) continue;
+                rcif::Instruction int_const;
+                bool have_const = false;
+                for (std::size_t i = 0; i < call_index; ++i) {
+                    if (block.instructions[i].opcode ==
+                        static_cast<std::uint16_t>(rcif::Opcode::Const)) {
+                        int_const = block.instructions[i];
+                        have_const = true;
+                    }
+                }
+                if (!have_const) continue;
+                for (rcif::Instruction& instruction : block.instructions) {
+                    if (instruction.opcode ==
+                        static_cast<std::uint16_t>(rcif::Opcode::Local)) {
+                        instruction = int_const;
+                        changed = true;
+                        break;
+                    }
+                }
+                if (changed) break;
+            }
+            if (changed) break;
+        }
+        CHECK(changed);
+        file.set_ir(ir);
+        expect_malformed(file, "call_indirect non-function target");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Generated-code inspection: no bytecode/JIT/VM payload, libc-only calls
 // ---------------------------------------------------------------------------
@@ -2387,8 +2856,15 @@ bool contains_marker(const std::vector<std::uint8_t>& bytes,
 void test_generated_code_surface() {
     const std::string source =
         "int f(int x) { return x * 2; }\n"
+        "int add(int a, int b) { return a + b; }\n"
         "int stop(int x) { print(x); exit(x + 1); return 0; }\n"
-        "int main() { int r = f(20); print(r); return stop(3); }\n";
+        "int main() {\n"
+        "    int(int, int) fp = add;\n"
+        "    int r = f(20);\n"
+        "    print(r);\n"
+        "    print(fp(2, 3));\n"
+        "    return stop(3);\n"
+        "}\n";
     rcif::RcifFile file;
     rc::Diagnostics diagnostics;
     CHECK(lower_for_aot(source, file, diagnostics, "surface"));
@@ -2412,15 +2888,22 @@ void test_generated_code_surface() {
     CHECK(!targets.empty());
     bool have_printf = false;
     bool have_exit = false;
+    bool have_indirect = false;
     for (const std::string& target : targets) {
         const bool internal = target.rfind(".Lrc_", 0) == 0;
         if (target == "printf") have_printf = true;
         if (target == "exit") have_exit = true;
+        if (target == "r11") have_indirect = true;
         CHECK(internal || target == "printf" || target == "exit" ||
-              target == "abort");
+              target == "abort" || target == "r11");
     }
     CHECK(have_printf);
     CHECK(have_exit);
+    CHECK(have_indirect);
+    // The function value is loaded as the native label address, and indirect
+    // calls go through the same generated-code labels (no runtime helper).
+    CHECK(assembly.find("lea rax, [rip + .Lrc_fn_") != std::string::npos);
+    CHECK(assembly.find("call r11") != std::string::npos);
 
     if (g_gcc.empty()) return;
     const std::filesystem::path source_path =
@@ -2458,7 +2941,7 @@ void test_generated_code_surface() {
     CHECK(run.exit_code == 4); // stop(3) exits with 3+1
     std::vector<std::int64_t> prints;
     CHECK(parse_prints(run.output, prints));
-    CHECK(prints == (std::vector<std::int64_t>{40, 3}));
+    CHECK(prints == (std::vector<std::int64_t>{40, 5, 3}));
 }
 
 // Stage-2A SSE2 surface: F64 constants, F32 rounding, IEEE comparisons and the
@@ -2519,12 +3002,12 @@ void test_cli() {
     }
     const std::string valid_source =
         "int main() { int x = 40; print(x + 2); return 7; }\n";
-    // Stage 2B accepts aggregates, arrays, pointers and references; function
-    // values/indirect calls remain the unsupported whole-program case for the
-    // CLI exit-code matrix (AOT stage 2C).
+    // Stage 2C accepts function values and indirect calls.  A zero-length
+    // global array is still a source-reachable whole-program AOT rejection
+    // (E_AOT_UNSUPPORTED) for the CLI exit-code matrix.
     const std::string unsupported_source =
-        "int add(int a, int b) { return a + b; }\n"
-        "int main() { int(int, int) f = add; return f(2, 3); }\n";
+        "int[0] ga;\n"
+        "int main() { return 0; }\n";
     const std::filesystem::path valid_path =
         new_source_path("cli_valid", valid_source);
     const std::filesystem::path unsupported_path =
@@ -2907,10 +3390,13 @@ int main(int argc, char** argv) {
 
     test_aot_source_cases();
     test_aot_stage2b_traps();
+    test_aot_stage2c_cases();
+    test_aot_stage2c_traps();
     test_aot_source_rejections();
     test_unsupported_opcodes();
     test_unsupported_features();
     test_malformed_ir();
+    test_aot_stage2c_malformed_ir();
     test_generated_code_surface();
     test_generated_float_code_surface();
     test_handbuilt_float_casts();

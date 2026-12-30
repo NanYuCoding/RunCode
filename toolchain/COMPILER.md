@@ -15,13 +15,13 @@
 > （D37→RCSM1/RCS1，1345 checks，emit-rcs）、RCS1 loader/linker stage 1
 > （654 checks，load-rcs）、D37 VM stage 2（1516 checks，run-rcs；M0 正例全过）
 > 与 D37 JIT stage 2C（2769 checks，run-jit-rcs；M0 正例 110/110）、
-> D37 verifier（596 checks，verify-rcs；111/111）与 AOT stage 2B
-> （2828 checks，emit-aot-asm/aot；78/110 M0 run 原生）已实现；AOT stage 2C 尚未实现。
+> D37 verifier（596 checks，verify-rcs；111/111）与 AOT stage 2C
+> （3201 checks，emit-aot-asm/aot；110/110 M0 run 原生）已实现；AOT 非 M0 功能尚未实现。
 > 整数组 ABI/边界检查、rvalue array/struct targets、named pointee const、
 > RCS1 真实重定位/跨模块代码改写尚未实现。
 > 后端格式库（D37 ISA / D17 RCIF1 / D39 RCS1 的编码与校验）已实现；
 > D17 lowering、D37 后端、RCS1 容器 stage 1、loader/linker stage 1 与
-> D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2B 已串通；AOT stage 2C 尚未实现。M0 范围见
+> D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2C 已串通；AOT 非 M0 功能尚未实现。M0 范围见
 > `MVP.md`，冻结规则见 `M0-FREEZE.md`。
 
 ## 1. 职责

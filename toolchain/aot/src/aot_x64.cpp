@@ -68,10 +68,16 @@ struct TypeInfo {
     std::vector<U64> field_types;
     std::vector<U64> field_offsets;
 
-    // Function values and anything carrying one (pointer/reference to a
-    // function, arrays of function pointers, structs with function fields)
-    // remain AOT stage 2C, not 2B.
+    // Function-value metadata (AOT stage 2C).  A Function/Method record is an
+    // 8-byte native function-code address; pointers/references and nominal
+    // aliases that reach one carry the same static signature.  function_record
+    // names the reached Function/Method type id (0 when the type carries no
+    // function value) and function_is_method marks method and
+    // pointer-to-method types, which stay rejected (CALL_METHOD and virtual /
+    // inheritance dispatch are outside the M0 AOT surface).
     bool has_function = false;
+    U64 function_record = 0;
+    bool function_is_method = false;
 };
 
 struct LocalSlotInfo {
@@ -213,6 +219,13 @@ std::string hex64(U64 value) {
 bool is_address_cat(Cat cat) {
     return cat == Cat::Pointer || cat == Cat::Reference ||
            cat == Cat::RvalueReference;
+}
+
+// Pointer/reference values and function values are all 8-byte handles: they
+// share equality, casts (including the void* round trip) and the scalar/address
+// argument path of the internal ABI.
+bool is_handle_cat(Cat cat) {
+    return is_address_cat(cat) || cat == Cat::Function;
 }
 
 bool is_scalar_cat(Cat cat) {
@@ -360,6 +373,15 @@ private:
                     const char* role, bool allow_void);
     bool equivalent_type_ids(U64 a, U64 b);
     bool equivalent_value_types(const TypeInfo& a, const TypeInfo& b);
+    bool equivalent_type_ids_depth(U64 a, U64 b, unsigned depth);
+    bool equivalent_value_types_depth(const TypeInfo& a, const TypeInfo& b,
+                                      unsigned depth);
+    bool equivalent_function_records(U64 left_record, U64 right_record,
+                                     unsigned depth);
+    bool raw_function_signature(U64 record_id, U64& return_type,
+                                std::vector<U64>& params) const;
+    bool function_signatures_match(const FunctionSig& left,
+                                   const FunctionSig& right);
     bool constant_bits_for_scalar(const rcif::Constant& constant,
                                   const TypeInfo& target,
                                   const std::string& context,
@@ -598,15 +620,22 @@ bool Generator::value_type(U64 type_id, TypeInfo& out,
         return unsupported(context + ": void is not a value " + std::string(role) +
                            " type");
     }
-    if (out.cat == Cat::Function || out.has_function) {
-        return unsupported(context + ": function-value " + std::string(role) +
-                           " types are not supported by AOT stage 2B "
-                           "(function values and indirect calls are stage 2C)");
+    // Function values (Function/Method records, pointers/references to them
+    // and nominal aliases over them) are stage-2C 8-byte native code
+    // addresses.  Method types and pointers to Method records stay rejected:
+    // methods, virtual dispatch and inheritance are outside the M0 AOT
+    // surface.
+    if (out.function_is_method) {
+        return unsupported(context + ": method/function-pointer-to-method " +
+                           std::string(role) +
+                           " types are not supported by AOT stage 2C (methods, "
+                           "CALL_METHOD and virtual/inheritance dispatch are "
+                           "rejected)");
     }
     if (out.cat == Cat::Other) {
         return unsupported(context + ": " + std::string(role) + " type id " +
                            std::to_string(type_id) + " (" + out.text +
-                           ") is not supported by AOT stage 2B");
+                           ") is not supported by AOT stage 2C");
     }
     return true;
 }
@@ -614,8 +643,25 @@ bool Generator::value_type(U64 type_id, TypeInfo& out,
 // Structural D17 value-type equivalence (the D37 VM erases aggregate type
 // identity to a byte size and reference/pointer identity to an 8-byte
 // address; const qualification is carried by separate TypeTable records but
-// must not break assignment/argument compatibility).
+// must not break assignment/argument compatibility).  Function values compare
+// by signature: the same Function record is always equivalent, separate records
+// are equivalent when their return and parameter types are equivalent.  The
+// depth bound stops a recursive function type from looping.
 bool Generator::equivalent_value_types(const TypeInfo& a, const TypeInfo& b) {
+    return equivalent_value_types_depth(a, b, 0);
+}
+
+bool Generator::equivalent_value_types_depth(const TypeInfo& a,
+                                             const TypeInfo& b,
+                                             unsigned depth) {
+    if (depth > 48) return false;
+    if (a.cat == Cat::Function || b.cat == Cat::Function) {
+        if (a.cat != Cat::Function || b.cat != Cat::Function) return false;
+        if (a.function_record == 0 || b.function_record == 0) return false;
+        if (a.function_record == b.function_record) return true;
+        return equivalent_function_records(a.function_record,
+                                           b.function_record, depth + 1);
+    }
     if (a.cat == Cat::Aggregate || b.cat == Cat::Aggregate) {
         return a.cat == Cat::Aggregate && b.cat == Cat::Aggregate &&
                a.size == b.size;
@@ -627,17 +673,87 @@ bool Generator::equivalent_value_types(const TypeInfo& a, const TypeInfo& b) {
         if (!type_info(a.pointee, first) || !type_info(b.pointee, second)) {
             return false;
         }
-        return equivalent_value_types(first, second);
+        return equivalent_value_types_depth(first, second, depth + 1);
     }
     return same_value_type(a, b);
 }
 
 bool Generator::equivalent_type_ids(U64 a, U64 b) {
+    return equivalent_type_ids_depth(a, b, 0);
+}
+
+bool Generator::equivalent_type_ids_depth(U64 a, U64 b, unsigned depth) {
     if (a == b) return true;
+    if (depth > 48) return false;
     TypeInfo first;
     TypeInfo second;
     if (!type_info(a, first) || !type_info(b, second)) return false;
-    return equivalent_value_types(first, second);
+    return equivalent_value_types_depth(first, second, depth + 1);
+}
+
+bool Generator::raw_function_signature(U64 record_id, U64& return_type,
+                                       std::vector<U64>& params) const {
+    auto found = type_by_id_.find(record_id);
+    if (found == type_by_id_.end()) return false;
+    const rcif::TypeRecord& record = *found->second;
+    if (record.kind != rcif::TypeKind::Function) return false;
+    bool have_return = false;
+    for (const rcif::TypeItem& item : record.items) {
+        if (item.role == rcif::TypeItemRole::Return) {
+            if (have_return) return false;
+            have_return = true;
+            return_type = item.type_id;
+        } else if (item.role == rcif::TypeItemRole::Parameter) {
+            if (item.type_id == 0) return false;
+            params.push_back(item.type_id);
+        } else {
+            return false;
+        }
+    }
+    return have_return;
+}
+
+bool Generator::equivalent_function_records(U64 left_record,
+                                            U64 right_record,
+                                            unsigned depth) {
+    if (left_record == right_record) return true;
+    if (depth > 48) return false;
+    U64 left_return = 0;
+    U64 right_return = 0;
+    std::vector<U64> left_params;
+    std::vector<U64> right_params;
+    if (!raw_function_signature(left_record, left_return, left_params) ||
+        !raw_function_signature(right_record, right_return, right_params)) {
+        return false;
+    }
+    if (left_params.size() != right_params.size()) return false;
+    auto return_is_void = [&](U64 type_id, bool& resolved) -> bool {
+        resolved = true;
+        if (type_id == 0) return true;
+        TypeInfo info;
+        if (!type_info(type_id, info)) {
+            resolved = false;
+            return false;
+        }
+        return info.cat == Cat::Void;
+    };
+    bool left_resolved = false;
+    bool right_resolved = false;
+    const bool left_void = return_is_void(left_return, left_resolved);
+    const bool right_void = return_is_void(right_return, right_resolved);
+    if (!left_resolved || !right_resolved) return false;
+    if (left_void != right_void) return false;
+    if (!left_void &&
+        !equivalent_type_ids_depth(left_return, right_return, depth)) {
+        return false;
+    }
+    for (std::size_t i = 0; i < left_params.size(); ++i) {
+        if (!equivalent_type_ids_depth(left_params[i], right_params[i],
+                                       depth)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // Canonical AOT slot bits for a scalar constant under a stage-2A target type.
@@ -812,6 +928,43 @@ bool Generator::parse_function_type(U64 type_id, FunctionSig& out,
     }
     if (!have_return) {
         return malformed(context + ": Function type has no Return item");
+    }
+    return true;
+}
+
+// Compares two parsed function signatures on the effective return value (an
+// rvalue-reference return is its target value, a lvalue-reference return is
+// the Reference record) and the declared parameters.  Used by LOAD_FUNC to
+// make sure the address loaded as a function value has the signature its
+// static Function/Pointer(Function) type claims, so CALL_INDIRECT can rely on
+// the type-derived static signature.
+bool Generator::function_signatures_match(const FunctionSig& left,
+                                          const FunctionSig& right) {
+    if (left.params.size() != right.params.size()) return false;
+    auto return_void = [&](U64 type_id, bool& resolved) -> bool {
+        resolved = true;
+        if (type_id == 0) return true;
+        TypeInfo info;
+        if (!type_info(type_id, info)) {
+            resolved = false;
+            return false;
+        }
+        return info.cat == Cat::Void;
+    };
+    bool left_resolved = false;
+    bool right_resolved = false;
+    const bool left_void =
+        return_void(left.effective_return, left_resolved);
+    const bool right_void =
+        return_void(right.effective_return, right_resolved);
+    if (!left_resolved || !right_resolved) return false;
+    if (left_void != right_void) return false;
+    if (!left_void &&
+        !equivalent_type_ids(left.effective_return, right.effective_return)) {
+        return false;
+    }
+    for (std::size_t i = 0; i < left.params.size(); ++i) {
+        if (!equivalent_type_ids(left.params[i], right.params[i])) return false;
     }
     return true;
 }
@@ -1435,10 +1588,13 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
         }
         return true;
     };
-    // A pointer/reference is a function value when the pointee chain reaches
-    // a Function/Method record (walked without laying the pointee out, so a
-    // struct containing a pointer to itself does not look like a cycle).
-    auto reaches_function = [&](U64 target) -> bool {
+    // A pointer/reference (or nominal alias) is a function value when the
+    // pointee chain reaches a Function/Method record.  Walked without laying
+    // the pointee out, so a struct containing a pointer to itself does not
+    // look like a cycle.  The reached Function/Method record supplies the
+    // static signature CALL_INDIRECT uses.
+    auto find_function_record = [&](U64 target, U64& record_id,
+                                    bool& is_method) -> bool {
         for (int depth = 0; depth < 64 && target != 0; ++depth) {
             auto record_it = type_by_id_.find(target);
             if (record_it == type_by_id_.end()) return false;
@@ -1446,6 +1602,8 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
             switch (child.kind) {
             case rcif::TypeKind::Function:
             case rcif::TypeKind::Method:
+                record_id = target;
+                is_method = child.kind == rcif::TypeKind::Method;
                 return true;
             case rcif::TypeKind::Nominal:
             case rcif::TypeKind::Pointer:
@@ -1588,7 +1746,15 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
         info.pointee = record.base_type_id;
         info.size = 8;
         info.align = 8;
-        info.has_function = reaches_function(record.base_type_id);
+        U64 function_record = 0;
+        bool function_is_method = false;
+        info.has_function =
+            find_function_record(record.base_type_id, function_record,
+                                 function_is_method);
+        if (info.has_function) {
+            info.function_record = function_record;
+            info.function_is_method = function_is_method;
+        }
         if (record.kind != rcif::TypeKind::Pointer &&
             base->second->kind == rcif::TypeKind::Void) {
             return bad("reference type id " + std::to_string(type_id) +
@@ -1602,6 +1768,7 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
         info.size = 8;
         info.align = 8;
         info.has_function = true;
+        info.function_record = type_id;
         break;
     case rcif::TypeKind::Method:
         info.cat = Cat::Function;
@@ -1610,6 +1777,8 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
         info.size = 8;
         info.align = 8;
         info.has_function = true;
+        info.function_record = type_id;
+        info.function_is_method = true;
         break;
     case rcif::TypeKind::Struct:
     case rcif::TypeKind::Class: {
@@ -1630,9 +1799,10 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
             }
             TypeInfo field;
             if (!nested(item.type_id, field)) return false;
-            if (field.cat == Cat::Function || field.has_function) {
+            if (field.function_is_method) {
                 return uns("struct/class type id " + std::to_string(type_id) +
-                           " has a function-value field, which is AOT stage 2C");
+                           " has a method-typed field; methods and virtual "
+                           "dispatch are rejected by AOT stage 2C");
             }
             if (field.cat == Cat::Void) {
                 return bad("struct/class type id " + std::to_string(type_id) +
@@ -1696,10 +1866,10 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
             return bad("array type id " + std::to_string(type_id) +
                        " has a void element type");
         }
-        if (element.cat == Cat::Function || element.has_function) {
+        if (element.function_is_method) {
             return uns("array type id " + std::to_string(type_id) +
-                       " has a function-value element type, which is AOT "
-                       "stage 2C");
+                       " has a method-typed element; methods and virtual "
+                       "dispatch are rejected by AOT stage 2C");
         }
         if (element.cat == Cat::Reference ||
             element.cat == Cat::RvalueReference) {
@@ -1905,6 +2075,39 @@ bool Generator::compute_stack(const rcif::Function& function,
                 if (!need(argc)) return false;
                 depth -= argc;
                 if (instruction.type_ref != 0) ++depth;
+                break;
+            }
+            case rcif::Opcode::CallIndirect: {
+                if (instruction.operands.size() != 1 ||
+                    instruction.operands[0].kind !=
+                        rcif::OperandKind::Immediate) {
+                    return malformed(context + ": CALL_INDIRECT expects one "
+                                              "Immediate argc operand");
+                }
+                const U64 argc = instruction.operands[0].value;
+                if (argc > kMaxSlots) {
+                    return malformed(context +
+                                     ": CALL_INDIRECT argc " +
+                                     std::to_string(argc) +
+                                     " exceeds the AOT stage-2C limit");
+                }
+                if (!need(argc + 1)) return false;
+                depth -= argc + 1;
+                if (instruction.type_ref != 0) ++depth;
+                break;
+            }
+            case rcif::Opcode::LoadFunc: {
+                if (instruction.operands.size() != 1 ||
+                    instruction.operands[0].kind !=
+                        rcif::OperandKind::SymbolId) {
+                    return malformed(context +
+                                     ": LOAD_FUNC expects one SymbolId operand");
+                }
+                if (instruction.type_ref == 0) {
+                    return malformed(context +
+                                     ": LOAD_FUNC has no result type");
+                }
+                ++depth;
                 break;
             }
             case rcif::Opcode::Ret:
@@ -2225,6 +2428,21 @@ bool Generator::emit_function(const rcif::Function& function,
                             context +
                             ": pointer/reference CONST values other than null "
                             "are not supported by AOT stage 2B");
+                    }
+                    line("xor eax, eax");
+                    push_rax(type_id, info);
+                    break;
+                }
+                if (info.cat == Cat::Function) {
+                    // A function value's only constant form is the empty
+                    // (null) function value; every real function value comes
+                    // from LOAD_FUNC or a computed function-typed call result.
+                    if (constant->kind != rcif::ConstKind::Null) {
+                        return unsupported(
+                            context +
+                            ": function-value CONST values other than the "
+                            "empty/null function value are not supported by "
+                            "AOT stage 2C");
                     }
                     line("xor eax, eax");
                     push_rax(type_id, info);
@@ -2637,11 +2855,6 @@ bool Generator::emit_function(const rcif::Function& function,
                                            ": ADDR_ELEM on a void pointer is "
                                            "not supported by AOT stage 2B");
                     }
-                    if (pointee.cat == Cat::Function || pointee.has_function) {
-                        return unsupported(context +
-                                           ": ADDR_ELEM on a function pointer "
-                                           "is AOT stage 2C");
-                    }
                     if (pointee.cat == Cat::Other) {
                         return unsupported(context +
                                            ": ADDR_ELEM on " + pointee.text +
@@ -2741,22 +2954,26 @@ bool Generator::emit_function(const rcif::Function& function,
                                          ": comparison result type is not "
                                          "bool");
                     }
-                    const bool lhs_address = is_address_cat(lhs_info.cat);
-                    const bool rhs_address = is_address_cat(rhs_info.cat);
+                    // Pointer/reference and function values are all 8-byte
+                    // handles; the D37 VM compares them by address equality
+                    // (Function is a handle there too), and ordering is
+                    // rejected.
+                    const bool lhs_address = is_handle_cat(lhs_info.cat);
+                    const bool rhs_address = is_handle_cat(rhs_info.cat);
                     if (lhs_address || rhs_address) {
                         if (!lhs_address || !rhs_address) {
                             return unsupported(context + ": comparison of " +
                                                lhs_info.text + " and " +
                                                rhs_info.text +
                                                " is not supported by AOT "
-                                               "stage 2B");
+                                               "stage 2C");
                         }
                         if (op != rcif::Opcode::Eq &&
                             op != rcif::Opcode::Ne) {
                             return unsupported(
                                 context +
-                                ": pointer/reference values can only be "
-                                "compared for equality in AOT stage 2B");
+                                ": pointer/reference/function values can only "
+                                "be compared for equality in AOT stage 2C");
                         }
                         address_compare = true;
                     } else if (lhs_info.cat == Cat::Aggregate ||
@@ -3034,17 +3251,22 @@ bool Generator::emit_function(const rcif::Function& function,
                                 "CAST target", false)) {
                     return false;
                 }
-                if (is_address_cat(source_info.cat) ||
-                    is_address_cat(target.cat)) {
-                    if (!is_address_cat(source_info.cat) ||
-                        !is_address_cat(target.cat)) {
+                // Function values and pointer/reference values are the same
+                // 8-byte handle: function<->function-pointer casts, the
+                // pointer-to-function <-> void* round trip and nominal
+                // function-pointer aliases all move the address unchanged.
+                if (is_handle_cat(source_info.cat) ||
+                    is_handle_cat(target.cat)) {
+                    if (!is_handle_cat(source_info.cat) ||
+                        !is_handle_cat(target.cat)) {
                         return unsupported(context +
                                            ": CAST between " +
                                            source_info.text + " and " +
                                            target.text +
                                            " is not supported by AOT stage "
-                                           "2B (only pointer/reference to "
-                                           "pointer/reference casts)");
+                                           "2C (only handle to handle casts "
+                                           "of pointers, references and "
+                                           "function values)");
                     }
                     line("mov rax, qword ptr " + mem_of_disp(source.disp));
                     push_rax(instruction.type_ref, target);
@@ -3312,6 +3534,269 @@ bool Generator::emit_function(const rcif::Function& function,
                 push_rax(instruction.type_ref, result_info);
                 break;
             }
+            case rcif::Opcode::LoadFunc: {
+                if (instruction.operands.size() != 1 ||
+                    instruction.operands[0].kind !=
+                        rcif::OperandKind::SymbolId) {
+                    return malformed(context +
+                                     ": LOAD_FUNC expects one SymbolId "
+                                     "operand");
+                }
+                if (instruction.type_ref == 0) {
+                    return malformed(context +
+                                     ": LOAD_FUNC has no result type");
+                }
+                TypeInfo info;
+                if (!value_type(instruction.type_ref, info, context,
+                                "LOAD_FUNC result", false)) {
+                    return false;
+                }
+                // The D37 VM/JIT accept only a Function record or a
+                // Pointer(Function) record as the loaded value's type.  Mirror
+                // that shape check before resolving the static signature.
+                U64 function_record = 0;
+                if (info.cat == Cat::Function) {
+                    function_record = info.function_record;
+                } else if (info.cat == Cat::Pointer) {
+                    auto pointee = type_by_id_.find(info.pointee);
+                    if (pointee != type_by_id_.end() &&
+                        pointee->second->kind == rcif::TypeKind::Function) {
+                        function_record = info.pointee;
+                    }
+                }
+                if (function_record == 0) {
+                    return malformed(context + ": LOAD_FUNC result type " +
+                                     info.text +
+                                     " is not a Function or "
+                                     "Pointer(Function) type");
+                }
+                const U64 symbol_id = instruction.operands[0].value;
+                auto function = function_of_symbol_.find(symbol_id);
+                if (function == function_of_symbol_.end()) {
+                    return malformed(context + ": LOAD_FUNC symbol " +
+                                     std::to_string(symbol_id) +
+                                     " does not name a defined function");
+                }
+                const FunctionPlan& target = plans_.at(function->second);
+                FunctionSig loaded;
+                if (!parse_function_type(
+                        function_record, loaded,
+                        context + " LOAD_FUNC target type")) {
+                    return false;
+                }
+                if (!function_signatures_match(loaded, target.sig)) {
+                    return malformed(context + ": LOAD_FUNC type does not "
+                                              "match the signature of "
+                                              "function '" +
+                                     target.name + "'");
+                }
+                // The label may be forwarded (mutual recursion / functions
+                // defined later); GNU as resolves local labels across the
+                // file.  The value is a raw native function-code address.
+                line("lea rax, [rip + " + function_label(target.func_id) +
+                     "]");
+                push_rax(instruction.type_ref, info);
+                break;
+            }
+            case rcif::Opcode::CallIndirect: {
+                if (instruction.operands.size() != 1 ||
+                    instruction.operands[0].kind !=
+                        rcif::OperandKind::Immediate) {
+                    return malformed(context +
+                                     ": CALL_INDIRECT expects one Immediate "
+                                     "argc operand");
+                }
+                const U64 argc = instruction.operands[0].value;
+                if (argc > kMaxSlots) {
+                    return malformed(context + ": CALL_INDIRECT argc " +
+                                     std::to_string(argc) +
+                                     " exceeds the AOT stage-2C limit");
+                }
+                if (stack.size() < argc + 1) {
+                    return malformed(context + ": CALL_INDIRECT needs " +
+                                     std::to_string(argc + 1) +
+                                     " values (function value plus "
+                                     "arguments), stack has " +
+                                     std::to_string(stack.size()));
+                }
+                const U64 base = stack.size() - argc - 1;
+                const StackValue& function_value = stack[base];
+                // The function value is a Function record or a pointer /
+                // reference (possibly through a nominal alias) to one; a
+                // Method/pointer-to-Method or a non-function handle has no
+                // static signature and is rejected before any call is emitted.
+                if (function_value.info.function_record == 0 ||
+                    function_value.info.function_is_method ||
+                    (function_value.info.cat != Cat::Function &&
+                     !is_address_cat(function_value.info.cat))) {
+                    return malformed(context +
+                                     ": CALL_INDIRECT target type " +
+                                     function_value.info.text +
+                                     " is not a function value or function "
+                                     "pointer");
+                }
+                FunctionSig sig;
+                if (!parse_function_type(
+                        function_value.info.function_record, sig,
+                        context + " CALL_INDIRECT target")) {
+                    return false;
+                }
+                if (argc != sig.params.size()) {
+                    return malformed(context + ": CALL_INDIRECT passes " +
+                                     std::to_string(argc) +
+                                     " argument(s) but the function value's "
+                                     "type expects " +
+                                     std::to_string(sig.params.size()));
+                }
+                std::vector<TypeInfo> param_infos(argc);
+                std::vector<U64> param_sizes(argc);
+                for (U64 i = 0; i < argc; ++i) {
+                    if (!value_type(sig.params[i], param_infos[i],
+                                    context + " CALL_INDIRECT parameter",
+                                    "parameter", false)) {
+                        return false;
+                    }
+                    if (!equivalent_value_types(
+                            stack[base + 1 + i].info, param_infos[i])) {
+                        return malformed(context + ": argument " +
+                                         std::to_string(i + 1) +
+                                         " type does not match the function "
+                                         "value's parameter type");
+                    }
+                    param_sizes[i] =
+                        param_infos[i].cat == Cat::Aggregate
+                            ? align_up(param_infos[i].size, 8)
+                            : 8;
+                    if (param_sizes[i] == 0) {
+                        return malformed(context +
+                                         ": CALL_INDIRECT aggregate parameter " +
+                                         std::to_string(i + 1) +
+                                         " has an invalid size");
+                    }
+                }
+                // The return type is the function type's effective return:
+                // void, the Reference record for an lvalue reference, the
+                // target value for an rvalue reference, or the declared type.
+                TypeInfo return_info;
+                return_info.cat = Cat::Void;
+                return_info.text = "void";
+                return_info.size = 0;
+                return_info.align = 1;
+                if (sig.effective_return != 0) {
+                    if (!value_type(sig.effective_return, return_info, context,
+                                    "CALL_INDIRECT return", true)) {
+                        return false;
+                    }
+                }
+                const bool has_result = instruction.type_ref != 0;
+                TypeInfo result;
+                if (has_result) {
+                    if (return_info.cat == Cat::Void) {
+                        return malformed(context +
+                                         ": CALL_INDIRECT has a result type "
+                                         "but the function value's type "
+                                         "returns void");
+                    }
+                    if (!value_type(instruction.type_ref, result, context,
+                                    "CALL_INDIRECT result", false)) {
+                        return false;
+                    }
+                    if (!equivalent_value_types(result, return_info)) {
+                        return malformed(context +
+                                         ": CALL_INDIRECT result type does "
+                                         "not match the function value's "
+                                         "return type");
+                    }
+                } else if (return_info.cat != Cat::Void) {
+                    return malformed(context +
+                                     ": CALL_INDIRECT to a non-void function "
+                                     "has no result type");
+                }
+
+                const bool returns_aggregate =
+                    return_info.cat == Cat::Aggregate;
+                const U64 after = stack[base].base_off;
+                const U64 result_base = align_up(after, 8);
+                U64 result_slot = 0;
+                U64 result_disp = 0;
+                if (has_result) {
+                    const U64 bytes = result.cat == Cat::Aggregate
+                                          ? result.size
+                                          : 8;
+                    result_slot = align_up(bytes, 8);
+                    if (result_slot == 0) result_slot = 8;
+                    result_disp = eval_base + result_base + result_slot;
+                }
+
+                U64 arg_bytes = 0;
+                for (U64 i = 0; i < argc; ++i) {
+                    arg_bytes += param_sizes[i];
+                }
+                const U64 hidden = returns_aggregate ? 8 : 0;
+                const U64 total = arg_bytes + hidden;
+                const U64 pad = (total % 16 != 0) ? 8 : 0;
+                // Runtime target validation before the argument area is built:
+                // a null/empty function value traps, and the generated
+                // .Lrc_validate_fn helper rejects any other address that is
+                // not a generated function entry (for example a data address
+                // smuggled through an explicit pointer cast, or an interior
+                // address).  This mirrors the D37 VM/JIT function-handle
+                // provenance checks.  R11 keeps the target across the
+                // argument pushes: they use only RAX/RDI/RSI/RCX.
+                line("mov r11, qword ptr " +
+                     mem_of_disp(function_value.disp));
+                emit_null_check("r11");
+                line("call .Lrc_validate_fn");
+                line("test rax, rax");
+                line("jz .Lrc_trap");
+                if (pad != 0) line("sub rsp, 8");
+                // Same internal ABI as a direct CALL: arguments right to
+                // left, an aggregate argument inline roundUp(size, 8), and the
+                // hidden aggregate-return destination below the arguments.
+                for (U64 i = argc; i-- > 0;) {
+                    const StackValue& argument = stack[base + 1 + i];
+                    if (param_infos[i].cat == Cat::Aggregate) {
+                        line("sub rsp, " + std::to_string(param_sizes[i]));
+                        line("lea rdi, [rsp]");
+                        line("lea rsi, " + mem_of_disp(argument.disp));
+                        line("mov ecx, " +
+                             std::to_string(argument.bytes));
+                        line("rep movsb");
+                    } else {
+                        line("mov rax, qword ptr " +
+                             mem_of_disp(argument.disp));
+                        line("push rax");
+                    }
+                }
+                if (returns_aggregate) {
+                    line("lea rax, " + mem_of_disp(result_disp));
+                    line("push rax");
+                }
+                line("call r11");
+                const U64 cleanup = total + pad;
+                if (cleanup != 0) {
+                    line("add rsp, " + std::to_string(cleanup));
+                }
+                stack.resize(static_cast<std::size_t>(base));
+                eval_top = after;
+                if (has_result) {
+                    StackValue v;
+                    v.type_id = instruction.type_ref;
+                    v.info = result;
+                    v.bytes = result.cat == Cat::Aggregate ? result.size : 8;
+                    v.slot = result_slot;
+                    v.base_off = after;
+                    v.disp = result_disp;
+                    eval_top = result_base + result_slot;
+                    if (eval_top > max_eval) max_eval = eval_top;
+                    if (result.cat != Cat::Aggregate) {
+                        emit_normalize(result);
+                        line("mov qword ptr " + mem_of_disp(v.disp) + ", rax");
+                    }
+                    stack.push_back(v);
+                }
+                break;
+            }
             case rcif::Opcode::Ret: {
                 if (!instruction.operands.empty()) {
                     return malformed(context + ": RET has operands");
@@ -3465,11 +3950,9 @@ bool Generator::emit_function(const rcif::Function& function,
             case rcif::Opcode::Field:
             case rcif::Opcode::Elem:
             case rcif::Opcode::Bitcast:
-            case rcif::Opcode::CallIndirect:
             case rcif::Opcode::CallMethod:
             case rcif::Opcode::Land:
             case rcif::Opcode::Lor:
-            case rcif::Opcode::LoadFunc:
             case rcif::Opcode::Switch:
             case rcif::Opcode::Throw:
             case rcif::Opcode::TryBegin:
@@ -3488,11 +3971,11 @@ bool Generator::emit_function(const rcif::Function& function,
             case rcif::Opcode::MakeArray:
                 return unsupported(context + ": D17 opcode " +
                                    opcode_name(instruction.opcode) +
-                                   " is not supported by AOT stage 2B");
+                                   " is not supported by AOT stage 2C");
             default:
                 return unsupported(context + ": unknown D17 opcode 0x" +
                                    hex64(instruction.opcode) +
-                                   " is not supported by AOT stage 2B");
+                                   " is not supported by AOT stage 2C");
             }
         }
         if (!stack.empty()) {
@@ -3645,6 +4128,25 @@ bool Generator::emit_program(std::string& out) {
     text << ".Lrc_trap:\n";
     text << "    call abort\n";
     text << "    ud2\n";
+    // Indirect-call target validation: a function value must equal the entry
+    // address of one of the generated functions.  The admission chain uses
+    // RIP-relative LEAs, so no absolute-address relocation is needed in the
+    // image.  The helper returns RAX=1 for a valid entry address and RAX=0
+    // otherwise (addresses inside a function or data addresses forged through
+    // an explicit cast); the caller traps at its normal 16-byte-aligned stack
+    // position, so the abort call keeps the Windows x64 call alignment.
+    text << ".Lrc_validate_fn:\n";
+    for (const rcif::Function& function : ir_.functions) {
+        text << "    lea rax, [rip + " << function_label(function.func_id)
+             << "]\n";
+        text << "    cmp r11, rax\n";
+        text << "    je .Lrc_validate_fn_ok\n";
+    }
+    text << "    xor eax, eax\n";
+    text << "    ret\n";
+    text << ".Lrc_validate_fn_ok:\n";
+    text << "    mov eax, 1\n";
+    text << "    ret\n";
 
     out = text.str();
     return true;

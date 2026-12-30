@@ -97,8 +97,8 @@ code cache  RCC1
 工具链：
   M0 前端/类型检查/AST 解释器已实现并冻结
   RCIF1 / RCS1 后端格式库已实现（toolchain/format）
-  编译器可把 M0 正例全集（96/96）降为 RCIF1 并产出 .rci；D37 后端 stage 1、RCS1 容器 stage 1、RCS1 loader/linker stage 1、完整 D37 预执行 verifier 与 D37 VM stage 2 已实现，D37 JIT stage 2C（函数值/间接调用）已完成 M0 正例全集；AOT stage 2B（D17→Windows x64，aggregate/数组/指针/引用/标量/浮点）已落地，AOT stage 2C 尚未开始
-  RCS1 stage 1、loader/linker、D37 verifier、D37 VM stage 2 与 D37 JIT stage 2C（M0 正例全集 110/110）已实现；AOT stage 2B（78/110 M0 run，aggregate/数组/指针/引用）已实现，AOT stage 2C 未实现
+  编译器可把 M0 正例全集（96/96）降为 RCIF1 并产出 .rci；D37 后端 stage 1、RCS1 容器 stage 1、RCS1 loader/linker stage 1、完整 D37 预执行 verifier 与 D37 VM stage 2 已实现，D37 JIT stage 2C（函数值/间接调用）已完成 M0 正例全集；AOT stage 2C（D17→Windows x64，函数值/间接调用）也已完成 M0 正例全集
+  RCS1 stage 1、loader/linker、D37 verifier、D37 VM stage 2 与 D37 JIT stage 2C（M0 正例全集 110/110）已实现；AOT stage 2C（110/110 M0 run，函数值/间接调用）已实现
   Builder / Debugger 仅有占位
 
 标准库：
