@@ -85,6 +85,27 @@ bool expect_lowered(const Lowered& lowered, const char* name) {
     return true;
 }
 
+// Checker-level rejection: the front end must already refuse the source, so
+// the lowerer never sees it. `expected_code` is matched against the formatted
+// diagnostics (empty/null means no code requirement).
+void expect_compile_rejected(const char* name, const char* source,
+                             const char* expected_code = nullptr) {
+    Lowered lowered = lower_source(source);
+    CHECK(!lowered.compile_ok);
+    if (lowered.compile_ok) {
+        std::cerr << "  unexpectedly compiled: " << name << '\n';
+        return;
+    }
+    const std::string formatted = lowered.compile_diagnostics.format("<test>");
+    if (expected_code) {
+        CHECK(formatted.find(expected_code) != std::string::npos);
+        if (formatted.find(expected_code) == std::string::npos) {
+            std::cerr << "  compile diagnostics for " << name << ":\n"
+                      << formatted;
+        }
+    }
+}
+
 void expect_rejected(const char* name, const char* source, int expected_line = 0) {
     Lowered lowered = lower_source(source);
     CHECK(lowered.compile_ok);
@@ -250,6 +271,37 @@ const rcif::TypeRecord* named_type_record(const rcif::TypeTable& types,
     return nullptr;
 }
 
+// D17 named pointee const: the const variant of a named record shares the
+// name/kind with the non-const record, so tests select by flags as well.
+const rcif::TypeRecord* named_type_record_with_flags(
+    const rcif::TypeTable& types, const rcif::StringTable& strings,
+    rcif::TypeKind kind, const std::string& name, std::uint16_t flags) {
+    for (const rcif::TypeRecord& record : types.types) {
+        if (record.kind != kind) continue;
+        if (record.flags != flags) continue;
+        if (record.name_ref >= strings.size()) continue;
+        if (strings.at(static_cast<std::uint32_t>(record.name_ref)) == name) {
+            return &record;
+        }
+    }
+    return nullptr;
+}
+
+std::size_t count_named_type_records(const rcif::TypeTable& types,
+                                     const rcif::StringTable& strings,
+                                     rcif::TypeKind kind,
+                                     const std::string& name) {
+    std::size_t count = 0;
+    for (const rcif::TypeRecord& record : types.types) {
+        if (record.kind != kind) continue;
+        if (record.name_ref >= strings.size()) continue;
+        if (strings.at(static_cast<std::uint32_t>(record.name_ref)) == name) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 const rcif::Symbol* symbol_named(const rcif::SymbolTable& symbols,
                                  const rcif::StringTable& strings,
                                  rcif::SymbolKind kind, const std::string& name) {
@@ -258,6 +310,35 @@ const rcif::Symbol* symbol_named(const rcif::SymbolTable& symbols,
         if (symbol.name_ref >= strings.size()) continue;
         if (strings.at(static_cast<std::uint32_t>(symbol.name_ref)) == name) {
             return &symbol;
+        }
+    }
+    return nullptr;
+}
+
+std::vector<const rcif::Symbol*> symbols_named(
+    const rcif::SymbolTable& symbols, const rcif::StringTable& strings,
+    rcif::SymbolKind kind, const std::string& name) {
+    std::vector<const rcif::Symbol*> result;
+    for (const rcif::Symbol& symbol : symbols.symbols) {
+        if (symbol.kind != kind) continue;
+        if (symbol.name_ref >= strings.size()) continue;
+        if (strings.at(static_cast<std::uint32_t>(symbol.name_ref)) == name) {
+            result.push_back(&symbol);
+        }
+    }
+    return result;
+}
+
+// Returns the Field item of a struct record whose name matches `field`.
+const rcif::TypeItem* struct_field_item(const rcif::TypeRecord& record,
+                                        const rcif::StringTable& strings,
+                                        const std::string& field) {
+    if (record.kind != rcif::TypeKind::Struct) return nullptr;
+    for (const rcif::TypeItem& item : record.items) {
+        if (item.role != rcif::TypeItemRole::Field) continue;
+        if (item.name_ref >= strings.size()) continue;
+        if (strings.at(static_cast<std::uint32_t>(item.name_ref)) == field) {
+            return &item;
         }
     }
     return nullptr;
@@ -6179,14 +6260,16 @@ void test_rvalue_reference_signature_target_kinds() {
 }
 
 void test_rvalue_reference_rejections() {
-    expect_rejected(
-        "rvalue reference parameter with struct target",
-        "struct S { int v; }\n"
-        "int f(S&& x) { return 0; }\n"
-        "int main() { return 0; }\n");
+    // Struct targets are now supported (see test_rvalue_reference_struct_*);
+    // arrays still have no value ABI and stay rejected.
     expect_rejected(
         "rvalue reference parameter with array target",
         "int f(int[2]&& x) { return 0; }\n"
+        "int main() { return 0; }\n");
+    expect_rejected(
+        "rvalue reference parameter with nominal array target",
+        "type Buffer char[16]\n"
+        "int f(Buffer&& x) { return 0; }\n"
         "int main() { return 0; }\n");
     auto int_type = rc::makeScalar(rc::TypeKind::Int);
     {
@@ -6503,10 +6586,16 @@ void test_pointer_rejections() {
             "int f(int x) { return x; }\nint main() { &f; return 0; }\n");
         expect_lowered(lowered, "address of function");
     }
-    expect_rejected("void pointer dereference",
-                    "int main() { int x = 1; void* p = &x; *p; return 0; }\n");
-    expect_rejected("void pointer indexing",
-                    "int main() { int x = 1; void* p = &x; p[0]; return 0; }\n");
+    // M0 §2: void* is not dereferenceable and does not support indexing.
+    // The checker rejects both before lowering now.
+    expect_compile_rejected(
+        "void pointer dereference",
+        "int main() { int x = 1; void* p = &x; *p; return 0; }\n",
+        "E_SEMA_DEREF_TYPE");
+    expect_compile_rejected(
+        "void pointer indexing",
+        "int main() { int x = 1; void* p = &x; p[0]; return 0; }\n",
+        "E_SEMA_INDEX_BASE");
     expect_rejected("pointer to void array",
                     "int main() { void[2]* p = nullptr; return 0; }\n");
     expect_rejected(
@@ -7670,6 +7759,492 @@ void test_exit_lowering() {
     }
 }
 
+void test_named_pointee_const_type_records() {
+    {
+        // Regression guard: a program without any const named target keeps
+        // the historical TYPES ids (int = 1, struct S = 2). The const variant
+        // is created lazily and never shifts these ids.
+        Lowered lowered = lower_source(
+            "struct S { int v; }\n"
+            "int main() { S s = {1}; s.v = 2; return s.v; }\n");
+        if (expect_lowered(lowered, "named type ids without const target")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::TypeRecord* int_record = types.find(1);
+            CHECK(int_record && int_record->kind == rcif::TypeKind::Int);
+            const rcif::TypeRecord* s_record =
+                named_type_record_with_flags(types, strings,
+                                             rcif::TypeKind::Struct, "S", 0);
+            CHECK(s_record != nullptr);
+            if (s_record) {
+                CHECK(s_record->type_id == 2);
+                CHECK(s_record->flags == 0);
+                CHECK(named_type_record_with_flags(
+                          types, strings, rcif::TypeKind::Struct, "S",
+                          rcif::kTypeFlagConst) == nullptr);
+                CHECK(count_named_type_records(
+                          types, strings, rcif::TypeKind::Struct, "S") == 1);
+            }
+        }
+    }
+    {
+        // `const S*` points at a distinct const-qualified Struct record; the
+        // non-const record keeps its old id.
+        Lowered lowered = lower_source(
+            "struct S { int v; }\n"
+            "int main() { const S s = {1}; const S* p = &s; return p->v; }\n");
+        if (expect_lowered(lowered, "const struct pointer type records")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::TypeRecord* plain =
+                named_type_record_with_flags(types, strings,
+                                             rcif::TypeKind::Struct, "S", 0);
+            const rcif::TypeRecord* qualified =
+                named_type_record_with_flags(types, strings,
+                                             rcif::TypeKind::Struct, "S",
+                                             rcif::kTypeFlagConst);
+            CHECK(plain != nullptr);
+            CHECK(qualified != nullptr);
+            if (plain && qualified) {
+                CHECK(plain->type_id == 2);
+                CHECK(plain->type_id != qualified->type_id);
+                CHECK(count_named_type_records(
+                          types, strings, rcif::TypeKind::Struct, "S") == 2);
+                CHECK(pointer_type_record(types, qualified->type_id, 0) !=
+                      nullptr);
+                CHECK(pointer_type_record(types, plain->type_id, 0) ==
+                      nullptr);
+                // The const record describes the same fields as the plain one.
+                CHECK(qualified->items.size() == plain->items.size());
+            }
+        }
+    }
+    {
+        // Const enum and const nominal targets also get their own records.
+        Lowered lowered = lower_source(
+            "enum Color { Red, Green }\n"
+            "type Num int\n"
+            "int main() {\n"
+            "    const Color c = Color::Red;\n"
+            "    const Num n = (Num)1;\n"
+            "    return (int)c + (int)n;\n"
+            "}\n");
+        if (expect_lowered(lowered, "const enum and nominal type records")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::StringTable strings = lowered.parsed.strings();
+            CHECK(named_type_record_with_flags(types, strings,
+                                               rcif::TypeKind::Enum, "Color",
+                                               0) != nullptr);
+            CHECK(named_type_record_with_flags(types, strings,
+                                               rcif::TypeKind::Enum, "Color",
+                                               rcif::kTypeFlagConst) != nullptr);
+            CHECK(count_named_type_records(
+                      types, strings, rcif::TypeKind::Enum, "Color") == 2);
+            CHECK(named_type_record_with_flags(types, strings,
+                                               rcif::TypeKind::Nominal, "Num",
+                                               0) != nullptr);
+            CHECK(named_type_record_with_flags(types, strings,
+                                               rcif::TypeKind::Nominal, "Num",
+                                               rcif::kTypeFlagConst) != nullptr);
+            CHECK(count_named_type_records(
+                      types, strings, rcif::TypeKind::Nominal, "Num") == 2);
+        }
+    }
+    {
+        // Recursive const pointer: `struct Node { const Node* next; }` needs a
+        // const Node placeholder while the non-const record is being built.
+        // Both records must end up with the same field type id, and that id
+        // must be the single Pointer(const Node) record.
+        Lowered lowered = lower_source(
+            "struct Node { int v; const Node* next; }\n"
+            "int readn(const Node* n) { return n->v; }\n"
+            "int main() {\n"
+            "    Node n = {1, nullptr};\n"
+            "    const Node c = {2, &n};\n"
+            "    return readn(&c) + readn(c.next);\n"
+            "}\n");
+        if (expect_lowered(lowered, "recursive const Node pointer")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::TypeRecord* plain =
+                named_type_record_with_flags(types, strings,
+                                             rcif::TypeKind::Struct, "Node", 0);
+            const rcif::TypeRecord* qualified =
+                named_type_record_with_flags(types, strings,
+                                             rcif::TypeKind::Struct, "Node",
+                                             rcif::kTypeFlagConst);
+            CHECK(plain != nullptr);
+            CHECK(qualified != nullptr);
+            if (plain && qualified) {
+                CHECK(plain->type_id != qualified->type_id);
+                CHECK(count_named_type_records(
+                          types, strings, rcif::TypeKind::Struct, "Node") == 2);
+                const rcif::TypeRecord* next_pointer =
+                    pointer_type_record(types, qualified->type_id, 0);
+                CHECK(next_pointer != nullptr);
+                if (next_pointer) {
+                    const rcif::TypeItem* plain_field =
+                        struct_field_item(*plain, strings, "next");
+                    const rcif::TypeItem* qualified_field =
+                        struct_field_item(*qualified, strings, "next");
+                    CHECK(plain_field != nullptr);
+                    CHECK(qualified_field != nullptr);
+                    if (plain_field && qualified_field) {
+                        CHECK(plain_field->type_id == next_pointer->type_id);
+                        CHECK(qualified_field->type_id == next_pointer->type_id);
+                    }
+                }
+                // readn's parameter type is the same const Node pointer.
+                const rcif::SymbolTable symbols = lowered.parsed.symbols();
+                const rcif::Symbol* readn = symbol_named(
+                    symbols, strings, rcif::SymbolKind::Function, "readn");
+                CHECK(readn != nullptr);
+                if (readn && next_pointer) {
+                    const rcif::TypeRecord* signature =
+                        types.find(readn->signature_ref);
+                    CHECK(signature && signature->items.size() == 2);
+                    if (signature && signature->items.size() == 2) {
+                        CHECK(signature->items[1].type_id ==
+                              next_pointer->type_id);
+                    }
+                }
+            }
+        }
+    }
+    {
+        // Overload selection by constness: S& / const S& / S* / const S* /
+        // S&& / const S&& must produce six distinct Function signatures whose
+        // parameter records are the distinct reference/pointer/rvalue records.
+        Lowered lowered = lower_source(
+            "struct S { int v; }\n"
+            "int pick(S& s) { return 1; }\n"
+            "int pick(const S& s) { return 2; }\n"
+            "int pick(S* p) { return 3; }\n"
+            "int pick(const S* p) { return 4; }\n"
+            "int pick(S&& s) { return 5; }\n"
+            "int pick(const S&& s) { return 6; }\n"
+            "S make() { S s = {0}; return s; }\n"
+            "const S makec() { S s = {0}; return s; }\n"
+            "int main() {\n"
+            "    S a = {0};\n"
+            "    const S b = {0};\n"
+            "    return pick(a) + pick(b) + pick(&a) + pick(&b) +\n"
+            "           pick(make()) + pick(makec());\n"
+            "}\n");
+        if (expect_lowered(lowered, "const overload signature records")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::SymbolTable symbols = lowered.parsed.symbols();
+            const rcif::TypeRecord* plain =
+                named_type_record_with_flags(types, strings,
+                                             rcif::TypeKind::Struct, "S", 0);
+            const rcif::TypeRecord* qualified =
+                named_type_record_with_flags(types, strings,
+                                             rcif::TypeKind::Struct, "S",
+                                             rcif::kTypeFlagConst);
+            CHECK(plain != nullptr);
+            CHECK(qualified != nullptr);
+            if (plain && qualified) {
+                const rcif::TypeRecord* ref_plain =
+                    reference_type_record(types, plain->type_id, 0);
+                const rcif::TypeRecord* ref_const =
+                    reference_type_record(types, qualified->type_id, 0);
+                const rcif::TypeRecord* ptr_plain =
+                    pointer_type_record(types, plain->type_id, 0);
+                const rcif::TypeRecord* ptr_const =
+                    pointer_type_record(types, qualified->type_id, 0);
+                const rcif::TypeRecord* rv_plain =
+                    rvalue_reference_type_record(types, plain->type_id, 0);
+                const rcif::TypeRecord* rv_const =
+                    rvalue_reference_type_record(types, qualified->type_id, 0);
+                CHECK(ref_plain != nullptr);
+                CHECK(ref_const != nullptr);
+                CHECK(ptr_plain != nullptr);
+                CHECK(ptr_const != nullptr);
+                CHECK(rv_plain != nullptr);
+                CHECK(rv_const != nullptr);
+                CHECK(count_type_kind(types, rcif::TypeKind::Reference) == 2);
+                CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) ==
+                      2);
+                const std::vector<const rcif::Symbol*> picks = symbols_named(
+                    symbols, strings, rcif::SymbolKind::Function, "pick");
+                CHECK(picks.size() == 6);
+                std::vector<std::uint64_t> signatures;
+                for (const rcif::Symbol* pick : picks) {
+                    signatures.push_back(pick->signature_ref);
+                }
+                for (std::size_t i = 0; i < signatures.size(); ++i) {
+                    for (std::size_t j = i + 1; j < signatures.size(); ++j) {
+                        CHECK(signatures[i] != signatures[j]);
+                    }
+                }
+                const std::uint64_t expected[6] = {
+                    ref_plain ? ref_plain->type_id : 0,
+                    ref_const ? ref_const->type_id : 0,
+                    ptr_plain ? ptr_plain->type_id : 0,
+                    ptr_const ? ptr_const->type_id : 0,
+                    rv_plain ? rv_plain->type_id : 0,
+                    rv_const ? rv_const->type_id : 0,
+                };
+                for (std::uint64_t expected_id : expected) {
+                    CHECK(expected_id != 0);
+                    std::size_t matches = 0;
+                    for (std::uint64_t signature_id : signatures) {
+                        const rcif::TypeRecord* signature =
+                            types.find(signature_id);
+                        if (!signature || signature->items.size() != 2) continue;
+                        if (signature->items[1].type_id == expected_id) {
+                            ++matches;
+                        }
+                    }
+                    CHECK(matches == 1);
+                }
+            }
+        }
+    }
+}
+
+void test_rvalue_reference_struct_targets() {
+    {
+        // S&& parameter: the caller materializes the returned struct into a
+        // hidden local temp and passes its address; the callee reads members
+        // through the bound reference.
+        Lowered lowered = lower_source(
+            "struct S { int v; int[2] arr; }\n"
+            "int take(S&& s) { return s.v + s.arr[0]; }\n"
+            "S make() { S s = {3, {4, 5}}; return s; }\n"
+            "int main() { return take(make()); }\n");
+        if (expect_lowered(lowered, "rvalue reference struct parameter")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::SymbolTable symbols = lowered.parsed.symbols();
+            const rcif::TypeRecord* s_record =
+                named_type_record_with_flags(types, strings,
+                                             rcif::TypeKind::Struct, "S", 0);
+            CHECK(s_record != nullptr);
+            if (s_record) {
+                const rcif::TypeRecord* rv =
+                    rvalue_reference_type_record(types, s_record->type_id, 0);
+                CHECK(rv != nullptr);
+                const rcif::Symbol* take = symbol_named(
+                    symbols, strings, rcif::SymbolKind::Function, "take");
+                CHECK(take != nullptr);
+                if (take && rv) {
+                    const rcif::TypeRecord* signature =
+                        types.find(take->signature_ref);
+                    CHECK(signature && signature->items.size() == 2);
+                    if (signature && signature->items.size() == 2) {
+                        CHECK(signature->items[1].type_id == rv->type_id);
+                    }
+                }
+            }
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 3);
+            if (module.functions.size() == 3) {
+                const rcif::Function& main_function = module.functions[2];
+                CHECK(main_function.local_count == 1);
+                // Materialize into the hidden temp: ADDR_LOCAL + STORE, then
+                // ADDR_LOCAL again to pass the temporary's address.
+                CHECK(count_opcode(main_function, rcif::Opcode::AddrLocal) ==
+                      2);
+                CHECK(count_opcode(main_function, rcif::Opcode::Store) == 1);
+                CHECK(count_opcode(main_function, rcif::Opcode::Call) == 2);
+            }
+        }
+    }
+    {
+        // const S&& parameter and S&& / const S&& returns all lower.
+        Lowered lowered = lower_source(
+            "struct S { int v; }\n"
+            "S make() { S s = {9}; return s; }\n"
+            "const S makec() { S s = {8}; return s; }\n"
+            "int take(S&& s) { return s.v; }\n"
+            "int takec(const S&& s) { return s.v; }\n"
+            "S&& pass() { return make(); }\n"
+            "const S&& passc() { return makec(); }\n"
+            "int main() {\n"
+            "    S&&() g = pass;\n"
+            "    const S&&() gc = passc;\n"
+            "    return take(make()) + takec(makec()) + g().v + gc().v;\n"
+            "}\n");
+        if (expect_lowered(lowered, "rvalue reference struct returns")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::SymbolTable symbols = lowered.parsed.symbols();
+            const rcif::TypeRecord* plain =
+                named_type_record_with_flags(types, strings,
+                                             rcif::TypeKind::Struct, "S", 0);
+            const rcif::TypeRecord* qualified =
+                named_type_record_with_flags(types, strings,
+                                             rcif::TypeKind::Struct, "S",
+                                             rcif::kTypeFlagConst);
+            CHECK(plain != nullptr);
+            CHECK(qualified != nullptr);
+            if (plain && qualified) {
+                const rcif::TypeRecord* rv_plain =
+                    rvalue_reference_type_record(types, plain->type_id, 0);
+                const rcif::TypeRecord* rv_const =
+                    rvalue_reference_type_record(types, qualified->type_id, 0);
+                CHECK(rv_plain != nullptr);
+                CHECK(rv_const != nullptr);
+                CHECK(count_type_kind(types, rcif::TypeKind::RvalueReference) ==
+                      2);
+                const rcif::Symbol* pass = symbol_named(
+                    symbols, strings, rcif::SymbolKind::Function, "pass");
+                const rcif::Symbol* passc = symbol_named(
+                    symbols, strings, rcif::SymbolKind::Function, "passc");
+                CHECK(pass != nullptr);
+                CHECK(passc != nullptr);
+                if (pass && passc && rv_plain && rv_const) {
+                    const rcif::TypeRecord* pass_sig =
+                        types.find(pass->signature_ref);
+                    const rcif::TypeRecord* passc_sig =
+                        types.find(passc->signature_ref);
+                    CHECK(pass_sig && pass_sig->items.size() == 1);
+                    CHECK(passc_sig && passc_sig->items.size() == 1);
+                    if (pass_sig && pass_sig->items.size() == 1) {
+                        CHECK(pass_sig->items[0].type_id == rv_plain->type_id);
+                    }
+                    if (passc_sig && passc_sig->items.size() == 1) {
+                        CHECK(passc_sig->items[0].type_id == rv_const->type_id);
+                    }
+                }
+            }
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(count_opcode(module.functions[0], rcif::Opcode::Ret) >= 1);
+        }
+    }
+    {
+        // Multiple rvalue-reference arguments each get their own hidden temp.
+        Lowered lowered = lower_source(
+            "struct S { int v; }\n"
+            "int sum(S&& a, const S&& b) { return a.v + b.v; }\n"
+            "S make() { S s = {3}; return s; }\n"
+            "const S makec() { S s = {4}; return s; }\n"
+            "int main() { return sum(make(), makec()); }\n");
+        if (expect_lowered(lowered, "rvalue reference struct multiple args")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::SymbolTable symbols = lowered.parsed.symbols();
+            const rcif::Symbol* sum = symbol_named(
+                symbols, strings, rcif::SymbolKind::Function, "sum");
+            CHECK(sum != nullptr);
+            if (sum) {
+                const rcif::TypeRecord* signature =
+                    types.find(sum->signature_ref);
+                CHECK(signature && signature->items.size() == 3);
+                if (signature && signature->items.size() == 3) {
+                    const rcif::TypeRecord* first =
+                        types.find(signature->items[1].type_id);
+                    const rcif::TypeRecord* second =
+                        types.find(signature->items[2].type_id);
+                    CHECK(first &&
+                          first->kind == rcif::TypeKind::RvalueReference);
+                    CHECK(second &&
+                          second->kind == rcif::TypeKind::RvalueReference);
+                    if (first && second) {
+                        CHECK(first->base_type_id != second->base_type_id);
+                    }
+                }
+            }
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 4);
+            if (module.functions.size() == 4) {
+                const rcif::Function& main_function = module.functions[3];
+                CHECK(main_function.local_count == 2);
+                // Two hidden temps: two ADDR_LOCAL+STORE pairs plus the two
+                // ADDR_LOCAL address pushes.
+                CHECK(count_opcode(main_function, rcif::Opcode::AddrLocal) ==
+                      4);
+                CHECK(count_opcode(main_function, rcif::Opcode::Store) == 2);
+            }
+        }
+    }
+    {
+        // Function-value signatures with RvalueReference(Struct) parameters
+        // and returns: direct values, pointers and function-value parameters.
+        Lowered lowered = lower_source(
+            "struct S { int v; }\n"
+            "int take(S&& s) { return s.v; }\n"
+            "int takec(const S&& s) { return s.v + 100; }\n"
+            "S make() { S s = {9}; return s; }\n"
+            "const S makec() { S s = {8}; return s; }\n"
+            "int apply(int(S&&) f) { return f(make()); }\n"
+            "int applyc(int(const S&&) f) { return f(makec()); }\n"
+            "int main() {\n"
+            "    int(S&&) g = take;\n"
+            "    int(const S&&) gc = takec;\n"
+            "    int(S&&)* p = &take;\n"
+            "    return g(make()) + (*p)(make()) + apply(take) +\n"
+            "           gc(makec()) + applyc(takec);\n"
+            "}\n");
+        if (expect_lowered(lowered, "rvalue reference struct function values")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::SymbolTable symbols = lowered.parsed.symbols();
+            const rcif::TypeRecord* plain =
+                named_type_record_with_flags(types, strings,
+                                             rcif::TypeKind::Struct, "S", 0);
+            const rcif::TypeRecord* qualified =
+                named_type_record_with_flags(types, strings,
+                                             rcif::TypeKind::Struct, "S",
+                                             rcif::kTypeFlagConst);
+            CHECK(plain != nullptr);
+            CHECK(qualified != nullptr);
+            if (plain && qualified) {
+                const rcif::TypeRecord* rv_plain =
+                    rvalue_reference_type_record(types, plain->type_id, 0);
+                const rcif::TypeRecord* rv_const =
+                    rvalue_reference_type_record(types, qualified->type_id, 0);
+                CHECK(rv_plain != nullptr);
+                CHECK(rv_const != nullptr);
+                const rcif::Symbol* apply = symbol_named(
+                    symbols, strings, rcif::SymbolKind::Function, "apply");
+                const rcif::Symbol* applyc = symbol_named(
+                    symbols, strings, rcif::SymbolKind::Function, "applyc");
+                CHECK(apply != nullptr);
+                CHECK(applyc != nullptr);
+                if (apply && applyc && rv_plain && rv_const) {
+                    const rcif::TypeRecord* apply_sig =
+                        types.find(apply->signature_ref);
+                    CHECK(apply_sig && apply_sig->items.size() == 2);
+                    if (apply_sig && apply_sig->items.size() == 2) {
+                        const rcif::TypeRecord* function_param =
+                            types.find(apply_sig->items[1].type_id);
+                        CHECK(function_param &&
+                              function_param->kind ==
+                                  rcif::TypeKind::Function);
+                        if (function_param &&
+                            function_param->items.size() == 2) {
+                            CHECK(function_param->items[1].type_id ==
+                                  rv_plain->type_id);
+                        }
+                    }
+                    const rcif::TypeRecord* applyc_sig =
+                        types.find(applyc->signature_ref);
+                    CHECK(applyc_sig && applyc_sig->items.size() == 2);
+                    if (applyc_sig && applyc_sig->items.size() == 2) {
+                        const rcif::TypeRecord* function_param =
+                            types.find(applyc_sig->items[1].type_id);
+                        CHECK(function_param &&
+                              function_param->kind ==
+                                  rcif::TypeKind::Function);
+                        if (function_param &&
+                            function_param->items.size() == 2) {
+                            CHECK(function_param->items[1].type_id ==
+                                  rv_const->type_id);
+                        }
+                    }
+                }
+            }
+            const rcif::IrModule module = lowered.parsed.ir();
+            const rcif::Function& main_function = module.functions.back();
+            CHECK(count_opcode(main_function, rcif::Opcode::LoadFunc) >= 3);
+            CHECK(count_opcode(main_function, rcif::Opcode::CallIndirect) >= 1);
+        }
+    }
+}
+
 void test_host_import_lowering() {
     {
         Lowered lowered = lower_source(
@@ -7869,12 +8444,199 @@ void test_host_import_lowering() {
         }
     }
     {
-        // Only direct host calls are supported: a host function value or
-        // function pointer use is rejected before any import is created.
-        expect_rejected("host function value",
-                        "int main() { int(int) f = print; return 0; }");
-        expect_rejected("host function pointer",
-                        "int main() { int(int)* fp = &print; return (*fp)(1); }");
+        // Host function values (M0 surface): `print` used as a function value
+        // lowers to a synthesized hidden wrapper function whose body is the
+        // direct CALL_NATIVE. The wrapper gets a real symbol so LoadFunc can
+        // take its code address; no new import kind/opcode is introduced.
+        Lowered lowered = lower_source(
+            "int main() { int(int) f = print; int r = f(3); return r; }\n");
+        if (expect_lowered(lowered, "host function value wrapper")) {
+            const rcif::ImportTable imports = lowered.parsed.imports();
+            CHECK(imports.imports.size() == 1);
+            if (imports.imports.size() == 1) {
+                CHECK(imports.imports[0].import_id == 1);
+                CHECK(imports.imports[0].kind == 0);
+            }
+            const rcif::StringTable strings = lowered.parsed.strings();
+            CHECK(strings_contain(strings, "print"));
+            CHECK(strings_contain(strings, "$host$value$print"));
+            const rcif::SymbolTable symbols = lowered.parsed.symbols();
+            CHECK(symbols.size() == 2);
+            const rcif::Symbol* wrapper = symbol_named(
+                symbols, strings, rcif::SymbolKind::Function,
+                "$host$value$print");
+            CHECK(wrapper != nullptr);
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 2);
+            if (module.functions.size() == 2 && wrapper) {
+                const rcif::Function& main_function = module.functions[0];
+                const rcif::Function& wrapper_function = module.functions[1];
+                CHECK(main_function.func_id == 1);
+                CHECK(wrapper_function.func_id == 2);
+                CHECK(wrapper_function.symbol_id == wrapper->symbol_id);
+                CHECK(count_opcode(main_function, rcif::Opcode::LoadFunc) == 1);
+                CHECK(count_opcode(main_function, rcif::Opcode::CallIndirect) == 1);
+                CHECK(count_opcode(main_function, rcif::Opcode::CallNative) == 0);
+                CHECK(count_opcode(wrapper_function, rcif::Opcode::CallNative) == 1);
+                CHECK(count_opcode(wrapper_function, rcif::Opcode::LoadFunc) == 0);
+                // The LoadFunc operand names the wrapper's symbol id.
+                const rcif::Block* main_block = block_with_id(main_function, 0);
+                if (main_block) {
+                    bool load_uses_wrapper = false;
+                    for (const rcif::Instruction& instruction :
+                         main_block->instructions) {
+                        if (instruction.opcode != op(rcif::Opcode::LoadFunc)) continue;
+                        if (instruction.operands.size() == 1 &&
+                            instruction.operands[0].kind ==
+                                rcif::OperandKind::SymbolId &&
+                            instruction.operands[0].value ==
+                                wrapper->symbol_id) {
+                            load_uses_wrapper = true;
+                        }
+                    }
+                    CHECK(load_uses_wrapper);
+                }
+                // Wrapper signature is int(int), the same Function record the
+                // checker used for the host function value expression.
+                const rcif::TypeRecord* wrapper_type =
+                    lowered.parsed.types().find(wrapper->signature_ref);
+                CHECK(wrapper_type &&
+                      wrapper_type->kind == rcif::TypeKind::Function);
+                if (wrapper_type) {
+                    CHECK(wrapper_type->items.size() == 2);
+                    if (wrapper_type->items.size() == 2) {
+                        CHECK(wrapper_type->items[0].role ==
+                              rcif::TypeItemRole::Return);
+                        CHECK(wrapper_type->items[1].role ==
+                              rcif::TypeItemRole::Parameter);
+                    }
+                }
+            }
+        }
+    }
+    {
+        // `&print` produces a Pointer(Function) function value whose code
+        // address is the wrapper, and the indirect call goes through the
+        // normal CALL_INDIRECT path.
+        Lowered lowered = lower_source(
+            "int main() { int(int)* fp = &print; return (*fp)(1); }\n");
+        if (expect_lowered(lowered, "host function pointer wrapper")) {
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::SymbolTable symbols = lowered.parsed.symbols();
+            CHECK(symbol_named(symbols, strings, rcif::SymbolKind::Function,
+                               "$host$value$print") != nullptr);
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 2);
+            if (module.functions.size() == 2) {
+                CHECK(count_opcode(module.functions[0],
+                                   rcif::Opcode::LoadFunc) == 1);
+                CHECK(count_opcode(module.functions[0],
+                                   rcif::Opcode::CallIndirect) == 1);
+                CHECK(count_opcode(module.functions[1],
+                                   rcif::Opcode::CallNative) == 1);
+            }
+            CHECK(lowered.parsed.imports().imports.size() == 1);
+        }
+    }
+    {
+        // A host function value used in a global initializer is discovered by
+        // the wrapper scan and initialized by the hidden global-init function.
+        Lowered lowered = lower_source(
+            "int(int) g = print;\n"
+            "int main() { return g(2); }\n");
+        if (expect_lowered(lowered, "host function value global")) {
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::SymbolTable symbols = lowered.parsed.symbols();
+            CHECK(symbol_named(symbols, strings, rcif::SymbolKind::Function,
+                               "$host$value$print") != nullptr);
+            const rcif::IrModule module = lowered.parsed.ir();
+            // main + wrapper + hidden global-init function.
+            CHECK(module.functions.size() == 3);
+            if (module.functions.size() == 3) {
+                CHECK(count_opcode(module.functions[0],
+                                   rcif::Opcode::CallIndirect) == 1);
+                CHECK(count_opcode(module.functions[1],
+                                   rcif::Opcode::CallNative) == 1);
+                CHECK(count_opcode(module.functions[2],
+                                   rcif::Opcode::LoadFunc) == 1);
+            }
+            CHECK(lowered.parsed.globals().globals.size() == 1);
+            if (lowered.parsed.globals().globals.size() == 1) {
+                CHECK(lowered.parsed.globals().globals[0].init_kind ==
+                      rcif::GlobalInitKind::Function);
+            }
+        }
+    }
+    {
+        // Custom host with a void return and two parameters: the wrapper
+        // mirrors the host signature and forwards both arguments by name.
+        rc::HostTable hosts;
+        rc::HostFunction emit;
+        emit.name = "emit2";
+        emit.return_type = rc::makeScalar(rc::TypeKind::Void);
+        emit.param_types.push_back(rc::makeScalar(rc::TypeKind::Int));
+        emit.param_types.push_back(rc::makeScalar(rc::TypeKind::Int));
+        hosts.push_back(emit);
+        Lowered lowered = lower_source_with_hosts(
+            "int main() { void(int, int) f = emit2; f(1, 2); return 0; }\n",
+            hosts);
+        if (expect_lowered(lowered, "host void two-parameter wrapper")) {
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::SymbolTable symbols = lowered.parsed.symbols();
+            const rcif::Symbol* wrapper = symbol_named(
+                symbols, strings, rcif::SymbolKind::Function,
+                "$host$value$emit2");
+            CHECK(wrapper != nullptr);
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 2);
+            if (module.functions.size() == 2) {
+                CHECK(count_opcode(module.functions[1],
+                                   rcif::Opcode::CallNative) == 1);
+                const rcif::Block* wrapper_block =
+                    block_with_id(module.functions[1], 0);
+                if (wrapper_block) {
+                    bool void_ret = false;
+                    for (const rcif::Instruction& instruction :
+                         wrapper_block->instructions) {
+                        if (instruction.opcode == op(rcif::Opcode::Ret) &&
+                            instruction.type_ref == 0) {
+                            void_ret = true;
+                        }
+                    }
+                    CHECK(void_ret);
+                }
+            }
+            CHECK(lowered.parsed.imports().imports.size() == 1);
+        }
+    }
+    {
+        // Host reference parameter used as a function value: the wrapper
+        // keeps the Reference record and forwards the bound address.
+        rc::HostTable hosts;
+        rc::HostFunction setter;
+        setter.name = "setval";
+        setter.return_type = rc::makeScalar(rc::TypeKind::Void);
+        setter.param_types.push_back(
+            rc::makeReference(rc::makeScalar(rc::TypeKind::Int), false));
+        hosts.push_back(setter);
+        Lowered lowered = lower_source_with_hosts(
+            "int main() { int x = 1; void(int&) f = setval; f(x); return x; }\n",
+            hosts);
+        if (expect_lowered(lowered, "host reference parameter wrapper")) {
+            const rcif::StringTable strings = lowered.parsed.strings();
+            const rcif::SymbolTable symbols = lowered.parsed.symbols();
+            CHECK(symbol_named(symbols, strings, rcif::SymbolKind::Function,
+                               "$host$value$setval") != nullptr);
+            const rcif::TypeTable types = lowered.parsed.types();
+            CHECK(count_type_kind(types, rcif::TypeKind::Reference) >= 1);
+            CHECK(lowered.parsed.imports().imports.size() == 1);
+            const rcif::IrModule module = lowered.parsed.ir();
+            CHECK(module.functions.size() == 2);
+            if (module.functions.size() == 2) {
+                CHECK(count_opcode(module.functions[1],
+                                   rcif::Opcode::CallNative) == 1);
+            }
+        }
     }
 }
 
@@ -9340,6 +10102,8 @@ int main() {
     test_nominal_pointer_casts_and_type_table();
     test_nominal_pointer_parameters_and_nominal_array_pointers();
     test_nominal_array_and_pointer_unsupported_cases();
+    test_named_pointee_const_type_records();
+    test_rvalue_reference_struct_targets();
     test_host_import_lowering();
 
     std::cout << passed << " passed, " << failed << " failed\n";

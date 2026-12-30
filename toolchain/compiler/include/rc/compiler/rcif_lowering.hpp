@@ -14,8 +14,10 @@
 // lvalue reference types (T&) over every representable non-reference target
 // type (scalar, enum, nominal-scalar, struct, fixed array and pointer),
 // rvalue reference types (T&&) in function parameters and returns over scalar,
-// enum, nominal-scalar and pointer targets, and one hidden module global-init
-// function for globals whose initializers cannot be represented as Zero/Const.
+// enum, nominal-scalar, pointer and struct targets, host function values and
+// function pointers represented by synthesized hidden wrapper functions, and
+// one hidden module global-init function for globals whose initializers cannot
+// be represented as Zero/Const.
 //
 // Entry point:
 //   bool lower_to_rcif(const Program&, const HostTable&, RcifFile&, Diagnostics&);
@@ -30,9 +32,10 @@
 //   * true: the output RcifFile holds the complete .rci image description with
 //     header required_features = kFeatureCore, target_id = Portable, and the
 //     IR/STRINGS/CONST/TYPES/SYMBOLS/IMPORTS/DEPENDS/GLOBALS segments set.
-//     IMPORTS holds one record per directly called host function (empty when
-//     no host is called), DEPENDS is empty, and GLOBALS holds the supported
-//     globals. EXPORTS, DOCS and all optional segments are absent.
+//     IMPORTS holds one record per host function directly called or reached
+//     through a synthesized host-value wrapper (empty when no host is used),
+//     DEPENDS is empty, and GLOBALS holds the supported globals. EXPORTS, DOCS
+//     and all optional segments are absent.
 //   * false: the output is reset to an empty RcifFile and Diagnostics receives
 //     at least one E_LOWER_UNSUPPORTED diagnostic with a source location.
 //     Every rejection caused by this pass uses exactly that code.
@@ -46,8 +49,8 @@
 //     types, pointer types over representable pointees, struct types passed
 //     and returned by value, lvalue references
 //     (T&) over those types plus structs, fixed arrays and pointers, and
-//     rvalue references (T&&) over scalar, enum, nominal-scalar and pointer
-//     targets. A pointer value is an 8-byte scalar-like value; a function
+//     rvalue references (T&&) over scalar, enum, nominal-scalar, pointer and
+//     struct targets. A pointer value is an 8-byte scalar-like value; a function
 //     value is an 8-byte function/code address and a function pointer is an
 //     8-byte Pointer(Function) value; an lvalue reference is part of the
 //     Function type and Symbol signature and is passed and returned as an
@@ -159,8 +162,10 @@
 //     CALL_INDIRECT, not CALL; a function pointer can only be called through
 //     `(*fp)(...)` because the checker rejects `fp(...)`. Function values are
 //     not array elements (the checker rejects them); arrays of function
-//     pointers are allowed. Functions from declarations without a body and
-//     host functions cannot be used as values/addresses;
+//     pointers are allowed. Functions from declarations without a body cannot
+//     be used as values/addresses; a host function used as a value/address is
+//     supported through a synthesized hidden wrapper function (see "Host
+//     function values" below);
 //   * `nullptr` (ExprKind::NullLiteral with null_value false) in pointer value
 //     contexts as a Constant::Null typed as the pointer (D17 CONST). `null`
 //     (null_value true) stays the ordinary zero/aggregate-zero value and is
@@ -275,10 +280,14 @@
 //     lower_to_rcif (for example print). A direct host call lowers to D17
 //     CALL_NATIVE with an ImportId operand. Host arguments and the result use
 //     the HostFunction signature; a void result yields type_ref 0 and an
-//     expression statement discards a non-void result with POP. Host function
-//     values, host function pointers and indirect calls through them remain
-//     rejected: only a direct named call is supported. Host calls never use
-//     the program-function CALL form and add no SYMBOLS entry;
+//     expression statement discards a non-void result with POP. A host function
+//     used as a value or `&host` is lowered through a synthesized hidden
+//     wrapper function (its body is exactly the direct CALL_NATIVE); the
+//     wrapper's symbol is the code address used by LoadFunc and indirect calls
+//     use the ordinary CALL_INDIRECT path. Host calls never use the
+//     program-function CALL form. A host function used only for direct calls
+//     adds no SYMBOLS entry; a host used as a value adds one hidden wrapper
+//     Symbol;
 //   * ternary `cond ? a : b` with checker-resolved condition (bool) and
 //     result/common type. The condition is evaluated once, COND_BR selects
 //     exactly one branch (short-circuit), each branch value is converted to
@@ -361,9 +370,9 @@
 //     are rejected even if a hand-built checker Program supplies them, and an
 //     rvalue reference is never used as a local binding: only the hidden
 //     caller temporary uses an ordinary local slot. Rvalue references whose
-//     target is an array, struct, nominal-composite (a nominal whose base is a
-//     struct), function, another reference or void are rejected; only scalar,
-//     enum, nominal-scalar and pointer targets are representable. These
+//     target is an array, nominal-composite (a nominal whose base is a
+//     struct), function, another reference or void are rejected; scalar, enum,
+//     nominal-scalar, pointer and true struct targets are representable. These
 //     checks use explicit diagnostics;
 //   * references whose target is void, function, another reference (an
 //     unfolded `T& &`), a nominal-composite type (a nominal whose base is a
@@ -374,8 +383,8 @@
 //     rejects most of these; the lowerer keeps its own guards for hand-built
 //     Programs;
 //   * function values as array elements (the checker rejects them; arrays of
-//     function pointers are allowed), function values/addresses for
-//     declarations without a body, and host function values/pointers;
+//     function pointers are allowed) and function values/addresses for
+//     declarations without a body;
 //   * struct fields whose type is a reference, void, an unsupported pointer
 //     (pointer to reference/nominal-composite/unsupported array), an array of
 //     an unsupported element type, an array of arrays, an array of function
@@ -419,10 +428,10 @@
 //     zero value; it is never a pointer and is rejected for pointer targets
 //     (hand-built Programs are guarded). `nullptr` is the pointer-only null
 //     literal;
-//   * indirect host usage: host function values, host function pointers,
-//     `&host`, passing/returning a host function as a value, and indirect
-//     calls through host function values/pointers. Only direct named host calls
-//     are lowered;
+//   * host reference returns: a host import has no reference-return ABI. The
+//     checker rejects such a HostTable entry and ensure_host_import keeps an
+//     independent guard for hand-built Programs. Host reference parameters are
+//     still representable as reference imports;
 //   * calls that do not resolve to a definition in this Program or to a host
 //     function in the supplied HostTable, and calls to declarations without a
 //     body;
@@ -904,9 +913,15 @@
 //     checker permits them at all); a call returning an lvalue reference keeps
 //     the existing address-producing behavior.
 //   * The target of an rvalue reference is limited to a supported scalar,
-//     enum, nominal-scalar or pointer type. Array, struct, nominal-composite,
-//     function, reference and void targets are rejected with
-//     E_LOWER_UNSUPPORTED even for hand-built Programs.
+//     enum, nominal-scalar, pointer or true struct type. A struct target uses
+//     the existing aggregate value path: the caller materializes the aggregate
+//     into the hidden local temp (aggregate STORE), the callee reads members
+//     through the bound reference address, and an rvalue-reference return sends
+//     the aggregate value through RET/CALL. Array, nominal-composite, function,
+//     reference and void targets are rejected with E_LOWER_UNSUPPORTED even for
+//     hand-built Programs. (Nominal-struct targets are not checker-reachable;
+//     a hand-built Program still cannot represent them because nominal
+//     composites have no aggregate value ABI.)
 // Rvalue references are not accepted for locals, globals, struct fields,
 // array elements or `auto&&`; those positions are rejected explicitly. Rvalue
 // reference casts and rvalue-reference-parameter defaults remain rejected.
@@ -985,19 +1000,31 @@
 //      their run-time representation is the same Pointer(target) address
 //      binding (parameters) or the target value (returns) described above.
 // Named records:
+//   * D17 named pointee const: a const-qualified Struct/Enum/Nominal target
+//     interns a separate TypeRecord with the same kind/name/items and
+//     kTypeFlagConst set. The non-const record keeps its historical id and is
+//     still interned eagerly for every named type; the const variant is created
+//     lazily on first use (in a ":c" key namespace). Programs that never mention
+//     a const named target therefore keep byte-identical TYPES tables and ids.
+//     Recursive const references (`struct Node { const Node* next; }`) use an
+//     independent placeholder for the const variant, so both records end up
+//     sharing one Pointer(const Node) field type. This makes `const S*`,
+//     `const S&`, `const S&&` and the corresponding function signatures /
+//     overloads IR-distinct from their non-const counterparts.
 //   * Struct: kind Struct, name_ref -> fully qualified name, base_type_id 0,
-//     flags 0, Field items in declaration order. Each Field item has name_ref
-//     -> field name, type_id -> the field's type, flags 0 and visibility 0.
+//     flags 0 (non-const) or kTypeFlagConst (const variant), Field items in
+//     declaration order. Each Field item has name_ref -> field name, type_id ->
+//     the field's type, flags 0 and visibility 0.
 //   * Enum: kind Enum, name_ref -> fully qualified name, base_type_id -> the
-//     signed int type, flags 0, EnumValue items in declaration order. Each
-//     EnumValue item has name_ref -> member name and value_bits = the member's
-//     value as a two's-complement u64.
+//     signed int type, flags 0 or kTypeFlagConst, EnumValue items in
+//     declaration order. Each EnumValue item has name_ref -> member name and
+//     value_bits = the member's value as a two's-complement u64.
 //   * Nominal: kind Nominal, name_ref -> fully qualified name, base_type_id ->
 //     the underlying scalar/enum/nominal-scalar/struct/pointer/fixed-array type
 //     (or the underlying named type for a nominal chain); a nominal over a
 //     pointer keeps the Pointer record (including Pointer(Function) for the
 //     Callback-style nominal), and a nominal over a fixed array keeps the Array
-//     record. flags 0, no items.
+//     record. flags 0 or kTypeFlagConst, no items.
 //   * Function: kind Function, name_ref 0, base_type_id 0, flags 0, a Return
 //     item followed by Parameter items in declaration order (the same item
 //     shape as a symbol signature). Function value TypeRecords are 8-byte value
@@ -1014,13 +1041,11 @@
 //     scalar, enum, nominal-scalar, struct, pointer, void, base-pointer
 //     nominal, function or fixed array record), name_ref 0, no items, flags 0 or
 //     kTypeFlagConst when the pointer node itself is const. A Pointer whose
-//     base is a Function record is a function pointer. Const on the pointee is carried by the pointee's
-//     own type record (for example `const int*` has a Pointer whose
-//     base_type_id names the const Int record). Const on a named pointee
-//     follows the existing named-record rule below (no separate const record
-//     is created), so the checker-level const distinction on a named pointee is
-//     not encoded by a second TYPES record. A pointer record's own const flag
-//     is not part of its value type (object constness), matching the checker's
+//     base is a Function record is a function pointer. Const on the pointee is
+//     carried by the pointee's own type record (for example `const int*` has a
+//     Pointer whose base_type_id names the const Int record, and `const S*`
+//     names the const Struct S record). A pointer record's own const flag is
+//     not part of its value type (object constness), matching the checker's
 //     same_type rule.
 //   * Reference: kind Reference, base_type_id -> the target type (scalar, enum,
 //     nominal-scalar, struct, fixed array or pointer record), name_ref 0, no
@@ -1028,22 +1053,23 @@
 //     (normally clear). Const applies to the node it directly prefixes, so
 //     `const int&` is Reference(base = const Int) with the Reference flags
 //     clear, matching the D17 format convention; the target's constness is
-//     carried by the target record. As for pointers, a named target has no
-//     separate const record in this pass.
+//     carried by the target record. Named targets now have a const variant
+//     record, so `const S&` and `S&` are distinct Reference records.
 //   * RvalueReference: kind RvalueReference, base_type_id -> the target type
-//     (scalar, enum, nominal-scalar or pointer record), name_ref 0, no items,
-//     flags 0 or kTypeFlagConst for the node's own const (normally clear).
-//     Const applies to the node it directly prefixes, so `const int&&` is
-//     RvalueReference(base = const Int) with the node flags clear; the target
+//     (scalar, enum, nominal-scalar, pointer or struct record), name_ref 0, no
+//     items, flags 0 or kTypeFlagConst for the node's own const (normally
+//     clear). Const applies to the node it directly prefixes, so
+//     `const int&&` is RvalueReference(base = const Int) with the node flags
+//     clear, and `const S&&` uses the const Struct S target record; the target
 //     record carries the target's constness. Like Reference, an
 //     RvalueReference record is emitted only for function signatures (and any
 //     other reference metadata); it is never used as the type of an ordinary
 //     local slot or a value-producing CALL/RET. The record is interned
 //     separately from Reference so `T&` and `T&&` function types never
 //     collide.
-// Named records carry flags 0; const qualification on a named value is not
-// encoded as a second named record. Scalar records carry the const and
-// unsigned flags of the resolved checker types; the Void record has no flags.
+// Named records carry flags 0 for the non-const variant and kTypeFlagConst for
+// the const variant. Scalar records carry the const and unsigned flags of the
+// resolved checker types; the Void record has no flags.
 // No canonical TypeId bytes are used for local IR references.
 //
 // CONST contains the Zero/Const global initializer constants first (in global
@@ -1082,8 +1108,22 @@
 // (GlobalInitKind::Const for scalars/enums/nominal scalars, Zero for
 // aggregates). Direct host calls add host function TypeTable records (Function
 // kind, the same Return+Parameter item shape as program functions) and STRINGS
-// entries for the host name and the provider string "host"; they add no
-// SYMBOLS entries.
+// entries for the host name and the provider string "host"; a host function
+// used only as a direct call adds no SYMBOLS entry.
+//
+// Host function values (M0 surface): a checker-resolved host name used as a
+// value (`int(int) f = print;`, `&print`, a host function passed as an argument
+// or stored in a global/field/array) is lowered through a synthesized hidden
+// wrapper function, one per distinct host, in first-use order. The scan runs
+// before build_tables so wrapper function/symbol ids follow all user function
+// ids and precede the hidden global-init function. Each wrapper has the host
+// signature, name "$host$value$<host>" (a '$' cannot appear in a source
+// identifier), a real Symbol (so LoadFunc takes its code address) and a body
+// that is exactly a direct CALL_NATIVE to the host followed by RET. No new
+// import kind, opcode or ABI is introduced: the wrapper's own body internals
+// the host import at the normal first-call point for host imports, and
+// indirect calls take the ordinary CALL_INDIRECT path. Programs that never use
+// a host function as a value gain no wrapper, function id, symbol or import.
 //
 // This pass never emits NOP, FIELD, ELEM, EXTRACT, MAKE_RECORD, LAND/LOR,
 // SWITCH, exception ops or TYPEID. The only D17 opcodes it emits are:

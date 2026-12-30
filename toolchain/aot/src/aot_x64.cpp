@@ -84,8 +84,19 @@ struct LocalSlotInfo {
     TypeInfo type;
     U64 size = 8;
     U64 align = 8;
-    U64 disp = 0; // address = rbp - disp
+    U64 disp = 0; // stack slot address = rbp - disp
     bool known = false;
+
+    // Addressable-lifetime storage (M0.1).  A local whose address is taken
+    // (ADDR_LOCAL) and every aggregate local lives in a per-activation heap
+    // block owned by the function frame, so a pointer/reference to it stays
+    // valid after the frame returns.  For those locals the stack slot at
+    // rbp-disp holds only the 8-byte address of the object; the address is
+    // heap_base + heap_offset.  Other locals stay inline on the stack and
+    // disp addresses the object itself.  The heap block is never freed (the
+    // program-lifetime storage of the M0 interpreter has the same rule).
+    bool heap = false;
+    U64 heap_offset = 0;
 };
 
 struct FunctionSig {
@@ -111,7 +122,8 @@ struct FunctionPlan {
     std::vector<U64> param_offsets; // incoming argument offset from rbp
     std::vector<U64> param_sizes;   // argument slot bytes
     std::vector<LocalSlotInfo> locals;
-    U64 local_bytes = 0;
+    U64 local_bytes = 0; // inline stack bytes (heap locals keep only a pointer)
+    U64 heap_bytes = 0;  // per-activation heap block for addressable locals
 };
 
 struct GlobalPlan {
@@ -239,6 +251,72 @@ U64 align_up(U64 value, U64 alignment) {
         return std::numeric_limits<U64>::max();
     }
     return (value + mask) & ~mask;
+}
+
+// Structured runtime-error surface (M0.1).  Every generated runtime failure
+// writes one canonical diagnostic line to stderr and exits with status 1
+// instead of calling abort().  The code names follow the M0 interpreter; the
+// two codes marked AOT-only have no M0 twin because the M0 interpreter's
+// storage never fails to allocate and its function values cannot point at
+// data.  The diagnostic format is the one the M0 CLI prints:
+//   runtime error[<CODE>]: <message>\n
+struct RuntimeErrorDef {
+    const char* suffix; // labels are .Lrc_rt_<suffix> / .Lrc_err_<suffix>
+    const char* code;
+    const char* message;
+};
+
+const RuntimeErrorDef kRuntimeErrors[] = {
+    {"div_zero", "E_RUNTIME_DIV_ZERO", "division by zero"},
+    {"overflow", "E_RUNTIME_OVERFLOW", "integer division overflow"},
+    {"shift", "E_RUNTIME_SHIFT", "shift count out of range"},
+    {"float_to_int", "E_RUNTIME_FLOAT_TO_INT",
+     "float-to-integer conversion is out of range"},
+    {"null", "E_RUNTIME_NULL", "null pointer dereference"},
+    {"bounds_array", "E_RUNTIME_BOUNDS", "array index out of bounds"},
+    {"bounds_pointer", "E_RUNTIME_BOUNDS", "pointer index out of bounds"},
+    {"null_function", "E_RUNTIME_NULL_FUNCTION",
+     "call through an empty function value"},
+    // AOT-only: the generated admission helper rejects a non-entry target
+    // (a data or interior address forged through an explicit cast).
+    {"bad_function", "E_RUNTIME_BAD_FUNCTION",
+     "call through an invalid function value"},
+    {"internal", "E_RUNTIME_INTERNAL",
+     "reached an unreachable program point"},
+    // AOT-only: the addressable-local heap block could not be allocated.
+    {"out_of_memory", "E_RUNTIME_OUT_OF_MEMORY",
+     "cannot allocate local storage"},
+};
+
+std::string runtime_stub_label(const char* suffix) {
+    return std::string(".Lrc_rt_") + suffix;
+}
+
+std::string runtime_message_label(const char* suffix) {
+    return std::string(".Lrc_err_") + suffix;
+}
+
+std::string runtime_diagnostic(const RuntimeErrorDef& def) {
+    return std::string("runtime error[") + def.code + "]: " + def.message +
+           "\n";
+}
+
+// GNU as string literal for a diagnostic line (only the escapes the canonical
+// messages can contain are produced).
+std::string asm_string_literal(const std::string& text) {
+    std::string out = "\"";
+    for (char ch : text) {
+        switch (ch) {
+        case '\\': out += "\\\\"; break;
+        case '"': out += "\\\""; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default: out.push_back(ch); break;
+        }
+    }
+    out.push_back('"');
+    return out;
 }
 
 // Memory width of a resolved D17 value type (the D37 VM's scalar_byte_size /
@@ -1451,7 +1529,10 @@ bool Generator::prepare_frames() {
         }
 
         // Recover every local slot's declared type from its address/load
-        // instructions (RCIF1 has no local declaration table).
+        // instructions (RCIF1 has no local declaration table).  ADDR_LOCAL
+        // also marks the slot as addressable: only those locals (plus all
+        // aggregate locals) need lifetime storage beyond the native frame.
+        std::vector<bool> address_taken(plan.locals.size(), false);
         for (const rcif::Block& block : function.blocks) {
             for (std::size_t index = 0; index < block.instructions.size();
                  ++index) {
@@ -1483,6 +1564,8 @@ bool Generator::prepare_frames() {
                                       "ADDR_LOCAL")) {
                         return false;
                     }
+                    address_taken[static_cast<std::size_t>(
+                        instruction.operands[0].value)] = true;
                     break;
                 }
                 case rcif::Opcode::Local: {
@@ -1510,9 +1593,17 @@ bool Generator::prepare_frames() {
             }
         }
 
-        // Lay out local storage: address = rbp - disp, naturally aligned.
+        // Lay out local storage.  Non-addressable scalar locals stay inline
+        // on the native stack (address = rbp - disp).  Addressable locals
+        // (ADDR_LOCAL) and every aggregate local instead get an object in a
+        // per-activation heap block; their stack slot is an 8-byte pointer to
+        // that object.  The heap block is allocated and zeroed at entry and is
+        // retained for the life of the program, so a pointer/reference
+        // returned to a caller never dangles (M0 shared-cell lifetime).
         U64 local_cursor = 0;
-        for (LocalSlotInfo& local : plan.locals) {
+        U64 heap_cursor = 0;
+        for (std::size_t i = 0; i < plan.locals.size(); ++i) {
+            LocalSlotInfo& local = plan.locals[i];
             if (!local.known) {
                 local.type = TypeInfo{};
                 local.type.cat = Cat::Int;
@@ -1531,20 +1622,34 @@ bool Generator::prepare_frames() {
             if (alignment > 16) alignment = 16;
             local.size = size;
             local.align = alignment;
-            local_cursor = align_up(local_cursor, alignment);
+            local.heap = address_taken[i] || local.type.cat == Cat::Aggregate;
+            if (local.heap) {
+                heap_cursor = align_up(heap_cursor, alignment);
+                if (heap_cursor == std::numeric_limits<U64>::max() ||
+                    size > std::numeric_limits<U64>::max() - heap_cursor) {
+                    return malformed(function_text +
+                                     ": local heap storage layout overflow");
+                }
+                local.heap_offset = heap_cursor;
+                heap_cursor += size;
+            }
+            const U64 stack_size = local.heap ? 8 : size;
+            const U64 stack_align = local.heap ? 8 : alignment;
+            local_cursor = align_up(local_cursor, stack_align);
             if (local_cursor == std::numeric_limits<U64>::max() ||
-                size > std::numeric_limits<U64>::max() - local_cursor) {
+                stack_size > std::numeric_limits<U64>::max() - local_cursor) {
                 return malformed(function_text +
                                  ": local storage layout overflow");
             }
-            local_cursor += size;
+            local_cursor += stack_size;
             local.disp = local_cursor;
         }
         plan.local_bytes = local_cursor;
-        if (plan.local_bytes > kMaxFrameBytes) {
+        plan.heap_bytes = heap_cursor;
+        if (plan.local_bytes > kMaxFrameBytes ||
+            plan.heap_bytes > kMaxFrameBytes) {
             return malformed(function_text +
-                             ": local storage exceeds the AOT stage-2B frame "
-                             "limit");
+                             ": local storage exceeds the AOT frame limit");
         }
     }
     return true;
@@ -2303,9 +2408,10 @@ bool Generator::emit_function(const rcif::Function& function,
             line("mov qword ptr " + mem + ", rax");
         }
     };
-    auto emit_null_check = [&](const std::string& reg) {
+    auto emit_null_check = [&](const std::string& reg,
+                               const std::string& target) {
         line("test " + reg + ", " + reg);
-        line("jz .Lrc_trap");
+        line("jz " + target);
     };
 
     std::vector<StackValue> stack;
@@ -2547,12 +2653,24 @@ bool Generator::emit_function(const rcif::Function& function,
                     StackValue v = allocate(info.size, info);
                     v.type_id = instruction.type_ref;
                     line("lea rdi, " + mem_of_disp(v.disp));
-                    line("lea rsi, " + mem_of_disp(local.disp));
+                    if (local.heap) {
+                        line("mov rsi, qword ptr " +
+                             mem_of_disp(local.disp));
+                    } else {
+                        line("lea rsi, " + mem_of_disp(local.disp));
+                    }
                     line("mov ecx, " + std::to_string(info.size));
                     line("rep movsb");
                     stack.push_back(v);
                 } else {
-                    emit_load_mem(mem_of_disp(local.disp), info);
+                    if (local.heap) {
+                        // The stack slot holds the object's stable address.
+                        line("mov r10, qword ptr " +
+                             mem_of_disp(local.disp));
+                        emit_load_mem("[r10]", info);
+                    } else {
+                        emit_load_mem(mem_of_disp(local.disp), info);
+                    }
                     push_rax(instruction.type_ref, info);
                 }
                 break;
@@ -2627,7 +2745,7 @@ bool Generator::emit_function(const rcif::Function& function,
                                      "address's pointee type");
                 }
                 line("mov r10, qword ptr " + mem_of_disp(address.disp));
-                emit_null_check("r10");
+                emit_null_check("r10", ".Lrc_rt_null");
                 if (result.cat == Cat::Aggregate) {
                     StackValue v = allocate(result.size, result);
                     v.type_id = instruction.type_ref;
@@ -2664,7 +2782,7 @@ bool Generator::emit_function(const rcif::Function& function,
                                      "address's pointee type");
                 }
                 line("mov r10, qword ptr " + mem_of_disp(address.disp));
-                emit_null_check("r10");
+                emit_null_check("r10", ".Lrc_rt_null");
                 if (pointee.cat == Cat::Aggregate) {
                     line("lea rsi, " + mem_of_disp(value.disp));
                     line("mov rdi, r10");
@@ -2712,7 +2830,14 @@ bool Generator::emit_function(const rcif::Function& function,
                                      ": ADDR_LOCAL pointee type does not "
                                      "match the local slot's recovered type");
                 }
-                line("lea rax, [rbp - " + std::to_string(local.disp) + "]");
+                if (local.heap) {
+                    // Stable heap object: the slot already holds its address.
+                    line("mov rax, qword ptr " +
+                         mem_of_disp(local.disp));
+                } else {
+                    line("lea rax, [rbp - " + std::to_string(local.disp) +
+                         "]");
+                }
                 push_rax(instruction.type_ref, pointer);
                 break;
             }
@@ -2808,7 +2933,7 @@ bool Generator::emit_function(const rcif::Function& function,
                                      "the field type");
                 }
                 line("mov r10, qword ptr " + mem_of_disp(base.disp));
-                emit_null_check("r10");
+                emit_null_check("r10", ".Lrc_rt_null");
                 line("mov rax, r10");
                 if (owner.field_offsets[static_cast<std::size_t>(field)] != 0) {
                     line("add rax, " +
@@ -2885,17 +3010,18 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 line("mov r10, qword ptr " + mem_of_disp(base.disp));
                 line("mov rcx, qword ptr " + mem_of_disp(index.disp));
-                emit_null_check("r10");
+                emit_null_check("r10", ".Lrc_rt_null");
                 if (!index.info.is_unsigned) {
                     // The D37 VM rejects negative signed element indices even
-                    // for a raw pointer base; mirror that with a trap.
+                    // for a raw pointer base; mirror that with E_RUNTIME_BOUNDS.
                     line("test rcx, rcx");
-                    line("js .Lrc_trap");
+                    line(bounded ? "js .Lrc_rt_bounds_array"
+                                 : "js .Lrc_rt_bounds_pointer");
                 }
                 if (bounded) {
                     line("movabs r11, 0x" + hex64(bound_count));
                     line("cmp rcx, r11");
-                    line("jae .Lrc_trap");
+                    line("jae .Lrc_rt_bounds_array");
                 }
                 line("mov rax, rcx");
                 line("movabs r11, 0x" + hex64(stride));
@@ -3122,7 +3248,7 @@ bool Generator::emit_function(const rcif::Function& function,
                 } else if (op == rcif::Opcode::Shl ||
                            op == rcif::Opcode::Shr) {
                     line("cmp rcx, " + std::to_string(lhs_info.bits));
-                    line("jae .Lrc_trap");
+                    line("jae .Lrc_rt_shift");
                     if (op == rcif::Opcode::Shl) {
                         line("shl rax, cl");
                     } else {
@@ -3131,7 +3257,7 @@ bool Generator::emit_function(const rcif::Function& function,
                 } else if (op == rcif::Opcode::Div ||
                            op == rcif::Opcode::Mod) {
                     line("test rcx, rcx");
-                    line("jz .Lrc_trap");
+                    line("jz .Lrc_rt_div_zero");
                     if (signed_operation) {
                         const std::string ok_label =
                             ".Lrc_div_ok_" + std::to_string(fn_number) + "_" +
@@ -3141,7 +3267,7 @@ bool Generator::emit_function(const rcif::Function& function,
                         line("movabs r11, 0x" +
                              hex64(signed_width_minimum(lhs_info.bits)));
                         line("cmp rax, r11");
-                        line("je .Lrc_trap");
+                        line("je .Lrc_rt_overflow");
                         label(ok_label);
                         line("cqo");
                         line("idiv rcx");
@@ -3314,11 +3440,11 @@ bool Generator::emit_function(const rcif::Function& function,
                         line("movabs rdx, 0x43e0000000000000"); // 2^63
                         line("movq xmm1, rdx");
                         line("ucomisd xmm1, xmm0");
-                        line("jbe .Lrc_trap"); // 2^63 <= value, or NaN
+                        line("jbe .Lrc_rt_float_to_int"); // 2^63 <= value, or NaN
                         line("movabs rdx, 0xc3e0000000000000"); // -2^63
                         line("movq xmm1, rdx");
                         line("ucomisd xmm0, xmm1");
-                        line("jb .Lrc_trap"); // value < -2^63, or NaN
+                        line("jb .Lrc_rt_float_to_int"); // value < -2^63, or NaN
                         line("cvttsd2si rax, xmm0");
                     }
                     emit_normalize(target);
@@ -3745,10 +3871,10 @@ bool Generator::emit_function(const rcif::Function& function,
                 // argument pushes: they use only RAX/RDI/RSI/RCX.
                 line("mov r11, qword ptr " +
                      mem_of_disp(function_value.disp));
-                emit_null_check("r11");
+                emit_null_check("r11", ".Lrc_rt_null_function");
                 line("call .Lrc_validate_fn");
                 line("test rax, rax");
-                line("jz .Lrc_trap");
+                line("jz .Lrc_rt_bad_function");
                 if (pad != 0) line("sub rsp, 8");
                 // Same internal ABI as a direct CALL: arguments right to
                 // left, an aggregate argument inline roundUp(size, 8), and the
@@ -3825,7 +3951,7 @@ bool Generator::emit_function(const rcif::Function& function,
                     if (!pop_value(value)) return false;
                     if (plan.return_info.cat == Cat::Aggregate) {
                         line("mov r10, qword ptr [rbp + 16]");
-                        emit_null_check("r10");
+                        emit_null_check("r10", ".Lrc_rt_null");
                         line("lea rsi, " + mem_of_disp(value.disp));
                         line("mov rdi, r10");
                         line("mov ecx, " +
@@ -3943,8 +4069,11 @@ bool Generator::emit_function(const rcif::Function& function,
                 if (instruction.type_ref != 0) {
                     return malformed(context + ": UNREACHABLE has a type");
                 }
-                line("call abort");
-                line("ud2");
+                // D17 requires UNREACHABLE only after an EXIT path or as an
+                // unreachable terminator.  Reaching it means the generated
+                // control flow fell through a path the IR declared dead; report
+                // a stable internal runtime error instead of abort().
+                line("jmp .Lrc_rt_internal");
                 break;
             }
             case rcif::Opcode::Field:
@@ -4006,6 +4135,26 @@ bool Generator::emit_function(const rcif::Function& function,
         header << "    mov ecx, " << locals_total << "\n";
         header << "    rep stosb\n";
     }
+    if (plan.heap_bytes > 0) {
+        // One program-lifetime heap block per activation for addressable and
+        // aggregate locals.  calloc zeroes it, so heap objects start like the
+        // D37 VM's fresh cells; every heap local's stack slot is then pointed
+        // at its object.  The block is deliberately never freed: a pointer or
+        // reference to a callee local that escapes to the caller must stay
+        // valid after the callee returns (M0 shared-cell lifetime), so no
+        // frame-exit free is allowed.
+        header << "    mov ecx, 1\n";
+        header << "    mov edx, " << plan.heap_bytes << "\n";
+        header << "    call calloc\n";
+        header << "    test rax, rax\n";
+        header << "    jz .Lrc_rt_out_of_memory\n";
+        for (const LocalSlotInfo& local : plan.locals) {
+            if (!local.heap) continue;
+            header << "    lea rdx, [rax + " << local.heap_offset << "]\n";
+            header << "    mov qword ptr [rbp - " << local.disp
+                   << "], rdx\n";
+        }
+    }
     out += header.str();
     out += body.str();
     return true;
@@ -4017,6 +4166,14 @@ bool Generator::emit_program(std::string& out) {
     text << ".section .rodata\n";
     text << ".Lrc_print_fmt:\n";
     text << "    .asciz \"%d\\n\"\n";
+    // One canonical diagnostic line per runtime-error code.  The stubs in
+    // .text pass the address and exact byte length to libc write(), so the
+    // strings need no terminator.
+    for (const RuntimeErrorDef& def : kRuntimeErrors) {
+        text << runtime_message_label(def.suffix) << ":\n";
+        text << "    .ascii " << asm_string_literal(runtime_diagnostic(def))
+             << "\n";
+    }
 
     bool have_bss = false;
     bool have_data = false;
@@ -4125,16 +4282,34 @@ bool Generator::emit_program(std::string& out) {
         }
     }
     text << function_text;
-    text << ".Lrc_trap:\n";
-    text << "    call abort\n";
+    // Runtime-error surface (M0.1).  A trap site jumps to a per-code stub with
+    // RSP still 16-byte aligned (inside a generated function the frame is
+    // 16-byte aligned and no argument area is live at any trap point); the
+    // stub loads the canonical diagnostic's address/length and the stderr file
+    // descriptor, then the shared handler calls libc write(2, ...) and
+    // exit(1).  A runtime error therefore never reaches abort(), and the
+    // process ends with the documented nonzero status 1.
+    text << ".Lrc_rt_fail:\n";
+    text << "    call write\n";
+    text << "    mov ecx, 1\n";
+    text << "    call exit\n";
     text << "    ud2\n";
+    for (const RuntimeErrorDef& def : kRuntimeErrors) {
+        const std::string diagnostic = runtime_diagnostic(def);
+        text << runtime_stub_label(def.suffix) << ":\n";
+        text << "    lea rdx, [rip + " << runtime_message_label(def.suffix)
+             << "]\n";
+        text << "    mov r8d, " << diagnostic.size() << "\n";
+        text << "    mov ecx, 2\n";
+        text << "    jmp .Lrc_rt_fail\n";
+    }
     // Indirect-call target validation: a function value must equal the entry
     // address of one of the generated functions.  The admission chain uses
     // RIP-relative LEAs, so no absolute-address relocation is needed in the
     // image.  The helper returns RAX=1 for a valid entry address and RAX=0
     // otherwise (addresses inside a function or data addresses forged through
-    // an explicit cast); the caller traps at its normal 16-byte-aligned stack
-    // position, so the abort call keeps the Windows x64 call alignment.
+    // an explicit cast); the caller jumps to .Lrc_rt_bad_function at its
+    // normal 16-byte-aligned stack position.
     text << ".Lrc_validate_fn:\n";
     for (const rcif::Function& function : ir_.functions) {
         text << "    lea rax, [rip + " << function_label(function.func_id)

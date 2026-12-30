@@ -91,6 +91,59 @@ void run_case(const TestCase& test) {
     ++passed;
 }
 
+// Host signature validation that needs a custom HostTable (the default host
+// table only binds print(int)).
+void run_host_signature_checks() {
+    {
+        // Host reference returns are not M0: the checker must reject the
+        // HostTable entry before the lowerer ever sees the Program.
+        rc::HostTable hosts;
+        rc::HostFunction host;
+        host.name = "refhost";
+        host.return_type =
+            rc::makeReference(rc::makeScalar(rc::TypeKind::Int), false);
+        hosts.push_back(host);
+        rc::Program program;
+        rc::Diagnostics diagnostics;
+        rc::Compiler compiler(hosts);
+        const bool compiled = compiler.compile(
+            "int main() { return refhost(); }", program, diagnostics, true);
+        const std::string formatted = diagnostics.format("<test>");
+        if (compiled ||
+            formatted.find("E_SEMA_HOST_REFERENCE_RETURN") == std::string::npos) {
+            ++failures;
+            std::cerr << "[FAIL] host_reference_return: expected compile error "
+                         "E_SEMA_HOST_REFERENCE_RETURN\n"
+                      << formatted;
+        } else {
+            ++passed;
+        }
+    }
+    {
+        // Host reference parameters remain accepted by the checker.
+        rc::HostTable hosts;
+        rc::HostFunction host;
+        host.name = "touch";
+        host.return_type = rc::makeScalar(rc::TypeKind::Void);
+        host.param_types.push_back(
+            rc::makeReference(rc::makeScalar(rc::TypeKind::Int), false));
+        hosts.push_back(host);
+        rc::Program program;
+        rc::Diagnostics diagnostics;
+        rc::Compiler compiler(hosts);
+        const bool compiled = compiler.compile(
+            "int main() { int x = 1; touch(x); return x; }", program,
+            diagnostics, true);
+        if (!compiled) {
+            ++failures;
+            std::cerr << "[FAIL] host_reference_parameter: expected compile ok\n"
+                      << diagnostics.format("<test>");
+        } else {
+            ++passed;
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -733,11 +786,172 @@ int main() {
         {"constant_long_min_division", "int main() { long x = -9223372036854775808 / -1; return 0; }",
          false, 0, "E_SEMA_CONST_OVERFLOW"},
         {"constant_division_ok", "int main() { int x = 4 / 2; return x; }", true, 2},
+
+        // M0.1 semantic closure: const through member/index lvalues.
+        {"const_member_assign",
+         "struct S { int v; }\n"
+         "int main() { const S s = {1}; s.v = 2; return 0; }",
+         false, 0, "E_SEMA_ASSIGN_CONST"},
+        {"const_pointer_member_assign",
+         "struct S { int v; }\n"
+         "int main() { S a = {1}; const S* p = &a; p->v = 2; return 0; }",
+         false, 0, "E_SEMA_ASSIGN_CONST"},
+        {"const_reference_member_assign",
+         "struct S { int v; }\n"
+         "int main() { S a = {1}; const S& r = a; r.v = 2; return 0; }",
+         false, 0, "E_SEMA_ASSIGN_CONST"},
+        {"const_pointer_index_assign",
+         "int main() { int x = 1; const int* p = &x; p[0] = 2; return 0; }",
+         false, 0, "E_SEMA_ASSIGN_CONST"},
+        {"const_array_index_assign",
+         "int main() { const int[2] a = {1, 2}; a[0] = 3; return 0; }",
+         false, 0, "E_SEMA_ASSIGN_CONST"},
+        {"const_pointer_deref_assign",
+         "int main() { int x = 1; const int* p = &x; *p = 2; return 0; }",
+         false, 0, "E_SEMA_ASSIGN_CONST"},
+        {"const_nested_field_assign",
+         "struct Inner { int v; }\n"
+         "struct S { Inner in; }\n"
+         "int main() { const S s = {{1}}; s.in.v = 2; return 0; }",
+         false, 0, "E_SEMA_ASSIGN_CONST"},
+        {"const_nested_array_field_assign",
+         "struct S { int[2] arr; }\n"
+         "int main() { const S s = {{1, 2}}; s.arr[0] = 3; return 0; }",
+         false, 0, "E_SEMA_ASSIGN_CONST"},
+        {"const_member_incdec",
+         "struct S { int v; }\n"
+         "int main() { const S s = {1}; s.v++; return 0; }",
+         false, 0, "E_SEMA_INCDEC_CONST"},
+        {"const_array_element_incdec",
+         "int main() { const int[2] a = {1, 2}; a[0]++; return 0; }",
+         false, 0, "E_SEMA_INCDEC_CONST"},
+        {"const_member_reference_bind",
+         "struct S { int v; }\n"
+         "int main() { const S s = {1}; int& r = s.v; return 0; }",
+         false, 0, "E_SEMA_REFERENCE_CONST"},
+        {"const_array_reference_bind",
+         "int main() { const int[2] a = {1, 2}; int& r = a[0]; return 0; }",
+         false, 0, "E_SEMA_REFERENCE_CONST"},
+        {"const_struct_reads",
+         "struct S { int v; int[2] arr; }\n"
+         "int main() { const S s = {7, {2, 3}}; const int[2] a = {4, 5}; "
+         "return s.v + s.arr[1] + a[0]; }",
+         true, 14},
+        {"const_pointer_reads",
+         "struct S { int v; }\n"
+         "int main() { S a = {6}; const S* p = &a; return p->v; }",
+         true, 6},
+        {"const_reference_reads",
+         "struct S { int v; }\n"
+         "int main() { S a = {5}; const S& r = a; return r.v; }",
+         true, 5},
+        {"const_array_reads",
+         "int main() { const int[2] a = {4, 5}; return a[1]; }",
+         true, 5},
+        {"int_pointer_deref_write_ok",
+         "int main() { int x = 1; int* p = &x; *p = 2; p[0] = 3; return x; }",
+         true, 3},
+        {"const_reference_overload",
+         "struct S { int v; }\n"
+         "int pick(S& s) { return 1; }\n"
+         "int pick(const S& s) { return 2; }\n"
+         "int main() { S a = {0}; const S b = {0}; "
+         "return pick(a) * 10 + pick(b); }",
+         true, 12},
+
+        // M0.1 checker closure: array return declarations and void* misuse.
+        {"array_return_type_function_decl",
+         "int[2] f() { int[2] a = {1, 2}; return a; }\n"
+         "int main() { return 0; }",
+         false, 0, "E_SEMA_FUNCTION_RETURN_ARRAY"},
+        {"void_pointer_deref",
+         "int main() { int x = 1; void* p = &x; *p; return 0; }",
+         false, 0, "E_SEMA_DEREF_TYPE"},
+        {"void_pointer_index",
+         "int main() { int x = 1; void* p = &x; p[0]; return 0; }",
+         false, 0, "E_SEMA_INDEX_BASE"},
+
+        // M0.1: struct rvalue-reference targets.
+        {"rvalue_struct_member_and_params",
+         "struct S { int v; int[2] arr; }\n"
+         "int take(S&& s) { return s.v + s.arr[0]; }\n"
+         "S make() { S s = {3, {4, 5}}; return s; }\n"
+         "int main() { return take(make()); }",
+         true, 7},
+        {"rvalue_struct_const_and_overload",
+         "struct S { int v; }\n"
+         "int pick(S&& s) { return 1; }\n"
+         "int pick(const S&& s) { return 2; }\n"
+         "S make() { S s = {3}; return s; }\n"
+         "const S makec() { S s = {4}; return s; }\n"
+         "int main() { return pick(make()) * 10 + pick(makec()); }",
+         true, 12},
+        {"rvalue_struct_return",
+         "struct S { int v; }\n"
+         "S make() { S s = {9}; return s; }\n"
+         "S&& pass() { return make(); }\n"
+         "int main() { return pass().v; }",
+         true, 9},
+        {"rvalue_struct_multiple_args",
+         "struct S { int v; }\n"
+         "int sum(S&& a, const S&& b) { return a.v + b.v; }\n"
+         "S make() { S s = {3}; return s; }\n"
+         "const S makec() { S s = {4}; return s; }\n"
+         "int main() { return sum(make(), makec()); }",
+         true, 7},
+        {"rvalue_struct_function_values",
+         "struct S { int v; }\n"
+         "int take(S&& s) { return s.v; }\n"
+         "int takec(const S&& s) { return s.v + 100; }\n"
+         "S make() { S s = {6}; return s; }\n"
+         "const S makec() { S s = {7}; return s; }\n"
+         "int apply(int(S&&) f) { return f(make()); }\n"
+         "int applyc(int(const S&&) f) { return f(makec()); }\n"
+         "int main() { int(S&&) g = take; int(const S&&) gc = takec; "
+         "int(S&&)* p = &take; "
+         "return g(make()) + (*p)(make()) + apply(take) + "
+         "gc(makec()) + applyc(takec); }",
+         true, 232},
+        {"rvalue_struct_function_value_return",
+         "struct S { int v; }\n"
+         "S make() { S s = {9}; return s; }\n"
+         "const S makec() { S s = {8}; return s; }\n"
+         "S&& pass() { return make(); }\n"
+         "const S&& passc() { return makec(); }\n"
+         "int main() { S&&() g = pass; const S&&() gc = passc; "
+         "return g().v + gc().v; }",
+         true, 17},
+
+        // M0.1: value-returning call used as a member/index base.
+        {"call_result_member_base",
+         "struct S { int v; }\n"
+         "S make() { S s = {4}; return s; }\n"
+         "int main() { return make().v; }",
+         true, 4},
+        {"call_result_member_index_base",
+         "struct S { int v; int[2] arr; }\n"
+         "S make() { S s = {5, {6, 7}}; return s; }\n"
+         "int main() { return make().v + make().arr[1]; }",
+         true, 12},
+        {"call_result_member_chain",
+         "struct S { int[2] arr; }\n"
+         "S make() { S s = {{6, 7}}; return s; }\n"
+         "int main() { return make().arr[0] + make().arr[1]; }",
+         true, 13},
+
+        // Host function values in the interpreter (the lowering wrapper is
+        // covered by rcif_lowering_tests). The printed values are 7 and 8;
+        // both calls return 0.
+        {"host_value_print",
+         "int main() { int(int) f = print; int(int)* p = &print; "
+         "return f(7) + (*p)(8); }",
+         true, 0},
     };
 
     for (const TestCase& test : cases) {
         run_case(test);
     }
+    run_host_signature_checks();
 
     std::cout << "M0 tests: " << passed << " passed, " << failures << " failed\n";
     return failures == 0 ? 0 : 1;

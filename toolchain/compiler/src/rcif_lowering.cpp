@@ -512,11 +512,21 @@ private:
         int class_state = 0; // 0 unknown, 1 computing, 2 done
         TypeClass cached_class = TypeClass::Unsupported;
         std::uint64_t type_id = 0;
+        // D17 named pointee const: a const-qualified use of a named type
+        // (Struct/Enum/Nominal) interns a *separate* TypeRecord whose flags
+        // carry kTypeFlagConst. The non-const record keeps its historical id
+        // (and is still interned eagerly for every named type), so programs
+        // that never mention a const named target produce byte-identical
+        // TYPES tables. The const record is created lazily on first use.
+        std::uint64_t const_type_id = 0;
         // True while intern_named_type is building this record. A recursive
         // pointer reference may insert a placeholder record and return its id
         // before the outer call fills it in (the format allows local forward
         // references). Only cycles broken by a pointer can reach this path.
         bool intern_in_progress = false;
+        // The same in-progress marker for the const variant. The two variants
+        // have independent records and independent placeholders.
+        bool const_intern_in_progress = false;
     };
 
     // The base object for an address chain: a local slot or a global symbol.
@@ -547,6 +557,22 @@ private:
     bool collect_named_types();
     bool collect_functions();
     bool collect_globals();
+    // Host function values: scan the checked Program for checker-resolved
+    // host names used as values and append one hidden wrapper function per
+    // distinct host (in first-use order) to entries_. Must run after
+    // collect_functions() and before collect_globals(): wrapper ids follow all
+    // user function ids, and global symbol ids (computed by collect_globals)
+    // follow every function symbol including the wrappers. Wrappers still
+    // precede the hidden global-init function id assigned in build_tables().
+    bool collect_host_value_wrappers();
+    const HostFunction* find_host_exact(const std::string& name) const;
+    bool make_host_value_wrapper(const HostFunction& host, FunctionDeclPtr& decl);
+    void scan_expr_for_host_values(const ExprPtr& expression,
+                                   std::vector<std::string>& order) const;
+    void scan_stmt_for_host_values(const StmtPtr& statement,
+                                   std::vector<std::string>& order) const;
+    void note_host_value(const ExprPtr& expression,
+                         std::vector<std::string>& order) const;
     bool validate_signature(const FunctionDecl& decl);
     const GlobalEntry* find_global(const std::string& name) const;
 
@@ -601,7 +627,11 @@ private:
     TypePtr backing_array_type(const TypePtr& type) const;
     bool is_supported_array_type(const TypePtr& type,
                                  bool through_pointer = false);
-    std::uint64_t intern_named_type(const std::string& name);
+    // D17 named pointee const: is_const selects the const variant record
+    // (same name/items, kTypeFlagConst set). The default keeps the historical
+    // non-const record and its id.
+    std::uint64_t intern_named_type(const std::string& name,
+                                    bool is_const = false);
     std::uint64_t intern_array_type(const TypePtr& type);
     std::uint64_t value_type_id(const TypePtr& type);
     std::uint64_t constant_type_id(const TypePtr& type) {
@@ -859,6 +889,12 @@ private:
 
     std::vector<FunctionEntry> entries_;
     std::unordered_map<std::string, std::size_t> entry_index_by_key_;
+    // Host function values (M0 surface): a host function referenced as a
+    // value/`&host` is represented by a synthesized hidden wrapper function
+    // with the host's signature whose body is a direct CALL_NATIVE. The map
+    // holds the wrapper's index in entries_, keyed by the host symbol name
+    // recorded in the checker-resolved Name expression.
+    std::unordered_map<std::string, std::size_t> host_value_wrapper_by_name_;
     std::vector<GlobalEntry> globals_;
     std::unordered_map<std::string, std::size_t> global_index_by_name_;
     rcif::GlobalTable global_table_;
@@ -901,6 +937,10 @@ bool Lowerer::run() {
     if (!collect_named_types()) return false;
     if (!finalize_named_type_classes()) return false;
     if (!collect_functions()) return false;
+    // Host-value wrappers are appended to entries_ before collect_globals so
+    // the global symbol ids computed there stay unique (globals follow every
+    // function symbol, including the synthesized wrappers).
+    if (!collect_host_value_wrappers()) return false;
     if (!collect_globals()) return false;
     if (!build_tables()) return false;
     for (std::size_t i = 0; i < entries_.size(); ++i) {
@@ -1381,11 +1421,14 @@ bool Lowerer::intern_all_named_types() {
     return true;
 }
 
-std::uint64_t Lowerer::intern_named_type(const std::string& name) {
+std::uint64_t Lowerer::intern_named_type(const std::string& name, bool is_const) {
     auto found = named_types_.find(name);
     if (found == named_types_.end()) return 0;
     NamedTypeEntry& entry = found->second;
-    if (entry.type_id != 0) return entry.type_id;
+    std::uint64_t& type_id = is_const ? entry.const_type_id : entry.type_id;
+    bool& in_progress =
+        is_const ? entry.const_intern_in_progress : entry.intern_in_progress;
+    if (type_id != 0) return type_id;
     const TypeClass type_class = named_type_class(name);
     if (type_class == TypeClass::Unsupported) return 0;
 
@@ -1397,28 +1440,32 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name) {
         }
     };
 
-    if (entry.intern_in_progress) {
+    if (in_progress) {
         // A recursive reference through a pointer reached this named type while
         // its record was still being built. Insert a placeholder record now so
         // the pointer has a stable local type id to refer to; the outer call
         // fills the record in place when its fields/base are complete. This is
         // only possible for complete struct pointers (by-value cycles are
         // rejected by classification), and the local TYPES format allows
-        // forward references.
+        // forward references. The const variant has its own marker and its
+        // own placeholder (carrying kTypeFlagConst), so `struct Node { const
+        // Node* next; }` can resolve the self-reference without aliasing the
+        // non-const Node record.
         rcif::TypeRecord placeholder;
         placeholder.kind = record_kind_for_class(type_class);
         placeholder.name_ref = string_id(entry.name);
-        placeholder.flags = 0;
+        placeholder.flags = is_const ? rcif::kTypeFlagConst : 0;
         const std::string placeholder_key =
             "N:" + std::to_string(static_cast<int>(placeholder.kind)) + ":" +
-            entry.name;
+            entry.name + (is_const ? ":c" : "");
         const std::uint64_t id = add_type(placeholder_key, std::move(placeholder));
-        entry.type_id = id;
+        type_id = id;
         return id;
     }
-    entry.intern_in_progress = true;
+    in_progress = true;
 
     rcif::TypeRecord record;
+    const std::uint16_t named_flags = is_const ? rcif::kTypeFlagConst : 0;
     TypePtr underlying;
     switch (type_class) {
     case TypeClass::Enum: {
@@ -1426,7 +1473,7 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name) {
         record.name_ref = string_id(entry.name);
         // The enum representation is the signed int base type.
         record.base_type_id = intern_scalar_type(makeScalar(TypeKind::Int));
-        record.flags = 0;
+        record.flags = named_flags;
         if (entry.enum_decl) {
             for (const EnumMember& member : entry.enum_decl->members) {
                 rcif::TypeItem item;
@@ -1442,7 +1489,7 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name) {
         record.kind = rcif::TypeKind::Struct;
         record.name_ref = string_id(entry.name);
         record.base_type_id = 0;
-        record.flags = 0;
+        record.flags = named_flags;
         if (entry.struct_decl) {
             for (const Field& field : entry.struct_decl->fields) {
                 rcif::TypeItem item;
@@ -1461,7 +1508,7 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name) {
     case TypeClass::NominalArray: {
         record.kind = rcif::TypeKind::Nominal;
         record.name_ref = string_id(entry.name);
-        record.flags = 0;
+        record.flags = named_flags;
         if (!entry.type_decl || !entry.type_decl->underlying) return 0;
         record.base_type_id = value_type_id(entry.type_decl->underlying);
         if (failed_) return 0;
@@ -1471,31 +1518,33 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name) {
         return 0;
     }
     if (failed_) {
-        entry.intern_in_progress = false;
+        in_progress = false;
         return 0;
     }
 
+    // The non-const key stays "N:<kind>:<name>" so existing programs keep
+    // identical TYPES ids; the const variant uses a ":c" suffix.
     std::string key = "N:" + std::to_string(static_cast<int>(record.kind)) + ":" +
-                      entry.name;
-    if (entry.type_id != 0) {
+                      entry.name + (is_const ? ":c" : "");
+    if (type_id != 0) {
         // A recursive pointer reference inserted a placeholder. Fill that
         // record in place; its type id (and any forward references to it) stay
         // valid. No second record is added for this named type.
-        if (entry.type_id > types_.size()) {
-            entry.intern_in_progress = false;
+        if (type_id > types_.size()) {
+            in_progress = false;
             diagnostics_.error(kLowerUnsupportedCode, SourceLocation{},
                                "internal lowering error: invalid placeholder type id");
             failed_ = true;
             return 0;
         }
-        record.type_id = entry.type_id;
-        types_.types[entry.type_id - 1] = std::move(record);
-        entry.intern_in_progress = false;
-        return entry.type_id;
+        record.type_id = type_id;
+        types_.types[type_id - 1] = std::move(record);
+        in_progress = false;
+        return type_id;
     }
     const std::uint64_t id = add_type(key, std::move(record));
-    entry.type_id = id;
-    entry.intern_in_progress = false;
+    type_id = id;
+    in_progress = false;
     return id;
 }
 
@@ -1579,7 +1628,10 @@ std::uint64_t Lowerer::value_type_id(const TypePtr& type) {
         type->kind == TypeKind::Nominal) {
         const TypeClass cls = classify_type(type);
         if (cls != TypeClass::Unsupported) {
-            const std::uint64_t id = intern_named_type(type->name);
+            // Named pointee const: const Struct/Enum/Nominal uses a distinct
+            // record carrying kTypeFlagConst (see intern_named_type).
+            const std::uint64_t id =
+                intern_named_type(type->name, type->is_const);
             if (id != 0) return id;
         }
     }
@@ -2381,6 +2433,202 @@ auto Lowerer::find_global(const std::string& name) const -> const GlobalEntry* {
     return &globals_[found->second];
 }
 
+const HostFunction* Lowerer::find_host_exact(const std::string& name) const {
+    for (const HostFunction& host : hosts_) {
+        if (host.name == name) return &host;
+    }
+    return nullptr;
+}
+
+void Lowerer::note_host_value(const ExprPtr& expression,
+                              std::vector<std::string>& order) const {
+    if (!expression || expression->kind != ExprKind::Name) return;
+    if (!expression->function_ref) return;
+    if (expression->callee && !expression->callee->is_host) return;
+    const std::string host_name =
+        expression->resolved_name.empty() ? expression->name
+                                          : expression->resolved_name;
+    if (!find_host_exact(host_name)) return;
+    for (const std::string& existing : order) {
+        if (existing == host_name) return;
+    }
+    order.push_back(host_name);
+}
+
+void Lowerer::scan_expr_for_host_values(const ExprPtr& expression,
+                                        std::vector<std::string>& order) const {
+    if (!expression) return;
+    note_host_value(expression, order);
+    scan_expr_for_host_values(expression->lhs, order);
+    scan_expr_for_host_values(expression->rhs, order);
+    scan_expr_for_host_values(expression->third, order);
+    for (const ExprPtr& argument : expression->args) {
+        scan_expr_for_host_values(argument, order);
+    }
+}
+
+void Lowerer::scan_stmt_for_host_values(const StmtPtr& statement,
+                                        std::vector<std::string>& order) const {
+    if (!statement) return;
+    switch (statement->kind) {
+    case StmtKind::Block:
+        for (const StmtPtr& child : statement->statements) {
+            scan_stmt_for_host_values(child, order);
+        }
+        break;
+    case StmtKind::VarDecl:
+        if (statement->var) scan_expr_for_host_values(statement->var->init, order);
+        break;
+    case StmtKind::Expr:
+        scan_expr_for_host_values(statement->expr, order);
+        break;
+    case StmtKind::If:
+        scan_expr_for_host_values(statement->cond, order);
+        scan_stmt_for_host_values(statement->then_branch, order);
+        scan_stmt_for_host_values(statement->else_branch, order);
+        break;
+    case StmtKind::While:
+    case StmtKind::DoWhile:
+        scan_expr_for_host_values(statement->cond, order);
+        scan_stmt_for_host_values(statement->body, order);
+        break;
+    case StmtKind::For:
+        scan_stmt_for_host_values(statement->init, order);
+        scan_expr_for_host_values(statement->cond, order);
+        scan_expr_for_host_values(statement->step, order);
+        scan_stmt_for_host_values(statement->body, order);
+        break;
+    case StmtKind::Switch:
+        scan_expr_for_host_values(statement->expr, order);
+        for (const SwitchCase& entry : statement->cases) {
+            scan_expr_for_host_values(entry.label, order);
+            for (const StmtPtr& child : entry.statements) {
+                scan_stmt_for_host_values(child, order);
+            }
+        }
+        break;
+    case StmtKind::Return:
+    case StmtKind::Exit:
+        scan_expr_for_host_values(statement->expr, order);
+        break;
+    case StmtKind::Break:
+    case StmtKind::Continue:
+    case StmtKind::Empty:
+        break;
+    }
+}
+
+bool Lowerer::make_host_value_wrapper(const HostFunction& host,
+                                      FunctionDeclPtr& decl) {
+    auto function = std::make_shared<FunctionDecl>();
+    // '$' cannot appear in a source identifier, so the wrapper name can never
+    // collide with a user function or be named by source code.
+    function->name = "$host$value$" + host.name;
+    function->return_type = host.return_type;
+    function->has_body = true;
+    function->is_host = false;
+    for (std::size_t i = 0; i < host.param_types.size(); ++i) {
+        Param param;
+        param.type = host.param_types[i];
+        param.name = "$arg" + std::to_string(i);
+        function->params.push_back(param);
+    }
+
+    // The wrapper body is always "call the host with the forwarded
+    // parameters"; a void host call is an expression statement, a non-void
+    // call is the return expression. Both paths reach lower_host_call and
+    // therefore the ordinary CALL_NATIVE import.
+    auto call = std::make_shared<Expr>();
+    call->kind = ExprKind::Call;
+    call->location = SourceLocation{};
+    call->type = host.return_type;
+    auto callee = std::make_shared<Expr>();
+    callee->kind = ExprKind::Name;
+    callee->location = SourceLocation{};
+    callee->name = host.name;
+    callee->resolved_name = host.name;
+    call->lhs = callee;
+    for (std::size_t i = 0; i < host.param_types.size(); ++i) {
+        auto argument = std::make_shared<Expr>();
+        argument->kind = ExprKind::Name;
+        argument->location = SourceLocation{};
+        argument->name = function->params[i].name;
+        const TypePtr& param_type = host.param_types[i];
+        argument->type =
+            (param_type && param_type->kind == TypeKind::Reference)
+                ? param_type->element
+                : param_type;
+        call->args.push_back(argument);
+        call->arg_present.push_back(1);
+    }
+
+    if (host.return_type && host.return_type->kind == TypeKind::Void) {
+        auto invoke = std::make_shared<Stmt>();
+        invoke->kind = StmtKind::Expr;
+        invoke->location = SourceLocation{};
+        invoke->expr = call;
+        function->body.push_back(invoke);
+    }
+    auto ret = std::make_shared<Stmt>();
+    ret->kind = StmtKind::Return;
+    ret->location = SourceLocation{};
+    if (host.return_type && host.return_type->kind != TypeKind::Void) {
+        ret->expr = call;
+    }
+    function->body.push_back(ret);
+    decl = function;
+    return true;
+}
+
+bool Lowerer::collect_host_value_wrappers() {
+    host_value_wrapper_by_name_.clear();
+
+    std::vector<std::string> order;
+    for (const TopDecl& top : program_.declarations) {
+        switch (top.kind) {
+        case TopKind::Function:
+            if (!top.function) break;
+            for (const Param& param : top.function->params) {
+                scan_expr_for_host_values(param.default_value, order);
+            }
+            for (const StmtPtr& statement : top.function->body) {
+                scan_stmt_for_host_values(statement, order);
+            }
+            break;
+        case TopKind::Variable:
+            if (top.variable) {
+                scan_expr_for_host_values(top.variable->init, order);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    for (const std::string& host_name : order) {
+        const HostFunction* host = find_host_exact(host_name);
+        if (!host) continue;
+        FunctionDeclPtr decl;
+        if (!make_host_value_wrapper(*host, decl)) return false;
+        if (!validate_signature(*decl)) return false;
+        const std::string key = function_key(*decl);
+        if (entry_index_by_key_.find(key) != entry_index_by_key_.end()) {
+            host_value_wrapper_by_name_[host_name] =
+                entry_index_by_key_[key];
+            continue;
+        }
+        FunctionEntry entry;
+        entry.decl = decl;
+        entry.key = key;
+        entry.func_id = static_cast<std::uint64_t>(entries_.size()) + 1;
+        entry.symbol_id = entry.func_id;
+        host_value_wrapper_by_name_[host_name] = entries_.size();
+        entry_index_by_key_[key] = entries_.size();
+        entries_.push_back(std::move(entry));
+    }
+    return true;
+}
+
 bool Lowerer::validate_signature(const FunctionDecl& decl) {
     if (decl.return_type && decl.return_type->kind == TypeKind::Void) {
         if (decl.return_type->is_unsigned || decl.return_type->is_const) {
@@ -2601,20 +2849,24 @@ bool Lowerer::validate_reference_type(const TypePtr& type,
     if (is_rvalue) {
         // M0 represents an rvalue reference by materializing the caller's
         // argument into a plain local slot and by returning the target value
-        // directly. Only scalar-like targets (including pointers) have a
-        // value representation that can be copied this way; arrays, structs
-        // and nominal composites have no value ABI in this pass.
+        // directly. Scalar-like targets (including pointers) and true Struct
+        // targets are copied this way: a struct aggregate value can be stored
+        // into the hidden temporary and returned by value through the
+        // existing aggregate STORE/ARG/CALL/RET paths. Arrays and
+        // nominal-composite targets still have no value ABI and are rejected.
         if (target_class != TypeClass::Scalar &&
             target_class != TypeClass::Enum &&
             target_class != TypeClass::NominalScalar &&
-            target_class != TypeClass::Pointer) {
+            target_class != TypeClass::Pointer &&
+            target_class != TypeClass::Struct) {
             return fail(location,
                         context + " has target type " + describe_type(target) +
                             ", which is not a representable rvalue-reference "
                             "target in the M0 RCIF lowering subset (rvalue "
                             "references are limited to scalar, enum, "
-                            "nominal-scalar and pointer targets; array, struct "
-                            "and nominal-composite targets are rejected)");
+                            "nominal-scalar, pointer and struct targets; "
+                            "arrays and nominal-composite targets are "
+                            "rejected)");
         }
         return true;
     }
@@ -2647,7 +2899,9 @@ std::uint64_t Lowerer::intern_reference_type(const TypePtr& type) {
     // Reference record's own flags clear. The reference node's own const flag
     // (normally absent for checker-resolved T&) is preserved in the record and
     // in the interning key; the target's constness is carried by the target
-    // record (named targets follow the existing no-const-variant rule).
+    // record. Named targets now have a real const variant (D17 named pointee
+    // const), so `const S&` and `S&` get distinct base records and therefore
+    // distinct Reference/RvalueReference records and signatures.
     const bool reference_is_const = type->is_const;
     const bool reference_is_rvalue = type->is_rvalue;
     // RvalueReference records use a separate key namespace so a `T&` and a
@@ -6318,20 +6572,35 @@ bool Lowerer::emit_function_value(const ExprPtr& name,
         return fail(name ? name->location : SourceLocation{},
                     "function value lowering requires a function name");
     }
+    std::size_t entry_index = 0;
     if (!name->callee || name->callee->is_host) {
-        return fail(name->location,
-                    "host function '" + name->name +
-                        "' cannot be used as a function value or function "
-                        "pointer in the M0 RCIF lowering subset; only a direct "
-                        "named host call is supported");
-    }
-    const std::string key = function_key(*name->callee);
-    auto found = entry_index_by_key_.find(key);
-    if (found == entry_index_by_key_.end()) {
-        return fail(name->location,
-                    "function '" + name->name +
-                        "' cannot be used as a value because it has no definition "
-                        "in this Program");
+        // Host function values (M0 surface): the checker resolves `print` /
+        // `&print` to a host FunctionInfo (callee is null). The wrapper
+        // function synthesized by collect_host_value_wrappers() has the same
+        // signature and a body that performs the usual direct CALL_NATIVE, so
+        // LoadFunc obtains a real code address that works through D17, the
+        // VM/JIT and AOT without a new import kind or opcode.
+        const std::string host_name =
+            name->resolved_name.empty() ? name->name : name->resolved_name;
+        auto wrapper = host_value_wrapper_by_name_.find(host_name);
+        if (wrapper == host_value_wrapper_by_name_.end()) {
+            return fail(name->location,
+                        "host function '" + name->name +
+                            "' cannot be used as a function value or function "
+                            "pointer in the M0 RCIF lowering subset; only a direct "
+                            "named host call is supported");
+        }
+        entry_index = wrapper->second;
+    } else {
+        const std::string key = function_key(*name->callee);
+        auto found = entry_index_by_key_.find(key);
+        if (found == entry_index_by_key_.end()) {
+            return fail(name->location,
+                        "function '" + name->name +
+                            "' cannot be used as a value because it has no definition "
+                            "in this Program");
+        }
+        entry_index = found->second;
     }
     if (!result_type) {
         return fail(name->location,
@@ -6348,7 +6617,7 @@ bool Lowerer::emit_function_value(const ExprPtr& name,
     }
     const std::uint64_t type_id = value_type_id(result_type);
     if (failed_) return false;
-    const FunctionEntry& entry = entries_[found->second];
+    const FunctionEntry& entry = entries_[entry_index];
     // LoadFunc's operand is the function's SymbolId. Its type_ref is the
     // function-value Function record for `f`, or the Pointer(Function) record
     // for `&f`; the pushed 8-byte value is the function/code address in both

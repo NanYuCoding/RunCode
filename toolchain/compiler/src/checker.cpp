@@ -43,6 +43,16 @@ bool Checker::check(bool require_main) {
                   "duplicate host function '" + host.name + "'");
             continue;
         }
+        if (host.return_type && host.return_type->kind == TypeKind::Reference) {
+            // Host functions are external ABI boundaries. M0 has no way to
+            // represent a host reference return in the RCIF import record
+            // (ensure_host_import rejects it as well), so reject it here
+            // instead of letting the checker accept a Program the lowerer
+            // cannot emit. Host reference parameters remain allowed.
+            error("E_SEMA_HOST_REFERENCE_RETURN", SourceLocation{},
+                  "host function '" + host.name +
+                      "' cannot return a reference in M0");
+        }
         FunctionInfo info;
         info.host = true;
         info.defined = true;
@@ -227,6 +237,14 @@ void Checker::check_function(FunctionDeclPtr decl) {
     TypePtr return_type = resolve_type(decl->return_type, true);
     if (!return_type) {
         return;
+    }
+    if (return_type->kind == TypeKind::Array) {
+        // The function-type path (resolve_type TypeKind::Function) already
+        // reports this; a top-level declaration must not slip a plain array
+        // return type through to the lowerer (arrays have no value ABI).
+        error("E_SEMA_FUNCTION_RETURN_ARRAY", decl->location,
+              "function '" + decl->name +
+                  "' cannot return an array; return a pointer or a struct instead");
     }
     decl->return_type = return_type;
 
@@ -1741,6 +1759,16 @@ TypePtr Checker::check_index(const ExprPtr& expr) {
                   "function pointers do not support indexing or arithmetic");
             return makeScalar(TypeKind::Int);
         }
+        if (base->element && base->element->kind == TypeKind::Void) {
+            // M0 pointer arithmetic requires a sized pointee. A void pointer
+            // has no element type to index (use unsigned char* for byte
+            // arithmetic), so reject it with a dedicated diagnostic instead
+            // of silently producing a void value.
+            error("E_SEMA_INDEX_BASE", expr->location,
+                  "cannot index a void pointer; void* does not support pointer "
+                  "arithmetic (use unsigned char* for byte arithmetic)");
+            return makeScalar(TypeKind::Void);
+        }
         return base->element;
     }
     error("E_SEMA_INDEX_BASE", expr->location,
@@ -1771,6 +1799,16 @@ TypePtr Checker::check_unary(const ExprPtr& expr, TypePtr target) {
             error("E_SEMA_DEREF_TYPE", expr->location,
                   "dereference requires a pointer");
             return makeScalar(TypeKind::Int);
+        }
+        if (type->element && type->element->kind == TypeKind::Void) {
+            // void has no object representation: `*p` on a void pointer is
+            // never a value or an lvalue. Keep the old void result type so
+            // downstream checking does not invent an int, but report the
+            // construct clearly (M0 §2: void* is not dereferenceable).
+            error("E_SEMA_DEREF_TYPE", expr->location,
+                  "cannot dereference a void pointer; void has no object type "
+                  "(cast to a concrete pointer type first)");
+            return makeScalar(TypeKind::Void);
         }
         return type->element;
     }
@@ -2089,15 +2127,45 @@ bool Checker::is_const_lvalue(const ExprPtr& expr) const {
         return false;
     }
     if (expr->kind == ExprKind::Member) {
-        TypePtr base = expr->lhs->type;
+        // Member constness comes from the field declaration, from a
+        // const-qualified struct object (reached through '.'), or from a
+        // pointer to a const struct (reached through '->'). The base is
+        // checked recursively for '.': an object reached through a const
+        // array/field chain stays const even though the member's own type
+        // does not repeat the qualifier. For '->' the pointer's own
+        // top-level const is deliberately ignored: `S* const p` still
+        // permits `p->v = 1`, only `const S* p` forbids it.
+        TypePtr base = expr->lhs ? expr->lhs->type : nullptr;
         if (expr->arrow && base && base->kind == TypeKind::Pointer) {
             base = base->element;
         }
-        if (!base || base->kind != TypeKind::Struct) return false;
-        auto it = structs_.find(base->name);
-        if (it == structs_.end()) return false;
-        for (const Field& field : it->second->fields) {
-            if (field.name == expr->name) return field.is_const;
+        if (base && base->kind == TypeKind::Struct) {
+            auto it = structs_.find(base->name);
+            if (it != structs_.end()) {
+                for (const Field& field : it->second->fields) {
+                    if (field.name == expr->name && field.is_const) return true;
+                }
+            }
+        }
+        if (base && base->is_const) return true;
+        if (!expr->arrow) return is_const_lvalue(expr->lhs);
+        return false;
+    }
+    if (expr->kind == ExprKind::Index) {
+        // Indexing produces an lvalue into the array/pointee storage. A
+        // const array (or an array of const elements) and a pointer to a
+        // const element both forbid writes to the element. An array lvalue
+        // reached from a const object propagates through recursion; the
+        // pointer's own top-level const does not.
+        TypePtr base = expr->lhs ? expr->lhs->type : nullptr;
+        if (!base) return false;
+        if (base->kind == TypeKind::Array) {
+            if (base->is_const) return true;
+            if (base->element && base->element->is_const) return true;
+            return is_const_lvalue(expr->lhs);
+        }
+        if (base->kind == TypeKind::Pointer) {
+            return base->element && base->element->is_const;
         }
         return false;
     }

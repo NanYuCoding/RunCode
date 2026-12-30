@@ -756,8 +756,12 @@ bool Interpreter::Impl::is_lvalue_expr(const ExprPtr& expr) const {
     case ExprKind::Name:
         return true;
     case ExprKind::Index:
-    case ExprKind::Member:
         return true;
+    case ExprKind::Member:
+        // `f().field` where f returns a value is not an addressable lvalue:
+        // the member access must read from a materialized temporary copy.
+        // `p->field` is always an lvalue (it names storage through p).
+        return expr->arrow || is_lvalue_expr(expr->lhs);
     case ExprKind::Call: {
         if (expr->indirect_call) {
             TypePtr function = expr->lhs ? expr->lhs->type : nullptr;
@@ -871,13 +875,22 @@ LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
 
     if (expr->kind == ExprKind::Member) {
         std::shared_ptr<Cell> struct_cell;
+        Value struct_value;
         if (expr->arrow) {
             Value pointer = eval(expr->lhs);
             struct_cell = dereference(pointer);
-        } else {
+            struct_value = struct_cell->value;
+        } else if (is_lvalue_expr(expr->lhs)) {
             struct_cell = eval_lvalue(expr->lhs).cell;
+            struct_value = struct_cell->value;
+        } else {
+            // A value-returning call (or any other non-addressable struct
+            // expression) used as a member base: materialize the returned
+            // struct value and read the field from that temporary copy. This
+            // is the nearest M0 semantics for `make().v`; mutations through
+            // the temporary are not observable on the callee's object.
+            struct_value = eval(expr->lhs);
         }
-        Value struct_value = struct_cell->value;
         if (struct_value.kind != ValueKind::Struct) {
             fail("E_RUNTIME_MEMBER", "member access requires a struct");
         }

@@ -6,14 +6,16 @@
 
 #include <string>
 
-// D17 RCIF1 -> native Windows x64 AOT code generator, stage 2C.
+// D17 RCIF1 -> native Windows x64 AOT code generator, stage 2C plus the M0.1
+// addressable-local lifetime and structured runtime-error surfaces.
 //
 // The input is the D17 RCIF1 file produced by Compiler ->
 // lower_to_rcif (format::rcif::RcifFile), never an RCS1/D37 image.  The output
 // is standalone GNU-as (Intel syntax) assembly for Windows x64 which is meant
 // to be assembled and linked by the system w64devkit (or any Windows
-// mingw-w64) gcc driver.  The generated executable calls only libc for printf,
-// exit and abort; it embeds no bytecode, no dispatch loop, no JIT and no VM.
+// mingw-w64) gcc driver.  The generated executable calls only libc (printf,
+// exit, write, calloc); it embeds no bytecode, no dispatch loop, no JIT and no
+// VM, and it does not call abort() for an M0 runtime error.
 //
 // Stage-2C coverage (on top of the stage-1 integer/scalar-float subset and the
 // stage-2A/2B aggregate, pointer/reference, enumeration and hidden-init work):
@@ -58,8 +60,8 @@
 //     reference, function-value and aggregate arguments/returns, arbitrary
 //     argc and nested function-value returns.  At run time the target must be
 //     non-null and equal to the entry address of a generated function; a null
-//     value, a data address or an interior address traps instead of being
-//     called;
+//     value, a data address or an interior address is rejected with a runtime
+//     error instead of being called;
 //   * direct calls (including recursion) with arbitrary numbers of scalar,
 //     float/double, aggregate, pointer and reference arguments and with
 //     scalar/address/aggregate results;
@@ -73,8 +75,8 @@
 //     the value rounded to single precision for float, the exact double for
 //     double.  Every F32 producer rounds to single precision through SSE2
 //     (cvtsd2ss/cvtss2sd), comparisons use IEEE-754 unordered semantics and
-//     float/double -> integer rejects NaN/infinity/out-of-range values by
-//     trapping;
+//     float/double -> integer rejects NaN/infinity/out-of-range values with
+//     E_RUNTIME_FLOAT_TO_INT;
 //   * memory (locals, globals, struct fields, array elements) instead uses the
 //     D17 native layout: float is a 4-byte IEEE single and double 8 bytes, so
 //     pointers to float/double and aggregate layouts agree with the D37 VM's
@@ -115,42 +117,93 @@
 //
 // Null, pointer, reference and bounds checks:
 //   * LOAD, STORE, ADDR_FIELD, ADDR_ELEM and the aggregate-return destination
-//     trap on a null address (the target of the access is tested against 0);
-//   * ADDR_ELEM traps on a negative signed index and, when the base address's
-//     pointee is a fixed array type, on indices outside [0, count).  The array
+//     reject a null address (the target of the access is tested against 0) with
+//     E_RUNTIME_NULL;
+//   * ADDR_ELEM rejects a negative signed index and, when the base address's
+//     pointee is a fixed array type, indices outside [0, count).  The array
 //     extent comes from the D17 TypeTable (including arrays inside structs,
-//     nominal arrays and reference-to-array parameters);
+//     nominal arrays and reference-to-array parameters).  An array-typed base
+//     reports E_RUNTIME_BOUNDS with the canonical "array index out of bounds"
+//     message; a raw pointer base reports E_RUNTIME_BOUNDS with the canonical
+//     "pointer index out of bounds" message;
 //   * indexing through a raw pointer (p[i]) has no object-extent metadata:
 //     only the null and negative-index checks are possible, so an index beyond
-//     the underlying object is not trapped.  The D37 VM's cell-span check can
+//     the underlying object is not rejected.  The D37 VM's cell-span check can
 //     also see bounds of an enclosing struct cell; the native AOT check uses
 //     the statically known array extent, which is the stricter check for
 //     array-typed bases.  Pointer casts do not carry provenance;
-//   * CALL_INDIRECT first traps when the function value is 0 (the empty/null
-//     function value), then calls a generated admission helper that compares
-//     the target with every generated function entry address.  A data
-//     address, an interior address or any other non-entry address traps
-//     instead of being called, so an unsafe explicit cast cannot reach an
-//     invalid target.  The comparison chain is RIP-relative (no absolute
-//     address table).  The target's actual signature is still the static
-//     signature of the function-value type: a cast that reinterprets a
-//     function pointer as a different function type is not detectable at run
-//     time and follows the D37 JIT's static-signature rule.
+//   * CALL_INDIRECT first rejects the empty/null function value (0) with
+//     E_RUNTIME_NULL_FUNCTION, then calls a generated admission helper that
+//     compares the target with every generated function entry address.  A
+//     data address, an interior address or any other non-entry address is
+//     rejected with E_RUNTIME_BAD_FUNCTION instead of being called, so an
+//     unsafe explicit cast cannot reach an invalid target.  The comparison
+//     chain is RIP-relative (no absolute address table).  The target's actual
+//     signature is still the static signature of the function-value type: a
+//     cast that reinterprets a function pointer as a different function type
+//     is not detectable at run time and follows the D37 JIT's static-signature
+//     rule;
+//   * integer divide/modulo by zero reports E_RUNTIME_DIV_ZERO, signed
+//     MIN / -1 (and MIN % -1) reports E_RUNTIME_OVERFLOW, a shift count outside
+//     [0, bit width) reports E_RUNTIME_SHIFT, and a float/double to integer
+//     conversion that is out of range or NaN reports E_RUNTIME_FLOAT_TO_INT.
 //
-// Lifetime and semantic differences from the M0 interpreter/VM (stage 2B/2C):
-//   * the AOT uses native stack addresses for locals and caller-provided
-//     destinations for aggregate returns.  A reference or pointer to a
-//     caller's local (for example `int& get(int& x) { return x; }`) stays
-//     valid because that frame is still alive; this is the M0 pattern the
-//     compiler emits.
-//   * a pointer/reference to a *callee's own* local returned to its caller is
-//     undefined after the frame is popped.  The native code leaves a dangling
-//     stack address (a later access may read stale/garbage memory or trap);
-//     the D37 VM rejects such a stale cell address at use and the M0
-//     interpreter's shared array storage may keep it alive longer.  The AOT
-//     does not hide this: no heap-allocated locals, no fat pointers and no
-//     fallback path are generated.  M0 conformance fixtures only return
-//     references/pointers to caller locals or globals.
+// Structured runtime-error surface (M0.1):
+//   * every runtime failure writes one canonical diagnostic line to stderr and
+//     exits with status 1.  The format is exactly the line the M0 CLI prints:
+//       runtime error[<CODE>]: <message>\n
+//     The generated code uses only libc write(2, ...) and exit(1); abort() is
+//     never used for an M0 runtime error.  On Windows the C runtime's text
+//     mode turns the line's LF into CRLF, exactly as the M0 CLI's std::cerr
+//     does.  A normal user main return and an explicit `exit(N)` keep their
+//     low-byte semantics (main's C return value is masked to 8 bits; exit(N)
+//     masks N to 8 bits too).
+//   * stable codes: E_RUNTIME_DIV_ZERO, E_RUNTIME_OVERFLOW, E_RUNTIME_SHIFT,
+//     E_RUNTIME_FLOAT_TO_INT, E_RUNTIME_NULL, E_RUNTIME_BOUNDS,
+//     E_RUNTIME_NULL_FUNCTION, E_RUNTIME_BAD_FUNCTION, E_RUNTIME_INTERNAL
+//     (a D17 UNREACHABLE point was reached) and E_RUNTIME_OUT_OF_MEMORY (the
+//     per-activation addressable-local block could not be allocated).
+//     DIV_ZERO/OVERFLOW/SHIFT/FLOAT_TO_INT/NULL/BOUNDS/NULL_FUNCTION are the
+//     M0 interpreter's codes and messages (D37 spells the null/bad-address
+//     cases E_D37_VM_BAD_ADDRESS and a null function value
+//     E_D37_VM_BAD_FUNCTION).  E_RUNTIME_BAD_FUNCTION is the AOT-only
+//     admission failure for a non-entry (data/interior) function target.
+//     E_RUNTIME_INTERNAL covers reaching a D17 UNREACHABLE point (M0 reserves
+//     that code for internal exceptions and never reaches UNREACHABLE);
+//     E_RUNTIME_OUT_OF_MEMORY is the AOT-local heap-block allocation failure
+//     (M0's interpreter has no separate code).  M0 and D37 differ for
+//     `nullptr[0]`: M0 reports E_RUNTIME_BOUNDS ("pointer indexing out of
+//     bounds") while D37 reports a null address; the AOT reports
+//     E_RUNTIME_NULL because its null check precedes the extent check.
+//   * a trap site jumps to a per-code stub with RSP 16-byte aligned (the
+//     generated frame keeps it so), which passes the diagnostic address and
+//     byte length and stderr's descriptor 2 to a shared write/exit handler.
+//     The diagnostic strings live in .rodata; no format string is used, so a
+//     diagnostic cannot be affected by user data.
+//
+// Addressable-local lifetime (M0.1) and differences from the M0 interpreter:
+//   * M0 stores every local in a shared cell that is never freed, so a
+//     pointer/reference to a callee's own local remains valid after the callee
+//     returns.  The AOT now matches that: a local whose address is taken by
+//     ADDR_LOCAL, and every aggregate local, lives in a per-activation heap
+//     block allocated with calloc at function entry.  The local's native stack
+//     slot only holds the object's address (ADDR_LOCAL loads it; LOCAL reads
+//     through it; STORE, ADDR_FIELD, ADDR_ELEM and aggregate copies therefore
+//     address the stable object).  The block is zeroed at entry like the old
+//     inline locals, and it is deliberately never freed: a frame-exit free
+//     would invalidate escaped pointers.  Retention until process exit is the
+//     documented M0.1 memory rule; recursive activations each get their own
+//     block, and M0's shared cells accumulate in the same way.
+//   * locals whose address is never taken and that are not aggregates stay
+//     inline in the native frame (the stage-2C fast path), so scalar locals
+//     and incoming references/pointers keep the old stack-slot layout.
+//     Note that the M0 RCIF lowerer's only local-write path is ADDR_LOCAL +
+//     STORE, so every assigned source local is address-taken and therefore
+//     heap-backed; the inline case is reached by IR locals that are only read
+//     through LOCAL (hand-built/read-only slots).  Globals are unchanged.
+//   * because the heap block is allocated per activation, a function with
+//     addressable or aggregate locals now depends on malloc/calloc in addition
+//     to printf/exit/write; the generated executable still links only libc.
 //   * pointer values are raw native addresses, so comparison is address
 //     equality, as in the VM; ordering comparisons of pointers are rejected.
 //     Function values use the same raw address semantics: LOAD_FUNC produces
@@ -200,11 +253,13 @@
 //     mismatch is E_AOT_MALFORMED, a valid-but-unsupported feature is
 //     E_AOT_UNSUPPORTED.  Every rejection returns false, appends at least one
 //     diagnostic and clears out_assembly;
-//   * the frame limit (locals + evaluation stack) is enforced and every
-//     generated memory access stays inside the laid-out frame.  Local slots
-//     have no RCIF declaration table, so their types are recovered from
-//     ADDR_LOCAL/LOCAL/ARG shapes exactly like the D37 JIT recovers D37 local
-//     types; conflicting slot types are rejected;
+//   * the frame limit (inline local slots + evaluation stack) and the
+//     per-activation heap-block limit are enforced, and every generated frame
+//     access stays inside the laid-out frame; heap accesses go through the
+//     checked, dynamically allocated block.  Local slots have no RCIF
+//     declaration table, so their types are recovered from ADDR_LOCAL/LOCAL/ARG
+//     shapes exactly like the D37 JIT recovers D37 local types; conflicting
+//     slot types are rejected;
 //   * LOAD_FUNC's symbol must name a defined Function symbol and its
 //     Function/Pointer(Function) result type must have the function's
 //     signature; CALL_INDIRECT's argc, argument types and result type must
