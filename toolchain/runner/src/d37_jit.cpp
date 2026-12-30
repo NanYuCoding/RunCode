@@ -2754,13 +2754,13 @@ private:
                               "', which is not a function import; global/type/"
                               "const imports are stage 2");
                 }
+                // Resolved function imports are linked by CALL_EXT from the
+                // provider data recorded by the loader.  Resolved non-function
+                // imports were rejected above; an unresolved host import is
+                // still limited to the single stage-1 host binding.
                 if (import.resolution ==
                     backend::LoadedImportResolution::ResolvedSymbol) {
-                    raise(D37JIT::kErrUnsupported,
-                          "module " + std::to_string(m) + " resolves import '" +
-                              import.name +
-                              "' to another module; cross-module resolved "
-                              "imports are not supported by the stage-1 JIT");
+                    continue;
                 }
                 if (import.resolution ==
                     backend::LoadedImportResolution::UnresolvedHost) {
@@ -3534,9 +3534,70 @@ private:
             }
             if (import.resolution ==
                 backend::LoadedImportResolution::ResolvedSymbol) {
-                raise(D37JIT::kErrUnsupported,
-                      context + ": resolved cross-module import '" +
-                          import.name + "' is not supported by the stage-1 JIT");
+                if (import.provider_module_index == backend::kLoadedNoIndex ||
+                    import.provider_module_index >= modules_.size() ||
+                    import.provider_function == backend::kLoadedNoIndex) {
+                    raise(D37JIT::kErrBadImport,
+                          context + ": resolved import '" + import.name +
+                              "' has no provider function definition");
+                }
+                const ModuleData& provider_module =
+                    modules_[import.provider_module_index];
+                if (import.provider_function >=
+                    provider_module.module->functions.size()) {
+                    raise(D37JIT::kErrBadImport,
+                          context + ": resolved import '" + import.name +
+                              "' refers to provider function " +
+                              std::to_string(import.provider_function) +
+                              " outside module " +
+                              std::to_string(import.provider_module_index));
+                }
+                const FuncData& callee =
+                    functions_[provider_module.function_base +
+                               import.provider_function];
+                if (ins.b != callee.param_count) {
+                    raise(D37JIT::kErrCallArity,
+                          context + ": CALL_EXT to '" + import.name +
+                              "' passes " + std::to_string(ins.b) +
+                              " argument(s) but the provider expects " +
+                              std::to_string(callee.param_count));
+                }
+                require(static_cast<std::size_t>(ins.b));
+                std::vector<SType> arguments(ins.b);
+                for (std::uint32_t arg = ins.b; arg > 0; --arg) {
+                    arguments[arg - 1] =
+                        pop_value(stack, context + " CALL_EXT argument");
+                }
+                for (std::uint32_t arg = 0; arg < ins.b; ++arg) {
+                    const SType& value = arguments[arg];
+                    if (arg >= callee.param_types.size()) {
+                        raise(D37JIT::kErrCallArity,
+                              context + ": CALL_EXT argument type metadata is "
+                                        "missing");
+                    }
+                    const SType& target = callee.param_types[arg];
+                    if (target.kind == SType::Kind::Unknown) {
+                        if (value.is_aggregate()) {
+                            raise(D37JIT::kErrBadType,
+                                  context + ": CALL_EXT passes an aggregate "
+                                            "argument to a parameter whose "
+                                            "type is not declared or recovered "
+                                            "from the function body");
+                        }
+                        continue;
+                    }
+                    if (!value_assignable(target, value)) {
+                        raise(D37JIT::kErrBadType,
+                              context + ": CALL_EXT argument " +
+                                  std::to_string(arg) + " is " +
+                                  describe_type(value) +
+                                  " but the provider parameter type is " +
+                                  describe_type(target));
+                    }
+                }
+                if (!callee.is_void) push_value(stack, callee.return_type);
+                next_successor();
+                return finish();
             }
             if (import.resolution !=
                 backend::LoadedImportResolution::UnresolvedHost) {
@@ -4729,6 +4790,83 @@ private:
             }
 
             case fmt::RCSOpcode::CALL_EXT: {
+                if (ins.a >= mod.imports.size()) {
+                    raise(D37JIT::kErrBadImport,
+                          context + " instruction " + std::to_string(idx) +
+                              ": CALL_EXT refers to import " +
+                              std::to_string(ins.a) + " outside the module");
+                }
+                const backend::LoadedImport& import =
+                    mod.imports[static_cast<std::size_t>(ins.a)];
+                if (import.resolution ==
+                    backend::LoadedImportResolution::ResolvedSymbol) {
+                    // Analysis already validated the provider and the argument
+                    // types.  Call the provider's generated native entry with
+                    // the same internal convention as a direct CALL.
+                    if (import.provider_module_index ==
+                            backend::kLoadedNoIndex ||
+                        import.provider_module_index >= modules_.size() ||
+                        import.provider_function ==
+                            backend::kLoadedNoIndex) {
+                        raise(D37JIT::kErrBadImport,
+                              context + " instruction " +
+                                  std::to_string(idx) +
+                                  ": resolved import has no provider function");
+                    }
+                    const ModuleData& provider_module =
+                        modules_[import.provider_module_index];
+                    if (import.provider_function >=
+                        provider_module.module->functions.size()) {
+                        raise(D37JIT::kErrBadImport,
+                              context + " instruction " +
+                                  std::to_string(idx) +
+                                  ": resolved import provider function is "
+                                  "outside its module");
+                    }
+                    const FuncData& callee =
+                        functions_[provider_module.function_base +
+                                   import.provider_function];
+                    const std::uint32_t argc = ins.b;
+                    const std::size_t first_arg = in.size() - argc;
+                    const std::uint32_t base = slot_start[first_arg];
+                    for (std::uint32_t arg = 0; arg < argc; ++arg) {
+                        const SType source = in[first_arg + arg];
+                        const SType& target = callee.param_types[arg];
+                        if (target.kind == SType::Kind::Unknown ||
+                            !target.is_scalar()) {
+                            continue;  // aggregates/addresses are passed verbatim
+                        }
+                        const std::uint32_t slot = slot_start[first_arg + arg];
+                        load_slot(slot);
+                        convert_rax(source, target);
+                        store_slot(slot);
+                    }
+                    a.mov_r64_r64(kAbiArg1, RBX);
+                    if (argc == 0) {
+                        a.xor_r32_r32(kAbiArg2, kAbiArg2);
+                    } else {
+                        a.lea_rbp(kAbiArg2, -stack_disp(base));
+                    }
+                    a.mov_r32_imm32(kAbiArg3, argc);
+                    a.lea_rbp(kAbiArg4, -stack_disp(base));
+                    a.mov_r64_imm64(RAX, 0);
+                    local_relocations.push_back(FunctionRelocation{
+                        a.size() - 8, callee.flat});
+                    a.call_r64(RAX);
+                    a.cmp_mem_imm32(RBX, stop_off, 0);
+                    jcc_label(0x85, bail_label);  // jne
+                    if (!callee.is_void &&
+                        !callee.return_type.is_aggregate()) {
+                        store_slot(base);
+                    }
+                    break;
+                }
+                if (import.resolution !=
+                    backend::LoadedImportResolution::UnresolvedHost) {
+                    raise(D37JIT::kErrBadImport,
+                          context + " instruction " + std::to_string(idx) +
+                              ": import was not resolved by the loader");
+                }
                 // Analysis guarantees this is the unresolved host::print with
                 // exactly one scalar argument.
                 load_slot(depth - 1);

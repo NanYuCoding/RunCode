@@ -701,6 +701,135 @@ backend::LoadedProgram make_program(std::vector<backend::LoadedModule> modules,
     return program;
 }
 
+// Hand-built D37 input serialized as an RCS1 module.  The tests using this
+// builder go through emit_rcs_module, encodeRcsContainer and
+// load_and_link_rcs, so the loader (not a hand-filled LoadedProgram) creates
+// the import provider links under test.
+class Rcs1ModuleBuilder {
+public:
+    explicit Rcs1ModuleBuilder(std::uint32_t module_id) : module_id_(module_id) {}
+
+    std::uint32_t add_type(rcif::TypeKind kind) {
+        rcif::TypeRecord record;
+        record.type_id = static_cast<std::uint64_t>(module_.types.types.size()) + 1;
+        record.kind = kind;
+        module_.types.add(record);
+        return static_cast<std::uint32_t>(record.type_id);
+    }
+    std::uint32_t add_int_type() { return add_type(rcif::TypeKind::Int); }
+    std::uint32_t add_function_type(std::uint64_t return_type_id,
+                                    const std::vector<std::uint64_t>& parameter_types) {
+        rcif::TypeRecord record;
+        record.type_id = static_cast<std::uint64_t>(module_.types.types.size()) + 1;
+        record.kind = rcif::TypeKind::Function;
+        rcif::TypeItem result;
+        result.role = rcif::TypeItemRole::Return;
+        result.type_id = return_type_id;
+        record.items.push_back(result);
+        for (std::uint64_t parameter_type : parameter_types) {
+            rcif::TypeItem parameter;
+            parameter.role = rcif::TypeItemRole::Parameter;
+            parameter.type_id = parameter_type;
+            record.items.push_back(parameter);
+        }
+        module_.types.add(record);
+        return static_cast<std::uint32_t>(record.type_id);
+    }
+    std::uint32_t add_const_i64(std::uint32_t type_id, std::int64_t value) {
+        const std::uint32_t index =
+            static_cast<std::uint32_t>(module_.constants.size());
+        module_.constants.push_back(rcif::Constant::make_i64(
+            static_cast<std::uint64_t>(index), type_id, value));
+        return index;
+    }
+    std::uint32_t add_function(std::vector<RCSInstr> code,
+                               std::uint32_t return_type_id,
+                               std::uint32_t parameter_count,
+                               std::uint32_t max_locals,
+                               std::uint32_t max_stack,
+                               const std::string& name,
+                               std::uint32_t signature_type_id) {
+        const std::uint32_t index =
+            static_cast<std::uint32_t>(module_.functions.size());
+        backend::D37Function function;
+        function.func_id = index;
+        function.d17_func_id = index + 1;
+        function.symbol_id = index + 1;
+        function.return_type_id = return_type_id;
+        function.parameter_count = parameter_count;
+        function.max_locals = max_locals;
+        function.max_stack = max_stack;
+        function.target_id = 0;
+        function.code = std::move(code);
+        module_.functions.push_back(std::move(function));
+
+        rcif::Symbol symbol;
+        symbol.symbol_id = index + 1;
+        symbol.name_ref = module_.strings.add(name);
+        symbol.kind = rcif::SymbolKind::Function;
+        symbol.flags = rcif::kSymbolFlagExported;
+        symbol.signature_ref = signature_type_id;
+        symbol.definition_ref = index;
+        module_.symbols.add(symbol);
+        return index;
+    }
+    std::uint32_t add_import(const std::string& name,
+                             const std::string& provider,
+                             std::uint32_t signature_type_id) {
+        const std::uint32_t index =
+            static_cast<std::uint32_t>(module_.imports.size());
+        backend::D37Import import;
+        import.index = index;
+        import.import_id = index + 1;
+        import.name_ref = module_.strings.add(name);
+        import.provider_ref = module_.strings.add(provider);
+        import.signature_ref = signature_type_id;
+        import.kind = 0;
+        module_.imports.push_back(import);
+        return index;
+    }
+    bool emit(fmt::RcsModule& out) {
+        out = fmt::RcsModule{};
+        rc::Diagnostics diagnostics;
+        if (!backend::emit_rcs_module(module_, out, diagnostics)) {
+            std::cerr << "Rcs1ModuleBuilder emit failed:\n"
+                      << diagnostics.format("<test>");
+            return false;
+        }
+        out.module_id = module_id_;
+        out.target_id = 0;
+        out.init_rank = 0;
+        return true;
+    }
+
+private:
+    std::uint32_t module_id_ = 1;
+    backend::D37Module module_;
+};
+
+bool make_rcs_container(const std::vector<fmt::RcsModule>& modules,
+                        fmt::Bytes& out) {
+    try {
+        fmt::RcsContainerSpec spec;
+        spec.abi_major = backend::kRcsEmitterAbiMajor;
+        spec.abi_minor = backend::kRcsEmitterAbiMinor;
+        spec.flags = 0;
+        spec.fingerprint.fill(0);
+        spec.compiler_version = backend::kRcsEmitterCompilerVersion;
+        spec.isa_version = fmt::kRcsIsaVersion;
+        spec.manifest.manifest_version = 1;
+        spec.manifest.link_flags = 0;
+        spec.targets.push_back(
+            fmt::RcsTargetEntry{0, 8, 0, 0, 0, 0, 0});
+        spec.modules = modules;
+        out = fmt::encodeRcsContainer(spec);
+        return true;
+    } catch (const std::exception& error) {
+        std::cerr << "make_rcs_container failed: " << error.what() << '\n';
+        return false;
+    }
+}
+
 // A minimal one-function program: main returns a constant.
 backend::LoadedProgram make_constant_program(std::int64_t value,
                                              std::uint32_t max_locals = 0) {
@@ -3274,6 +3403,127 @@ void test_hand_built_multimodule() {
 }
 
 // ---------------------------------------------------------------------------
+// Real RCS1 loader: cross-module function imports
+// ---------------------------------------------------------------------------
+
+void test_real_rcs_cross_module_imports() {
+    // Provider module (module_id 1): add(a, b), recursive fact(n), and an
+    // exported function that is imported but never called by the consumer.
+    fmt::RcsModule provider_module;
+    {
+        Rcs1ModuleBuilder provider(1);
+        const std::uint32_t int_type = provider.add_int_type();
+        const std::uint32_t binary_signature =
+            provider.add_function_type(int_type, {int_type, int_type});
+        const std::uint32_t unary_signature =
+            provider.add_function_type(int_type, {int_type});
+        const std::uint32_t one = provider.add_const_i64(int_type, 1);
+        CHECK(provider.add_function(
+                  {instr(RCSOpcode::LOAD_LOCAL, 0, int_type),
+                   instr(RCSOpcode::LOAD_LOCAL, 1, int_type),
+                   signed_instr(RCSOpcode::ADD),
+                   instr(RCSOpcode::RET, int_type)},
+                  int_type, 2, 2, 2, "provider::add", binary_signature) == 0);
+        // fact(n) = n <= 1 ? 1 : n * fact(n - 1).  The JZ at index 3 jumps to
+        // the recursive path at index 6.
+        CHECK(provider.add_function(
+                  {instr(RCSOpcode::LOAD_LOCAL, 0, int_type),
+                   instr(RCSOpcode::PUSH_CONST, one, int_type),
+                   signed_instr(RCSOpcode::LE),
+                   instr(RCSOpcode::JZ, 6, 0),
+                   instr(RCSOpcode::PUSH_CONST, one, int_type),
+                   instr(RCSOpcode::RET, int_type),
+                   instr(RCSOpcode::LOAD_LOCAL, 0, int_type),
+                   instr(RCSOpcode::PUSH_CONST, one, int_type),
+                   signed_instr(RCSOpcode::SUB),
+                   instr(RCSOpcode::CALL, 1, 1),
+                   instr(RCSOpcode::LOAD_LOCAL, 0, int_type),
+                   signed_instr(RCSOpcode::MUL),
+                   instr(RCSOpcode::RET, int_type)},
+                  int_type, 1, 1, 2, "provider::fact",
+                  unary_signature) == 1);
+        CHECK(provider.add_function(
+                  {instr(RCSOpcode::LOAD_LOCAL, 0, int_type),
+                   instr(RCSOpcode::RET, int_type)},
+                  int_type, 1, 1, 1, "provider::unused",
+                  unary_signature) == 2);
+        CHECK(provider.emit(provider_module));
+    }
+
+    // Consumer module (module_id 2): two imports resolve to the same provider
+    // function, one import calls a recursive provider, and one import is
+    // deliberately unused.  main = add(19, 23) + add(2, 3) + fact(4) = 71.
+    fmt::RcsModule consumer_module;
+    {
+        Rcs1ModuleBuilder consumer(2);
+        const std::uint32_t int_type = consumer.add_int_type();
+        const std::uint32_t binary_signature =
+            consumer.add_function_type(int_type, {int_type, int_type});
+        const std::uint32_t unary_signature =
+            consumer.add_function_type(int_type, {int_type});
+        const std::uint32_t main_signature =
+            consumer.add_function_type(int_type, {});
+        const std::uint32_t c19 = consumer.add_const_i64(int_type, 19);
+        const std::uint32_t c23 = consumer.add_const_i64(int_type, 23);
+        const std::uint32_t c2 = consumer.add_const_i64(int_type, 2);
+        const std::uint32_t c3 = consumer.add_const_i64(int_type, 3);
+        const std::uint32_t c4 = consumer.add_const_i64(int_type, 4);
+        CHECK(consumer.add_import("add", "provider", binary_signature) == 0);
+        CHECK(consumer.add_import("add", "provider", binary_signature) == 1);
+        CHECK(consumer.add_import("fact", "provider", unary_signature) == 2);
+        CHECK(consumer.add_import("unused", "provider", unary_signature) == 3);
+        consumer.add_function(
+            {instr(RCSOpcode::PUSH_CONST, c19, int_type),
+             instr(RCSOpcode::PUSH_CONST, c23, int_type),
+             instr(RCSOpcode::CALL_EXT, 0, 2),
+             instr(RCSOpcode::PUSH_CONST, c2, int_type),
+             instr(RCSOpcode::PUSH_CONST, c3, int_type),
+             instr(RCSOpcode::CALL_EXT, 1, 2),
+             signed_instr(RCSOpcode::ADD),
+             instr(RCSOpcode::PUSH_CONST, c4, int_type),
+             instr(RCSOpcode::CALL_EXT, 2, 1),
+             signed_instr(RCSOpcode::ADD),
+             instr(RCSOpcode::RET, int_type)},
+            int_type, 0, 0, 3, "main", main_signature);
+        CHECK(consumer.emit(consumer_module));
+    }
+
+    fmt::Bytes container;
+    CHECK(make_rcs_container({provider_module, consumer_module}, container));
+    backend::LoadedProgram loaded;
+    rc::Diagnostics diagnostics;
+    CHECK(backend::load_and_link_rcs(container, loaded, diagnostics));
+    if (loaded.modules.size() != 2 ||
+        loaded.modules[1].imports.size() != 4) {
+        std::cerr << "cross-module RCS1 loader setup failed:\n"
+                  << diagnostics.format("<test>");
+        return;
+    }
+
+    // The loader, not the test, chose the provider targets.  The two "add"
+    // imports must both point at provider function 0; the unused import must
+    // still be resolved (it is accepted but never executed).
+    for (const backend::LoadedImport& import : loaded.modules[1].imports) {
+        CHECK(import.kind == fmt::RcsImportKind::Func);
+        CHECK(import.resolution ==
+              backend::LoadedImportResolution::ResolvedSymbol);
+        CHECK(import.provider_module_index == 0);
+    }
+    const backend::LoadedImport& duplicate_add =
+        loaded.modules[1].imports[0];
+    const backend::LoadedImport& second_add = loaded.modules[1].imports[1];
+    const backend::LoadedImport& fact = loaded.modules[1].imports[2];
+    const backend::LoadedImport& unused = loaded.modules[1].imports[3];
+    CHECK(duplicate_add.provider_function == 0);
+    CHECK(second_add.provider_function == 0);
+    CHECK(fact.provider_function == 1);
+    CHECK(unused.provider_function == 2);
+
+    expect_loaded_matches(loaded, 71, {},
+                          "RCS1 loaded cross-module Func imports");
+}
+
+// ---------------------------------------------------------------------------
 // Hand-built: runtime error propagation and limits
 // ---------------------------------------------------------------------------
 
@@ -3586,6 +3836,8 @@ void test_hand_built_rejections() {
         reject_program(builder, rc::D37JIT::kErrHostUnbound, "unused host import");
     }
     {
+        // An unused resolved Func import is accepted (the VM accepts it too);
+        // it does not require provider metadata until CALL_EXT refers to it.
         ModuleBuilder builder(0);
         const std::uint32_t int_type = builder.add_int_type();
         builder.add_import("provider::f",
@@ -3595,8 +3847,70 @@ void test_hand_built_rejections() {
                    int_type),
              instr(RCSOpcode::RET, int_type, 0)},
             int_type, 0, 0, 1, "main");
+        expect_loaded_matches(builder.build_program(), 0, {},
+                              "unused resolved Func import accepted");
+    }
+    {
+        // A resolved Global import is still outside the stage-1 JIT.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        builder.add_import("data",
+                            backend::LoadedImportResolution::ResolvedSymbol,
+                            fmt::RcsImportKind::Global);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
         reject_program(builder, rc::D37JIT::kErrUnsupported,
-                       "unused resolved import");
+                       "resolved global import");
+    }
+    {
+        // Resolved Type and Const imports are also outside the stage-1 JIT.
+        for (fmt::RcsImportKind kind :
+             {fmt::RcsImportKind::Type, fmt::RcsImportKind::Const}) {
+            ModuleBuilder builder(0);
+            const std::uint32_t int_type = builder.add_int_type();
+            builder.add_import("metadata",
+                                backend::LoadedImportResolution::ResolvedSymbol,
+                                kind);
+            builder.add_function(
+                {instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                       int_type),
+                 instr(RCSOpcode::RET, int_type, 0)},
+                int_type, 0, 0, 1, "main");
+            reject_program(builder, rc::D37JIT::kErrUnsupported,
+                           "resolved non-function import");
+        }
+    }
+    {
+        // Unknown import kinds are rejected before resolution is considered.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        builder.add_import(
+            "mystery", backend::LoadedImportResolution::ResolvedSymbol,
+            static_cast<fmt::RcsImportKind>(99));
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        reject_program(builder, rc::D37JIT::kErrUnsupported,
+                       "unknown import kind");
+    }
+    {
+        // An unresolved import that is not a host import is rejected up front.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        builder.add_import("provider::missing",
+                            backend::LoadedImportResolution::Unresolved);
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        reject_program(builder, rc::D37JIT::kErrBadImport,
+                       "unresolved non-host import");
     }
     {
         // non-function import
@@ -4487,6 +4801,7 @@ int main(int argc, char** argv) {
     test_hand_built_float();
     test_hand_built_globals_init();
     test_hand_built_multimodule();
+    test_real_rcs_cross_module_imports();
     test_runtime_errors();
     test_hand_built_rejections();
     test_compile_error_caching();

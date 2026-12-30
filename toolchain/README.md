@@ -91,7 +91,7 @@ M0 范围、命令和限制见 MVP.md
   D37 verifier 测试（596 项断言；116/116 M0 正例真实链路）
   AOT stage 2C 测试（3751 项断言；115/115 M0 run 可原生执行）
   D37 VM 测试（1527 项断言；M0 正例 115 run + 1 check 全通过）
-  D37 JIT 测试（2781 项断言；x86-64 M0 正例 115/115；含函数值/间接调用）
+  D37 JIT 测试（2828 项断言；x86-64 M0 正例 115/115；含函数值/间接调用与 resolved Func imports）
   D37 JIT conformance（115 run + 1 check，115/115 通过；function-value 33/33）
   Builder 测试（420 项断言；COFF object、link/build、原生 exe、退出码、临时文件清理）
 

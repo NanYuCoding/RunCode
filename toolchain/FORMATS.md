@@ -377,7 +377,7 @@ D17 RCIF1：
   D37Module 编码为 RCSM1 模块与 RCS1 容器（1345 checks；emit-rcs）；RCS1 loader/
   linker stage 1 已实现（654 checks；load-rcs；目标选择/符号/imports/init 顺序）；
   D37 VM stage 2 已实现（1527 checks；run-rcs；M0 正例 115 run + 1 check 全通过）；
-  D37 JIT stage 2C 已实现（2781 checks；run-jit-rcs；M0 正例 115/115 全通过）；
+  D37 JIT stage 2C 已实现（2828 checks；run-jit-rcs；M0 正例 115/115 全通过；resolved Func imports）；
   D37 verifier 已实现（596 checks；116/116 M0 正例；verify-rcs）；
   AOT stage 2C 已实现（3751 checks；emit-aot-asm/aot；115/115 M0 run 原生）；AOT 非 M0 功能未实现
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
@@ -455,7 +455,7 @@ D37 JIT stage 2C：
   用帧内缓冲。
   仍拒绝（非 M0 范围）：CALL_METHOD/CALL_VIRTUAL、NEW/DELETE/COPY/MOVE/DESTROY/
   CHECK_NULL/SIZE_OF、static/TLS、checked、异常、非 print host、resolved
-  cross-module imports 等。整程序任一函数超范围则拒绝（不回退 VM）。
+  cross-module Global/Type/Const imports 等。整程序任一函数超范围则拒绝（不回退 VM）。
 ```
 
 ```text

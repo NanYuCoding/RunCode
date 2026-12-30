@@ -14,7 +14,7 @@
 > D37 后端 stage 1（D17→D37Function，604 checks）、RCS1 容器 stage 1
 > （D37→RCSM1/RCS1，1345 checks，emit-rcs）、RCS1 loader/linker stage 1
 > （654 checks，load-rcs）、D37 VM stage 2（1527 checks，run-rcs；M0 正例 115 run）
-> 与 D37 JIT stage 2C（2781 checks，run-jit-rcs；M0 正例 115/115）、
+> 与 D37 JIT stage 2C（2828 checks，run-jit-rcs；M0 正例 115/115；resolved Func imports）、
 > D37 verifier（596 checks，verify-rcs；116/116）与 AOT stage 2C
 > （3751 checks，emit-aot-obj/emit-aot-asm/aot；115/115 M0 run 原生）与 Builder
 > AOT object/link/build 已实现；AOT 非 M0 功能尚未实现。

@@ -140,7 +140,7 @@ ctest --test-dir toolchain/build --output-on-failure
   D37 verifier（596 项断言；116/116 M0 正例；verify-rcs）
   AOT stage 2C（3751 项断言；115/115 M0 run；emit-aot-obj/emit-aot-asm/aot；Builder link/build）
   D37 VM stage 2（1527 项断言；run-rcs；M0 正例 115 run + 1 check 全通过）
-  D37 JIT stage 2C（2781 项断言；run-jit-rcs；M0 正例 115/115 全通过）
+  D37 JIT stage 2C（2828 项断言；run-jit-rcs；M0 正例 115/115 全通过；resolved Func imports）
   Builder 测试（420 项断言；AOT COFF object、link/build、原生 exe、退出码/临时清理）
   宿主 print(int)
   M0.1：named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、
