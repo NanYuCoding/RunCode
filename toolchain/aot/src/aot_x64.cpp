@@ -25,6 +25,7 @@ using U64 = std::uint64_t;
 // below this; the bound only keeps frame arithmetic and code generation sane
 // on hand-built IR.
 constexpr U64 kMaxSlots = U64{1} << 20;
+constexpr U64 kMaxFrameBytes = U64{1} << 30;
 
 enum class Cat {
     Void,
@@ -32,12 +33,17 @@ enum class Cat {
     Int,
     Float,
     Pointer,
+    Reference,
+    RvalueReference,
     Function,
     Aggregate,
-    Reference,
     Other
 };
 
+// Resolved D17 type information: value category plus the memory layout the
+// D37 VM / M0 interpreter use (struct/class field offsets, array element and
+// count, scalar sizes).  This is the layout table AOT stage 2B emits for
+// locals, globals, fields, array indexing and aggregate copies.
 struct TypeInfo {
     Cat cat = Cat::Other;
     unsigned bits = 0;
@@ -45,10 +51,40 @@ struct TypeInfo {
     bool method = false;
     U64 pointee = 0;
     std::string text;
+
+    // D17 memory layout, in bytes.  Scalars use their natural width (float is
+    // a 4-byte IEEE-754 single, double 8 bytes, bool/char 1, ...); pointers and
+    // references are 8 bytes; aggregates carry their computed layout.
+    U64 size = 0;
+    U64 align = 1;
+
+    // Aggregate details.  Struct/class records expose field offsets and field
+    // type ids; arrays expose their element type and byte count.  A nominal
+    // over an aggregate copies these fields from its underlying record.
+    bool is_struct = false;
+    bool is_array = false;
+    U64 element_type = 0;
+    U64 array_count = 0;
+    std::vector<U64> field_types;
+    std::vector<U64> field_offsets;
+
+    // Function values and anything carrying one (pointer/reference to a
+    // function, arrays of function pointers, structs with function fields)
+    // remain AOT stage 2C, not 2B.
+    bool has_function = false;
+};
+
+struct LocalSlotInfo {
+    TypeInfo type;
+    U64 size = 8;
+    U64 align = 8;
+    U64 disp = 0; // address = rbp - disp
+    bool known = false;
 };
 
 struct FunctionSig {
-    U64 return_type = 0;
+    U64 return_type = 0;       // declared D17 return type
+    U64 effective_return = 0;  // rvalue-reference returns its target value
     std::vector<U64> params;
 };
 
@@ -61,13 +97,24 @@ struct FunctionPlan {
     U64 local_count = 0;
     U64 max_stack = 0;
     std::string name;
+
+    // Frame / internal-ABI layout, computed by prepare_frames().
+    U64 effective_return_type = 0;
+    TypeInfo return_info;        // effective return value type (or void)
+    bool returns_aggregate = false;
+    std::vector<U64> param_offsets; // incoming argument offset from rbp
+    std::vector<U64> param_sizes;   // argument slot bytes
+    std::vector<LocalSlotInfo> locals;
+    U64 local_bytes = 0;
 };
 
 struct GlobalPlan {
     const rcif::Global* record = nullptr;
     const rcif::Symbol* symbol = nullptr;
     TypeInfo type;
-    U64 init_bits = 0;
+    U64 init_bits = 0; // canonical scalar bits for GlobalInitKind::Const
+    U64 size = 0;
+    U64 align = 1;
     std::string name;
 };
 
@@ -80,8 +127,11 @@ struct ImportInfo {
 
 struct StackValue {
     U64 type_id = 0;
-    U64 depth = 0;
     TypeInfo info;
+    U64 disp = 0;      // address = rbp - disp
+    U64 bytes = 0;     // logical byte width (8 for scalars/addresses)
+    U64 slot = 0;      // allocated frame bytes (roundUp(bytes, 8))
+    U64 base_off = 0;  // evaluation-area offset before this allocation
 };
 
 const char* opcode_name(std::uint16_t opcode) {
@@ -160,20 +210,46 @@ std::string hex64(U64 value) {
     return text.str();
 }
 
-bool is_stage1_value(const TypeInfo& info) {
-    return info.cat == Cat::Bool || info.cat == Cat::Int ||
-           info.cat == Cat::Float;
+bool is_address_cat(Cat cat) {
+    return cat == Cat::Pointer || cat == Cat::Reference ||
+           cat == Cat::RvalueReference;
 }
 
-// Internal address storage may hold a scalar value (including float/double) or
-// another internal address.  D17's scalar lowering materializes hidden
-// pointer-typed locals for compound assignment and ++/-- (and reference locals
-// use the same shape); the IR carries no local declaration table, so these
-// pointer-typed slots are accepted as internal addresses, including pointers
-// to scalar float/double.  Pointer types in signatures, globals, constants,
-// casts, comparisons, function values and indirect calls remain rejected.
-bool is_stage1_internal_value(const TypeInfo& info) {
-    return is_stage1_value(info) || info.cat == Cat::Pointer;
+bool is_scalar_cat(Cat cat) {
+    return cat == Cat::Bool || cat == Cat::Int || cat == Cat::Float;
+}
+
+U64 align_up(U64 value, U64 alignment) {
+    if (alignment == 0) alignment = 1;
+    const U64 mask = alignment - 1;
+    if (value > std::numeric_limits<U64>::max() - mask) {
+        return std::numeric_limits<U64>::max();
+    }
+    return (value + mask) & ~mask;
+}
+
+// Memory width of a resolved D17 value type (the D37 VM's scalar_byte_size /
+// aggregate size).  This is the storage layout used for locals, globals,
+// struct fields and array elements; the evaluation stack keeps its own
+// canonical 8-byte slot form for scalars and handles.
+U64 memory_size_of(const TypeInfo& info) {
+    switch (info.cat) {
+    case Cat::Void: return 0;
+    case Cat::Bool: return 1;
+    case Cat::Int: return info.bits == 0 ? 8 : (info.bits / 8);
+    case Cat::Float: return info.bits == 32 ? 4 : 8;
+    case Cat::Pointer:
+    case Cat::Reference:
+    case Cat::RvalueReference:
+    case Cat::Function: return 8;
+    case Cat::Aggregate: return info.size;
+    default: return 8;
+    }
+}
+
+U64 memory_align_of(const TypeInfo& info) {
+    if (info.align == 0) return 1;
+    return info.align;
 }
 
 // ---------------------------------------------------------------------------
@@ -224,6 +300,7 @@ bool same_value_type(const TypeInfo& a, const TypeInfo& b) {
         return a.bits == b.bits;
     case Cat::Pointer:
     case Cat::Reference:
+    case Cat::RvalueReference:
         return a.pointee == b.pointee;
     case Cat::Function:
     case Cat::Aggregate:
@@ -264,6 +341,7 @@ private:
     bool prepare_globals();
     bool prepare_symbols();
     bool prepare_entry();
+    bool prepare_frames();
     bool compute_all_stacks();
     bool compute_stack(const rcif::Function& function, FunctionPlan& plan);
     bool emit_program(std::string& out);
@@ -275,13 +353,13 @@ private:
     const rcif::Constant* find_constant(U64 id) const;
     bool parse_function_type(U64 type_id, FunctionSig& out,
                              const std::string& context);
-    bool stage1_value_type(U64 type_id, TypeInfo& out,
-                           const std::string& context, const char* role);
-    bool stage1_internal_value_type(U64 type_id, TypeInfo& out,
-                                    const std::string& context,
-                                    const char* role);
-    bool same_internal_type(const TypeInfo& a, const TypeInfo& b);
-    bool same_internal_type_id(U64 a, U64 b);
+    // Resolves a value type for use in a signature, local, global or
+    // instruction and rejects stage-2C function values.  type_id 0 denotes
+    // void when allow_void is set.
+    bool value_type(U64 type_id, TypeInfo& out, const std::string& context,
+                    const char* role, bool allow_void);
+    bool equivalent_type_ids(U64 a, U64 b);
+    bool equivalent_value_types(const TypeInfo& a, const TypeInfo& b);
     bool constant_bits_for_scalar(const rcif::Constant& constant,
                                   const TypeInfo& target,
                                   const std::string& context,
@@ -502,91 +580,64 @@ bool Generator::prepare_imports() {
     return true;
 }
 
-bool Generator::stage1_value_type(U64 type_id, TypeInfo& out,
-                                  const std::string& context,
-                                  const char* role) {
+bool Generator::value_type(U64 type_id, TypeInfo& out,
+                           const std::string& context, const char* role,
+                           bool allow_void) {
     if (type_id == 0) {
+        if (allow_void) {
+            out = TypeInfo{};
+            out.cat = Cat::Void;
+            out.text = "void";
+            return true;
+        }
         return malformed(context + ": " + role + " has no type id");
     }
     if (!type_info(type_id, out)) return false;
-    if (is_stage1_value(out)) return true;
-    if (out.cat == Cat::Pointer) {
-        return unsupported(context + ": pointer " + std::string(role) +
-                           " types are not supported in AOT stage 2A "
-                           "(pointer values are stage 2B)");
-    }
-    if (out.cat == Cat::Reference) {
-        return unsupported(context + ": reference " + std::string(role) +
-                           " types are not supported in AOT stage 2A "
-                           "(reference values are stage 2B)");
-    }
-    if (out.cat == Cat::Function) {
-        return unsupported(context + ": function-value " + std::string(role) +
-                           " types are not supported in AOT stage 2A "
-                           "(function values are stage 2B)");
-    }
-    if (out.cat == Cat::Aggregate) {
-        return unsupported(context + ": aggregate/array " + std::string(role) +
-                           " types are not supported in AOT stage 2A "
-                           "(aggregates are stage 2B)");
-    }
     if (out.cat == Cat::Void) {
+        if (allow_void) return true;
         return unsupported(context + ": void is not a value " + std::string(role) +
                            " type");
     }
-    return unsupported(context + ": " + std::string(role) +
-                       " type id " + std::to_string(type_id) +
-                       " is not supported in AOT stage 2A");
-}
-
-bool Generator::stage1_internal_value_type(U64 type_id, TypeInfo& out,
-                                           const std::string& context,
-                                           const char* role) {
-    if (type_id == 0) {
-        return malformed(context + ": " + role + " has no type id");
-    }
-    if (!type_info(type_id, out)) return false;
-    if (is_stage1_internal_value(out)) return true;
-    if (out.cat == Cat::Reference) {
-        return unsupported(context + ": reference " + std::string(role) +
-                           " types are not supported in AOT stage 2A "
-                           "(reference values are stage 2B)");
-    }
-    if (out.cat == Cat::Function) {
+    if (out.cat == Cat::Function || out.has_function) {
         return unsupported(context + ": function-value " + std::string(role) +
-                           " types are not supported in AOT stage 2A "
-                           "(function values are stage 2B)");
+                           " types are not supported by AOT stage 2B "
+                           "(function values and indirect calls are stage 2C)");
     }
-    if (out.cat == Cat::Aggregate) {
-        return unsupported(context + ": aggregate/array " + std::string(role) +
-                           " types are not supported in AOT stage 2A "
-                           "(aggregates are stage 2B)");
+    if (out.cat == Cat::Other) {
+        return unsupported(context + ": " + std::string(role) + " type id " +
+                           std::to_string(type_id) + " (" + out.text +
+                           ") is not supported by AOT stage 2B");
     }
-    if (out.cat == Cat::Void) {
-        return unsupported(context + ": void is not a value " + std::string(role) +
-                           " type");
-    }
-    return unsupported(context + ": " + std::string(role) +
-                       " type id " + std::to_string(type_id) +
-                       " is not supported in AOT stage 2A");
+    return true;
 }
 
-bool Generator::same_internal_type(const TypeInfo& a, const TypeInfo& b) {
-    if (a.cat == Cat::Pointer && b.cat == Cat::Pointer) {
-        return same_internal_type_id(a.pointee, b.pointee);
+// Structural D17 value-type equivalence (the D37 VM erases aggregate type
+// identity to a byte size and reference/pointer identity to an 8-byte
+// address; const qualification is carried by separate TypeTable records but
+// must not break assignment/argument compatibility).
+bool Generator::equivalent_value_types(const TypeInfo& a, const TypeInfo& b) {
+    if (a.cat == Cat::Aggregate || b.cat == Cat::Aggregate) {
+        return a.cat == Cat::Aggregate && b.cat == Cat::Aggregate &&
+               a.size == b.size;
     }
-    if (a.cat == Cat::Reference && b.cat == Cat::Reference) {
-        return same_internal_type_id(a.pointee, b.pointee);
+    if (is_address_cat(a.cat) || is_address_cat(b.cat)) {
+        if (!is_address_cat(a.cat) || !is_address_cat(b.cat)) return false;
+        TypeInfo first;
+        TypeInfo second;
+        if (!type_info(a.pointee, first) || !type_info(b.pointee, second)) {
+            return false;
+        }
+        return equivalent_value_types(first, second);
     }
     return same_value_type(a, b);
 }
 
-bool Generator::same_internal_type_id(U64 a, U64 b) {
+bool Generator::equivalent_type_ids(U64 a, U64 b) {
     if (a == b) return true;
     TypeInfo first;
     TypeInfo second;
     if (!type_info(a, first) || !type_info(b, second)) return false;
-    return same_internal_type(first, second);
+    return equivalent_value_types(first, second);
 }
 
 // Canonical AOT slot bits for a scalar constant under a stage-2A target type.
@@ -639,7 +690,9 @@ bool Generator::constant_bits_for_scalar(const rcif::Constant& constant,
             return true;
         }
         return unsupported(context + ": " + subject +
-                           " integer CONST cannot target " + target.text);
+                           " integer CONST cannot target " + target.text +
+                           " (only a null/zero constant is representable for "
+                           "pointer or aggregate targets)");
     }
     case rcif::ConstKind::F64: {
         const double value = constant.f64_value;
@@ -677,7 +730,7 @@ bool Generator::constant_bits_for_scalar(const rcif::Constant& constant,
     case rcif::ConstKind::TypeRef:
         return unsupported(context + ": " + subject +
                            " uses a string/bytes/type-ref CONST, which AOT "
-                           "stage 2A does not support");
+                           "stage 2B does not support");
     default:
         return malformed(context + ": " + subject +
                          " uses an unknown CONST kind " +
@@ -698,8 +751,8 @@ bool Generator::parse_function_type(U64 type_id, FunctionSig& out,
     const rcif::TypeRecord& record = *found->second;
     if (record.kind == rcif::TypeKind::Method) {
         return unsupported(context +
-                           ": method signatures are not supported in AOT "
-                           "stage 2A");
+                           ": method signatures are not supported by AOT "
+                           "stage 2B (methods are stage 2C)");
     }
     if (record.kind != rcif::TypeKind::Function) {
         return malformed(context + ": type id " + std::to_string(type_id) +
@@ -715,47 +768,37 @@ bool Generator::parse_function_type(U64 type_id, FunctionSig& out,
             have_return = true;
             if (item.type_id == 0) {
                 out.return_type = 0;
+                out.effective_return = 0;
                 continue;
             }
             TypeInfo info;
-            if (!type_info(item.type_id, info)) return false;
-            if (info.cat == Cat::Void || is_stage1_value(info)) {
-                out.return_type = item.type_id;
-                continue;
+            if (!value_type(item.type_id, info, context, "return", true)) {
+                return false;
             }
-            if (info.cat == Cat::Pointer) {
-                return unsupported(context + ": pointer return types are not "
-                                              "supported in AOT stage 2A "
-                                              "(pointer values are stage 2B)");
+            out.return_type = item.type_id;
+            if (info.cat == Cat::Void) {
+                out.effective_return = item.type_id;
+            } else if (info.cat == Cat::RvalueReference) {
+                // Rvalue-reference returns are value returns of the target
+                // type in M0 (the RET instruction carries the target type).
+                TypeInfo target;
+                if (!value_type(info.pointee, target,
+                                context + ": rvalue-reference return target",
+                                "return target", false)) {
+                    return false;
+                }
+                out.effective_return = info.pointee;
+            } else {
+                out.effective_return = item.type_id;
             }
-            if (info.cat == Cat::Reference) {
-                return unsupported(context + ": reference return types are not "
-                                              "supported in AOT stage 2A "
-                                              "(reference values are stage 2B)");
-            }
-            if (info.cat == Cat::Function) {
-                return unsupported(context +
-                                   ": function-value return types are not "
-                                   "supported in AOT stage 2A (function "
-                                   "values are stage 2B)");
-            }
-            if (info.cat == Cat::Aggregate) {
-                return unsupported(context +
-                                   ": aggregate/array return types are not "
-                                   "supported in AOT stage 2A (aggregates "
-                                   "are stage 2B)");
-            }
-            return unsupported(context + ": return type id " +
-                               std::to_string(item.type_id) +
-                               " is not supported in AOT stage 2A");
+            continue;
         }
         if (item.role == rcif::TypeItemRole::Parameter) {
             if (item.type_id == 0) {
                 return malformed(context + ": Parameter item has no type");
             }
             TypeInfo info;
-            if (!stage1_value_type(item.type_id, info, context,
-                                   "parameter")) {
+            if (!value_type(item.type_id, info, context, "parameter", false)) {
                 return false;
             }
             out.params.push_back(item.type_id);
@@ -765,7 +808,7 @@ bool Generator::parse_function_type(U64 type_id, FunctionSig& out,
                            ": Function type contains a type item (role " +
                            std::to_string(
                                static_cast<unsigned>(item.role)) +
-                           ") which AOT stage 2A does not support");
+                           ") which AOT stage 2B does not support");
     }
     if (!have_return) {
         return malformed(context + ": Function type has no Return item");
@@ -910,7 +953,7 @@ bool Generator::prepare_globals() {
             return unsupported("global " + std::to_string(global.global_id) +
                                " has static-local/thread-local/init-guard flags "
                                "(0x" + hex64(global.flags) +
-                               "), which AOT stage 2A does not support");
+                               "), which AOT stage 2B does not support");
         }
         auto symbol_found = symbol_by_id_.find(global.symbol_id);
         if (symbol_found == symbol_by_id_.end()) {
@@ -953,11 +996,17 @@ bool Generator::prepare_globals() {
         plan.record = &global;
         plan.symbol = &symbol;
         plan.name = name;
-        if (!stage1_value_type(global.type_id, plan.type,
-                               "global '" + name + "' (global_id " +
-                                   std::to_string(global.global_id) + ")",
-                               "global")) {
+        if (!value_type(global.type_id, plan.type,
+                        "global '" + name + "' (global_id " +
+                            std::to_string(global.global_id) + ")",
+                        "global", false)) {
             return false;
+        }
+        plan.size = memory_size_of(plan.type);
+        plan.align = memory_align_of(plan.type);
+        if (plan.size == 0) {
+            return unsupported("global '" + name +
+                               "' has a zero-byte value type");
         }
         switch (global.init_kind) {
         case rcif::GlobalInitKind::Zero:
@@ -980,7 +1029,7 @@ bool Generator::prepare_globals() {
             if (constant->type_ref != 0) {
                 TypeInfo const_type;
                 if (!type_info(constant->type_ref, const_type)) return false;
-                if (!same_value_type(const_type, plan.type)) {
+                if (!equivalent_value_types(const_type, plan.type)) {
                     return malformed("global '" + name +
                                      "' CONST type does not match the global's "
                                      "type");
@@ -1134,6 +1183,220 @@ bool Generator::prepare_entry() {
     return true;
 }
 
+bool Generator::prepare_frames() {
+    for (const rcif::Function& function : ir_.functions) {
+        auto found = plans_.find(function.func_id);
+        if (found == plans_.end()) {
+            return malformed("function " + std::to_string(function.func_id) +
+                             " has no prepared plan");
+        }
+        FunctionPlan& plan = found->second;
+        const std::string function_text =
+            "function '" + plan.name + "' (func_id " +
+            std::to_string(plan.func_id) + ")";
+
+        plan.return_info = TypeInfo{};
+        plan.return_info.cat = Cat::Void;
+        plan.return_info.text = "void";
+        plan.return_info.size = 0;
+        plan.return_info.align = 1;
+        plan.effective_return_type = plan.sig.effective_return;
+        if (plan.effective_return_type != 0) {
+            if (!value_type(plan.effective_return_type, plan.return_info,
+                            function_text, "return", true)) {
+                return false;
+            }
+        }
+        if (plan.return_info.cat == Cat::Void) {
+            plan.effective_return_type = 0;
+        }
+        plan.returns_aggregate = plan.return_info.cat == Cat::Aggregate;
+
+        // Incoming argument area: [rbp+16] is the hidden aggregate-return
+        // destination (when present), followed by the parameters, each
+        // occupying 8 bytes or roundUp(aggregate size, 8).
+        U64 cursor = 16 + (plan.returns_aggregate ? 8 : 0);
+        plan.param_offsets.clear();
+        plan.param_sizes.clear();
+        const U64 param_count = plan.sig.params.size();
+        if (param_count > plan.local_count) {
+            return malformed(function_text + ": " +
+                             std::to_string(param_count) +
+                             " parameters exceed local_count " +
+                             std::to_string(plan.local_count));
+        }
+        for (U64 i = 0; i < param_count; ++i) {
+            TypeInfo param;
+            if (!value_type(plan.sig.params[i], param, function_text,
+                            "parameter", false)) {
+                return false;
+            }
+            U64 slot = 8;
+            if (param.cat == Cat::Aggregate) {
+                slot = align_up(param.size, 8);
+                if (slot == 0 || slot == std::numeric_limits<U64>::max()) {
+                    return malformed(function_text + ": aggregate parameter " +
+                                     std::to_string(i + 1) +
+                                     " has an invalid size");
+                }
+            }
+            plan.param_offsets.push_back(cursor);
+            plan.param_sizes.push_back(slot);
+            if (cursor > std::numeric_limits<U64>::max() - slot) {
+                return malformed(function_text +
+                                 ": parameter area size overflow");
+            }
+            cursor += slot;
+        }
+
+        plan.locals.assign(static_cast<std::size_t>(plan.local_count),
+                           LocalSlotInfo{});
+        auto assign_local = [&](U64 slot, const TypeInfo& type,
+                                const std::string& why) -> bool {
+            if (slot >= plan.locals.size()) {
+                return malformed(function_text + ": " + why +
+                                 " refers to local slot " +
+                                 std::to_string(slot) + " outside local_count " +
+                                 std::to_string(plan.local_count));
+            }
+            LocalSlotInfo& target = plan.locals[static_cast<std::size_t>(slot)];
+            if (!target.known) {
+                target.type = type;
+                target.known = true;
+                return true;
+            }
+            if (!equivalent_value_types(target.type, type)) {
+                return malformed(function_text + ": " + why +
+                                 " accesses local slot " +
+                                 std::to_string(slot) + " as " + type.text +
+                                 " but it is " + target.type.text +
+                                 " (incompatible local slot type)");
+            }
+            return true;
+        };
+
+        // Parameters are stored into local slots 0..param_count-1 at entry.
+        // A reference parameter's slot holds the target address (a
+        // Pointer(target) value), not the target object.
+        for (U64 i = 0; i < param_count; ++i) {
+            TypeInfo param;
+            if (!value_type(plan.sig.params[i], param, function_text,
+                            "parameter", false)) {
+                return false;
+            }
+            TypeInfo storage = param;
+            if (param.cat == Cat::Reference ||
+                param.cat == Cat::RvalueReference) {
+                storage = TypeInfo{};
+                storage.cat = Cat::Pointer;
+                storage.pointee = param.pointee;
+                storage.size = 8;
+                storage.align = 8;
+                storage.text = "pointer";
+            }
+            if (!assign_local(i, storage, "parameter binding")) return false;
+        }
+
+        // Recover every local slot's declared type from its address/load
+        // instructions (RCIF1 has no local declaration table).
+        for (const rcif::Block& block : function.blocks) {
+            for (std::size_t index = 0; index < block.instructions.size();
+                 ++index) {
+                const rcif::Instruction& instruction = block.instructions[index];
+                const std::string context = function_context(
+                    plan, block.block_id, index, instruction.opcode);
+                switch (static_cast<rcif::Opcode>(instruction.opcode)) {
+                case rcif::Opcode::AddrLocal: {
+                    if (instruction.operands.size() != 1 ||
+                        instruction.operands[0].kind !=
+                            rcif::OperandKind::Immediate) {
+                        return malformed(context +
+                                         ": ADDR_LOCAL expects one Immediate "
+                                         "operand");
+                    }
+                    TypeInfo pointer;
+                    if (!value_type(instruction.type_ref, pointer, context,
+                                    "ADDR_LOCAL result", false)) {
+                        return false;
+                    }
+                    if (!is_address_cat(pointer.cat)) {
+                        return malformed(context + ": ADDR_LOCAL type " +
+                                         pointer.text +
+                                         " is not a pointer type");
+                    }
+                    TypeInfo pointee;
+                    if (!type_info(pointer.pointee, pointee)) return false;
+                    if (!assign_local(instruction.operands[0].value, pointee,
+                                      "ADDR_LOCAL")) {
+                        return false;
+                    }
+                    break;
+                }
+                case rcif::Opcode::Local: {
+                    if (instruction.operands.size() != 1 ||
+                        instruction.operands[0].kind !=
+                            rcif::OperandKind::Immediate) {
+                        return malformed(context +
+                                         ": LOCAL expects one Immediate "
+                                         "operand");
+                    }
+                    TypeInfo value;
+                    if (!value_type(instruction.type_ref, value, context,
+                                    "LOCAL value", false)) {
+                        return false;
+                    }
+                    if (!assign_local(instruction.operands[0].value, value,
+                                      "LOCAL")) {
+                        return false;
+                    }
+                    break;
+                }
+                default:
+                    break;
+                }
+            }
+        }
+
+        // Lay out local storage: address = rbp - disp, naturally aligned.
+        U64 local_cursor = 0;
+        for (LocalSlotInfo& local : plan.locals) {
+            if (!local.known) {
+                local.type = TypeInfo{};
+                local.type.cat = Cat::Int;
+                local.type.bits = 64;
+                local.type.size = 8;
+                local.type.align = 8;
+                local.type.text = "untyped local";
+            }
+            const U64 size = memory_size_of(local.type);
+            if (size == 0) {
+                return unsupported(function_text +
+                                   ": a local has a zero-size value type");
+            }
+            U64 alignment = memory_align_of(local.type);
+            if (alignment == 0) alignment = 1;
+            if (alignment > 16) alignment = 16;
+            local.size = size;
+            local.align = alignment;
+            local_cursor = align_up(local_cursor, alignment);
+            if (local_cursor == std::numeric_limits<U64>::max() ||
+                size > std::numeric_limits<U64>::max() - local_cursor) {
+                return malformed(function_text +
+                                 ": local storage layout overflow");
+            }
+            local_cursor += size;
+            local.disp = local_cursor;
+        }
+        plan.local_bytes = local_cursor;
+        if (plan.local_bytes > kMaxFrameBytes) {
+            return malformed(function_text +
+                             ": local storage exceeds the AOT stage-2B frame "
+                             "limit");
+        }
+    }
+    return true;
+}
+
 bool Generator::type_info(U64 type_id, TypeInfo& out) {
     if (type_id == 0) {
         out = TypeInfo{};
@@ -1156,16 +1419,45 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
                          " participates in a by-value type cycle");
     }
     const rcif::TypeRecord& record = *found->second;
+    auto cleanup = [&]() { type_visiting_.erase(type_id); };
     auto bad = [&](const std::string& message) -> bool {
-        type_visiting_.erase(type_id);
+        cleanup();
         return malformed(message);
+    };
+    auto uns = [&](const std::string& message) -> bool {
+        cleanup();
+        return unsupported(message);
     };
     auto nested = [&](U64 child_id, TypeInfo& child) -> bool {
         if (!type_info(child_id, child)) {
-            type_visiting_.erase(type_id);
+            cleanup();
             return false;
         }
         return true;
+    };
+    // A pointer/reference is a function value when the pointee chain reaches
+    // a Function/Method record (walked without laying the pointee out, so a
+    // struct containing a pointer to itself does not look like a cycle).
+    auto reaches_function = [&](U64 target) -> bool {
+        for (int depth = 0; depth < 64 && target != 0; ++depth) {
+            auto record_it = type_by_id_.find(target);
+            if (record_it == type_by_id_.end()) return false;
+            const rcif::TypeRecord& child = *record_it->second;
+            switch (child.kind) {
+            case rcif::TypeKind::Function:
+            case rcif::TypeKind::Method:
+                return true;
+            case rcif::TypeKind::Nominal:
+            case rcif::TypeKind::Pointer:
+            case rcif::TypeKind::Reference:
+            case rcif::TypeKind::RvalueReference:
+                target = child.base_type_id;
+                break;
+            default:
+                return false;
+            }
+        }
+        return false;
     };
 
     TypeInfo info;
@@ -1173,45 +1465,61 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
     case rcif::TypeKind::Void:
         info.cat = Cat::Void;
         info.text = "void";
+        info.size = 0;
+        info.align = 1;
         break;
     case rcif::TypeKind::Bool:
         info.cat = Cat::Bool;
         info.bits = 1;
         info.text = "bool";
+        info.size = 1;
+        info.align = 1;
         break;
     case rcif::TypeKind::Char:
         info.cat = Cat::Int;
         info.bits = 8;
         info.is_unsigned = (record.flags & rcif::kTypeFlagUnsigned) != 0;
         info.text = info.is_unsigned ? "unsigned char" : "signed char";
+        info.size = 1;
+        info.align = 1;
         break;
     case rcif::TypeKind::Short:
         info.cat = Cat::Int;
         info.bits = 16;
         info.is_unsigned = (record.flags & rcif::kTypeFlagUnsigned) != 0;
         info.text = info.is_unsigned ? "unsigned short" : "short";
+        info.size = 2;
+        info.align = 2;
         break;
     case rcif::TypeKind::Int:
         info.cat = Cat::Int;
         info.bits = 32;
         info.is_unsigned = (record.flags & rcif::kTypeFlagUnsigned) != 0;
         info.text = info.is_unsigned ? "unsigned int" : "int";
+        info.size = 4;
+        info.align = 4;
         break;
     case rcif::TypeKind::Long:
         info.cat = Cat::Int;
         info.bits = 64;
         info.is_unsigned = (record.flags & rcif::kTypeFlagUnsigned) != 0;
         info.text = info.is_unsigned ? "unsigned long" : "long";
+        info.size = 8;
+        info.align = 8;
         break;
     case rcif::TypeKind::Float:
         info.cat = Cat::Float;
         info.bits = 32;
         info.text = "float";
+        info.size = 4;
+        info.align = 4;
         break;
     case rcif::TypeKind::Double:
         info.cat = Cat::Float;
         info.bits = 64;
         info.text = "double";
+        info.size = 8;
+        info.align = 8;
         break;
     case rcif::TypeKind::Enum: {
         if (record.base_type_id == 0) {
@@ -1219,6 +1527,8 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
             info.bits = 32;
             info.is_unsigned = false;
             info.text = "enum";
+            info.size = 4;
+            info.align = 4;
             break;
         }
         TypeInfo base;
@@ -1231,6 +1541,8 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
         info.bits = base.bits;
         info.is_unsigned = base.is_unsigned;
         info.text = "enum";
+        info.size = base.size;
+        info.align = base.align;
         break;
     }
     case rcif::TypeKind::Nominal: {
@@ -1240,64 +1552,183 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
         }
         TypeInfo base;
         if (!nested(record.base_type_id, base)) return false;
-        info = base;
-        if (info.cat == Cat::Other) {
-            return bad("nominal type id " + std::to_string(type_id) +
-                       " has an unsupported underlying type");
+        if (base.cat == Cat::Other) {
+            return uns("nominal type id " + std::to_string(type_id) +
+                       " has an underlying type (" + base.text +
+                       ") that AOT stage 2B does not support");
         }
+        info = base;
         info.text = "nominal(" + base.text + ")";
         break;
     }
-    case rcif::TypeKind::Pointer: {
-        if (record.base_type_id == 0) {
-            return bad("pointer type id " + std::to_string(type_id) +
-                       " has no pointee type");
-        }
-        TypeInfo base;
-        if (!nested(record.base_type_id, base)) return false;
-        info.cat = Cat::Pointer;
-        info.pointee = record.base_type_id;
-        info.text = "pointer";
-        break;
-    }
+    case rcif::TypeKind::Pointer:
     case rcif::TypeKind::Reference:
     case rcif::TypeKind::RvalueReference: {
         if (record.base_type_id == 0) {
-            return bad("reference type id " + std::to_string(type_id) +
-                       " has no target type");
+            return bad("pointer/reference type id " + std::to_string(type_id) +
+                       " has no pointee type");
         }
-        TypeInfo base;
-        if (!nested(record.base_type_id, base)) return false;
-        info.cat = Cat::Reference;
+        auto base = type_by_id_.find(record.base_type_id);
+        if (base == type_by_id_.end()) {
+            return bad("pointer/reference type id " + std::to_string(type_id) +
+                       " names pointee type id " +
+                       std::to_string(record.base_type_id) +
+                       " which is not in TYPES");
+        }
+        if (record.kind == rcif::TypeKind::Pointer) {
+            info.cat = Cat::Pointer;
+            info.text = "pointer";
+        } else if (record.kind == rcif::TypeKind::Reference) {
+            info.cat = Cat::Reference;
+            info.text = "reference";
+        } else {
+            info.cat = Cat::RvalueReference;
+            info.text = "rvalue reference";
+        }
         info.pointee = record.base_type_id;
-        info.text = "reference";
+        info.size = 8;
+        info.align = 8;
+        info.has_function = reaches_function(record.base_type_id);
+        if (record.kind != rcif::TypeKind::Pointer &&
+            base->second->kind == rcif::TypeKind::Void) {
+            return bad("reference type id " + std::to_string(type_id) +
+                       " refers to void");
+        }
         break;
     }
     case rcif::TypeKind::Function:
         info.cat = Cat::Function;
         info.text = "function";
+        info.size = 8;
+        info.align = 8;
+        info.has_function = true;
         break;
     case rcif::TypeKind::Method:
         info.cat = Cat::Function;
         info.method = true;
         info.text = "method";
+        info.size = 8;
+        info.align = 8;
+        info.has_function = true;
         break;
     case rcif::TypeKind::Struct:
+    case rcif::TypeKind::Class: {
+        if (record.base_type_id != 0) {
+            return uns("struct/class type id " + std::to_string(type_id) +
+                       " has a base type/inheritance, which AOT stage 2B does "
+                       "not support");
+        }
+        U64 offset = 0;
+        U64 max_align = 1;
+        bool any_field = false;
+        for (const rcif::TypeItem& item : record.items) {
+            if (item.role != rcif::TypeItemRole::Field) {
+                return uns("struct/class type id " + std::to_string(type_id) +
+                           " carries a non-field item (role " +
+                           std::to_string(static_cast<unsigned>(item.role)) +
+                           "); methods/nested types are AOT stage 2C");
+            }
+            TypeInfo field;
+            if (!nested(item.type_id, field)) return false;
+            if (field.cat == Cat::Function || field.has_function) {
+                return uns("struct/class type id " + std::to_string(type_id) +
+                           " has a function-value field, which is AOT stage 2C");
+            }
+            if (field.cat == Cat::Void) {
+                return bad("struct/class type id " + std::to_string(type_id) +
+                           " has a void field");
+            }
+            if (field.cat == Cat::Other) {
+                return uns("struct/class type id " + std::to_string(type_id) +
+                           " has an unsupported field type (" + field.text +
+                           ")");
+            }
+            if (field.align == 0) {
+                return bad("type id " + std::to_string(item.type_id) +
+                           " has zero alignment");
+            }
+            const U64 aligned = align_up(offset, field.align);
+            if (aligned == std::numeric_limits<U64>::max() ||
+                field.size > std::numeric_limits<U64>::max() - aligned) {
+                return bad("struct/class layout overflow for type id " +
+                           std::to_string(type_id));
+            }
+            info.field_types.push_back(item.type_id);
+            info.field_offsets.push_back(aligned);
+            offset = aligned + field.size;
+            if (field.align > max_align) max_align = field.align;
+            any_field = true;
+        }
         info.cat = Cat::Aggregate;
-        info.text = "struct";
+        info.is_struct = true;
+        if (!any_field) {
+            info.size = 1;
+            info.align = 1;
+        } else {
+            const U64 size = align_up(offset, max_align);
+            if (size == std::numeric_limits<U64>::max()) {
+                return bad("struct/class layout overflow for type id " +
+                           std::to_string(type_id));
+            }
+            info.size = size == 0 ? 1 : size;
+            info.align = max_align;
+        }
+        info.text = record.kind == rcif::TypeKind::Struct ? "struct" : "class";
         break;
-    case rcif::TypeKind::Class:
-        info.cat = Cat::Aggregate;
-        info.text = "class";
-        break;
+    }
     case rcif::TypeKind::Array: {
         if (record.base_type_id == 0) {
             return bad("array type id " + std::to_string(type_id) +
                        " has no element type");
         }
+        if (record.array_bounds.size() != 1) {
+            return uns("array type id " + std::to_string(type_id) + " has " +
+                       std::to_string(record.array_bounds.size()) +
+                       " dimensions; AOT stage 2B supports fixed 1D arrays only");
+        }
+        if (record.array_bounds[0] == 0) {
+            return uns("array type id " + std::to_string(type_id) +
+                       " has zero length, which AOT stage 2B does not support");
+        }
         TypeInfo element;
         if (!nested(record.base_type_id, element)) return false;
+        if (element.cat == Cat::Void) {
+            return bad("array type id " + std::to_string(type_id) +
+                       " has a void element type");
+        }
+        if (element.cat == Cat::Function || element.has_function) {
+            return uns("array type id " + std::to_string(type_id) +
+                       " has a function-value element type, which is AOT "
+                       "stage 2C");
+        }
+        if (element.cat == Cat::Reference ||
+            element.cat == Cat::RvalueReference) {
+            return uns("array type id " + std::to_string(type_id) +
+                       " has a reference element type, which AOT stage 2B "
+                       "does not support");
+        }
+        if (element.is_array) {
+            return uns("array type id " + std::to_string(type_id) +
+                       " is an array of arrays; AOT stage 2B supports fixed 1D "
+                       "arrays only");
+        }
+        if (element.cat == Cat::Other) {
+            return uns("array type id " + std::to_string(type_id) +
+                       " has an unsupported element type (" + element.text +
+                       ")");
+        }
+        const U64 count = record.array_bounds[0];
+        if (element.size != 0 &&
+            count > std::numeric_limits<U64>::max() / element.size) {
+            return bad("array layout overflow for type id " +
+                       std::to_string(type_id));
+        }
         info.cat = Cat::Aggregate;
+        info.is_array = true;
+        info.element_type = record.base_type_id;
+        info.array_count = count;
+        info.size = element.size * count;
+        info.align = element.align;
         info.text = "array";
         break;
     }
@@ -1314,15 +1745,11 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
         info.text = "type pack";
         break;
     default:
-        info.cat = Cat::Other;
-        info.text = "unknown type kind";
-        break;
+        return uns("type id " + std::to_string(type_id) +
+                   " has an unsupported type kind " +
+                   std::to_string(static_cast<unsigned>(record.kind)));
     }
-    type_visiting_.erase(type_id);
-    if (info.cat == Cat::Other && info.text == "unknown type kind") {
-        return unsupported("type id " + std::to_string(type_id) +
-                           " has an unsupported type kind");
-    }
+    cleanup();
     type_cache_.emplace(type_id, info);
     out = info;
     return true;
@@ -1403,6 +1830,13 @@ bool Generator::compute_stack(const rcif::Function& function,
             case rcif::Opcode::Store:
                 if (!need(2)) return false;
                 depth -= 2;
+                break;
+            case rcif::Opcode::AddrField:
+                if (!need(1)) return false;
+                break;
+            case rcif::Opcode::AddrElem:
+                if (!need(2)) return false;
+                --depth;
                 break;
             case rcif::Opcode::Add:
             case rcif::Opcode::Sub:
@@ -1563,31 +1997,24 @@ bool Generator::global_for_symbol(U64 symbol_id, U64& global_id,
 
 bool Generator::emit_function(const rcif::Function& function,
                               const FunctionPlan& plan, std::string& out) {
-    const U64 slots = plan.local_count + plan.max_stack;
-    if (slots > kMaxSlots) {
-        return malformed("function '" + plan.name +
-                         "' frame is too large for AOT stage 2A");
-    }
-    const U64 slot_bytes = slots * 8;
-    const U64 aligned_bytes = (slot_bytes + 15) & ~U64{15};
-    const U64 frame_bytes = aligned_bytes + 32; // Windows x64 shadow space
+    const U64 locals_total = plan.local_bytes;
+    const U64 eval_base = align_up(locals_total, 8);
 
     std::ostringstream body;
     auto line = [&](const std::string& text) {
         body << "    " << text << "\n";
     };
     auto label = [&](const std::string& text) { body << text << ":\n"; };
-
-    const std::string fn_label = function_label(plan.func_id);
-    std::unordered_set<U64> block_ids;
-    for (const rcif::Block& block : function.blocks) {
-        block_ids.insert(block.block_id);
-    }
-
-    auto local_disp = [&](U64 slot) -> U64 { return 8 * (slot + 1); };
-    auto stack_disp = [&](U64 depth) -> U64 {
-        return 8 * (plan.local_count + depth + 1);
+    auto mem_of_disp = [](U64 disp) {
+        return "[rbp - " + std::to_string(disp) + "]";
     };
+
+    // Scalar values live on the evaluation stack in their canonical 8-byte
+    // slot form (sign/zero-extended integers, canonical double bits for
+    // float/double, raw address for pointers and references).  Memory holds
+    // the D17 native layout: bool/char 1, short 2, int 4, long 8, float is a
+    // 4-byte IEEE single, double 8, pointers/references 8, aggregates their
+    // computed byte layout.
     auto emit_normalize = [&](const TypeInfo& info) {
         if (info.cat == Cat::Bool) {
             line("test rax, rax");
@@ -1630,10 +2057,15 @@ bool Generator::emit_function(const rcif::Function& function,
                 break;
             }
         } else if (info.cat == Cat::Float) {
-            // Canonical float/double slot form: the 8-byte IEEE-754 double
-            // bit pattern (F32 values are already rounded to single and
-            // widened).
-            line("mov rax, qword ptr " + mem);
+            if (info.bits == 32) {
+                // 4-byte IEEE single in memory, canonical double slot form on
+                // the evaluation stack.
+                line("movss xmm0, dword ptr " + mem);
+                line("cvtss2sd xmm0, xmm0");
+                line("movq rax, xmm0");
+            } else {
+                line("movq rax, qword ptr " + mem);
+            }
         } else {
             line("mov rax, qword ptr " + mem);
         }
@@ -1657,47 +2089,75 @@ bool Generator::emit_function(const rcif::Function& function,
                 break;
             }
         } else if (info.cat == Cat::Float) {
-            // Store the canonical 8-byte double bit pattern (see load above).
-            line("mov qword ptr " + mem + ", rax");
+            if (info.bits == 32) {
+                line("movq xmm0, rax");
+                line("cvtsd2ss xmm0, xmm0");
+                line("movss dword ptr " + mem + ", xmm0");
+            } else {
+                line("mov qword ptr " + mem + ", rax");
+            }
         } else {
             line("mov qword ptr " + mem + ", rax");
         }
     };
-
-    label(fn_label);
-    line("push rbp");
-    line("mov rbp, rsp");
-    line("sub rsp, " + std::to_string(frame_bytes));
+    auto emit_null_check = [&](const std::string& reg) {
+        line("test " + reg + ", " + reg);
+        line("jz .Lrc_trap");
+    };
 
     std::vector<StackValue> stack;
+    U64 eval_top = 0;
+    U64 max_eval = 0;
     U64 trap_counter = 0;
     const U64 fn_number = plan.func_id;
 
+    // Allocation in the evaluation-stack area of the frame.  The area is
+    // managed as a bump stack: every pushed value owns [rbp-disp,
+    // rbp-disp+slot).  Blocks always start with an empty evaluation stack, so
+    // restoring eval_top on pop is sufficient.
+    auto allocate = [&](U64 bytes, const TypeInfo& info) {
+        StackValue v;
+        v.info = info;
+        v.bytes = bytes;
+        const U64 base = align_up(eval_top, 8);
+        U64 slot = align_up(bytes, 8);
+        if (slot == 0) slot = 8;
+        v.base_off = base;
+        v.slot = slot;
+        v.disp = eval_base + base + slot;
+        eval_top = base + slot;
+        if (eval_top > max_eval) max_eval = eval_top;
+        return v;
+    };
+    auto push_rax = [&](U64 type_id, const TypeInfo& info) {
+        StackValue v = allocate(8, info);
+        v.type_id = type_id;
+        v.bytes = 8;
+        line("mov qword ptr " + mem_of_disp(v.disp) + ", rax");
+        stack.push_back(v);
+    };
+
     for (const rcif::Block& block : function.blocks) {
+        label(function_label(plan.func_id) + "_b" +
+              std::to_string(block.block_id));
         if (!stack.empty()) {
             return malformed("function '" + plan.name +
                              "' evaluation stack crosses a block boundary");
         }
-        label(fn_label + "_b" + std::to_string(block.block_id));
+        eval_top = 0;
         for (std::size_t index = 0; index < block.instructions.size();
              ++index) {
             const rcif::Instruction& instruction = block.instructions[index];
             const std::string context = function_context(
                 plan, block.block_id, index, instruction.opcode);
-            auto push_result = [&](U64 type_id, const TypeInfo& info) -> bool {
-                const U64 depth = stack.size();
-                line("mov qword ptr [rbp - " +
-                     std::to_string(stack_disp(depth)) + "], rax");
-                stack.push_back(StackValue{type_id, depth, info});
-                return true;
-            };
-            auto pop_value = [&](StackValue& out) -> bool {
+            auto pop_value = [&](StackValue& result) -> bool {
                 if (stack.empty()) {
                     return malformed(context +
                                      ": evaluation stack underflow");
                 }
-                out = stack.back();
+                result = stack.back();
                 stack.pop_back();
+                eval_top = result.base_off;
                 return true;
             };
             switch (static_cast<rcif::Opcode>(instruction.opcode)) {
@@ -1714,8 +2174,8 @@ bool Generator::emit_function(const rcif::Function& function,
                 if (instruction.operands.size() != 1 ||
                     instruction.operands[0].kind !=
                         rcif::OperandKind::ConstId) {
-                    return malformed(context + ": CONST expects one ConstId "
-                                              "operand");
+                    return malformed(context +
+                                     ": CONST expects one ConstId operand");
                 }
                 const rcif::Constant* constant =
                     find_constant(instruction.operands[0].value);
@@ -1726,7 +2186,8 @@ bool Generator::emit_function(const rcif::Function& function,
                                      " is not in CONST");
                 }
                 if (instruction.type_ref != 0 && constant->type_ref != 0 &&
-                    instruction.type_ref != constant->type_ref) {
+                    !equivalent_type_ids(instruction.type_ref,
+                                         constant->type_ref)) {
                     return malformed(context + ": CONST type_ref " +
                                      std::to_string(instruction.type_ref) +
                                      " disagrees with the constant's type_ref " +
@@ -1739,18 +2200,39 @@ bool Generator::emit_function(const rcif::Function& function,
                     return malformed(context + ": CONST has no value type");
                 }
                 TypeInfo info;
-                if (!type_info(type_id, info)) return false;
-                if (!is_stage1_value(info)) {
-                    if (info.cat == Cat::Pointer ||
-                        info.cat == Cat::Function) {
+                if (!value_type(type_id, info, context, "CONST value", false)) {
+                    return false;
+                }
+                if (info.cat == Cat::Aggregate) {
+                    if (constant->kind != rcif::ConstKind::Null) {
                         return unsupported(
                             context +
-                            ": pointer/function CONST values are not "
-                            "supported in AOT stage 2A (pointer/function "
-                            "values are stage 2B)");
+                            ": aggregate CONST values other than the null/zero "
+                            "aggregate are not supported by AOT stage 2B");
                     }
+                    StackValue v = allocate(info.size, info);
+                    v.type_id = type_id;
+                    line("lea rdi, " + mem_of_disp(v.disp));
+                    line("xor eax, eax");
+                    line("mov ecx, " + std::to_string(info.size));
+                    line("rep stosb");
+                    stack.push_back(v);
+                    break;
+                }
+                if (is_address_cat(info.cat)) {
+                    if (constant->kind != rcif::ConstKind::Null) {
+                        return unsupported(
+                            context +
+                            ": pointer/reference CONST values other than null "
+                            "are not supported by AOT stage 2B");
+                    }
+                    line("xor eax, eax");
+                    push_rax(type_id, info);
+                    break;
+                }
+                if (!is_scalar_cat(info.cat)) {
                     return unsupported(context + ": CONST type " + info.text +
-                                       " is not supported in AOT stage 2A");
+                                       " is not supported by AOT stage 2B");
                 }
                 U64 bits = 0;
                 if (!constant_bits_for_scalar(
@@ -1762,7 +2244,7 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 line("movabs rax, 0x" + hex64(bits));
                 emit_normalize(info);
-                if (!push_result(type_id, info)) return false;
+                push_rax(type_id, info);
                 break;
             }
             case rcif::Opcode::Arg: {
@@ -1784,23 +2266,34 @@ bool Generator::emit_function(const rcif::Function& function,
                                      " parameter slots of the function");
                 }
                 TypeInfo info;
-                if (!stage1_value_type(instruction.type_ref, info, context,
-                                       "argument")) {
+                if (!value_type(instruction.type_ref, info, context,
+                                "argument", false)) {
                     return false;
                 }
                 TypeInfo param;
                 if (!type_info(plan.sig.params[arg_index], param)) {
                     return false;
                 }
-                if (!same_value_type(info, param)) {
+                if (!equivalent_value_types(info, param)) {
                     return malformed(context +
                                      ": ARG type does not match the declared "
                                      "parameter type");
                 }
-                line("mov rax, qword ptr [rbp + " +
-                     std::to_string(16 + 8 * arg_index) + "]");
-                emit_normalize(info);
-                if (!push_result(instruction.type_ref, info)) return false;
+                const U64 offset = plan.param_offsets[arg_index];
+                if (info.cat == Cat::Aggregate) {
+                    StackValue v = allocate(info.size, info);
+                    v.type_id = instruction.type_ref;
+                    line("lea rdi, " + mem_of_disp(v.disp));
+                    line("lea rsi, [rbp + " + std::to_string(offset) + "]");
+                    line("mov ecx, " + std::to_string(info.size));
+                    line("rep movsb");
+                    stack.push_back(v);
+                } else {
+                    line("mov rax, qword ptr [rbp + " +
+                         std::to_string(offset) + "]");
+                    emit_normalize(info);
+                    push_rax(instruction.type_ref, info);
+                }
                 break;
             }
             case rcif::Opcode::Local: {
@@ -1814,21 +2307,36 @@ bool Generator::emit_function(const rcif::Function& function,
                     return malformed(context + ": LOCAL has no type");
                 }
                 const U64 slot = instruction.operands[0].value;
-                if (slot >= plan.local_count) {
+                if (slot >= plan.local_count || slot >= plan.locals.size()) {
                     return malformed(context + ": local slot " +
                                      std::to_string(slot) +
                                      " is outside local_count " +
                                      std::to_string(plan.local_count));
                 }
+                const LocalSlotInfo& local =
+                    plan.locals[static_cast<std::size_t>(slot)];
                 TypeInfo info;
-                if (!stage1_internal_value_type(instruction.type_ref, info,
-                                                context, "local")) {
+                if (!value_type(instruction.type_ref, info, context, "local",
+                                false)) {
                     return false;
                 }
-                emit_load_mem("[rbp - " + std::to_string(local_disp(slot)) +
-                                  "]",
-                              info);
-                if (!push_result(instruction.type_ref, info)) return false;
+                if (!equivalent_value_types(info, local.type)) {
+                    return malformed(context +
+                                     ": LOCAL type does not match the local "
+                                     "slot's recovered type");
+                }
+                if (info.cat == Cat::Aggregate) {
+                    StackValue v = allocate(info.size, info);
+                    v.type_id = instruction.type_ref;
+                    line("lea rdi, " + mem_of_disp(v.disp));
+                    line("lea rsi, " + mem_of_disp(local.disp));
+                    line("mov ecx, " + std::to_string(info.size));
+                    line("rep movsb");
+                    stack.push_back(v);
+                } else {
+                    emit_load_mem(mem_of_disp(local.disp), info);
+                    push_rax(instruction.type_ref, info);
+                }
                 break;
             }
             case rcif::Opcode::Global: {
@@ -1843,24 +2351,34 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 U64 global_id = 0;
                 std::string why;
-                if (!global_for_symbol(instruction.operands[0].value, global_id,
-                                       why)) {
+                if (!global_for_symbol(instruction.operands[0].value,
+                                       global_id, why)) {
                     return malformed(context + ": " + why);
                 }
                 const GlobalPlan& global = global_plans_.at(global_id);
                 TypeInfo info;
-                if (!stage1_value_type(instruction.type_ref, info, context,
-                                       "global")) {
+                if (!value_type(instruction.type_ref, info, context, "global",
+                                false)) {
                     return false;
                 }
-                if (!same_value_type(info, global.type)) {
+                if (!equivalent_value_types(info, global.type)) {
                     return malformed(context +
                                      ": GLOBAL type does not match the "
                                      "declared global type");
                 }
-                line("lea r10, [rip + " + global_label(global_id) + "]");
-                emit_load_mem("[r10]", info);
-                if (!push_result(instruction.type_ref, info)) return false;
+                if (info.cat == Cat::Aggregate) {
+                    StackValue v = allocate(info.size, info);
+                    v.type_id = instruction.type_ref;
+                    line("lea rdi, " + mem_of_disp(v.disp));
+                    line("lea rsi, [rip + " + global_label(global_id) + "]");
+                    line("mov ecx, " + std::to_string(info.size));
+                    line("rep movsb");
+                    stack.push_back(v);
+                } else {
+                    line("lea r10, [rip + " + global_label(global_id) + "]");
+                    emit_load_mem("[r10]", info);
+                    push_rax(instruction.type_ref, info);
+                }
                 break;
             }
             case rcif::Opcode::Load: {
@@ -1872,34 +2390,38 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 StackValue address;
                 if (!pop_value(address)) return false;
-                TypeInfo address_info;
-                if (!type_info(address.type_id, address_info)) return false;
-                if (address_info.cat != Cat::Pointer) {
+                if (!is_address_cat(address.info.cat)) {
                     return unsupported(context + ": LOAD of a " +
-                                       address_info.text +
-                                       " value is not supported in AOT stage 2A");
+                                       address.info.text +
+                                       " value is not a pointer/reference "
+                                       "dereference");
                 }
                 TypeInfo pointee;
-                if (!type_info(address_info.pointee, pointee)) return false;
-                if (!is_stage1_internal_value(pointee)) {
-                    return unsupported(context + ": LOAD of " + pointee.text +
-                                       " through a pointer is not supported in "
-                                       "AOT stage 2A");
-                }
+                if (!type_info(address.info.pointee, pointee)) return false;
                 TypeInfo result;
-                if (!stage1_internal_value_type(instruction.type_ref, result,
-                                                context, "load result")) {
+                if (!value_type(instruction.type_ref, result, context,
+                                "load result", false)) {
                     return false;
                 }
-                if (!same_internal_type(pointee, result)) {
+                if (!equivalent_value_types(pointee, result)) {
                     return malformed(context +
                                      ": LOAD result type does not match the "
                                      "address's pointee type");
                 }
-                line("mov r10, qword ptr [rbp - " +
-                     std::to_string(stack_disp(address.depth)) + "]");
-                emit_load_mem("[r10]", result);
-                if (!push_result(instruction.type_ref, result)) return false;
+                line("mov r10, qword ptr " + mem_of_disp(address.disp));
+                emit_null_check("r10");
+                if (result.cat == Cat::Aggregate) {
+                    StackValue v = allocate(result.size, result);
+                    v.type_id = instruction.type_ref;
+                    line("lea rdi, " + mem_of_disp(v.disp));
+                    line("mov rsi, r10");
+                    line("mov ecx, " + std::to_string(result.size));
+                    line("rep movsb");
+                    stack.push_back(v);
+                } else {
+                    emit_load_mem("[r10]", result);
+                    push_rax(instruction.type_ref, result);
+                }
                 break;
             }
             case rcif::Opcode::Store: {
@@ -1908,36 +2430,32 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 StackValue address;
                 if (!pop_value(address)) return false;
-                TypeInfo address_info;
-                if (!type_info(address.type_id, address_info)) return false;
-                if (address_info.cat != Cat::Pointer) {
+                if (!is_address_cat(address.info.cat)) {
                     return unsupported(context + ": STORE through a " +
-                                       address_info.text +
-                                       " value is not supported in AOT stage 2A");
+                                       address.info.text +
+                                       " value is not a pointer/reference "
+                                       "store");
                 }
                 TypeInfo pointee;
-                if (!type_info(address_info.pointee, pointee)) return false;
+                if (!type_info(address.info.pointee, pointee)) return false;
                 StackValue value;
                 if (!pop_value(value)) return false;
-                TypeInfo value_info;
-                if (!type_info(value.type_id, value_info)) return false;
-                if (!is_stage1_internal_value(value_info)) {
-                    return unsupported(context + ": STORE of a " +
-                                       value_info.text +
-                                       " value is not supported in AOT stage 2A");
-                }
-                if (!is_stage1_internal_value(pointee) ||
-                    !same_internal_type(pointee, value_info)) {
+                if (!equivalent_value_types(pointee, value.info)) {
                     return malformed(context +
                                      ": STORE value type does not match the "
                                      "address's pointee type");
                 }
-                line("mov r10, qword ptr [rbp - " +
-                     std::to_string(stack_disp(address.depth)) + "]");
-                line("mov rax, qword ptr [rbp - " +
-                     std::to_string(stack_disp(value.depth)) + "]");
-                emit_normalize(pointee);
-                emit_store_mem("[r10]", pointee);
+                line("mov r10, qword ptr " + mem_of_disp(address.disp));
+                emit_null_check("r10");
+                if (pointee.cat == Cat::Aggregate) {
+                    line("lea rsi, " + mem_of_disp(value.disp));
+                    line("mov rdi, r10");
+                    line("mov ecx, " + std::to_string(pointee.size));
+                    line("rep movsb");
+                } else {
+                    line("mov rax, qword ptr " + mem_of_disp(value.disp));
+                    emit_store_mem("[r10]", pointee);
+                }
                 break;
             }
             case rcif::Opcode::AddrLocal: {
@@ -1952,27 +2470,32 @@ bool Generator::emit_function(const rcif::Function& function,
                                               "type");
                 }
                 const U64 slot = instruction.operands[0].value;
-                if (slot >= plan.local_count) {
+                if (slot >= plan.local_count || slot >= plan.locals.size()) {
                     return malformed(context + ": local slot " +
                                      std::to_string(slot) +
                                      " is outside local_count " +
                                      std::to_string(plan.local_count));
                 }
                 TypeInfo pointer;
-                if (!type_info(instruction.type_ref, pointer)) return false;
-                if (pointer.cat != Cat::Pointer) {
+                if (!value_type(instruction.type_ref, pointer, context,
+                                "ADDR_LOCAL result", false)) {
+                    return false;
+                }
+                if (!is_address_cat(pointer.cat)) {
                     return malformed(context + ": ADDR_LOCAL type " +
                                      pointer.text + " is not a pointer type");
                 }
                 TypeInfo pointee;
                 if (!type_info(pointer.pointee, pointee)) return false;
-                if (!is_stage1_internal_value(pointee)) {
-                    return unsupported(context + ": address of " + pointee.text +
-                                       " is not supported in AOT stage 2A");
+                const LocalSlotInfo& local =
+                    plan.locals[static_cast<std::size_t>(slot)];
+                if (!equivalent_value_types(pointee, local.type)) {
+                    return malformed(context +
+                                     ": ADDR_LOCAL pointee type does not "
+                                     "match the local slot's recovered type");
                 }
-                line("lea rax, [rbp - " + std::to_string(local_disp(slot)) +
-                     "]");
-                if (!push_result(instruction.type_ref, pointer)) return false;
+                line("lea rax, [rbp - " + std::to_string(local.disp) + "]");
+                push_rax(instruction.type_ref, pointer);
                 break;
             }
             case rcif::Opcode::AddrGlobal: {
@@ -1988,27 +2511,184 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 U64 global_id = 0;
                 std::string why;
-                if (!global_for_symbol(instruction.operands[0].value, global_id,
-                                       why)) {
+                if (!global_for_symbol(instruction.operands[0].value,
+                                       global_id, why)) {
                     return malformed(context + ": " + why);
                 }
                 TypeInfo pointer;
-                if (!type_info(instruction.type_ref, pointer)) return false;
-                if (pointer.cat != Cat::Pointer) {
+                if (!value_type(instruction.type_ref, pointer, context,
+                                "ADDR_GLOBAL result", false)) {
+                    return false;
+                }
+                if (!is_address_cat(pointer.cat)) {
                     return malformed(context + ": ADDR_GLOBAL type " +
                                      pointer.text + " is not a pointer type");
                 }
                 TypeInfo pointee;
                 if (!type_info(pointer.pointee, pointee)) return false;
                 const GlobalPlan& global = global_plans_.at(global_id);
-                if (!is_stage1_value(pointee) ||
-                    !same_value_type(pointee, global.type)) {
-                    return unsupported(context + ": address of global '" +
-                                       global.name +
-                                       "' is not supported in AOT stage 2A");
+                if (!equivalent_value_types(pointee, global.type)) {
+                    return malformed(context +
+                                     ": ADDR_GLOBAL pointee type does not "
+                                     "match the declared global type");
                 }
                 line("lea rax, [rip + " + global_label(global_id) + "]");
-                if (!push_result(instruction.type_ref, pointer)) return false;
+                push_rax(instruction.type_ref, pointer);
+                break;
+            }
+            case rcif::Opcode::AddrField: {
+                if (instruction.operands.size() != 1 ||
+                    instruction.operands[0].kind !=
+                        rcif::OperandKind::Immediate) {
+                    return malformed(context + ": ADDR_FIELD expects one "
+                                              "Immediate field index");
+                }
+                if (instruction.type_ref == 0) {
+                    return malformed(context +
+                                     ": ADDR_FIELD has no result pointer type");
+                }
+                const U64 field = instruction.operands[0].value;
+                StackValue base;
+                if (!pop_value(base)) return false;
+                if (!is_address_cat(base.info.cat)) {
+                    return malformed(context +
+                                     ": ADDR_FIELD base is not a struct address");
+                }
+                TypeInfo owner;
+                if (!type_info(base.info.pointee, owner)) return false;
+                if (!owner.is_struct) {
+                    return unsupported(context + ": ADDR_FIELD base type " +
+                                       owner.text +
+                                       " is not a struct/class type");
+                }
+                if (field >= owner.field_offsets.size()) {
+                    return malformed(context + ": ADDR_FIELD field " +
+                                     std::to_string(field) +
+                                     " is outside the " +
+                                     std::to_string(owner.field_offsets.size()) +
+                                     " fields of the base type");
+                }
+                TypeInfo field_type;
+                if (!type_info(owner.field_types[static_cast<std::size_t>(field)],
+                               field_type)) {
+                    return false;
+                }
+                TypeInfo pointer;
+                if (!value_type(instruction.type_ref, pointer, context,
+                                "ADDR_FIELD result", false)) {
+                    return false;
+                }
+                if (!is_address_cat(pointer.cat)) {
+                    return malformed(context + ": ADDR_FIELD result type " +
+                                     pointer.text + " is not a pointer type");
+                }
+                TypeInfo pointer_pointee;
+                if (!type_info(pointer.pointee, pointer_pointee)) return false;
+                if (!equivalent_value_types(pointer_pointee, field_type)) {
+                    return malformed(context +
+                                     ": ADDR_FIELD result type does not match "
+                                     "the field type");
+                }
+                line("mov r10, qword ptr " + mem_of_disp(base.disp));
+                emit_null_check("r10");
+                line("mov rax, r10");
+                if (owner.field_offsets[static_cast<std::size_t>(field)] != 0) {
+                    line("add rax, " +
+                         std::to_string(owner.field_offsets[
+                             static_cast<std::size_t>(field)]));
+                }
+                push_rax(instruction.type_ref, pointer);
+                break;
+            }
+            case rcif::Opcode::AddrElem: {
+                if (!instruction.operands.empty()) {
+                    return malformed(context + ": ADDR_ELEM has operands");
+                }
+                if (instruction.type_ref == 0) {
+                    return malformed(context +
+                                     ": ADDR_ELEM has no result pointer type");
+                }
+                StackValue index;
+                if (!pop_value(index)) return false;
+                StackValue base;
+                if (!pop_value(base)) return false;
+                if (index.info.cat != Cat::Int) {
+                    return malformed(context +
+                                     ": ADDR_ELEM index is not an integer");
+                }
+                if (!is_address_cat(base.info.cat)) {
+                    return malformed(context +
+                                     ": ADDR_ELEM base is not an address");
+                }
+                TypeInfo pointee;
+                if (!type_info(base.info.pointee, pointee)) return false;
+                TypeInfo element;
+                bool bounded = false;
+                U64 bound_count = 0;
+                if (pointee.cat == Cat::Aggregate && pointee.is_array) {
+                    bounded = true;
+                    bound_count = pointee.array_count;
+                    if (!type_info(pointee.element_type, element)) {
+                        return false;
+                    }
+                } else {
+                    if (pointee.cat == Cat::Void) {
+                        return unsupported(context +
+                                           ": ADDR_ELEM on a void pointer is "
+                                           "not supported by AOT stage 2B");
+                    }
+                    if (pointee.cat == Cat::Function || pointee.has_function) {
+                        return unsupported(context +
+                                           ": ADDR_ELEM on a function pointer "
+                                           "is AOT stage 2C");
+                    }
+                    if (pointee.cat == Cat::Other) {
+                        return unsupported(context +
+                                           ": ADDR_ELEM on " + pointee.text +
+                                           " is not supported by AOT stage 2B");
+                    }
+                    element = pointee;
+                }
+                TypeInfo pointer;
+                if (!value_type(instruction.type_ref, pointer, context,
+                                "ADDR_ELEM result", false)) {
+                    return false;
+                }
+                if (!is_address_cat(pointer.cat)) {
+                    return malformed(context + ": ADDR_ELEM result type " +
+                                     pointer.text + " is not a pointer type");
+                }
+                TypeInfo pointer_pointee;
+                if (!type_info(pointer.pointee, pointer_pointee)) return false;
+                if (!equivalent_value_types(pointer_pointee, element)) {
+                    return malformed(context +
+                                     ": ADDR_ELEM result type does not match "
+                                     "the element type");
+                }
+                const U64 stride = memory_size_of(element);
+                if (stride == 0) {
+                    return unsupported(context +
+                                       ": ADDR_ELEM element type has zero size");
+                }
+                line("mov r10, qword ptr " + mem_of_disp(base.disp));
+                line("mov rcx, qword ptr " + mem_of_disp(index.disp));
+                emit_null_check("r10");
+                if (!index.info.is_unsigned) {
+                    // The D37 VM rejects negative signed element indices even
+                    // for a raw pointer base; mirror that with a trap.
+                    line("test rcx, rcx");
+                    line("js .Lrc_trap");
+                }
+                if (bounded) {
+                    line("movabs r11, 0x" + hex64(bound_count));
+                    line("cmp rcx, r11");
+                    line("jae .Lrc_trap");
+                }
+                line("mov rax, rcx");
+                line("movabs r11, 0x" + hex64(stride));
+                line("imul rax, r11");
+                line("add rax, r10");
+                push_rax(instruction.type_ref, pointer);
                 break;
             }
             case rcif::Opcode::Add:
@@ -2035,12 +2715,8 @@ bool Generator::emit_function(const rcif::Function& function,
                 if (!pop_value(rhs)) return false;
                 StackValue lhs;
                 if (!pop_value(lhs)) return false;
-                TypeInfo lhs_info;
-                TypeInfo rhs_info;
-                if (!type_info(lhs.type_id, lhs_info) ||
-                    !type_info(rhs.type_id, rhs_info)) {
-                    return false;
-                }
+                const TypeInfo lhs_info = lhs.info;
+                const TypeInfo rhs_info = rhs.info;
                 const rcif::Opcode op =
                     static_cast<rcif::Opcode>(instruction.opcode);
                 const bool comparison =
@@ -2050,38 +2726,58 @@ bool Generator::emit_function(const rcif::Function& function,
                 U64 result_type_id = instruction.type_ref;
                 TypeInfo result_info;
                 bool signed_operation = false;
+                bool address_compare = false;
                 if (comparison) {
                     if (result_type_id == 0) {
                         return malformed(context +
                                          ": comparison has no result type");
                     }
-                    if (!type_info(result_type_id, result_info)) return false;
+                    if (!value_type(result_type_id, result_info, context,
+                                    "comparison result", false)) {
+                        return false;
+                    }
                     if (result_info.cat != Cat::Bool) {
                         return malformed(context +
                                          ": comparison result type is not "
                                          "bool");
                     }
-                    if (!is_stage1_value(lhs_info) ||
-                        !is_stage1_value(rhs_info)) {
-                        if (lhs_info.cat == Cat::Pointer ||
-                            rhs_info.cat == Cat::Pointer) {
-                            return unsupported(context +
-                                               ": pointer comparison is not "
-                                               "supported in AOT stage 2A "
-                                               "(pointer values are stage 2B)");
+                    const bool lhs_address = is_address_cat(lhs_info.cat);
+                    const bool rhs_address = is_address_cat(rhs_info.cat);
+                    if (lhs_address || rhs_address) {
+                        if (!lhs_address || !rhs_address) {
+                            return unsupported(context + ": comparison of " +
+                                               lhs_info.text + " and " +
+                                               rhs_info.text +
+                                               " is not supported by AOT "
+                                               "stage 2B");
                         }
+                        if (op != rcif::Opcode::Eq &&
+                            op != rcif::Opcode::Ne) {
+                            return unsupported(
+                                context +
+                                ": pointer/reference values can only be "
+                                "compared for equality in AOT stage 2B");
+                        }
+                        address_compare = true;
+                    } else if (lhs_info.cat == Cat::Aggregate ||
+                               rhs_info.cat == Cat::Aggregate) {
+                        return unsupported(context +
+                                           ": aggregate values are not "
+                                           "comparable");
+                    } else if (!is_scalar_cat(lhs_info.cat) ||
+                               !is_scalar_cat(rhs_info.cat)) {
                         return unsupported(context + ": comparison of " +
                                            lhs_info.text + " and " +
                                            rhs_info.text +
-                                           " is not supported in AOT stage 2A");
-                    }
-                    if (!same_value_type(lhs_info, rhs_info)) {
+                                           " is not supported by AOT stage 2B");
+                    } else if (!same_value_type(lhs_info, rhs_info)) {
                         return malformed(context +
                                          ": comparison operands have different "
                                          "types");
+                    } else {
+                        signed_operation =
+                            lhs_info.cat == Cat::Int && !lhs_info.is_unsigned;
                     }
-                    signed_operation =
-                        lhs_info.cat == Cat::Int && !lhs_info.is_unsigned;
                 } else {
                     const bool integer_operands =
                         lhs_info.cat == Cat::Int && rhs_info.cat == Cat::Int;
@@ -2089,35 +2785,29 @@ bool Generator::emit_function(const rcif::Function& function,
                         lhs_info.cat == Cat::Float &&
                         rhs_info.cat == Cat::Float;
                     if (!integer_operands && !float_operands) {
-                        return unsupported(context +
-                                           ": non-integer " +
+                        return unsupported(context + ": non-integer " +
                                            lhs_info.text +
                                            " operand in arithmetic/bitwise "
-                                           "instruction is not supported in "
-                                           "AOT stage 2A");
+                                           "instruction is not supported by "
+                                           "AOT stage 2B");
                     }
                     if (!same_value_type(lhs_info, rhs_info)) {
                         return malformed(context +
                                          ": binary operands have different "
                                          "types");
                     }
-                    if (float_operands) {
-                        // D17 floating arithmetic is ADD/SUB/MUL/DIV only
-                        // (the lowering rejects floating MOD and bitwise
-                        // operators).
-                        if (op != rcif::Opcode::Add &&
-                            op != rcif::Opcode::Sub &&
-                            op != rcif::Opcode::Mul &&
-                            op != rcif::Opcode::Div) {
-                            return unsupported(
-                                context + ": floating-point " +
-                                lhs_info.text + " operand is not supported by "
-                                "the " + opcode_name(instruction.opcode) +
-                                " instruction in AOT stage 2A");
-                        }
+                    if (float_operands &&
+                        op != rcif::Opcode::Add && op != rcif::Opcode::Sub &&
+                        op != rcif::Opcode::Mul && op != rcif::Opcode::Div) {
+                        return unsupported(context + ": floating-point " +
+                                           lhs_info.text + " operand is not "
+                                           "supported by the " +
+                                           opcode_name(instruction.opcode) +
+                                           " instruction");
                     }
                     if (result_type_id == 0 ||
-                        !type_info(result_type_id, result_info)) {
+                        !value_type(result_type_id, result_info, context,
+                                    "binary result", false)) {
                         return false;
                     }
                     if (!same_value_type(lhs_info, result_info)) {
@@ -2128,17 +2818,10 @@ bool Generator::emit_function(const rcif::Function& function,
                     signed_operation = !lhs_info.is_unsigned;
                 }
 
-                line("mov rax, qword ptr [rbp - " +
-                     std::to_string(stack_disp(lhs.depth)) + "]");
-                line("mov rcx, qword ptr [rbp - " +
-                     std::to_string(stack_disp(rhs.depth)) + "]");
+                line("mov rax, qword ptr " + mem_of_disp(lhs.disp));
+                line("mov rcx, qword ptr " + mem_of_disp(rhs.disp));
                 if (comparison) {
-                    if (lhs_info.cat == Cat::Float) {
-                        // IEEE-754 comparisons on the canonical double slot
-                        // form.  ucomisd sets ZF=PF=CF=1 for unordered (NaN):
-                        // EQ/NE combine the parity flag, and LT/LE/GT/GE use
-                        // seta/setae with the operands ordered so unordered
-                        // yields false.
+                    if (lhs_info.cat == Cat::Float && !address_compare) {
                         line("movq xmm0, rax");
                         line("movq xmm1, rcx");
                         if (op == rcif::Opcode::Eq) {
@@ -2165,9 +2848,7 @@ bool Generator::emit_function(const rcif::Function& function,
                             line("setae al");
                         }
                         line("movzx eax, al");
-                        if (!push_result(result_type_id, result_info)) {
-                            return false;
-                        }
+                        push_rax(result_type_id, result_info);
                         break;
                     }
                     const char* condition = "e";
@@ -2184,17 +2865,11 @@ bool Generator::emit_function(const rcif::Function& function,
                     line("cmp rax, rcx");
                     line(std::string("set") + condition + " al");
                     line("movzx eax, al");
-                    if (!push_result(result_type_id, result_info)) {
-                        return false;
-                    }
+                    push_rax(result_type_id, result_info);
                     break;
                 }
 
                 if (lhs_info.cat == Cat::Float) {
-                    // D37 semantics: both operands already hold the canonical
-                    // double representation of the (rounded) float/double
-                    // value; compute in double precision like the VM/JIT and
-                    // re-round an F32 result through single precision.
                     line("movq xmm0, rax");
                     line("movq xmm1, rcx");
                     if (op == rcif::Opcode::Add) {
@@ -2211,9 +2886,7 @@ bool Generator::emit_function(const rcif::Function& function,
                         line("cvtss2sd xmm0, xmm0");
                     }
                     line("movq rax, xmm0");
-                    if (!push_result(result_type_id, result_info)) {
-                        return false;
-                    }
+                    push_rax(result_type_id, result_info);
                     break;
                 }
 
@@ -2267,7 +2940,7 @@ bool Generator::emit_function(const rcif::Function& function,
                                               "mismatch");
                 }
                 emit_normalize(result_info);
-                if (!push_result(result_type_id, result_info)) return false;
+                push_rax(result_type_id, result_info);
                 break;
             }
             case rcif::Opcode::Neg:
@@ -2279,14 +2952,16 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 StackValue operand;
                 if (!pop_value(operand)) return false;
-                TypeInfo operand_info;
-                if (!type_info(operand.type_id, operand_info)) return false;
+                const TypeInfo operand_info = operand.info;
                 if (instruction.type_ref == 0) {
                     return malformed(context + ": unary instruction has no "
                                               "result type");
                 }
                 TypeInfo result_info;
-                if (!type_info(instruction.type_ref, result_info)) return false;
+                if (!value_type(instruction.type_ref, result_info, context,
+                                "unary result", false)) {
+                    return false;
+                }
                 const rcif::Opcode op =
                     static_cast<rcif::Opcode>(instruction.opcode);
                 if (op == rcif::Opcode::Lnot) {
@@ -2305,28 +2980,25 @@ bool Generator::emit_function(const rcif::Function& function,
                         result_info.cat == Cat::Float;
                     if ((!integer_operands && !float_operands) ||
                         !same_value_type(operand_info, result_info)) {
-                        return unsupported(context +
-                                           ": NEG on " + operand_info.text +
-                                           " is not supported in AOT stage "
-                                           "2A");
+                        return unsupported(context + ": NEG on " +
+                                           operand_info.text +
+                                           " is not supported by AOT stage "
+                                           "2B");
                     }
                 } else {
                     if (operand_info.cat != Cat::Int ||
                         result_info.cat != Cat::Int ||
                         !same_value_type(operand_info, result_info)) {
-                        return unsupported(context + ": " + opcode_name(
-                                                                instruction.opcode) +
+                        return unsupported(context + ": " +
+                                           std::string(opcode_name(
+                                               instruction.opcode)) +
                                            " on " + operand_info.text +
-                                           " is not supported in AOT stage 2A");
+                                           " is not supported by AOT stage 2B");
                     }
                 }
-                line("mov rax, qword ptr [rbp - " +
-                     std::to_string(stack_disp(operand.depth)) + "]");
+                line("mov rax, qword ptr " + mem_of_disp(operand.disp));
                 if (op == rcif::Opcode::Neg) {
                     if (operand_info.cat == Cat::Float) {
-                        // IEEE negation flips the sign bit (NaN and signed
-                        // zeros included), then an F32 result is re-rounded
-                        // through single precision like the D37 VM.
                         line("movabs rdx, 0x8000000000000000");
                         line("xor rax, rdx");
                         if (result_info.bits == 32) {
@@ -2344,9 +3016,7 @@ bool Generator::emit_function(const rcif::Function& function,
                     line("xor eax, 1");
                 }
                 emit_normalize(result_info);
-                if (!push_result(instruction.type_ref, result_info)) {
-                    return false;
-                }
+                push_rax(instruction.type_ref, result_info);
                 break;
             }
             case rcif::Opcode::Cast: {
@@ -2358,53 +3028,66 @@ bool Generator::emit_function(const rcif::Function& function,
                 if (instruction.type_ref == 0) {
                     return malformed(context + ": CAST has no target type");
                 }
-                TypeInfo source_info;
-                TypeInfo target_info;
-                if (!type_info(source.type_id, source_info) ||
-                    !type_info(instruction.type_ref, target_info)) {
+                const TypeInfo source_info = source.info;
+                TypeInfo target;
+                if (!value_type(instruction.type_ref, target, context,
+                                "CAST target", false)) {
                     return false;
                 }
-                if (source_info.cat == Cat::Pointer ||
-                    target_info.cat == Cat::Pointer) {
-                    return unsupported(context +
-                                       ": pointer CAST is not supported in AOT "
-                                       "stage 2A (pointer values are stage "
-                                       "2B)");
+                if (is_address_cat(source_info.cat) ||
+                    is_address_cat(target.cat)) {
+                    if (!is_address_cat(source_info.cat) ||
+                        !is_address_cat(target.cat)) {
+                        return unsupported(context +
+                                           ": CAST between " +
+                                           source_info.text + " and " +
+                                           target.text +
+                                           " is not supported by AOT stage "
+                                           "2B (only pointer/reference to "
+                                           "pointer/reference casts)");
+                    }
+                    line("mov rax, qword ptr " + mem_of_disp(source.disp));
+                    push_rax(instruction.type_ref, target);
+                    break;
                 }
-                if (source_info.cat == Cat::Function ||
-                    target_info.cat == Cat::Function) {
-                    return unsupported(context +
-                                       ": function-value CAST is not supported "
-                                       "in AOT stage 2A (function values are "
-                                       "stage 2B)");
+                if (source_info.cat == Cat::Aggregate ||
+                    target.cat == Cat::Aggregate) {
+                    if (source_info.cat != Cat::Aggregate ||
+                        target.cat != Cat::Aggregate ||
+                        source_info.size != target.size) {
+                        return unsupported(context +
+                                           ": aggregate CAST requires "
+                                           "same-size aggregates");
+                    }
+                    StackValue v = allocate(target.size, target);
+                    v.type_id = instruction.type_ref;
+                    line("lea rdi, " + mem_of_disp(v.disp));
+                    line("lea rsi, " + mem_of_disp(source.disp));
+                    line("mov ecx, " + std::to_string(target.size));
+                    line("rep movsb");
+                    stack.push_back(v);
+                    break;
                 }
-                if (!is_stage1_value(source_info) ||
-                    !is_stage1_value(target_info)) {
+                if (!is_scalar_cat(source_info.cat) ||
+                    !is_scalar_cat(target.cat)) {
                     return unsupported(context + ": CAST from " +
                                        source_info.text + " to " +
-                                       target_info.text +
-                                       " is not supported in AOT stage 2A");
+                                       target.text +
+                                       " is not supported by AOT stage 2B");
                 }
-                line("mov rax, qword ptr [rbp - " +
-                     std::to_string(stack_disp(source.depth)) + "]");
+                line("mov rax, qword ptr " + mem_of_disp(source.disp));
                 const bool source_float = source_info.cat == Cat::Float;
-                const bool target_float = target_info.cat == Cat::Float;
-                if (target_info.cat == Cat::Bool) {
+                const bool target_float = target.cat == Cat::Float;
+                if (target.cat == Cat::Bool) {
                     if (source_float) {
-                        // double != 0.0 with the sign bit cleared, so -0.0 is
-                        // false and NaN is true like the D37 VM.
                         line("movabs rdx, 0x7fffffffffffffff");
                         line("and rax, rdx");
                     }
                     line("test rax, rax");
                     line("setne al");
                     line("movzx eax, al");
-                } else if (target_info.cat == Cat::Int) {
+                } else if (target.cat == Cat::Int) {
                     if (source_float) {
-                        // The D37 VM rejects NaN, infinities and values
-                        // outside [-2^63, 2^63) with E_RUNTIME_FLOAT_TO_INT;
-                        // the native program traps instead of producing the
-                        // undefined cvttsd2si result for those inputs.
                         line("movq xmm0, rax");
                         line("movabs rdx, 0x43e0000000000000"); // 2^63
                         line("movq xmm1, rdx");
@@ -2416,32 +3099,25 @@ bool Generator::emit_function(const rcif::Function& function,
                         line("jb .Lrc_trap"); // value < -2^63, or NaN
                         line("cvttsd2si rax, xmm0");
                     }
-                    emit_normalize(target_info);
+                    emit_normalize(target);
                 } else if (target_float) {
                     if (source_float) {
-                        if (target_info.bits == 32) {
+                        if (target.bits == 32) {
                             line("movq xmm0, rax");
                             line("cvtsd2ss xmm0, xmm0");
                             line("cvtss2sd xmm0, xmm0");
                             line("movq rax, xmm0");
                         }
-                        // float -> double: the canonical 8-byte slot is
-                        // already the widened double bit pattern.
                     } else {
-                        // The D37 VM converts the stored integer bit pattern
-                        // as a signed 64-bit integer (even for unsigned source
-                        // types).
                         line("cvtsi2sd xmm0, rax");
-                        if (target_info.bits == 32) {
+                        if (target.bits == 32) {
                             line("cvtsd2ss xmm0, xmm0");
                             line("cvtss2sd xmm0, xmm0");
                         }
                         line("movq rax, xmm0");
                     }
                 }
-                if (!push_result(instruction.type_ref, target_info)) {
-                    return false;
-                }
+                push_rax(instruction.type_ref, target);
                 break;
             }
             case rcif::Opcode::Call: {
@@ -2468,63 +3144,111 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 const U64 base = stack.size() - argc;
                 for (U64 i = 0; i < argc; ++i) {
-                    const StackValue& argument = stack[base + i];
-                    TypeInfo arg_info;
-                    TypeInfo param_info;
-                    if (!type_info(argument.type_id, arg_info) ||
-                        !type_info(callee.sig.params[i], param_info)) {
+                    TypeInfo param;
+                    if (!value_type(callee.sig.params[i], param,
+                                    "call to function '" + callee.name + "'",
+                                    "parameter", false)) {
                         return false;
                     }
-                    if (!same_value_type(arg_info, param_info)) {
+                    const TypeInfo& argument = stack[base + i].info;
+                    // Aggregates compare by byte size; pointer/reference
+                    // parameters accept the corresponding address (including
+                    // const-qualified and reference-vs-pointer spellings);
+                    // scalars require the same width/signedness.
+                    if (!equivalent_value_types(argument, param)) {
                         return malformed(context + ": argument " +
                                          std::to_string(i + 1) +
                                          " type does not match the callee's "
                                          "parameter type");
                     }
                 }
-                TypeInfo callee_return;
-                if (!type_info(callee.sig.return_type, callee_return)) {
-                    return false;
-                }
-                if (instruction.type_ref != 0) {
-                    TypeInfo result_info;
-                    if (!type_info(instruction.type_ref, result_info)) {
+                const bool has_result = instruction.type_ref != 0;
+                TypeInfo result;
+                if (has_result) {
+                    if (!value_type(instruction.type_ref, result, context,
+                                    "CALL result", false)) {
                         return false;
                     }
-                    if (!is_stage1_value(result_info) ||
-                        !is_stage1_value(callee_return) ||
-                        !same_value_type(result_info, callee_return)) {
+                    if (callee.return_info.cat == Cat::Void ||
+                        !equivalent_value_types(result, callee.return_info)) {
                         return malformed(context +
                                          ": CALL result type does not match "
                                          "the callee's return type");
                     }
-                } else if (callee_return.cat != Cat::Void) {
+                } else if (callee.return_info.cat != Cat::Void) {
                     return malformed(context +
                                      ": CALL to a non-void function has no "
                                      "result type");
                 }
 
-                if (argc % 2 != 0) line("sub rsp, 8");
+                const U64 after = argc > 0 ? stack[base].base_off : eval_top;
+                const U64 result_base = align_up(after, 8);
+                U64 result_slot = 0;
+                U64 result_disp = 0;
+                if (has_result) {
+                    const U64 bytes =
+                        result.cat == Cat::Aggregate ? result.size : 8;
+                    result_slot = align_up(bytes, 8);
+                    if (result_slot == 0) result_slot = 8;
+                    result_disp = eval_base + result_base + result_slot;
+                }
+
+                U64 arg_bytes = 0;
+                for (U64 i = 0; i < argc; ++i) {
+                    arg_bytes += callee.param_sizes[i];
+                }
+                const U64 hidden = callee.returns_aggregate ? 8 : 0;
+                const U64 total = arg_bytes + hidden;
+                const U64 pad = (total % 16 != 0) ? 8 : 0;
+                if (pad != 0) line("sub rsp, 8");
                 for (U64 i = argc; i-- > 0;) {
-                    line("mov rax, qword ptr [rbp - " +
-                         std::to_string(stack_disp(base + i)) + "]");
+                    const StackValue& argument = stack[base + i];
+                    TypeInfo param;
+                    if (!value_type(callee.sig.params[i], param,
+                                    "call to function '" + callee.name + "'",
+                                    "parameter", false)) {
+                        return false;
+                    }
+                    if (param.cat == Cat::Aggregate) {
+                        line("sub rsp, " +
+                             std::to_string(callee.param_sizes[i]));
+                        line("lea rdi, [rsp]");
+                        line("lea rsi, " + mem_of_disp(argument.disp));
+                        line("mov ecx, " +
+                             std::to_string(argument.bytes));
+                        line("rep movsb");
+                    } else {
+                        line("mov rax, qword ptr " +
+                             mem_of_disp(argument.disp));
+                        line("push rax");
+                    }
+                }
+                if (callee.returns_aggregate) {
+                    line("lea rax, " + mem_of_disp(result_disp));
                     line("push rax");
                 }
                 line("call " + function_label(callee.func_id));
-                const U64 cleanup = 8 * argc + (argc % 2 != 0 ? 8 : 0);
+                const U64 cleanup = total + pad;
                 if (cleanup != 0) {
                     line("add rsp, " + std::to_string(cleanup));
                 }
                 stack.resize(static_cast<std::size_t>(base));
-                if (instruction.type_ref != 0) {
-                    TypeInfo result_info;
-                    if (!type_info(instruction.type_ref, result_info)) {
-                        return false;
+                eval_top = after;
+                if (has_result) {
+                    StackValue v;
+                    v.type_id = instruction.type_ref;
+                    v.info = result;
+                    v.bytes = result.cat == Cat::Aggregate ? result.size : 8;
+                    v.slot = result_slot;
+                    v.base_off = after;
+                    v.disp = result_disp;
+                    eval_top = result_base + result_slot;
+                    if (eval_top > max_eval) max_eval = eval_top;
+                    if (result.cat != Cat::Aggregate) {
+                        emit_normalize(result);
+                        line("mov qword ptr " + mem_of_disp(v.disp) + ", rax");
                     }
-                    emit_normalize(result_info);
-                    if (!push_result(instruction.type_ref, result_info)) {
-                        return false;
-                    }
+                    stack.push_back(v);
                 }
                 break;
             }
@@ -2553,13 +3277,9 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 const U64 base = stack.size() - argc;
                 for (U64 i = 0; i < argc; ++i) {
-                    TypeInfo arg_info;
                     TypeInfo param_info;
-                    if (!type_info(stack[base + i].type_id, arg_info) ||
-                        !type_info(info.param_type, param_info)) {
-                        return false;
-                    }
-                    if (!same_value_type(arg_info, param_info)) {
+                    if (!type_info(info.param_type, param_info)) return false;
+                    if (!same_value_type(stack[base + i].info, param_info)) {
                         return malformed(context +
                                          ": host::print argument type does "
                                          "not match int");
@@ -2571,65 +3291,68 @@ bool Generator::emit_function(const rcif::Function& function,
                     return malformed(context +
                                      ": CALL_NATIVE print has no result type");
                 }
-                {
-                    TypeInfo result_info;
-                    if (!type_info(instruction.type_ref, result_info) ||
-                        !is_stage1_value(result_info) ||
-                        !same_value_type(result_info, return_info)) {
-                        return malformed(context +
-                                         ": CALL_NATIVE result type does not "
-                                         "match int");
-                    }
+                TypeInfo result_info;
+                if (!value_type(instruction.type_ref, result_info, context,
+                                "CALL_NATIVE result", false) ||
+                    !same_value_type(result_info, return_info)) {
+                    return malformed(context +
+                                     ": CALL_NATIVE result type does not "
+                                     "match int");
                 }
-                // print's single int argument: printf("%d\n", value).
-                line("mov rax, qword ptr [rbp - " +
-                     std::to_string(stack_disp(base)) + "]");
+                line("mov rax, qword ptr " +
+                     mem_of_disp(stack[base].disp));
                 line("mov edx, eax");
                 line("lea rcx, [rip + .Lrc_print_fmt]");
                 line("xor eax, eax");
                 line("call printf");
+                const U64 after = stack[base].base_off;
                 stack.resize(static_cast<std::size_t>(base));
+                eval_top = after;
                 line("xor eax, eax");
-                {
-                    TypeInfo result_info;
-                    if (!type_info(instruction.type_ref, result_info)) {
-                        return false;
-                    }
-                    if (!push_result(instruction.type_ref, result_info)) {
-                        return false;
-                    }
-                }
+                push_rax(instruction.type_ref, result_info);
                 break;
             }
             case rcif::Opcode::Ret: {
                 if (!instruction.operands.empty()) {
                     return malformed(context + ": RET has operands");
                 }
-                TypeInfo declared;
-                if (!type_info(plan.sig.return_type, declared)) return false;
                 if (instruction.type_ref != 0) {
                     if (plan.hidden_init) {
                         return malformed(context +
                                          ": the hidden global-init function "
                                          "must return void");
                     }
-                    TypeInfo result_info;
-                    if (!stage1_value_type(instruction.type_ref, result_info,
-                                           context, "return")) {
+                    if (plan.return_info.cat == Cat::Void) {
+                        return malformed(context +
+                                         ": value RET in a void function");
+                    }
+                    TypeInfo result;
+                    if (!value_type(instruction.type_ref, result, context,
+                                    "return", false)) {
                         return false;
                     }
-                    if (declared.cat == Cat::Void ||
-                        !same_value_type(result_info, declared)) {
+                    if (!equivalent_value_types(result, plan.return_info)) {
                         return malformed(context +
                                          ": RET type does not match the "
                                          "function's declared return type");
                     }
                     StackValue value;
                     if (!pop_value(value)) return false;
-                    line("mov rax, qword ptr [rbp - " +
-                         std::to_string(stack_disp(value.depth)) + "]");
-                    emit_normalize(result_info);
-                } else if (declared.cat != Cat::Void) {
+                    if (plan.return_info.cat == Cat::Aggregate) {
+                        line("mov r10, qword ptr [rbp + 16]");
+                        emit_null_check("r10");
+                        line("lea rsi, " + mem_of_disp(value.disp));
+                        line("mov rdi, r10");
+                        line("mov ecx, " +
+                             std::to_string(plan.return_info.size));
+                        line("rep movsb");
+                        line("mov rax, r10");
+                    } else {
+                        line("mov rax, qword ptr " +
+                             mem_of_disp(value.disp));
+                        emit_normalize(result);
+                    }
+                } else if (plan.return_info.cat != Cat::Void) {
                     return malformed(context +
                                      ": void RET in a non-void function");
                 }
@@ -2647,14 +3370,20 @@ bool Generator::emit_function(const rcif::Function& function,
                 if (instruction.type_ref != 0) {
                     return malformed(context + ": BR has a type");
                 }
-                if (block_ids.find(instruction.operands[0].value) ==
-                    block_ids.end()) {
+                bool found_block = false;
+                for (const rcif::Block& target : function.blocks) {
+                    if (target.block_id == instruction.operands[0].value) {
+                        found_block = true;
+                        break;
+                    }
+                }
+                if (!found_block) {
                     return malformed(context + ": branch target block " +
                                      std::to_string(
                                          instruction.operands[0].value) +
                                      " does not exist");
                 }
-                line("jmp " + fn_label + "_b" +
+                line("jmp " + function_label(plan.func_id) + "_b" +
                      std::to_string(instruction.operands[0].value));
                 break;
             }
@@ -2671,7 +3400,14 @@ bool Generator::emit_function(const rcif::Function& function,
                     return malformed(context + ": COND_BR has a type");
                 }
                 for (const rcif::Operand& operand : instruction.operands) {
-                    if (block_ids.find(operand.value) == block_ids.end()) {
+                    bool found_block = false;
+                    for (const rcif::Block& target : function.blocks) {
+                        if (target.block_id == operand.value) {
+                            found_block = true;
+                            break;
+                        }
+                    }
+                    if (!found_block) {
                         return malformed(context + ": branch target block " +
                                          std::to_string(operand.value) +
                                          " does not exist");
@@ -2679,18 +3415,15 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 StackValue condition;
                 if (!pop_value(condition)) return false;
-                TypeInfo condition_info;
-                if (!type_info(condition.type_id, condition_info)) return false;
-                if (condition_info.cat != Cat::Bool) {
+                if (condition.info.cat != Cat::Bool) {
                     return malformed(context +
                                      ": COND_BR condition is not bool");
                 }
-                line("mov rax, qword ptr [rbp - " +
-                     std::to_string(stack_disp(condition.depth)) + "]");
+                line("mov rax, qword ptr " + mem_of_disp(condition.disp));
                 line("test rax, rax");
-                line("jnz " + fn_label + "_b" +
+                line("jnz " + function_label(plan.func_id) + "_b" +
                      std::to_string(instruction.operands[0].value));
-                line("jmp " + fn_label + "_b" +
+                line("jmp " + function_label(plan.func_id) + "_b" +
                      std::to_string(instruction.operands[1].value));
                 break;
             }
@@ -2700,12 +3433,6 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 StackValue value;
                 if (!pop_value(value)) return false;
-                TypeInfo info;
-                if (!type_info(value.type_id, info)) return false;
-                if (!is_stage1_internal_value(info)) {
-                    return unsupported(context + ": POP of a " + info.text +
-                                       " value is not supported in AOT stage 2A");
-                }
                 break;
             }
             case rcif::Opcode::Exit: {
@@ -2714,14 +3441,11 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 StackValue code;
                 if (!pop_value(code)) return false;
-                TypeInfo info;
-                if (!type_info(code.type_id, info)) return false;
-                if (info.cat != Cat::Int) {
+                if (code.info.cat != Cat::Int) {
                     return malformed(context +
                                      ": EXIT requires an integer code");
                 }
-                line("mov rax, qword ptr [rbp - " +
-                     std::to_string(stack_disp(code.depth)) + "]");
+                line("mov rax, qword ptr " + mem_of_disp(code.disp));
                 line("mov ecx, eax");
                 line("and ecx, 0xff");
                 line("call exit");
@@ -2738,8 +3462,6 @@ bool Generator::emit_function(const rcif::Function& function,
                 line("ud2");
                 break;
             }
-            case rcif::Opcode::AddrField:
-            case rcif::Opcode::AddrElem:
             case rcif::Opcode::Field:
             case rcif::Opcode::Elem:
             case rcif::Opcode::Bitcast:
@@ -2766,11 +3488,11 @@ bool Generator::emit_function(const rcif::Function& function,
             case rcif::Opcode::MakeArray:
                 return unsupported(context + ": D17 opcode " +
                                    opcode_name(instruction.opcode) +
-                                   " is not supported by AOT stage 2A");
+                                   " is not supported by AOT stage 2B");
             default:
                 return unsupported(context + ": unknown D17 opcode 0x" +
                                    hex64(instruction.opcode) +
-                                   " is not supported by AOT stage 2A");
+                                   " is not supported by AOT stage 2B");
             }
         }
         if (!stack.empty()) {
@@ -2780,6 +3502,28 @@ bool Generator::emit_function(const rcif::Function& function,
         }
     }
 
+    const U64 eval_bytes = align_up(eval_base + max_eval, 16);
+    if (eval_bytes > kMaxFrameBytes || eval_bytes + 32 > kMaxFrameBytes) {
+        return malformed("function '" + plan.name +
+                         "' frame is too large for AOT stage 2B");
+    }
+    const U64 frame_bytes = eval_bytes + 32; // Windows x64 shadow space
+
+    std::ostringstream header;
+    header << function_label(plan.func_id) << ":\n";
+    header << "    push rbp\n";
+    header << "    mov rbp, rsp\n";
+    header << "    sub rsp, " << frame_bytes << "\n";
+    if (locals_total > 0) {
+        // Local storage starts zeroed, like the D37 VM's fresh cells; this
+        // also makes aggregate padding deterministic after partial field
+        // initialization.
+        header << "    lea rdi, [rbp - " << locals_total << "]\n";
+        header << "    xor eax, eax\n";
+        header << "    mov ecx, " << locals_total << "\n";
+        header << "    rep stosb\n";
+    }
+    out += header.str();
     out += body.str();
     return true;
 }
@@ -2800,13 +3544,20 @@ bool Generator::emit_program(std::string& out) {
             have_bss = true;
         }
     }
+    auto small_hex = [](U64 value, unsigned digits) {
+        std::ostringstream digits_text;
+        digits_text << std::hex << std::setfill('0')
+                    << std::setw(static_cast<int>(digits)) << value;
+        return digits_text.str();
+    };
     if (have_bss) {
         text << ".section .bss\n";
         for (const rcif::Global& global : globals_.globals) {
             if (global.init_kind == rcif::GlobalInitKind::Const) continue;
-            text << ".balign 8\n";
+            const GlobalPlan& plan = global_plans_.at(global.global_id);
+            text << ".balign " << plan.align << "\n";
             text << global_label(global.global_id) << ":\n";
-            text << "    .zero 8\n";
+            text << "    .zero " << plan.size << "\n";
         }
     }
     if (have_data) {
@@ -2814,9 +3565,44 @@ bool Generator::emit_program(std::string& out) {
         for (const rcif::Global& global : globals_.globals) {
             if (global.init_kind != rcif::GlobalInitKind::Const) continue;
             const GlobalPlan& plan = global_plans_.at(global.global_id);
-            text << ".balign 8\n";
+            const TypeInfo& type = plan.type;
+            text << ".balign " << plan.align << "\n";
             text << global_label(global.global_id) << ":\n";
-            text << "    .quad 0x" << hex64(plan.init_bits) << "\n";
+            if (type.cat == Cat::Aggregate) {
+                // Only the null/zero aggregate initializer is representable.
+                text << "    .zero " << plan.size << "\n";
+            } else if (type.cat == Cat::Bool) {
+                text << "    .byte " << (plan.init_bits & 1) << "\n";
+            } else if (type.cat == Cat::Int) {
+                const unsigned bytes = type.bits == 0 ? 8 : type.bits / 8;
+                const U64 mask = bytes >= 8
+                                     ? ~U64{0}
+                                     : ((U64{1} << (bytes * 8)) - 1);
+                const U64 value = plan.init_bits & mask;
+                if (bytes == 1) {
+                    text << "    .byte 0x" << small_hex(value, 2) << "\n";
+                } else if (bytes == 2) {
+                    text << "    .word 0x" << small_hex(value, 4) << "\n";
+                } else if (bytes == 4) {
+                    text << "    .long 0x" << small_hex(value, 8) << "\n";
+                } else {
+                    text << "    .quad 0x" << hex64(value) << "\n";
+                }
+            } else if (type.cat == Cat::Float) {
+                if (type.bits == 32) {
+                    const float value = static_cast<float>(
+                        double_from_bits(plan.init_bits));
+                    std::uint32_t bits = 0;
+                    std::memcpy(&bits, &value, sizeof(bits));
+                    text << "    .long 0x" << small_hex(bits, 8) << "\n";
+                } else {
+                    text << "    .quad 0x" << hex64(plan.init_bits) << "\n";
+                }
+            } else {
+                // Pointers and references are initialized to null (the only
+                // constant address initializer).
+                text << "    .quad 0x" << hex64(plan.init_bits) << "\n";
+            }
         }
     }
 
@@ -2825,12 +3611,21 @@ bool Generator::emit_program(std::string& out) {
     text << "main:\n";
     text << "    push rbp\n";
     text << "    mov rbp, rsp\n";
+    // Generated functions use RDI/RSI for aggregate copies (rep movsb).
+    // Those are callee-saved under the Windows x64 ABI, so the CRT-visible
+    // main wrapper preserves them across the internal calls.  All other
+    // registers touched by generated code are volatile; XMM6-XMM15 are unused.
+    text << "    push rdi\n";
+    text << "    push rsi\n";
     text << "    sub rsp, 32\n";
     if (init_func_id_ != 0) {
         text << "    call " << function_label(init_func_id_) << "\n";
     }
     text << "    call " << function_label(main_func_id_) << "\n";
     text << "    and eax, 0xff\n";
+    text << "    add rsp, 32\n";
+    text << "    pop rsi\n";
+    text << "    pop rdi\n";
     text << "    leave\n";
     text << "    ret\n";
 
@@ -2865,6 +3660,7 @@ bool Generator::run(std::string& out) {
         if (!prepare_globals()) return false;
         if (!prepare_symbols()) return false;
         if (!prepare_entry()) return false;
+        if (!prepare_frames()) return false;
         if (!compute_all_stacks()) return false;
         std::string assembly;
         if (!emit_program(assembly)) return false;

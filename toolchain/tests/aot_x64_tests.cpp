@@ -1,12 +1,15 @@
-// D17 RCIF1 -> native Windows x64 AOT stage-2A tests.
+// D17 RCIF1 -> native Windows x64 AOT stage-2B tests.
 //
 // The real compiler chain (RC source -> D17 RCIF1 -> AOT x64 assembly -> system
 // gcc assemble/link) feeds a standalone native executable.  Its exit code and
 // captured stdout are compared with the D37 VM, the D37 JIT and the M0 AST
-// interpreter.  Stage 2A adds scalar float/double (SSE2) coverage on top of the
-// stage-1 integer subset.  Rejection tests cover unsupported D17 opcodes/
-// features and malformed RCIF1, and CLI tests cover `emit-aot-asm` and `aot`
-// exit codes.
+// interpreter.  Stage 2B adds aggregate/array/struct ABI, pointers and
+// references (including the D17 memory layout, pointer casts/equality/null,
+// reference/rvalue-reference shapes, hidden global initialization and runtime
+// bounds/null traps) on top of the stage-1 integer and stage-2A float/double
+// subsets.  Rejection tests cover unsupported D17 opcodes/features (function
+// values/indirect calls are AOT stage 2C) and malformed RCIF1, and CLI tests
+// cover `emit-aot-asm` and `aot` exit codes.
 //
 // The executable/CLI tests need a Windows x64 host and a gcc-compatible
 // assembler/link driver (w64devkit).  The test receives RunCodeCompiler,
@@ -465,6 +468,160 @@ void check_aot_source(const std::string& label, const std::string& source) {
     CHECK(prints == m0.prints);
     CHECK(run.exit_code == static_cast<unsigned long>(jit.result.exit_code));
     CHECK(run.exit_code == static_cast<unsigned long>(m0.result.exit_code));
+}
+
+// Runs a source program that must trap at runtime.  The D37 VM, D37 JIT and
+// M0 interpreter must all report a runtime error, while the native AOT
+// executable must not reach the code after the invalid access and must not
+// return the sentinel 77.  The marker prints bracket the invalid access so
+// the trap point is observable on stdout.
+void check_aot_runtime_trap(const std::string& label,
+                            const std::string& source,
+                            const std::string& before,
+                            const std::string& after,
+                            const std::string& expected_jump) {
+    SourcePipeline pipeline = build_pipeline(source, true);
+    CHECK(pipeline.ok);
+    if (!pipeline.ok) {
+        std::cerr << label << ": pipeline failed\n"
+                  << pipeline.compile_diagnostics.format("<test>")
+                  << pipeline.lowering_diagnostics.format("<test>")
+                  << pipeline.backend_diagnostics.format("<test>")
+                  << "source:\n" << source << '\n';
+        return;
+    }
+    const Outcome vm = run_vm(pipeline.loaded);
+    const Outcome jit = run_jit(pipeline.loaded);
+    const Outcome m0 = run_m0(pipeline);
+    CHECK(!vm.result.ok);
+    CHECK(!jit.result.ok);
+    CHECK(!m0.result.ok);
+    rc::Diagnostics diagnostics;
+    std::string assembly;
+    const bool emitted =
+        rc::aot::emit_aot_x64_assembly(pipeline.file, assembly, diagnostics);
+    CHECK(emitted);
+    if (!emitted) {
+        std::cerr << label << ": AOT emitted no assembly:\n"
+                  << diagnostics.format("<test>") << '\n';
+        return;
+    }
+    CHECK(assembly.find(expected_jump) != std::string::npos);
+    if (g_gcc.empty()) return;
+
+    const std::filesystem::path source_path = new_source_path(label, source);
+    const std::filesystem::path exe_path = new_output_path(label, ".exe");
+    const ProcessResult build =
+        run_cli({"aot", source_path.string(), exe_path.string()});
+    CHECK(build.started);
+    CHECK(build.exit_code == 0);
+    if (!build.started || build.exit_code != 0) {
+        std::cerr << label << ": AOT CLI failed (exit " << build.exit_code
+                  << "):\n" << build.output << '\n';
+        return;
+    }
+    const ProcessResult run = run_capture(exe_path.string(), {});
+    CHECK(run.started);
+    if (!run.started) {
+        std::cerr << label << ": native executable did not start\n";
+        return;
+    }
+    CHECK(run.output.find(before) != std::string::npos);
+    CHECK(run.output.find(after) == std::string::npos);
+    CHECK(run.exit_code != 77);
+    if (run.output.find(before) == std::string::npos ||
+        run.output.find(after) != std::string::npos || run.exit_code == 77) {
+        std::cerr << label << ": expected a runtime trap; native exit "
+                  << run.exit_code << " output:\n" << run.output << '\n';
+    }
+}
+
+void test_aot_stage2b_traps() {
+    // Out-of-range indexing into a fixed array: the runtime bound is statically
+    // known from the D17 TypeTable (int[3]) and is checked at ADDR_ELEM.
+    check_aot_runtime_trap(
+        "stage2b_bounds_array_index",
+        "int main() {\n"
+        "    int[3] a = {1, 2, 3};\n"
+        "    int i = 5;\n"
+        "    print(111);\n"
+        "    a[i] = 9;\n"
+        "    print(222);\n"
+        "    return 77;\n"
+        "}\n",
+        "111", "222", "jae .Lrc_trap");
+    // Null pointer dereference: LOAD checks the address before reading.
+    check_aot_runtime_trap(
+        "stage2b_null_deref",
+        "int main() {\n"
+        "    int* p = nullptr;\n"
+        "    print(111);\n"
+        "    int v = *p;\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "jz .Lrc_trap");
+    // Negative signed index: ADDR_ELEM traps before computing the address.
+    check_aot_runtime_trap(
+        "stage2b_bounds_negative_index",
+        "int main() {\n"
+        "    int[3] a = {1, 2, 3};\n"
+        "    int i = -1;\n"
+        "    print(111);\n"
+        "    a[i] = 9;\n"
+        "    print(222);\n"
+        "    return 77;\n"
+        "}\n",
+        "111", "222", "js .Lrc_trap");
+    // Null pointer member access: ADDR_FIELD traps on the null base.
+    check_aot_runtime_trap(
+        "stage2b_null_field_access",
+        "struct S { int v; }\n"
+        "int main() {\n"
+        "    S* p = nullptr;\n"
+        "    print(111);\n"
+        "    int v = p->v;\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "jz .Lrc_trap");
+    // Global fixed array: the same static bound check applies to .bss storage.
+    check_aot_runtime_trap(
+        "stage2b_bounds_global_array",
+        "int[3] ga = {1, 2, 3};\n"
+        "int main() {\n"
+        "    int i = 5;\n"
+        "    print(111);\n"
+        "    ga[i] = 9;\n"
+        "    print(222);\n"
+        "    return 77;\n"
+        "}\n",
+        "111", "222", "jae .Lrc_trap");
+    // Reference-to-array parameter/local: the bound still comes from the
+    // pointed-to array type.
+    check_aot_runtime_trap(
+        "stage2b_bounds_reference_to_array",
+        "int main() {\n"
+        "    int[3] a = {1, 2, 3};\n"
+        "    int[3]& r = a;\n"
+        "    int i = 5;\n"
+        "    print(111);\n"
+        "    r[i] = 9;\n"
+        "    print(222);\n"
+        "    return 77;\n"
+        "}\n",
+        "111", "222", "jae .Lrc_trap");
+    // Null pointer indexing: ADDR_ELEM checks the base address first.
+    check_aot_runtime_trap(
+        "stage2b_null_pointer_index",
+        "int main() {\n"
+        "    int* p = nullptr;\n"
+        "    print(111);\n"
+        "    int v = p[0];\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "jz .Lrc_trap");
 }
 
 // ---------------------------------------------------------------------------
@@ -965,6 +1122,376 @@ int main() {
     return (int)(x + (double)f);
 }
 )RC"},
+        {"stage2b_nested_struct_array_copy",
+         R"RC(struct Inner { int a; int b; }
+struct Outer { Inner in; int[3] arr; long tail; }
+int main() {
+    Outer o = { {3, 4}, {5, 6, 7}, 9 };
+    Outer p = o;
+    p.in.a = 10;
+    p.arr[1] = 20;
+    print(o.in.a);
+    print(p.in.a);
+    print(o.arr[1]);
+    print(p.arr[1]);
+    print((int)p.tail);
+    return p.in.b + p.arr[2];
+}
+)RC"},
+        {"stage2b_aggregate_param_return_by_value",
+         R"RC(struct Pair { int a; int b; }
+Pair add(Pair x, Pair y) { Pair r = { x.a + y.a, x.b + y.b }; return r; }
+Pair twice(Pair p) { p.a = p.a * 2; p.b = p.b * 2; return p; }
+int main() {
+    Pair p = {1, 2};
+    Pair q = {10, 20};
+    Pair r = add(p, q);
+    Pair s = twice(p);
+    print(r.a); print(r.b); print(s.a); print(p.a);
+    return r.b + s.b;
+}
+)RC"},
+        {"stage2b_recursive_aggregate_calls",
+         R"RC(struct Box { int v; int w; }
+Box rec(int n) {
+    if (n <= 0) { Box z = {0, 1}; return z; }
+    Box inner = rec(n - 1);
+    inner.v = inner.v + n;
+    inner.w = inner.w + 1;
+    return inner;
+}
+int main() {
+    Box b = rec(5);
+    print(b.v); print(b.w);
+    return b.v + b.w;
+}
+)RC"},
+        {"stage2b_aggregate_abi_multi_slot_mixed",
+         R"RC(struct Big { long a; long b; long c; }
+long sum(Big s, int k, Big t, double d) {
+    return s.a + s.b + s.c + (long)k + t.a + t.b + t.c + (long)d;
+}
+Big make(long v) { Big b = {v, v + 1, v + 2}; return b; }
+int main() {
+    Big x = make(10);
+    Big y = make(100);
+    print((int)sum(x, 3, y, 4.5));
+    print((int)x.a);
+    return (int)(x.c + y.b);
+}
+)RC"},
+        {"stage2b_struct_float_double_array_layout",
+         R"RC(struct F { float f; double d; int n; }
+int main() {
+    F s = { (float)1.5, 2.25, 3 };
+    float[3] fa = { (float)0.5, (float)1.25, (float)2.5 };
+    double[2] da = { 1.5, -2.75 };
+    print((int)(s.f * 10.0));
+    print((int)(s.d * 100.0));
+    print(s.n);
+    print((int)(fa[1] * 100.0));
+    print((int)(da[1] * 100.0));
+    return (int)(s.f + s.d + fa[2] + da[0]);
+}
+)RC"},
+        {"stage2b_pointers_params_returns_fields",
+         R"RC(struct S { int a; int b; }
+int read(int* p) { return *p; }
+int* pick(int* p) { return p; }
+void bump(int* p, int d) { *p = *p + d; }
+int* gp = nullptr;
+int main() {
+    S s = {1, 2};
+    S* ps = &s;
+    ps->a = 5;
+    print(s.a);
+    int* q = &s.b;
+    bump(q, 3);
+    print(read(q));
+    print(*pick(&s.a));
+    int[3] a = {4, 5, 6};
+    int* p = &a[1];
+    p[1] = 9;
+    print(a[2]);
+    print(p[1]);
+    print((int)(p == &a[2]));
+    print((int)(p == nullptr));
+    print((int)(gp == nullptr));
+    return s.a + s.b;
+}
+)RC"},
+        {"stage2b_pointer_casts_void_roundtrip",
+         R"RC(struct S { int a; int b; }
+int main() {
+    S s = {3, 4};
+    S* ps = &s;
+    void* raw = (void*)ps;
+    S* back = (S*)raw;
+    back->a = 7;
+    print(s.a);
+    print((int)(ps == back));
+    print((int)(back != nullptr));
+    int x = 1;
+    int* p = &x;
+    const int* q = p;
+    print((int)(p == q));
+    print(*q);
+    int* r = (int*)raw;
+    print((int)(r != nullptr));
+    return s.b;
+}
+)RC"},
+        {"stage2b_references_params_returns",
+         R"RC(struct S { int x; int y; }
+int& get(int& x) { return x; }
+void inc(int& v) { v = v + 1; }
+int& field(S& s) { return s.x; }
+int main() {
+    int x = 1;
+    inc(x);
+    get(x) = 5;
+    S s = {2, 3};
+    field(s) = 7;
+    int& r = x;
+    r = r + 1;
+    print(x);
+    print(s.x);
+    return x + s.y;
+}
+)RC"},
+        {"stage2b_global_pointer_and_array_reference_init",
+         R"RC(int[3] ga = {1, 2, 3};
+int* gp = &ga[1];
+int gx = 7;
+int* gpx = &gx;
+int main() {
+    int[3]& r = ga;
+    r[1] = 8;
+    print(ga[0]);
+    print(ga[1]);
+    print(*gp);
+    *gpx = 11;
+    print(gx);
+    return ga[2] + gx;
+}
+)RC"},
+        {"stage2b_hidden_init_aggregate_and_function",
+         R"RC(struct Pair { int a; int b; }
+int gcount = 0;
+Pair make(int v) { gcount = gcount + 1; Pair p = {v, v + 1}; return p; }
+Pair gp = make(3);
+int[3] ga = {1, 2, 3};
+Pair gpair = {4, 5};
+int* gptr = &ga[0];
+int main() {
+    print(gp.a); print(gp.b); print(gcount); print(ga[2]);
+    print(gpair.b); print(*gptr);
+    return gp.a + gp.b;
+}
+)RC"},
+        {"stage2b_empty_struct_nominal_underlying",
+         R"RC(struct Empty { }
+enum Color { Red, Green = 5, Blue }
+type Word int
+type Buffer char[16]
+Empty ge;
+int main() {
+    Empty e = null;
+    Buffer b;
+    Word w = (Word)9;
+    Color c = Color::Blue;
+    print((int)sizeof(Empty));
+    print((int)sizeof(Buffer));
+    print((int)w);
+    print((int)c);
+    return (int)sizeof(Empty);
+}
+)RC"},
+        {"stage2b_array_of_pointers_and_struct_array",
+         R"RC(struct S { int v; }
+int main() {
+    int x = 1;
+    int y = 2;
+    int*[2] pa = { &x, &y };
+    *pa[0] = 10;
+    pa[1][0] = 20;
+    print(x); print(y);
+    S a = {1};
+    S b = {2};
+    S[2] arr = { a, b };
+    arr[1].v = 9;
+    print(arr[0].v); print(arr[1].v);
+    return x + y;
+}
+)RC"},
+        {"stage2b_struct_field_pointer_addresses",
+         R"RC(struct S { int a; int b; }
+int main() {
+    S s = {1, 2};
+    int* p = &s.b;
+    *p = 20;
+    S* ps = &s;
+    int* q = &ps->a;
+    *q = 10;
+    print(s.a); print(s.b);
+    print((int)(p == &s.b));
+    return s.a + s.b;
+}
+)RC"},
+        {"stage2b_nested_field_and_element_addresses",
+         R"RC(struct Inner { int v; }
+struct Outer { Inner in; int[2] arr; }
+int main() {
+    Outer o = { {1}, {2, 3} };
+    Inner* ip = &o.in;
+    ip->v = 7;
+    int* ap = &o.arr[1];
+    *ap = 9;
+    print(o.in.v); print(o.arr[1]);
+    return o.in.v + o.arr[0];
+}
+)RC"},
+        {"stage2b_rvalue_reference_return_value",
+         R"RC(int&& value() { return 42; }
+int take(int&& x) { return x + 1; }
+int main() { int n = value(); print(n); return take(value()) + n; }
+)RC"},
+        {"stage2b_struct_padding_alignment",
+         R"RC(struct Padded { char c; long l; short s; int i; }
+int main() {
+    Padded p = { 7, 123456789, 3, 9 };
+    print((int)p.c);
+    print((int)(p.l % 1000));
+    print((int)p.s);
+    print(p.i);
+    print((int)sizeof(Padded));
+    Padded* pp = &p;
+    pp->l = 42;
+    pp->i = 5;
+    print((int)pp->l);
+    print(pp->i);
+    return (int)p.c + p.s;
+}
+)RC"},
+        {"stage2b_pointer_field_in_struct",
+         R"RC(struct PtrBox { int* p; int v; }
+int main() {
+    int x = 1;
+    PtrBox b = { &x, 2 };
+    *b.p = 7;
+    print(x);
+    print(b.v);
+    return b.v;
+}
+)RC"},
+        {"stage2b_aggregate_args_beyond_four_register_limit",
+         R"RC(struct Pair { int a; int b; }
+int many(Pair p, int a, int b, int c, int d, int e, int f, int g, Pair q) {
+    return p.a + p.b + a + b + c + d + e + f + g + q.a + q.b;
+}
+int main() {
+    Pair p = {1, 2};
+    Pair q = {3, 4};
+    print(many(p, 1, 2, 3, 4, 5, 6, 7, q));
+    return 0;
+}
+)RC"},
+        {"stage2b_pointer_to_float_double_fields",
+         R"RC(struct F { float f; double d; }
+int main() {
+    F s = { (float)1.5, 2.5 };
+    float* fp = &s.f;
+    double* dp = &s.d;
+    *fp = *fp + (float)0.5;
+    *dp = *dp * 2.0;
+    print((int)(s.f * 100.0));
+    print((int)(s.d * 100.0));
+    return (int)(s.f + s.d);
+}
+)RC"},
+        {"stage2b_empty_struct_field_padding",
+         R"RC(struct Empty { }
+struct WithEmpty { int x; Empty e; int y; }
+int main() {
+    WithEmpty w = { 3, null, 4 };
+    print((int)sizeof(Empty));
+    print((int)sizeof(WithEmpty));
+    print(w.x);
+    print(w.y);
+    return w.x + w.y;
+}
+)RC"},
+        {"stage2b_struct_with_array_by_value_abi",
+         R"RC(struct Row { int[3] v; int n; }
+Row rotate(Row r) {
+    int t = r.v[0];
+    r.v[0] = r.v[1];
+    r.v[1] = r.v[2];
+    r.v[2] = t;
+    r.n = r.n + 1;
+    return r;
+}
+int main() {
+    Row r = { {1, 2, 3}, 0 };
+    Row q = rotate(r);
+    print(r.v[0]); print(q.v[0]); print(q.v[1]); print(q.v[2]); print(q.n);
+    q = r;
+    print(q.v[0]);
+    return q.v[2];
+}
+)RC"},
+        {"stage2b_aggregate_call_result_as_argument_and_return",
+         R"RC(struct Big { long a; long b; long c; }
+Big make(long v) { Big b = {v, v + 1, v + 2}; return b; }
+Big relay(long v) { return make(v); }
+long first3(Big b) { return b.a + b.b + b.c; }
+int main() {
+    print((int)first3(make(7)));
+    print((int)first3(relay(10)));
+    return 0;
+}
+)RC"},
+        {"stage2b_global_struct_pointer_fields_hidden_init",
+         R"RC(struct PtrBox { int* p; int v; }
+int gx = 5;
+PtrBox gp = { &gx, 2 };
+int*[2] gpa = { &gx, nullptr };
+int main() {
+    *gp.p = 9;
+    print(gx);
+    print(gp.v);
+    *gpa[0] = 11;
+    print(gx);
+    print((int)(gpa[1] == nullptr));
+    return gx;
+}
+)RC"},
+        {"stage2b_global_float_double_arrays_and_pointer",
+         R"RC(float[3] gfa = { (float)0.5, (float)1.25, (float)2.5 };
+double[2] gda = { 1.5, -2.75 };
+float* gfp = &gfa[1];
+int main() {
+    *gfp = *gfp + (float)0.25;
+    print((int)(gfa[1] * 100.0));
+    print((int)(gda[1] * 100.0));
+    return (int)(gfa[0] + gfa[2]);
+}
+)RC"},
+        {"stage2b_float_pointer_and_reference_parameters",
+         R"RC(struct F { float f; double d; }
+float bump(float* p, float& r) {
+    *p = *p + r;
+    r = *p;
+    return *p;
+}
+int main() {
+    F s = { (float)1.5, 2.0 };
+    float* p = &s.f;
+    float& r = s.f;
+    print((int)(bump(p, r) * 10.0));
+    return (int)(s.f * 10.0);
+}
+)RC"},
     };
 
     for (const auto& entry : cases) {
@@ -1004,80 +1531,15 @@ void expect_aot_unsupported_source(const std::string& label,
 }
 
 void test_aot_source_rejections() {
-    // Stage-2A scalar float/double is accepted; stage-2B aggregate/pointer/
-    // function-value features stay rejected with no fallback.
-    expect_aot_unsupported_source(
-        "float_pointer_parameter",
-        "int read(float* p) { return (int)*p; }\n"
-        "int main() { float x = 1.0; return read(&x); }\n",
-        "pointer");
-    expect_aot_unsupported_source(
-        "float_reference_parameter",
-        "int inc(float& x) { x = (float)((double)x + 1.0); return (int)x; }\n"
-        "int main() { float a = 1.0; return inc(a); }\n",
-        "reference");
-    expect_aot_unsupported_source(
-        "pointer_parameter",
-        "int read(int* p) { return *p; }\n"
-        "int main() { int x = 1; return read(&x); }\n",
-        "pointer");
-    expect_aot_unsupported_source(
-        "pointer_return",
-        "int* pick(int* p) { return p; }\n"
-        "int main() { int x = 1; return *pick(&x); }\n",
-        "pointer");
-    expect_aot_unsupported_source(
-        "pointer_global",
-        "int* gp = nullptr;\nint main() { return 0; }\n", "pointer");
-    expect_aot_unsupported_source(
-        "pointer_cast",
-        "int main() { int x = 1; int* p = &x; char* q = (char*)p; return 0; }\n",
-        "pointer CAST");
-    expect_aot_unsupported_source(
-        "pointer_comparison",
-        "int main() { int x = 1; int* p = &x; int* q = &x; "
-        "return (int)(p == q); }\n",
-        "pointer comparison");
-    expect_aot_unsupported_source(
-        "pointer_constant_local",
-        "int main() { int* p = nullptr; return (int)(p == nullptr); }\n",
-        "pointer/function CONST");
-    expect_aot_unsupported_source(
-        "array_local",
-        "int main() { int[3] a = {1, 2, 3}; return a[1]; }\n",
-        "ADDR_ELEM");
-    expect_aot_unsupported_source(
-        "array_global",
-        "int[3] ga = {1, 2, 3};\nint main() { return ga[1]; }\n",
-        "aggregate");
-    expect_aot_unsupported_source(
-        "float_array_global",
-        "float[3] ga = {1.0, 2.0, 3.0};\nint main() { return (int)ga[1]; }\n",
-        "aggregate");
-    expect_aot_unsupported_source(
-        "struct_local",
-        "struct S { int v; }\n"
-        "int main() { S s = {1}; return s.v; }\n",
-        "ADDR_FIELD");
-    expect_aot_unsupported_source(
-        "struct_global",
-        "struct S { int v; }\nS gs = {1};\nint main() { return gs.v; }\n",
-        "aggregate");
-    expect_aot_unsupported_source(
-        "reference_parameter",
-        "int inc(int& x) { x = x + 1; return x; }\n"
-        "int main() { int a = 1; return inc(a); }\n",
-        "reference");
-    expect_aot_unsupported_source(
-        "reference_return",
-        "int& get(int x) { return x; }\n"
-        "int main() { int a = 1; return get(a); }\n",
-        "reference");
+    // Stage 2B accepts aggregates, arrays, pointers and references; the
+    // remaining stage-2A rejection surface is function values, function
+    // pointers and indirect calls (AOT stage 2C), which must stay rejected
+    // with no fallback.
     expect_aot_unsupported_source(
         "function_value_local",
         "int add(int a, int b) { return a + b; }\n"
         "int main() { int(int, int) f = add; return f(2, 3); }\n",
-        "LOAD_FUNC");
+        "function-value");
     expect_aot_unsupported_source(
         "function_value_global",
         "int add(int a, int b) { return a + b; }\n"
@@ -1089,12 +1551,38 @@ void test_aot_source_rejections() {
         "int add(int a, int b) { return a + b; }\n"
         "int apply(int(int, int)* f, int a, int b) { return (*f)(a, b); }\n"
         "int main() { return apply(&add, 2, 3); }\n",
-        "pointer");
+        "function-value");
+    expect_aot_unsupported_source(
+        "function_value_return",
+        "int add(int a, int b) { return a + b; }\n"
+        "int(int, int) pick() { return add; }\n"
+        "int main() { return pick()(2, 3); }\n",
+        "function-value");
+    expect_aot_unsupported_source(
+        "function_value_parameter",
+        "int add(int a, int b) { return a + b; }\n"
+        "int apply(int(int, int) f, int a, int b) { return f(a, b); }\n"
+        "int main() { return apply(add, 3, 4); }\n",
+        "function-value");
+    expect_aot_unsupported_source(
+        "function_value_in_struct",
+        "int add(int a, int b) { return a + b; }\n"
+        "struct Ops { int(int, int) f; }\n"
+        "Ops g = { add };\n"
+        "int main() { return 0; }\n",
+        "function-value");
+    expect_aot_unsupported_source(
+        "function_pointer_array",
+        "int add(int a, int b) { return a + b; }\n"
+        "int sub(int a, int b) { return a - b; }\n"
+        "int main() { int(int, int)*[2] a = { &add, &sub }; "
+        "return (*a[0])(5, 2); }\n",
+        "function-value");
     expect_aot_unsupported_source(
         "whole_program_unsupported_function",
-        "int unused(float* p) { return (int)*p; }\n"
+        "int unused(int(int, int) f) { return 0; }\n"
         "int main() { return 0; }\n",
-        "pointer");
+        "function-value");
 }
 
 rcif::RcifFile lower_ok_source(const std::string& source, const char* label) {
@@ -1348,12 +1836,47 @@ void test_handbuilt_float_casts() {
         });
 }
 
+// Stage 2B hand-built D17 type table: the M0 lowering spells structs with
+// TypeKind::Struct; the D17 table also defines TypeKind::Class with the same
+// field layout.  Mutate the record kind and check that D37 VM/JIT, M0 and the
+// AOT all agree on field offsets, aggregate parameters and aggregate returns.
+bool mutate_struct_kind_to_class(rcif::RcifFile& file,
+                                 const std::string& name) {
+    const rcif::StringTable strings = file.strings();
+    rcif::TypeTable types = file.types();
+    bool changed = false;
+    for (rcif::TypeRecord& record : types.types) {
+        if (record.kind != rcif::TypeKind::Struct) continue;
+        if (record.name_ref >= strings.entries.size()) continue;
+        if (strings.entries[record.name_ref] != name) continue;
+        record.kind = rcif::TypeKind::Class;
+        changed = true;
+    }
+    if (changed) file.set_types(types);
+    return changed;
+}
+
+void test_handbuilt_class_layout() {
+    check_aot_mutated_file(
+        "struct_as_class_aggregate_abi",
+        "struct S { int a; int b; }\n"
+        "S add(S x, S y) { S r = {x.a + y.a, x.b + y.b}; return r; }\n"
+        "int main() {\n"
+        "    S s = {1, 2};\n"
+        "    S t = {3, 4};\n"
+        "    S u = add(s, t);\n"
+        "    print(u.a); print(u.b);\n"
+        "    return u.a + u.b;\n"
+        "}\n",
+        [](rcif::RcifFile& file) {
+            CHECK(mutate_struct_kind_to_class(file, "S"));
+        });
+}
+
 void test_unsupported_opcodes() {
     const rcif::RcifFile base =
         lower_ok_source("int main() { return 0; }\n", "opcode base");
     const std::vector<std::uint16_t> unsupported = {
-        static_cast<std::uint16_t>(rcif::Opcode::AddrField),
-        static_cast<std::uint16_t>(rcif::Opcode::AddrElem),
         static_cast<std::uint16_t>(rcif::Opcode::Field),
         static_cast<std::uint16_t>(rcif::Opcode::Elem),
         static_cast<std::uint16_t>(rcif::Opcode::Bitcast),
@@ -1940,8 +2463,9 @@ void test_generated_code_surface() {
 
 // Stage-2A SSE2 surface: F64 constants, F32 rounding, IEEE comparisons and the
 // float-to-integer range trap must be emitted as plain SSE2 (no fast-math, no
-// bytecode/JIT/VM payload) and the f32 global initializer must use the
-// canonical rounded-then-widened double slot bits.
+// bytecode/JIT/VM payload).  Stage 2B keeps D17 memory layout: a float global
+// stores the 4-byte IEEE single, while the evaluation stack keeps the canonical
+// rounded-then-widened double slot form.
 void test_generated_float_code_surface() {
     const std::string source =
         "float gf = 0.1;\n"
@@ -1962,10 +2486,10 @@ void test_generated_float_code_surface() {
         std::cerr << diagnostics.format("<test>");
         return;
     }
-    // float(0.1) rounds to the single-precision value 0x3dcccccd and its
-    // canonical double slot form is 0x3fb99999a0000000; double 0.1 keeps the
-    // exact F64 bits 0x3fb999999999999a.
-    CHECK(assembly.find(".quad 0x3fb99999a0000000") != std::string::npos);
+    // float(0.1) rounds to the single-precision value 0x3dcccccd and is
+    // stored as a 4-byte IEEE single in D17 memory layout; double 0.1 keeps
+    // the exact F64 bits 0x3fb999999999999a.
+    CHECK(assembly.find(".long 0x3dcccccd") != std::string::npos);
     CHECK(assembly.find(".quad 0x3fb999999999999a") != std::string::npos);
     for (const char* marker : {"cvtsd2ss", "cvtss2sd", "addsd", "ucomisd",
                                "cvttsd2si", "jbe .Lrc_trap", "jb .Lrc_trap"}) {
@@ -1995,11 +2519,12 @@ void test_cli() {
     }
     const std::string valid_source =
         "int main() { int x = 40; print(x + 2); return 7; }\n";
-    // Stage 2A accepts scalar float/double; stage-2B pointer values are the
-    // unsupported whole-program case for the CLI exit-code matrix.
+    // Stage 2B accepts aggregates, arrays, pointers and references; function
+    // values/indirect calls remain the unsupported whole-program case for the
+    // CLI exit-code matrix (AOT stage 2C).
     const std::string unsupported_source =
-        "int read(float* p) { return (int)*p; }\n"
-        "int main() { float x = 1.0; return read(&x); }\n";
+        "int add(int a, int b) { return a + b; }\n"
+        "int main() { int(int, int) f = add; return f(2, 3); }\n";
     const std::filesystem::path valid_path =
         new_source_path("cli_valid", valid_source);
     const std::filesystem::path unsupported_path =
@@ -2381,6 +2906,7 @@ int main(int argc, char** argv) {
     if (error) return 1;
 
     test_aot_source_cases();
+    test_aot_stage2b_traps();
     test_aot_source_rejections();
     test_unsupported_opcodes();
     test_unsupported_features();
@@ -2388,6 +2914,7 @@ int main(int argc, char** argv) {
     test_generated_code_surface();
     test_generated_float_code_surface();
     test_handbuilt_float_casts();
+    test_handbuilt_class_layout();
     test_cli();
     test_m0_manifest_acceptance();
 
