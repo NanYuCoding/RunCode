@@ -42,35 +42,42 @@
 //
 // Supported subset:
 //   * function definitions whose return type and parameters are supported
-//     scalar, enum, nominal-scalar, pointer, struct, lvalue reference or (for
-//     parameters and returns only) rvalue reference types (void is allowed as
-//     the return type only), including signed/unsigned char/short/int/long,
-//     bool, float, double, const-qualified scalars, enum types, nominal-scalar
-//     types, pointer types over representable pointees, struct types passed
-//     and returned by value, lvalue references
-//     (T&) over those types plus structs, fixed arrays and pointers, and
-//     rvalue references (T&&) over scalar, enum, nominal-scalar, pointer and
-//     struct targets. A pointer value is an 8-byte scalar-like value; a function
-//     value is an 8-byte function/code address and a function pointer is an
-//     8-byte Pointer(Function) value; an lvalue reference is part of the
-//     Function type and Symbol signature and is passed and returned as an
-//     8-byte address; an rvalue-reference parameter is part of the function
-//     signature but is passed as the address of a caller-materialized
-//     temporary, and an rvalue-reference return is represented as a value
-//     return (see "Rvalue references" below). Struct values are ordinary
-//     aggregate values carried by ARG/CALL/CALL_INDIRECT/RET (no 8-byte
-//     scalar convention); arrays still have no ABI; function
-//     values/pointers may be parameters, returns and arguments;
+//     scalar, enum, nominal-scalar, pointer, struct, nominal array, lvalue
+//     reference or (for parameters and returns only) rvalue reference types
+//     (void is allowed as the return type only), including signed/unsigned
+//     char/short/int/long, bool, float, double, const-qualified scalars, enum
+//     types, nominal-scalar types, pointer types over representable pointees,
+//     struct and nominal-array types passed and returned by value, lvalue
+//     references (T&) over those types plus structs, fixed arrays and pointers,
+//     and rvalue references (T&&) over scalar, enum, nominal-scalar, pointer,
+//     struct and nominal-array targets. A pointer value is an 8-byte
+//     scalar-like value; a function value is an 8-byte function/code address
+//     and a function pointer is an 8-byte Pointer(Function) value; an lvalue
+//     reference is part of the Function type and Symbol signature and is passed
+//     and returned as an 8-byte address; an rvalue-reference parameter is part
+//     of the function signature but is passed as the address of a
+//     caller-materialized temporary, and an rvalue-reference return is
+//     represented as a value return (see "Rvalue references" below). Struct
+//     and nominal-array values are ordinary aggregate values carried by
+//     ARG/CALL/CALL_INDIRECT/RET (no 8-byte scalar convention); plain arrays
+//     still have no ABI; function values/pointers may be parameters, returns
+//     and arguments;
 //   * scalar, enum, nominal-scalar, pointer, function-value and nominal
-//     (including nominal pointer) local declarations, with an initializer or
-//     zero-initialized (a pointer with no initializer or a nullptr initializer
-//     becomes a null pointer constant; an uninitialized function value is the
-//     empty function value represented by Constant::Null typed as the Function
-//     record; a base-pointer nominal uses its underlying pointer's zero);
+//     (including nominal pointer and nominal array) local declarations, with
+//     an initializer or zero-initialized (a pointer with no initializer or a
+//     nullptr initializer becomes a null pointer constant; an uninitialized
+//     function value is the empty function value represented by Constant::Null
+//     typed as the Function record; a base-pointer nominal uses its underlying
+//     pointer's zero);
 //   * nominal-array local declarations (`type Buffer char[16]; Buffer b;`):
-//     the local occupies array storage and is default-zeroed like a fixed
-//     array, but it has no whole-value array ABI and cannot be copied, passed
-//     or returned;
+//     the local occupies array storage and has a first-class aggregate value
+//     ABI. It can be default-zeroed, initialized by an aggregate initializer
+//     list (validated against the backing fixed array), initialized from
+//     `null`, copied/assigned as a whole value, passed and returned by value,
+//     used through function values and rvalue references, and cast explicitly
+//     to/from its base array (same-size aggregate value cast). The checker
+//     still requires nominal/base conversions to be explicit; an implicit
+//     base-array -> nominal-array initialization is rejected;
 //   * lvalue reference local declarations (`T& r = lvalue;`, including `auto&`
 //     and checker-folded spellings such as `int& &`). A reference local must be
 //     initialized and its initializer must be an lvalue; it never receives a
@@ -94,31 +101,34 @@
 //         fixed array. The Nominal record's base_type_id keeps the underlying
 //         array/pointer record identity. Nominal pointer bases are 8-byte
 //         pointer values; explicit casts to/from the underlying pointer are
-//         no-op casts. Nominal-array bases have array storage (zeroed local/
-//         global) but no whole-value array ABI. Reference/function bases and
+//         no-op casts. Nominal-array bases have array storage and the
+//         aggregate value ABI described above. Reference/function bases and
 //         arrays whose element is itself a nominal array are rejected when
-//         used; nominal structs keep their value-only zero/copy behavior and
-//         have no field access or ABI;
+//         used (the checker rejects the latter as E_SEMA_ARRAY_ELEMENT because
+//         M0 arrays are one-dimensional); nominal structs keep their value-only
+//         zero/copy behavior and have no field access or ABI;
 //       - forward declarations: the complete definition is used when present.
 //         An incomplete or unsupported named type is rejected only when it is
 //         used or when its table record is required; no base is invented;
 //   * fixed one-dimensional array locals of supported scalar, enum,
-//     nominal-scalar, struct, pointer or base-pointer nominal element types
-//     (arrays of function pointers are pointer-element arrays; arrays of
-//     function values are rejected): zero-initialized recursively (every
+//     nominal-scalar, struct, nominal-composite (a nominal whose base is a
+//     struct), pointer or base-pointer nominal element types (arrays of
+//     function pointers are pointer-element arrays; arrays of function values
+//     are rejected; arrays whose element is a nominal array are rejected as a
+//     second array dimension, see below): zero-initialized recursively (every
 //     element), initialized by an initializer list (zero all elements, then
 //     store the provided elements; missing elements stay zero), or
 //     zero-initialized from `null`. Pointer elements (including function
 //     pointers) are zeroed with a null pointer constant. A whole-array copy
-//     from another array expression is rejected;
+//     of a plain array from another array expression is rejected;
 //   * fixed one-dimensional array globals: absent, `null`, or an all-zero
 //     initializer list remains GlobalInitKind::Zero; any other initializer list
 //     or expression is evaluated by the hidden module global-init function
 //     (see "Global variables" below);
 //   * fixed one-dimensional array fields in structs: zeroed/initialized like
 //     any other field (a nested initializer list or `null` for the field), and
-//     read/written element by element. A whole-array field read/assignment is
-//     rejected;
+//     read/written element by element. A whole plain-array field
+//     read/assignment is rejected;
 //   * arrays of structs: elements are zeroed recursively and may be initialized
 //     by nested initializer lists. A struct element may be read/copied as a
 //     struct value through the existing aggregate LOAD/STORE paths;
@@ -293,11 +303,11 @@
 //     exactly one branch (short-circuit), each branch value is converted to
 //     the checker-resolved result type, and the selected value is carried
 //     through a hidden local temp across the CFG join. Scalar, enum,
-//     nominal-scalar, pointer, function-value, base-pointer nominal, struct and
-//     nominal-struct result types are representable; a whole-array ternary
-//     result is rejected. The result value keeps the checker-resolved type
-//     (including array/pointer/function/struct identity where applicable;
-//     arrays are rejected as values);
+//     nominal-scalar, pointer, function-value, base-pointer nominal, struct,
+//     nominal-struct and nominal-array result types are representable; a plain
+//     whole-array ternary result is rejected. The result value keeps the
+//     checker-resolved type (including nominal-array/pointer/function/struct
+//     identity where applicable; plain arrays are rejected as values);
 //   * short-circuit `&&` and `||` on bool operands (including `null`, which
 //     the checker resolves to bool in these contexts). They lower to a
 //     COND_BR pair and a hidden bool temp: the rhs is executed only in the
@@ -349,10 +359,10 @@
 //     constant of the checker-resolved target type, including initializer,
 //     local/global, assignment, argument, return, aggregate-zero and ternary
 //     branch contexts. `null` is never a pointer value; `nullptr` remains the
-//     pointer-only null literal. null for a struct/nominal-struct value is the
-//     zero aggregate (materialized through a hidden local temp where a value
-//     is needed); null for an array remains the existing aggregate-zero
-//     initializer position, and null for a pointer is rejected;
+//     pointer-only null literal. null for a struct/nominal-struct/nominal-array
+//     value is the zero aggregate (materialized through a hidden local temp
+//     where a value is needed); null for a plain array remains the existing
+//     aggregate-zero initializer position, and null for a pointer is rejected;
 //   * `exit(integer-expression)` as a statement. The integer expression is
 //     lowered first, then the D17 pseudo opcode EXIT (0x3D) is emitted with
 //     type_ref 0 and no operands, followed by UNREACHABLE to close the block
@@ -370,10 +380,10 @@
 //     are rejected even if a hand-built checker Program supplies them, and an
 //     rvalue reference is never used as a local binding: only the hidden
 //     caller temporary uses an ordinary local slot. Rvalue references whose
-//     target is an array, nominal-composite (a nominal whose base is a
+//     target is a plain array, nominal-composite (a nominal whose base is a
 //     struct), function, another reference or void are rejected; scalar, enum,
-//     nominal-scalar, pointer and true struct targets are representable. These
-//     checks use explicit diagnostics;
+//     nominal-scalar, pointer, true struct and nominal-array targets are
+//     representable. These checks use explicit diagnostics;
 //   * references whose target is void, function, another reference (an
 //     unfolded `T& &`), a nominal-composite type (a nominal whose base is a
 //     nominal struct), or any target the pass cannot represent. Reference
@@ -393,13 +403,15 @@
 //   * arrays with more than one dimension (the parser already rejects
 //     multi-dimensional array syntax; this lowerer additionally guards
 //     hand-built Programs), and arrays whose element type is a reference,
-//     function value, void, unrepresentable named type, nominal struct or
-//     array; nominal types whose base is a reference/function, or an array
-//     whose element is a nominal array, and nominal-composite bases (a
-//     nominal whose base is a nominal struct) stay unsupported when the type is
-//     used;
-//   * arrays and nominal arrays as function parameters, returns or arguments
-//     (no array ABI; the checker already rejects plain array parameters);
+//     function value, void, unrepresentable named type or array; nominal
+//     types whose base is a reference/function, or an array whose element is
+//     a nominal array, and nominal-composite bases (a nominal whose base is a
+//     nominal struct) stay unsupported when the type is used. The checker
+//     rejects arrays whose element is a nominal array as E_SEMA_ARRAY_ELEMENT
+//     (M0 arrays are one-dimensional); arrays of nominal composites remain
+//     storage-only element values for hand-built Programs;
+//   * plain arrays as function parameters, returns or arguments (no plain
+//     array ABI; the checker already rejects plain array parameters/returns);
 //     nominal structs as parameters/returns/arguments (no ABI); struct casts;
 //     structs in arithmetic or conditions;
 //   * pointers to reference, nominal-composite, incomplete or otherwise
@@ -412,18 +424,23 @@
 //     rejected by the checker; the lowerer rejects dereference and indexing,
 //     which the checker currently permits);
 //   * whole-array value reads, whole-array copies/assignments and whole-array
-//     fields used as values. Array elements are read/written only through
-//     address chains and LOAD/STORE; array locals/fields may not be initialized
-//     from another array expression;
+//     fields used as values for a plain array. Plain array elements are
+//     read/written only through address chains and LOAD/STORE; plain array
+//     locals/fields may not be initialized from another array expression.
+//     Nominal arrays have the aggregate value ABI and are not covered by this
+//     restriction. A cast to a plain base array (or a same-type plain-array
+//     cast) is a value expression that may be indexed when it is the direct
+//     operand of `[]` (the lowerer materializes it in a hidden local temp);
+//     using the cast value itself in a void context or casting it back to a
+//     nominal array is supported;
 //   * assignments through an index, pointer dereference, pointer member or
 //     reference-returning call whose value is used (`*p = v`, `p[i] = v`,
 //     `p->field = v`, `get(x) = v` used as an expression); the address chain
 //     would have to be evaluated twice. The same assignments are supported as
 //     statements;
 //   * nominal types whose base is a reference or a function, nominal-composite
-//     bases used where a pointer/value ABI would be required, and nominal arrays
-//     or arrays whose element is a nominal array, when the type is used as an
-//     ABI value;
+//     bases used where a pointer/value ABI would be required, and arrays whose
+//     element is a nominal array, when the type is used as an ABI value;
 //   * `null` used as a pointer value. `null` is the ordinary scalar/aggregate
 //     zero value; it is never a pointer and is rejected for pointer targets
 //     (hand-built Programs are guarded). `nullptr` is the pointer-only null
@@ -722,18 +739,18 @@
 //                arr[i].field, p[i].field and p->arr[i].field.
 //   LOAD         pops an address and pushes the value at that address or field/
 //                element path; type_ref is the loaded field/aggregate type.
-//                Struct reads and struct copies load the whole struct with its
-//                type; array element reads load one element with the element
-//                type; a pointer dereference (`*p`) and pointer member/index
-//                read use the same LOAD with the pointee's type. A whole-array
-//                value is never loaded.
+//                Struct and nominal-array reads/copies load the whole aggregate
+//                with its type; array element reads load one element with the
+//                element type; a pointer dereference (`*p`) and pointer
+//                member/index read use the same LOAD with the pointee's type.
+//                A whole plain-array value is never loaded.
 //   STORE        pops address then value, stack [value, address]; type_ref 0.
-//                Struct copies and assignments use the same [value, address]
-//                order and store the aggregate with STORE. Array element
-//                writes store one element (address chain ends at ADDR_ELEM);
-//                pointer dereference/member/index writes use the same STORE
-//                with the address chain ending at the pointer value. Whole-array
-//                values are never stored.
+//                Struct/nominal-array copies and assignments use the same
+//                [value, address] order and store the aggregate with STORE.
+//                Array element writes store one element (address chain ends at
+//                ADDR_ELEM); pointer dereference/member/index writes use the
+//                same STORE with the address chain ending at the pointer
+//                value. Whole plain-array values are never stored.
 //   POP          discards the top stack value; type_ref 0.
 //   CAST         pops one value, converts it to type_ref and pushes it. This
 //                pass emits CAST for implicit scalar conversions that the
@@ -835,10 +852,14 @@
 // aggregate value. No 8-byte-per-value convention is applied to structs. A
 // member/index chain on a returned temporary materializes the returned value
 // into a hidden local temp and addresses into that temp; the call is evaluated
-// exactly once and the temp's address never escapes. Nominal structs keep
-// their non-ABI value-only representation. There is no array ABI (plain or
-// nominal): whole arrays are never values, only element addresses are
-// manipulated. Pointer values are 8-byte scalar-like ABI values:
+// exactly once and the temp's address never escapes. Nominal arrays use the
+// same aggregate value ABI: a nominal-array parameter/return is a Function type
+// item, arguments are pushed as aggregate values (ARG + ADDR_LOCAL + STORE),
+// CALL/CALL_INDIRECT carry the nominal-array return type, and RET returns the
+// aggregate value. Nominal structs keep their non-ABI value-only
+// representation. Plain arrays still have no ABI: whole plain arrays are never
+// values, only element addresses are manipulated. Pointer values are 8-byte
+// scalar-like ABI values:
 // they may be function parameters, returns and call arguments and use the
 // existing ARG/CALL/RET/LOCAL/GLOBAL paths (a pointer to an array is still a
 // pointer value, not an array ABI). Function values are also 8-byte scalar-like
@@ -870,9 +891,10 @@
 // LOAD(target); the lvalue address of a reference name is the stored target
 // address, so `&r` yields that address and assignment through `r` writes the
 // target. `T&` may target a scalar, enum, nominal-scalar, struct, fixed array
-// or pointer type. Reference-to-array names are only usable through indexing,
-// member access, address-of, assignment or argument/return positions: loading
-// the whole array as a value is rejected, like any other whole-array read.
+// or pointer type. A reference to a nominal array reads the whole aggregate
+// value through its binding address; a reference to a plain array remains
+// usable only through indexing, member access, address-of, assignment or
+// argument/return positions (loading the whole plain array is rejected).
 // References to void/function/reference, nominal-composite targets, reference
 // globals/fields/arrays, pointer-to-reference, reference casts and
 // reference-parameter defaults are not representable.
@@ -913,14 +935,15 @@
 //     checker permits them at all); a call returning an lvalue reference keeps
 //     the existing address-producing behavior.
 //   * The target of an rvalue reference is limited to a supported scalar,
-//     enum, nominal-scalar, pointer or true struct type. A struct target uses
-//     the existing aggregate value path: the caller materializes the aggregate
-//     into the hidden local temp (aggregate STORE), the callee reads members
-//     through the bound reference address, and an rvalue-reference return sends
-//     the aggregate value through RET/CALL. Array, nominal-composite, function,
-//     reference and void targets are rejected with E_LOWER_UNSUPPORTED even for
-//     hand-built Programs. (Nominal-struct targets are not checker-reachable;
-//     a hand-built Program still cannot represent them because nominal
+//     enum, nominal-scalar, pointer, true struct or nominal-array type. A
+//     struct/nominal-array target uses the existing aggregate value path: the
+//     caller materializes the aggregate into the hidden local temp (aggregate
+//     STORE), the callee reads members through the bound reference address, and
+//     an rvalue-reference return sends the aggregate value through RET/CALL.
+//     Plain array, nominal-composite, function, reference and void targets are
+//     rejected with E_LOWER_UNSUPPORTED even for hand-built Programs.
+//     (Nominal-struct targets are not checker-reachable; a hand-built Program
+//     still cannot represent them because nominal
 //     composites have no aggregate value ABI.)
 // Rvalue references are not accepted for locals, globals, struct fields,
 // array elements or `auto&&`; those positions are rejected explicitly. Rvalue

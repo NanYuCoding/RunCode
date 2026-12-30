@@ -1973,6 +1973,52 @@ void test_stage2b_source_aggregates() {
         "}\n",
         6, {6}, "array of structs");
 
+    // M0.1 nominal-over-array value ABI: aggregate copies/assignment,
+    // initializer lists/null, parameter/return by value, direct and indirect
+    // calls, function-value signatures, nominal-array rvalue references,
+    // struct-field aggregates, casts to/from the base array, const copies,
+    // references, pointer dereference/index and a hidden global initializer.
+    expect_source_matches(
+        "type Buf int[2]\n"
+        "struct Holder { Buf b; int tag; }\n"
+        "Buf gb = {1, 2};\n"
+        "Buf gb2 = gb;\n"
+        "Holder gh = { {3, 4}, 5 };\n"
+        "Buf make(int a, int b) { Buf r = {a, b}; return r; }\n"
+        "int sum(Buf v) { return ((int[2])v)[0] + ((int[2])v)[1]; }\n"
+        "int sum_rr(Buf&& v) { return ((int[2])v)[0] + ((int[2])v)[1]; }\n"
+        "Buf pass(Buf v) { return v; }\n"
+        "Buf&& pass_rr(Buf v) { return (Buf)v; }\n"
+        "int main() {\n"
+        "  Buf a = {3, 4};\n"
+        "  Buf b = a;\n"
+        "  Buf c; c = b;\n"
+        "  Buf d = make(5, 6);\n"
+        "  int[2] base = {7, 8};\n"
+        "  Buf e = (Buf)base;\n"
+        "  Buf f = (Buf)((int[2])e);\n"
+        "  Buf h = null;\n"
+        "  Holder hold = { {9, 10}, 11 };\n"
+        "  Holder hold2 = hold;\n"
+        "  Buf tmp = hold2.b;\n"
+        "  hold2.b = a;\n"
+        "  Buf(Buf) idfn = pass;\n"
+        "  Buf bi = idfn(a);\n"
+        "  int(Buf&&) rrf = sum_rr;\n"
+        "  int s = rrf(make(12, 13));\n"
+        "  const Buf cb = {14, 15};\n"
+        "  Buf cbcopy = cb;\n"
+        "  Buf& r = a;\n"
+        "  Buf x = r;\n"
+        "  Buf* p = &a;\n"
+        "  Buf y = *p;\n"
+        "  Buf z = p[0];\n"
+        "  gb = gb2;\n"
+        "  return sum(a) + s + sum(h) + sum(tmp) + sum(x) + sum(y) + "
+        "sum(z) + sum(cb) + sum(cbcopy) + gh.tag + sum(d) + sum(f) + sum(bi);\n"
+        "}\n",
+        "nominal-array value ABI");
+
     // Struct/array values containing doubles, floats and arrays.
     expect_source_value(
         "struct F { double d; float f; int[2] a; }\n"

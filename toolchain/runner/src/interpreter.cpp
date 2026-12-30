@@ -117,6 +117,33 @@ bool is_array(TypePtr type) {
     return type && type->kind == TypeKind::Array;
 }
 
+// For a nominal whose base chain ends at a fixed array, returns that backing
+// array type; otherwise nullptr.
+TypePtr nominal_array_base(TypePtr type) {
+    if (!type || type->kind != TypeKind::Nominal) return nullptr;
+    int guard = 0;
+    while (type && type->kind == TypeKind::Nominal) {
+        if (++guard > 64) return nullptr;
+        type = type->element;
+    }
+    return (type && type->kind == TypeKind::Array) ? type : nullptr;
+}
+
+// A pointer whose pointee is an array value type (a plain array or a nominal
+// over an array) keeps its pointee as the aggregate value. A pointer to any
+// other type that happens to point at an aggregate cell (e.g. `(int*)&buf`)
+// indexes the aggregate's array storage element-wise in the AST interpreter.
+bool pointer_element_is_array_value(TypePtr pointer_type) {
+    if (!pointer_type || pointer_type->kind != TypeKind::Pointer ||
+        !pointer_type->element) {
+        return false;
+    }
+    TypePtr element = pointer_type->element;
+    return element->kind == TypeKind::Array ||
+           (element->kind == TypeKind::Nominal &&
+            nominal_array_base(element) != nullptr);
+}
+
 bool same_type(TypePtr a, TypePtr b) {
     if (!a || !b) return false;
     if (a->kind != b->kind) return false;
@@ -360,7 +387,24 @@ struct Interpreter::Impl {
             }
             return pointer.array->elements[static_cast<std::size_t>(pointer.index)];
         }
-        if (pointer.cell) return pointer.cell;
+        if (pointer.cell) {
+            // A pointer cast into an aggregate cell (for example
+            // `(int*)&nominal_array` or `(int*)&plain_array`) dereferences the
+            // aggregate's first array element. A pointer whose declared
+            // pointee is itself an array value keeps the whole aggregate cell.
+            if (!pointer_element_is_array_value(pointer.type) &&
+                pointer.cell->value.kind == ValueKind::Array &&
+                pointer.cell->value.array) {
+                if (pointer.index < 0 ||
+                    static_cast<std::size_t>(pointer.index) >=
+                        pointer.cell->value.array->elements.size()) {
+                    fail("E_RUNTIME_BOUNDS", "pointer dereference out of bounds");
+                }
+                return pointer.cell->value.array->elements
+                    [static_cast<std::size_t>(pointer.index)];
+            }
+            return pointer.cell;
+        }
         fail("E_RUNTIME_NULL", "null pointer dereference");
     }
 
@@ -578,13 +622,25 @@ Value Interpreter::Impl::clone(const Value& value) {
 Value Interpreter::Impl::convert(Value value, TypePtr to) {
     if (!to) return value;
 
-    if (same_type(value.type, to) && value.kind != ValueKind::Array &&
-        value.kind != ValueKind::Struct) {
+    if (same_type(value.type, to)) {
+        if (value.kind == ValueKind::Array || value.kind == ValueKind::Struct) {
+            // Aggregate values are copied by value; a nominal array carries
+            // array storage whose Type::kind is Nominal, so it must take this
+            // path too (same-type copy/assignment/parameter/return).
+            Value result = clone(value);
+            result.type = to;
+            return result;
+        }
         value.type = to;
         return value;
     }
 
     if (to->kind == TypeKind::Nominal) {
+        if (value.kind == ValueKind::Null) {
+            // `null` is the aggregate zero value of a nominal over a fixed
+            // array (nominal scalars/pointers are rejected by the checker).
+            return default_value(to);
+        }
         if (value.type && value.type->kind == TypeKind::Nominal &&
             value.type->element && to->element &&
             same_type(value.type->element, to)) {
@@ -696,9 +752,16 @@ Value Interpreter::Impl::init_value(TypePtr type, const ExprPtr& init) {
 
     if (init->kind == ExprKind::InitList) {
         Value value = default_value(type);
-        if (type->kind == TypeKind::Array) {
+        TypePtr array_type = type;
+        if (type->kind == TypeKind::Nominal) {
+            // A nominal over a fixed array shares the backing array's
+            // aggregate initialization; its Value still has Array storage.
+            array_type = nominal_array_base(type);
+        }
+        if (array_type && array_type->kind == TypeKind::Array) {
             for (std::size_t i = 0; i < init->args.size() && i < value.array->elements.size(); ++i) {
-                value.array->elements[i] = make_cell(init_value(type->element, init->args[i]));
+                value.array->elements[i] =
+                    make_cell(init_value(array_type->element, init->args[i]));
             }
             return value;
         }
@@ -863,10 +926,29 @@ LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
                 result.index = absolute;
                 return result;
             }
-            if (index == 0 && base.cell) {
-                LValue result;
-                result.cell = base.cell;
-                return result;
+            if (base.cell) {
+                if (!pointer_element_is_array_value(base.type) &&
+                    base.cell->value.kind == ValueKind::Array &&
+                    base.cell->value.array) {
+                    // Pointer cast into an aggregate cell: index the
+                    // aggregate's array storage element-wise.
+                    if (absolute < 0 ||
+                        static_cast<std::size_t>(absolute) >=
+                            base.cell->value.array->elements.size()) {
+                        fail("E_RUNTIME_BOUNDS", "pointer index out of bounds");
+                    }
+                    LValue result;
+                    result.cell = base.cell->value.array
+                                      ->elements[static_cast<std::size_t>(absolute)];
+                    result.array = base.cell->value.array;
+                    result.index = absolute;
+                    return result;
+                }
+                if (index == 0) {
+                    LValue result;
+                    result.cell = base.cell;
+                    return result;
+                }
             }
             fail("E_RUNTIME_BOUNDS", "pointer indexing out of bounds");
         }

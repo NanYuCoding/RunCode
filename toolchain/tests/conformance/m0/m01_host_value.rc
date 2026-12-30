@@ -1,0 +1,7 @@
+int main() {
+    int(int) f = print;
+    int(int)* p = &print;
+    f(5);
+    (*p)(7);
+    return 0;
+}

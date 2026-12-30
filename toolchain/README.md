@@ -54,7 +54,7 @@ toolchain/
   runner/       M0 AST 解释器（RunCodeRunner 库）
   format/       D37 ISA / D17 RCIF1 / D39 RCS1 格式库（产物/装载 stage 1 已接入）
   backend/      D17→D37 stage 1 + RCS1 stage 1 + loader/linker stage 1 + D37 verifier
-  aot/          D17→Windows x64 原生 AOT stage 1（系统 gcc 组装/链接；无 JIT/VM）
+  aot/          D17→Windows x64 原生 AOT stage 2C（系统 gcc 组装/链接；无 JIT/VM）
   runner/       AST 解释器 + D37 VM stage 2（完整 M0 正例集）+ D37 JIT stage 2C（完整 M0 正例集）
   builder/      RunCodeBuilder 占位
   debugger/     RunCodeDebugger 占位库
@@ -71,30 +71,30 @@ M0 范围、命令和限制见 MVP.md
   RunCodeCompiler check
   RunCodeCompiler emit-rcif（M0 当前后端覆盖：标量/控制/全局/struct/enum/nominal/数组/指针/引用/函数值/函数指针/ternary/短接/compound/sizeof/host -> .rci）
   RunCodeCompiler emit-rcs（D17→D37→RCS1 stage 1 -> .rcs）
-  RunCodeCompiler emit-aot-asm（D17→Windows x64 汇编；AOT stage 1）
-  RunCodeCompiler aot（D17→Windows x64 原生 exe；系统 gcc 组装/链接；AOT stage 1）
+  RunCodeCompiler emit-aot-asm（D17→Windows x64 汇编；AOT stage 2C）
+  RunCodeCompiler aot（D17→Windows x64 原生 exe；系统 gcc 组装/链接；AOT stage 2C）
   RunCodeCLI load-rcs（RCS1 loader/linker stage 1；目标选择/符号/imports/init 顺序）
   RunCodeCLI verify-rcs（完整 D37 预执行 verifier）
   RunCodeCLI run-rcs（RCS1 loader + D37 VM stage 2；完整 M0 正例集可执行）
   RunCodeCLI run-jit-rcs（RCS1 loader + D37 JIT stage 2C；完整 M0 正例集可执行）
   RunCodeCLI check / run / load-rcs / verify-rcs / run-rcs / run-jit-rcs
   M0 类型检查与 AST 解释执行
-  M0 测试（264 回归 / 202 conformance）
+  M0 测试（299 回归 / 207 conformance）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
-  RCIF1 lowering 测试（3653 项断言；M0 唯一正例 fixture 96/96 可 emit-rcif）
+  RCIF1 lowering 测试（3830 项断言；M0 唯一正例 fixture 101/101 可 emit-rcif）
   D37 后端测试（604 项断言；D17 当前全部发射 opcode 已映射）
   RCS1 发射测试（1345 项断言；D37Function/D37Module → RCSM1 模块/RCS1 容器）
   RCS1 loader/linker 测试（654 项断言；目标选择/符号/imports/init 顺序）
-  D37 verifier 测试（596 项断言；111/111 M0 正例真实链路）
-  AOT stage 2C 测试（3201 项断言；110/110 M0 run 可原生执行）
-  D37 verifier 测试（596 项断言；111/111 M0 正例真实链路）
-  D37 VM 测试（1516 项断言；M0 正例 110 run + 1 check 全通过）
-  D37 JIT 测试（2769 项断言；x86-64 M0 正例 110/110；含函数值/间接调用）
-  D37 JIT conformance（110 run + 1 check，110/110 通过；function-value 33/33）
+  D37 verifier 测试（596 项断言；116/116 M0 正例真实链路）
+  AOT stage 2C 测试（3751 项断言；115/115 M0 run 可原生执行）
+  D37 VM 测试（1527 项断言；M0 正例 115 run + 1 check 全通过）
+  D37 JIT 测试（2781 项断言；x86-64 M0 正例 115/115；含函数值/间接调用）
+  D37 JIT conformance（115 run + 1 check，115/115 通过；function-value 33/33）
 
 尚未实现：
-  其余 M0 执行后端（AOT 非 M0 功能）；真实 RELOCS/跨模块代码改写；数组边界等运行时语义已在 VM/JIT/AOT 中处理
-  真实 RELOCS/跨模块代码改写；JIT 剩余非 M0 功能
+  其余 M0 执行后端（AOT 非 M0 功能）；真实 RELOCS/跨模块代码改写
+  固定数组越界按 language spec 属 UB；AOT 对静态数组类型做范围诊断，
+  VM/JIT 只做 enclosing-cell 范围诊断，raw T* 无 extent 信息
   Runner 的 AOT 非 M0 功能
   Builder / Debugger 的实际功能
   C ABI / #cmd / 标准库

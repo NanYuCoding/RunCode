@@ -290,35 +290,40 @@ RCIF1/RCS1 格式库已实现，但编译器 lowering、模块装载与真实 Bu
   M0 1D 定长数组（局部零/init-list、元素地址/读写、结构体数组成员、全局零数组）
   M0 指针（nullptr、&/*/->、p[i]、转换/比较、struct/数组/void/递归指针、指针字段）
   M0 lvalue 引用（T& 局部/参数/返回、引用返回调用、const/auto&、引用链/重载）
-  M0 rvalue 引用（T&& 参数临时物化/返回按值；仅 scalar/enum/nominal-scalar/pointer）
+  M0 rvalue 引用（T&& 参数临时物化/返回按值；scalar/enum/nominal-scalar/pointer/struct/
+  nominal-array target；plain array target 由 checker 拒绝）
   M0 ternary/短接 &&||、compound/++--、sizeof、标量 null、exit
-  M0 host CALL_NATIVE/IMPORTS（direct host print；Import.kind=0 当前口径）
+  M0 host CALL_NATIVE/IMPORTS（direct host print；host print 也可作函数值/&print；Import.kind=0）
   M0 函数值/函数指针（LoadFunc=0x3E、CALL_INDIRECT、函数值/指针类型与调用）
   M0 运行时全局初始化（隐藏 module init Function；GlobalInitKind::Function）
   M0 struct 按值 ABI（直接/间接调用、参数/返回、函数值签名、rvalue struct 成员）
   M0 nominal array/nominal pointer base；空 struct size=align=1
-  D17 lowering 已覆盖 M0 唯一正例 fixture 96/96
+  M0.1 named pointee const（checker const-lvalue + D17 const TypeRecord）
+  M0.1 nominal-over-array 值 ABI（copy/赋值/参数/返回/cast/T&&；Buf[2] 多维拒绝）
+  M0.1 host print 函数值 wrapper；AOT addressable local heap 生命周期与结构化 runtime error
+  D17 lowering 已覆盖 M0 唯一正例 fixture 101/101
   D37 后端 stage 1：D17→D37Function（604 checks）
   RCS1 容器 stage 1：D37→RCSM1/RCS1（1345 checks；emit-rcs）
   RCS1 loader/linker stage 1：目标选择/符号/imports/init 顺序（654 checks；load-rcs）
-  D37 VM stage 2：M0 正例全集（aggregate/指针/引用/函数值/全局初始化；1516 checks；run-rcs）
-  D37 JIT stage 2C：函数值/间接调用；完整 M0 正例 110/110（2769 checks；run-jit-rcs）
-  D37 verifier：完整预执行验证（596 checks；111/111 M0 正例；verify-rcs）
-  AOT stage 2C：D17→Windows x64 原生 exe（3201 checks；110/110 M0 run；函数值/间接调用）
+  D37 VM stage 2：M0 正例全集（aggregate/指针/引用/函数值/全局初始化；1527 checks；run-rcs）
+  D37 JIT stage 2C：函数值/间接调用；完整 M0 正例 115/115（2781 checks；run-jit-rcs）
+  D37 verifier：完整预执行验证（596 checks；116/116 M0 正例；verify-rcs）
+  AOT stage 2C：D17→Windows x64 原生 exe（3751 checks；115/115 M0 run；函数值/间接调用；M0.1 lifetime/error）
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E
 ```
 
 ```text
 仍需实现：
-  M0 执行的剩余后端/边界：
-    struct/整数组 ABI 之外：数组 ABI/整数组值/拷贝（M0 数组不传参；仍无）、
-    数组边界检查（运行时/JIT）；rvalue array/struct targets；named pointee const；
-    host reference returns/间接 host；nominal array/整数组 ABI；
+  M0.1 之外/工程剩余：
+    plain-array 值 ABI/整数组拷贝（M0 数组不传参；仍无）；Buf[2] 等数组 of nominal array 按多维数组拒绝
+    固定数组越界按语言规范是 UB；AOT 只对静态数组类型做范围诊断，VM/JIT 只做
+    enclosing-cell/负索引诊断，raw T* 无 extent/pointer provenance
+    host reference returns 明确排除；host aggregate 参数/返回值不在 M0 host 面
     RCS1 真实重定位/跨模块代码改写、debug/异常表；
     AOT 非 M0 功能；真实 RELOCS/跨模块代码改写；
     Builder/Debugger；
-    named TypeRecord flags/const 与类型符号（TYPES 有记录，但未加 SymbolKind::Type）；
-    未使用的不可表示命名类型会被跳过、使用时才拒绝
+    named TypeRecord 的其余 flags/visibility 语义；TypeSymbol 等 TYPES 元数据未完成
+  未使用的不可表示命名类型会被跳过、使用时才拒绝
   TYPES/跨表引用的解析/校验
   CONST kind 5 payload 与 type_ref 的确认
   TypeItem flags/visibility/default_kind/param_kind 的最终语义

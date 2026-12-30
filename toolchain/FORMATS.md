@@ -364,20 +364,22 @@ D17 RCIF1：
   DEBUG payload 语义
   CONST payload 采用：i64/u64/f64 8B LE；string/bytes varuint+bytes；
   type_ref 单 varuint；null 无 payload
-  M0 lowering 已覆盖全部正例 fixture（96/96）：函数/局部/全局、控制流、struct/enum/
+  M0 lowering 已覆盖全部正例 fixture（101/101）：函数/局部/全局、控制流、struct/enum/
   nominal、1D 定长数组、指针、lvalue/rvalue 引用、函数值与函数指针、ternary/短接、
   compound/++--、sizeof、null、exit、host CALL_NATIVE/IMPORTS、运行时全局初始化、
-  struct 按值 ABI、nominal array/pointer base、空 struct size=align=1；
-  剩余边界：整数组 ABI/边界检查、rvalue array/struct targets、named pointee const；
-  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 111/111 M0 正例；AOT stage 1 已可生成 47/110 M0 run 的原生 exe，AOT stage 2A 已覆盖 53/110（整数/浮点标量），AOT stage 2C 已覆盖 110/110 M0 run（函数值/间接调用完成），AOT 非 M0 功能尚未实现
+  struct 按值 ABI、nominal array/pointer base、nominal-over-array 值 ABI、空 struct size=align=1；
+  M0.1 已补 named pointee const、struct/nominal-array T&&、host print 函数值；
+  plain array still no value ABI；数组 of nominal arrays 按多维数组边界拒绝；
+  固定数组越界按语言规范是 UB，只有部分诊断（AOT 静态数组类型、VM/JIT cell/负索引）；
+  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 116/116 M0 正例；AOT stage 2C 已覆盖 115/115 M0 run，AOT 非 M0 功能尚未实现
   D37 backend stage 1：D17→D37Function 已实现（604 checks；JMP/JZ/JNZ target 放 a、
   CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6）；RCS1 stage 1 已把 D37Function/
   D37Module 编码为 RCSM1 模块与 RCS1 容器（1345 checks；emit-rcs）；RCS1 loader/
   linker stage 1 已实现（654 checks；load-rcs；目标选择/符号/imports/init 顺序）；
-  D37 VM stage 2 已实现（1516 checks；run-rcs；M0 正例 110 run + 1 check 全通过）；
-  D37 JIT stage 2C 已实现（2769 checks；run-jit-rcs；M0 正例 110/110 全通过）；
-  D37 verifier 已实现（596 checks；111/111 M0 正例；verify-rcs）；
-  AOT stage 2C 已实现（3201 checks；emit-aot-asm/aot；110/110 M0 run 原生）；AOT 非 M0 功能未实现
+  D37 VM stage 2 已实现（1527 checks；run-rcs；M0 正例 115 run + 1 check 全通过）；
+  D37 JIT stage 2C 已实现（2781 checks；run-jit-rcs；M0 正例 115/115 全通过）；
+  D37 verifier 已实现（596 checks；116/116 M0 正例；verify-rcs）；
+  AOT stage 2C 已实现（3751 checks；emit-aot-asm/aot；115/115 M0 run 原生）；AOT 非 M0 功能未实现
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
   UNREACHABLE；CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
   init Function symbol_id=0、函数 id=Nf+1）；CFG/stack 约定见 rcif_lowering.hpp
@@ -448,7 +450,7 @@ D37 JIT stage 2C：
   标量返回值在 RAX；Windows 64 shadow/16B alignment，RBP/RBX callee-save。
   支持：整数/布尔/float/double、struct/class/array（嵌套）、指针/引用/rvalue-ref、
   函数值/函数指针（native code address，LOAD_FUNC/CALL_INDIRECT）、locals/params/
-  returns/globals、FIELD_ADDR/ELEM_ADDR + 边界、聚合/函数值 ABI、host::print、
+  returns/globals、FIELD_ADDR/ELEM_ADDR + cell/negative bounds、聚合/函数值 ABI、host::print、
   隐藏 init、EXIT；指向 local/global 的地址为 run 内保留的 cell；未取址 local
   用帧内缓冲。
   仍拒绝（非 M0 范围）：CALL_METHOD/CALL_VIRTUAL、NEW/DELETE/COPY/MOVE/DESTROY/
@@ -471,8 +473,8 @@ D37 预执行 verifier：
 AOT stage 2C：
   RunCodeCompiler emit-aot-asm <src> <out.s>：D17 RCIF1 -> Windows x64 汇编。
   RunCodeCompiler aot <src> <out.exe>：D17 -> 汇编 -> 系统 gcc 驱动组装/链接。
-  自研 D17→x64 代码生成；生成 exe 无 JIT/VM/字节码；只依赖 libc printf/exit/
-  abort；C main 包装运行隐藏 init 后调用用户 main。
+  自研 D17→x64 代码生成；生成 exe 无 JIT/VM/字节码；只依赖 libc
+  printf/exit/write/calloc；C main 包装运行隐藏 init 后调用用户 main。
   支持 M0 正例全集：整数/布尔/float/double、struct/class/array、指针/引用/
   rvalue-ref、函数值/函数指针/LOAD_FUNC/CALL_INDIRECT、aggregate/float/ref 签名、
   locals/params/returns/globals、字段/元素布局、直接/间接 CALL/递归、host::print、
@@ -480,15 +482,19 @@ AOT stage 2C：
   函数值是 native code address；LOAD_FUNC 解析函数符号并 lea code label；
   CALL_INDIRECT 由函数值静态签名校验 argc/参数/返回，复用内部 ABI；运行时
   校验函数目标（null/数据/内部地址 trap）。
+  AOT M0.1：ADDR_LOCAL/aggregate local 在调用入口 calloc 到进程保留的稳定堆块，
+  逃逸指针/引用不会随帧弹出失效；runtime error 写 stderr 的
+  `runtime error[CODE]: message` 并以 1 退出（DIV_ZERO/OVERFLOW/SHIFT/
+  FLOAT_TO_INT/NULL/BOUNDS/NULL_FUNCTION/BAD_FUNCTION/INTERNAL/OUT_OF_MEMORY）。
+  固定数组越界按 M0 是 UB；AOT 只对静态数组类型做检查，raw T* 无 extent。
   仍拒绝（非 M0）：CALL_METHOD、method/nested/virtual/inheritance、heap、异常、
-  static/TLS、checked、非 print imports 等；AOT 指针指向被调函数自身 local
-  在帧弹出后悬空（文档化）。
+  static/TLS、checked、非 print imports 等；arrays of nominal arrays 按多维数组拒绝。
 ```
 
 ```text
 当前完整链路：format -> D17 lowerer -> D37 backend -> RCS1 emitter ->
 RCS1 loader/linker stage 1 -> D37 verifier -> D37 VM stage 2 / D37 JIT stage 2C；
 另有 D17 -> AOT stage 2C 原生 x64 exe。可产 .rci/.rcs、load/verify/run-rcs、
-run-jit-rcs 执行完整 M0 正例集；AOT 也可原生执行 110/110 M0 run。M0 默认 run
+run-jit-rcs 执行完整 M0 正例集；AOT 也可原生执行 115/115 M0 run。M0 默认 run
 仍走 AST 解释器。
 ```

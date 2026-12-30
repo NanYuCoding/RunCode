@@ -15,6 +15,11 @@ M0 core EBNF：language/grammar/core.ebnf（review artifact）
 M0 子集 EBNF：language/grammar/m0.ebnf
 ```
 
+> M0.1 note：上述 264/202 是冻结基线计数。M0.1 只补前端/IR/执行边界与测试
+> （named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、host
+> print 函数值、AOT lifetime/runtime error），当前为 299 回归 / 207 conformance；
+> 不改变 M0 冻结的语言规则。
+
 ```text
 冻结后允许：
   后端正交实现（RCIF1 / RCS1 / loader / verifier / JIT / AOT）

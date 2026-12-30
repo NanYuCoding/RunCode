@@ -6260,17 +6260,14 @@ void test_rvalue_reference_signature_target_kinds() {
 }
 
 void test_rvalue_reference_rejections() {
-    // Struct targets are now supported (see test_rvalue_reference_struct_*);
-    // arrays still have no value ABI and stay rejected.
-    expect_rejected(
+    // Struct and nominal-array targets are supported (see
+    // test_rvalue_reference_struct_* and test_nominal_array_value_abi); plain
+    // arrays still have no value ABI and are rejected by the checker.
+    expect_compile_rejected(
         "rvalue reference parameter with array target",
         "int f(int[2]&& x) { return 0; }\n"
-        "int main() { return 0; }\n");
-    expect_rejected(
-        "rvalue reference parameter with nominal array target",
-        "type Buffer char[16]\n"
-        "int f(Buffer&& x) { return 0; }\n"
-        "int main() { return 0; }\n");
+        "int main() { return 0; }\n",
+        "E_SEMA_PARAM_ARRAY");
     auto int_type = rc::makeScalar(rc::TypeKind::Int);
     {
         rc::Program program = manual_main_program(
@@ -9926,13 +9923,165 @@ void test_nominal_pointer_parameters_and_nominal_array_pointers() {
     }
 }
 
+void test_nominal_array_value_abi() {
+    Lowered lowered = lower_source(
+        "type Buf int[2]\n"
+        "struct Holder { Buf b; int tag; }\n"
+        "Buf gb = {1, 2};\n"
+        "Buf gb2 = gb;\n"
+        "Holder gh = { {3, 4}, 5 };\n"
+        "Buf make(int a, int b) { Buf r = {a, b}; return r; }\n"
+        "int sum(Buf v) { return ((int[2])v)[0] + ((int[2])v)[1]; }\n"
+        "int sum_rr(Buf&& v) { return ((int[2])v)[0] + ((int[2])v)[1]; }\n"
+        "Buf pass(Buf v) { return v; }\n"
+        "Buf&& pass_rr(Buf v) { return (Buf)v; }\n"
+        "int main() {\n"
+        "  Buf a = {3, 4};\n"
+        "  Buf b = a;\n"
+        "  Buf c; c = b;\n"
+        "  Buf d = make(5, 6);\n"
+        "  int[2] base = {7, 8};\n"
+        "  Buf e = (Buf)base;\n"
+        "  Buf f = (Buf)((int[2])e);\n"
+        "  Buf h = null;\n"
+        "  Holder hold = { {9, 10}, 11 };\n"
+        "  Holder hold2 = hold;\n"
+        "  Buf tmp = hold2.b;\n"
+        "  hold2.b = a;\n"
+        "  Buf(Buf) idfn = pass;\n"
+        "  Buf bi = idfn(a);\n"
+        "  int(Buf&&) rrf = sum_rr;\n"
+        "  int s = rrf(make(12, 13));\n"
+        "  const Buf cb = {14, 15};\n"
+        "  Buf cbcopy = cb;\n"
+        "  Buf& r = a;\n"
+        "  Buf x = r;\n"
+        "  Buf* p = &a;\n"
+        "  Buf y = *p;\n"
+        "  Buf z = p[0];\n"
+        "  gb = gb2;\n"
+        "  return sum(a) + s + sum(h) + sum(tmp) + sum(x) + sum(y) + "
+        "sum(z) + sum(cb) + sum(cbcopy) + gh.tag + sum(d) + sum(f) + sum(bi);\n"
+        "}\n");
+    if (!expect_lowered(lowered, "nominal array value ABI")) return;
+
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::TypeRecord* buffer =
+        named_type_record(types, strings, rcif::TypeKind::Nominal, "Buf");
+    const rcif::TypeRecord* holder =
+        named_type_record(types, strings, rcif::TypeKind::Struct, "Holder");
+    CHECK(buffer && holder);
+    if (buffer) {
+        const rcif::TypeRecord* base = types.find(buffer->base_type_id);
+        CHECK(base && base->kind == rcif::TypeKind::Array);
+        if (base) {
+            CHECK(base->array_bounds.size() == 1 && base->array_bounds[0] == 2);
+        }
+    }
+    CHECK(globals.globals.size() == 3);
+    CHECK(module.functions.size() == 7);
+    if (module.functions.size() == 7) {
+        // make, sum, sum_rr, pass, pass_rr, main, hidden global-init.
+        const rcif::Function& main_function = module.functions[5];
+        CHECK(count_opcode(main_function, rcif::Opcode::CallIndirect) == 2);
+        CHECK(count_opcode(main_function, rcif::Opcode::Cast) > 0);
+    }
+}
+
+void test_nominal_array_checker_rules() {
+    // An implicit base-array -> nominal-array conversion stays illegal; the
+    // explicit cast and the aggregate initializer list are the valid forms.
+    expect_compile_rejected(
+        "nominal array implicit base conversion",
+        "type B int[2]\n"
+        "int main() { int[2] a = {1, 2}; B b = a; return 0; }\n",
+        "E_SEMA_INITIALIZER_TYPE");
+    expect_compile_rejected(
+        "nominal array wrong-size base cast",
+        "type B int[2]\n"
+        "int main() { int[3] a = {1, 2, 3}; B b = (B)a; return 0; }\n",
+        "E_SEMA_CAST");
+    expect_compile_rejected(
+        "const nominal array assignment",
+        "type B int[2]\n"
+        "int main() { B a = {1, 2}; const B b = {3, 4}; b = a; return 0; }\n",
+        "E_SEMA_ASSIGN_CONST");
+    expect_compile_rejected(
+        "nominal array const pointer drop",
+        "type B int[2]\n"
+        "int main() { const B b = {1, 2}; B* p = &b; *p = null; return 0; }\n",
+        "E_SEMA_INITIALIZER_TYPE");
+}
+
+void test_nominal_composite_array_storage() {
+    // Arrays whose element is a nominal composite (a hand-built Program: the
+    // checker forbids `type Name Struct` as a base, so this shape cannot come
+    // from RC source). The existing aggregate field element machinery lays
+    // out and zero-initializes the array without a new ABI.
+    auto struct_decl = std::make_shared<rc::StructDecl>();
+    struct_decl->name = "S";
+    struct_decl->complete = true;
+    rc::Field field;
+    field.type = rc::makeScalar(rc::TypeKind::Int);
+    field.name = "v";
+    struct_decl->fields.push_back(field);
+    rc::TopDecl struct_top;
+    struct_top.kind = rc::TopKind::Struct;
+    struct_top.struct_decl = struct_decl;
+
+    auto type_decl = std::make_shared<rc::TypeDecl>();
+    type_decl->name = "N";
+    type_decl->underlying = rc::makeStructType("S");
+    type_decl->complete = true;
+    rc::TopDecl type_top;
+    type_top.kind = rc::TopKind::Type;
+    type_top.type_decl = type_decl;
+
+    auto element_type = rc::makeNominalType("N", rc::makeStructType("S"), true);
+    auto array_type = rc::makeArray(element_type, 2);
+    rc::Program program =
+        manual_main_program({manual_local_decl(array_type, "arr")});
+    program.declarations.push_back(struct_top);
+    program.declarations.push_back(type_top);
+
+    rc::Diagnostics diagnostics;
+    rcif::RcifFile file;
+    const bool lowered =
+        rc::lower_to_rcif(program, rc::HostTable{}, file, diagnostics);
+    CHECK(lowered);
+    if (!lowered) {
+        std::cerr << "  lowering diagnostics for nominal composite array:\n"
+                  << diagnostics.format("<test>");
+        return;
+    }
+    const rcif::RcifFile parsed = rcif::RcifFile::parse(file.serialize());
+    const rcif::TypeTable types = parsed.types();
+    const rcif::StringTable strings = parsed.strings();
+    const rcif::TypeRecord* nominal =
+        named_type_record(types, strings, rcif::TypeKind::Nominal, "N");
+    CHECK(nominal != nullptr);
+    if (nominal) {
+        CHECK(array_type_record(types, nominal->type_id, 2) != nullptr);
+    }
+}
+
 void test_nominal_array_and_pointer_unsupported_cases() {
-    // Nested nominal-array bases stay unsupported (an array of nominal arrays
-    // has no representable ABI in this pass).
-    expect_rejected("nominal array of nominal-array element base",
-                    "type B char[2]\n"
-                    "type C B[2]\n"
-                    "int main() { C c; return 0; }\n");
+    // An array of nominal arrays would be a second array dimension. The
+    // checker rejects it (E_SEMA_ARRAY_ELEMENT) and the lowerer keeps the
+    // matching storage guard, so the compiler never accepts a form the
+    // lowerer cannot represent.
+    expect_compile_rejected("nominal array of nominal-array element base",
+                            "type B char[2]\n"
+                            "type C B[2]\n"
+                            "int main() { C c; return 0; }\n",
+                            "E_SEMA_ARRAY_ELEMENT");
+    expect_compile_rejected("nominal array of nominal-array local",
+                            "type B int[2]\n"
+                            "int main() { B[2] a; return 0; }\n",
+                            "E_SEMA_ARRAY_ELEMENT");
     // A nominal over a function type is not a value type.
     rc::Program program = manual_main_program(
         {manual_local_decl(
@@ -9953,23 +10102,6 @@ void test_nominal_array_and_pointer_unsupported_cases() {
     type_top.type_decl = type_decl;
     program.declarations.push_back(type_top);
     expect_program_rejected("nominal with function-type base", program);
-
-    // No array ABI for nominal arrays: copies, assignments, parameters and
-    // returns are rejected even though the checker permits the nominal type.
-    expect_rejected("nominal array local copy",
-                    "type A int[2]\n"
-                    "int main() { A a; A b = a; return 0; }\n");
-    expect_rejected("nominal array assignment",
-                    "type A int[2]\n"
-                    "int main() { A a; A b; a = b; return 0; }\n");
-    expect_rejected("nominal array parameter",
-                    "type A int[2]\n"
-                    "int f(A a) { return 0; }\n"
-                    "int main() { return 0; }\n");
-    expect_rejected("nominal array return",
-                    "type A int[2]\n"
-                    "A f() { A a; return a; }\n"
-                    "int main() { return 0; }\n");
 }
 
 } // namespace
@@ -10101,6 +10233,9 @@ int main() {
     test_nominal_array_and_pointer_storage();
     test_nominal_pointer_casts_and_type_table();
     test_nominal_pointer_parameters_and_nominal_array_pointers();
+    test_nominal_array_value_abi();
+    test_nominal_array_checker_rules();
+    test_nominal_composite_array_storage();
     test_nominal_array_and_pointer_unsupported_cases();
     test_named_pointee_const_type_records();
     test_rvalue_reference_struct_targets();

@@ -1,4 +1,5 @@
-// D17 RCIF1 -> native Windows x64 AOT stage-2B/2C tests.
+// D17 RCIF1 -> native Windows x64 AOT stage-2B/2C tests, plus M0.1
+// addressable-local lifetime and the structured runtime-error surface.
 //
 // The real compiler chain (RC source -> D17 RCIF1 -> AOT x64 assembly -> system
 // gcc assemble/link) feeds a standalone native executable.  Its exit code and
@@ -6,17 +7,30 @@
 // interpreter.  Stage 2B adds aggregate/array/struct ABI, pointers and
 // references (including the D17 memory layout, pointer casts/equality/null,
 // reference/rvalue-reference shapes, hidden global initialization and runtime
-// bounds/null traps) on top of the stage-1 integer and stage-2A float/double
+// bounds/null failures) on top of the stage-1 integer and stage-2A float/double
 // subsets.  Stage 2C adds function values and function pointers as 8-byte
 // native function-code addresses: LOAD_FUNC, CALL_INDIRECT with the static
 // signature from the function-value type, function values in locals, params,
 // returns, globals, struct fields and arrays, equality/casts/void* round
 // trips, aggregate/float/reference signatures through indirect calls, and the
-// null function-target trap.  Rejection tests cover the D17 opcodes/features
-// that remain outside M0 (methods, virtual flags/inheritance, heap, static,
-// checked flags, zero-length arrays, ...) and malformed RCIF1 (including
-// indirect-call argc/signature validation); CLI tests cover `emit-aot-asm` and
-// `aot` exit codes.
+// null/invalid function-target runtime failures.
+//
+// M0.1 makes pointers/references to a callee's own locals stay valid after the
+// callee returns (addressable and aggregate locals live in a per-activation
+// heap block retained for the life of the program; locals with no ADDR_LOCAL
+// instruction stay on the stack, which the M0 lowerer's ADDR_LOCAL+STORE write
+// path leaves to read-only/hand-built slots).  Runtime failures no longer call
+// abort(): the native executable must write the canonical
+// `runtime error[CODE]: message` line to stderr and exit with status 1.  M0.1
+// tests cover returned local addresses/references, address-of parameter,
+// pointers kept in globals and struct fields, aggregate local address returns,
+// recursive addressable locals, cross-call address stability (no
+// use-after-return) and caller locals.
+//
+// Rejection tests cover the D17 opcodes/features that remain outside M0
+// (methods, virtual flags/inheritance, heap, static, checked flags, zero-length
+// arrays, ...) and malformed RCIF1 (including indirect-call argc/signature
+// validation); CLI tests cover `emit-aot-asm` and `aot` exit codes.
 //
 // The executable/CLI tests need a Windows x64 host and a gcc-compatible
 // assembler/link driver (w64devkit).  The test receives RunCodeCompiler,
@@ -114,7 +128,8 @@ std::vector<std::string> split_tabs(const std::string& line) {
 struct ProcessResult {
     bool started = false;
     unsigned long exit_code = 0;
-    std::string output;
+    std::string output;       // stdout (run_capture merges stdout+stderr here)
+    std::string error_output; // stderr, filled only by run_capture_split
 };
 
 #ifdef _WIN32
@@ -204,9 +219,91 @@ ProcessResult run_capture(const std::string& program,
     return result;
 }
 
+// Same as run_capture, but stdout and stderr are captured into separate pipes
+// so the structured runtime-error diagnostic can be asserted to be on stderr
+// (and not on stdout).  The M0.1 tests run tiny programs, so reading stdout to
+// EOF and then stderr cannot fill either pipe buffer and deadlock.
+ProcessResult run_capture_split(const std::string& program,
+                                const std::vector<std::string>& args) {
+    ProcessResult result;
+    std::string command = quote_argument(program);
+    for (const std::string& argument : args) {
+        command.push_back(' ');
+        command += quote_argument(argument);
+    }
+    std::vector<char> mutable_command(command.begin(), command.end());
+    mutable_command.push_back('\0');
+
+    SECURITY_ATTRIBUTES security{};
+    security.nLength = sizeof(security);
+    security.bInheritHandle = TRUE;
+    HANDLE out_read = INVALID_HANDLE_VALUE;
+    HANDLE out_write = INVALID_HANDLE_VALUE;
+    HANDLE err_read = INVALID_HANDLE_VALUE;
+    HANDLE err_write = INVALID_HANDLE_VALUE;
+    if (!CreatePipe(&out_read, &out_write, &security, 0)) return result;
+    if (!CreatePipe(&err_read, &err_write, &security, 0)) {
+        CloseHandle(out_read);
+        CloseHandle(out_write);
+        return result;
+    }
+    if (!SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0) ||
+        !SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0)) {
+        CloseHandle(out_read);
+        CloseHandle(out_write);
+        CloseHandle(err_read);
+        CloseHandle(err_write);
+        return result;
+    }
+    STARTUPINFOA startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = out_write;
+    startup.hStdError = err_write;
+    PROCESS_INFORMATION process{};
+    const BOOL created =
+        CreateProcessA(program.c_str(), mutable_command.data(), nullptr,
+                       nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr,
+                       &startup, &process);
+    CloseHandle(out_write);
+    CloseHandle(err_write);
+    if (!created) {
+        CloseHandle(out_read);
+        CloseHandle(err_read);
+        return result;
+    }
+    result.started = true;
+    char buffer[4096];
+    DWORD read = 0;
+    while (ReadFile(out_read, buffer, sizeof(buffer), &read, nullptr) &&
+           read > 0) {
+        result.output.append(buffer, static_cast<std::size_t>(read));
+    }
+    read = 0;
+    while (ReadFile(err_read, buffer, sizeof(buffer), &read, nullptr) &&
+           read > 0) {
+        result.error_output.append(buffer, static_cast<std::size_t>(read));
+    }
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(process.hProcess, &code);
+    result.exit_code = code;
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    CloseHandle(out_read);
+    CloseHandle(err_read);
+    return result;
+}
+
 #else
 
 ProcessResult run_capture(const std::string&, const std::vector<std::string>&) {
+    return ProcessResult{};
+}
+
+ProcessResult run_capture_split(const std::string&,
+                                const std::vector<std::string>&) {
     return ProcessResult{};
 }
 
@@ -477,16 +574,21 @@ void check_aot_source(const std::string& label, const std::string& source) {
     CHECK(run.exit_code == static_cast<unsigned long>(m0.result.exit_code));
 }
 
-// Runs a source program that must trap at runtime.  The D37 VM, D37 JIT and
-// M0 interpreter must all report a runtime error, while the native AOT
-// executable must not reach the code after the invalid access and must not
-// return the sentinel 77.  The marker prints bracket the invalid access so
-// the trap point is observable on stdout.
+// Runs a source program that must fail at runtime.  The D37 VM, D37 JIT and M0
+// interpreter must all report a runtime error.  The native AOT executable must
+// not reach the code after the invalid operation (marker prints bracket it on
+// stdout), must write exactly the canonical
+//   runtime error[<expected_code>]: <expected_message>\n
+// line to stderr, and must exit with status 1.  It must not print the
+// diagnostic on stdout.  expected_jump pins the generated failure path at the
+// instruction that detects the error.
 void check_aot_runtime_trap(const std::string& label,
                             const std::string& source,
                             const std::string& before,
                             const std::string& after,
-                            const std::string& expected_jump) {
+                            const std::string& expected_jump,
+                            const std::string& expected_code,
+                            const std::string& expected_message) {
     SourcePipeline pipeline = build_pipeline(source, true);
     CHECK(pipeline.ok);
     if (!pipeline.ok) {
@@ -514,6 +616,7 @@ void check_aot_runtime_trap(const std::string& label,
         return;
     }
     CHECK(assembly.find(expected_jump) != std::string::npos);
+    CHECK(assembly.find("call abort") == std::string::npos);
     if (g_gcc.empty()) return;
 
     const std::filesystem::path source_path = new_source_path(label, source);
@@ -527,19 +630,33 @@ void check_aot_runtime_trap(const std::string& label,
                   << "):\n" << build.output << '\n';
         return;
     }
-    const ProcessResult run = run_capture(exe_path.string(), {});
+    const ProcessResult run = run_capture_split(exe_path.string(), {});
     CHECK(run.started);
     if (!run.started) {
         std::cerr << label << ": native executable did not start\n";
         return;
     }
+    const std::string diagnostic =
+        "runtime error[" + expected_code + "]: " + expected_message + "\n";
+    // stderr goes through the C runtime's text mode, so on Windows the LF of
+    // the canonical line is written as CRLF (the M0 CLI's std::cerr does the
+    // same).  Normalize CR out before the exact-line comparison.
+    std::string stderr_text = run.error_output;
+    stderr_text.erase(std::remove(stderr_text.begin(), stderr_text.end(), '\r'),
+                      stderr_text.end());
+    CHECK(run.exit_code == 1);
+    CHECK(stderr_text == diagnostic);
+    CHECK(run.output.find("runtime error[") == std::string::npos);
     CHECK(run.output.find(before) != std::string::npos);
     CHECK(run.output.find(after) == std::string::npos);
-    CHECK(run.exit_code != 77);
-    if (run.output.find(before) == std::string::npos ||
-        run.output.find(after) != std::string::npos || run.exit_code == 77) {
-        std::cerr << label << ": expected a runtime trap; native exit "
-                  << run.exit_code << " output:\n" << run.output << '\n';
+    if (run.exit_code != 1 || stderr_text != diagnostic ||
+        run.output.find("runtime error[") != std::string::npos ||
+        run.output.find(before) == std::string::npos ||
+        run.output.find(after) != std::string::npos) {
+        std::cerr << label << ": expected structured runtime error; native exit "
+                  << run.exit_code << "\n  stderr: " << run.error_output
+                  << "  expected stderr: " << diagnostic << "  stdout:\n"
+                  << run.output << '\n';
     }
 }
 
@@ -556,7 +673,8 @@ void test_aot_stage2b_traps() {
         "    print(222);\n"
         "    return 77;\n"
         "}\n",
-        "111", "222", "jae .Lrc_trap");
+        "111", "222", "jae .Lrc_rt_bounds_array", "E_RUNTIME_BOUNDS",
+        "array index out of bounds");
     // Null pointer dereference: LOAD checks the address before reading.
     check_aot_runtime_trap(
         "stage2b_null_deref",
@@ -567,8 +685,9 @@ void test_aot_stage2b_traps() {
         "    print(222);\n"
         "    return v + 77;\n"
         "}\n",
-        "111", "222", "jz .Lrc_trap");
-    // Negative signed index: ADDR_ELEM traps before computing the address.
+        "111", "222", "jz .Lrc_rt_null", "E_RUNTIME_NULL",
+        "null pointer dereference");
+    // Negative signed index: ADDR_ELEM rejects it before computing the address.
     check_aot_runtime_trap(
         "stage2b_bounds_negative_index",
         "int main() {\n"
@@ -579,8 +698,25 @@ void test_aot_stage2b_traps() {
         "    print(222);\n"
         "    return 77;\n"
         "}\n",
-        "111", "222", "js .Lrc_trap");
-    // Null pointer member access: ADDR_FIELD traps on the null base.
+        "111", "222", "js .Lrc_rt_bounds_array", "E_RUNTIME_BOUNDS",
+        "array index out of bounds");
+    // Negative signed index through a raw pointer: the same negative check has
+    // no static extent, so the generated failure path is the pointer-index stub
+    // (E_RUNTIME_BOUNDS, M0's "pointer index out of bounds" message).
+    check_aot_runtime_trap(
+        "stage2b_bounds_pointer_negative_index",
+        "int main() {\n"
+        "    int x = 1;\n"
+        "    int* p = &x;\n"
+        "    int i = -1;\n"
+        "    print(111);\n"
+        "    int v = p[i];\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "js .Lrc_rt_bounds_pointer", "E_RUNTIME_BOUNDS",
+        "pointer index out of bounds");
+    // Null pointer member access: ADDR_FIELD rejects the null base.
     check_aot_runtime_trap(
         "stage2b_null_field_access",
         "struct S { int v; }\n"
@@ -591,7 +727,8 @@ void test_aot_stage2b_traps() {
         "    print(222);\n"
         "    return v + 77;\n"
         "}\n",
-        "111", "222", "jz .Lrc_trap");
+        "111", "222", "jz .Lrc_rt_null", "E_RUNTIME_NULL",
+        "null pointer dereference");
     // Global fixed array: the same static bound check applies to .bss storage.
     check_aot_runtime_trap(
         "stage2b_bounds_global_array",
@@ -603,7 +740,8 @@ void test_aot_stage2b_traps() {
         "    print(222);\n"
         "    return 77;\n"
         "}\n",
-        "111", "222", "jae .Lrc_trap");
+        "111", "222", "jae .Lrc_rt_bounds_array", "E_RUNTIME_BOUNDS",
+        "array index out of bounds");
     // Reference-to-array parameter/local: the bound still comes from the
     // pointed-to array type.
     check_aot_runtime_trap(
@@ -617,7 +755,8 @@ void test_aot_stage2b_traps() {
         "    print(222);\n"
         "    return 77;\n"
         "}\n",
-        "111", "222", "jae .Lrc_trap");
+        "111", "222", "jae .Lrc_rt_bounds_array", "E_RUNTIME_BOUNDS",
+        "array index out of bounds");
     // Null pointer indexing: ADDR_ELEM checks the base address first.
     check_aot_runtime_trap(
         "stage2b_null_pointer_index",
@@ -628,12 +767,100 @@ void test_aot_stage2b_traps() {
         "    print(222);\n"
         "    return v + 77;\n"
         "}\n",
-        "111", "222", "jz .Lrc_trap");
+        "111", "222", "jz .Lrc_rt_null", "E_RUNTIME_NULL",
+        "null pointer dereference");
+}
+
+void test_aot_runtime_arithmetic_traps() {
+    // Integer divide/modulo by zero: E_RUNTIME_DIV_ZERO.
+    check_aot_runtime_trap(
+        "runtime_div_zero",
+        "int main() {\n"
+        "    int z = 0;\n"
+        "    print(111);\n"
+        "    int v = 10 / z;\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "jz .Lrc_rt_div_zero", "E_RUNTIME_DIV_ZERO",
+        "division by zero");
+    check_aot_runtime_trap(
+        "runtime_mod_zero",
+        "int main() {\n"
+        "    int z = 0;\n"
+        "    print(111);\n"
+        "    int v = 10 % z;\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "jz .Lrc_rt_div_zero", "E_RUNTIME_DIV_ZERO",
+        "division by zero");
+    // Signed INT_MIN / -1 and INT_MIN % -1: E_RUNTIME_OVERFLOW.
+    check_aot_runtime_trap(
+        "runtime_int_min_div_overflow",
+        "int main() {\n"
+        "    int x = -2147483648;\n"
+        "    print(111);\n"
+        "    int v = x / -1;\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "je .Lrc_rt_overflow", "E_RUNTIME_OVERFLOW",
+        "integer division overflow");
+    check_aot_runtime_trap(
+        "runtime_int_min_mod_overflow",
+        "int main() {\n"
+        "    int x = -2147483648;\n"
+        "    print(111);\n"
+        "    int v = x % -1;\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "je .Lrc_rt_overflow", "E_RUNTIME_OVERFLOW",
+        "integer division overflow");
+    // Shift count outside [0, bit width): E_RUNTIME_SHIFT.
+    check_aot_runtime_trap(
+        "runtime_shift_count",
+        "int main() {\n"
+        "    int x = 1;\n"
+        "    int s = 64;\n"
+        "    print(111);\n"
+        "    int v = x << s;\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "jae .Lrc_rt_shift", "E_RUNTIME_SHIFT",
+        "shift count out of range");
+    // Float/double -> integer out of range (high and low, plus NaN paths):
+    // E_RUNTIME_FLOAT_TO_INT.  The high/low comparisons are the two generated
+    // checks around cvttsd2si.
+    check_aot_runtime_trap(
+        "runtime_float_to_int_high",
+        "int main() {\n"
+        "    double d = 1e300;\n"
+        "    print(111);\n"
+        "    int v = (int)d;\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "jbe .Lrc_rt_float_to_int", "E_RUNTIME_FLOAT_TO_INT",
+        "float-to-integer conversion is out of range");
+    check_aot_runtime_trap(
+        "runtime_float_to_int_low",
+        "int main() {\n"
+        "    double d = -1e300;\n"
+        "    print(111);\n"
+        "    int v = (int)d;\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "jb .Lrc_rt_float_to_int", "E_RUNTIME_FLOAT_TO_INT",
+        "float-to-integer conversion is out of range");
 }
 
 void test_aot_stage2c_traps() {
     // An uninitialized function value is the empty/null function value; calling
-    // it traps before the indirect call (the D37 VM/JIT and M0 fail too).
+    // it fails before the indirect call (the D37 VM/JIT and M0 fail too).
     check_aot_runtime_trap(
         "stage2c_null_function_value_call",
         "int main() {\n"
@@ -643,7 +870,8 @@ void test_aot_stage2c_traps() {
         "    print(222);\n"
         "    return v + 77;\n"
         "}\n",
-        "111", "222", "test r11, r11");
+        "111", "222", "test r11, r11", "E_RUNTIME_NULL_FUNCTION",
+        "call through an empty function value");
     // Calling through a null function pointer takes the same runtime check.
     check_aot_runtime_trap(
         "stage2c_null_function_pointer_call",
@@ -655,7 +883,8 @@ void test_aot_stage2c_traps() {
         "    print(222);\n"
         "    return v + 77;\n"
         "}\n",
-        "111", "222", "test r11, r11");
+        "111", "222", "test r11, r11", "E_RUNTIME_NULL_FUNCTION",
+        "call through an empty function value");
     // A data address smuggled into a function pointer through the allowed
     // explicit pointer cast is rejected by the generated function-entry
     // validation helper (the D37 VM/JIT carry handle provenance and fail too);
@@ -671,7 +900,192 @@ void test_aot_stage2c_traps() {
         "    print(222);\n"
         "    return v + 77;\n"
         "}\n",
-        "111", "222", "call .Lrc_validate_fn");
+        "111", "222", "call .Lrc_validate_fn", "E_RUNTIME_BAD_FUNCTION",
+        "call through an invalid function value");
+}
+
+// M0.1 addressable-local lifetime: pointers/references to a callee's own
+// locals must stay valid after the callee returns, exactly like the M0
+// interpreter's shared cells.  Each case is compared against the D37 VM/JIT
+// and the M0 interpreter (all three keep escaped cells; the pre-M0.1 native
+// stack locals did not).  A clobber helper brackets most cases so a stack
+// slot reuse would overwrite the escaped local before it is read.
+void test_aot_m01_addressable_locals() {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"m01_return_local_pointer_use_after_return",
+         R"RC(int* f() { int x = 1; return &x; }
+int clobber() { int[64] a = {0}; int b = 9; return a[0] + b; }
+int main() {
+    int* p = f();
+    int c = clobber();
+    print(c);
+    print(*p);
+    *p = 6;
+    print(*p);
+    return 0;
+}
+)RC"},
+        {"m01_return_local_reference_use_after_return",
+         R"RC(int& f() { int x = 2; return x; }
+int clobber() { int[64] a = {0}; return a[0]; }
+int main() {
+    int& r = f();
+    int c = clobber();
+    print(c);
+    print(r);
+    r = 9;
+    print(r);
+    return 0;
+}
+)RC"},
+        {"m01_address_of_local_passed_and_returned",
+         R"RC(int* pass(int* p) { return p; }
+int* f() { int x = 41; return pass(&x); }
+int bump(int* p) { *p = *p + 1; return *p; }
+int main() {
+    int* p = f();
+    int a = bump(p);
+    print(a);
+    int y = 5;
+    int* q = pass(&y);
+    *q = *q + 2;
+    print(y);
+    return 0;
+}
+)RC"},
+        {"m01_pointer_through_call_global_struct",
+         R"RC(int* g;
+struct Box { int* p; }
+int* pass(int* p) { return p; }
+int* make() { int x = 41; return pass(&x); }
+int main() {
+    int* a = make();
+    g = a;
+    Box b;
+    b.p = a;
+    *g = *g + 1;
+    *b.p = *b.p + 1;
+    print(*a);
+    return 0;
+}
+)RC"},
+        {"m01_aggregate_local_address_return",
+         R"RC(struct S { int a; int b; }
+S* make() { S s = {1, 2}; return &s; }
+int main() {
+    S* p = make();
+    print(p->a);
+    print(p->b);
+    p->b = 7;
+    print(p->b);
+    return 0;
+}
+)RC"},
+        {"m01_array_local_element_address_return",
+         R"RC(int* pick() { int[3] a = {4, 5, 6}; return &a[1]; }
+int main() {
+    int* p = pick();
+    print(*p);
+    *p = 8;
+    int[3] b = {1, 2, 3};
+    print(b[0] + b[1] + b[2]);
+    print(*p);
+    return 0;
+}
+)RC"},
+        {"m01_recursive_addressable_locals",
+         R"RC(int* one() { int x = 1; return &x; }
+int* two() { int x = 2; return &x; }
+int* rec(int n) {
+    int x = n;
+    if (n == 0) { return &x; }
+    int* p = rec(n - 1);
+    print(*p);
+    return &x;
+}
+int main() {
+    int* a = one();
+    int* b = two();
+    print(a == b ? 1 : 0);
+    print(*a);
+    print(*b);
+    int* r = rec(3);
+    print(*r);
+    return 0;
+}
+)RC"},
+        {"m01_address_of_parameters",
+         R"RC(int* param_addr(int x) { return &x; }
+int** param_addr2(int* p) { return &p; }
+int clobber() { int[64] a = {0}; return a[0]; }
+int main() {
+    int* q = param_addr(9);
+    int y = 4;
+    int** pp = param_addr2(&y);
+    int c = clobber();
+    print(c);
+    print(*q);
+    print(**pp);
+    **pp = **pp + 1;
+    print(y);
+    return 0;
+}
+)RC"},
+        {"m01_aggregate_local_field_address",
+         R"RC(struct S { int a; int b; }
+int* field() { S s = {1, 2}; return &s.b; }
+int main() {
+    int* p = field();
+    print(*p);
+    *p = 7;
+    print(*p);
+    return 0;
+}
+)RC"},
+        {"m01_aggregate_parameter_address",
+         R"RC(struct S { int a; int b; }
+int clobber() { int[64] a = {0}; return a[0]; }
+S* param_agg(S s) { return &s; }
+int main() {
+    S v = {3, 4};
+    S* p = param_agg(v);
+    int c = clobber();
+    print(c);
+    print(p->a);
+    p->a = 8;
+    print(p->a);
+    return 0;
+}
+)RC"},
+        {"m01_reference_parameter_address",
+         R"RC(int* ref_addr(int& r) { return &r; }
+int main() {
+    int x = 3;
+    int* p = ref_addr(x);
+    *p = 4;
+    print(x);
+    return 0;
+}
+)RC"},
+        {"m01_caller_locals_still_work",
+         R"RC(int bump(int* p) { *p = *p + 1; return *p; }
+int main() {
+    int x = 5;
+    int* p = &x;
+    bump(p);
+    print(x);
+    int& r = x;
+    r = 9;
+    print(x);
+    int* q = &x;
+    print(p == q ? 1 : 0);
+    return 0;
+}
+)RC"},
+    };
+    for (const auto& entry : cases) {
+        check_aot_source(entry.first, entry.second);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1270,6 +1684,15 @@ int main() {
     return s.a + s.b;
 }
 )RC"},
+        {"stage2b_pointer_to_array_indexing",
+         R"RC(int main() {
+    int[3] a = {10, 20, 30};
+    int[3]* p = &a;
+    print(p[0][2]);
+    print((*p)[1]);
+    return p[0][0];
+}
+)RC"},
         {"stage2b_pointer_casts_void_roundtrip",
          R"RC(struct S { int a; int b; }
 int main() {
@@ -1355,6 +1778,45 @@ int main() {
     print((int)w);
     print((int)c);
     return (int)sizeof(Empty);
+}
+)RC"},
+        {"stage2b_nominal_array_value_abi",
+         R"RC(type Buf int[2]
+struct Holder { Buf b; int tag; }
+Buf gb = {1, 2};
+Buf gb2 = gb;
+Holder gh = { {3, 4}, 5 };
+Buf make(int a, int b) { Buf r = {a, b}; return r; }
+int sum(Buf v) { return ((int[2])v)[0] + ((int[2])v)[1]; }
+int sum_rr(Buf&& v) { return ((int[2])v)[0] + ((int[2])v)[1]; }
+Buf pass(Buf v) { return v; }
+Buf&& pass_rr(Buf v) { return (Buf)v; }
+int main() {
+  Buf a = {3, 4};
+  Buf b = a;
+  Buf c; c = b;
+  Buf d = make(5, 6);
+  int[2] base = {7, 8};
+  Buf e = (Buf)base;
+  Buf f = (Buf)((int[2])e);
+  Buf h = null;
+  Holder hold = { {9, 10}, 11 };
+  Holder hold2 = hold;
+  Buf tmp = hold2.b;
+  hold2.b = a;
+  Buf(Buf) idfn = pass;
+  Buf bi = idfn(a);
+  int(Buf&&) rrf = sum_rr;
+  int s = rrf(make(12, 13));
+  const Buf cb = {14, 15};
+  Buf cbcopy = cb;
+  Buf& r = a;
+  Buf x = r;
+  Buf* p = &a;
+  Buf y = *p;
+  Buf z = p[0];
+  gb = gb2;
+  return sum(a) + s + sum(h) + sum(tmp) + sum(x) + sum(y) + sum(z) + sum(cb) + sum(cbcopy) + gh.tag + sum(d) + sum(f) + sum(bi);
 }
 )RC"},
         {"stage2b_array_of_pointers_and_struct_array",
@@ -1837,6 +2299,64 @@ bool replace_function_cast_target(rcif::RcifFile& file,
                 }
             }
         }
+    }
+    if (changed) file.set_ir(ir);
+    return changed;
+}
+
+// Finds a function's RCIF function id by its symbol name.
+bool function_id_by_name(const rcif::RcifFile& file,
+                         const std::string& function_name,
+                         std::uint64_t& out_id) {
+    const rcif::StringTable strings = file.strings();
+    const rcif::SymbolTable symbols = file.symbols();
+    const rcif::IrModule ir = file.ir();
+    for (const rcif::Function& function : ir.functions) {
+        for (const rcif::Symbol& symbol : symbols.symbols) {
+            if (symbol.symbol_id != function.symbol_id) continue;
+            if (symbol.name_ref < strings.entries.size() &&
+                strings.entries[symbol.name_ref] == function_name) {
+                out_id = function.func_id;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Removes the ARG + ADDR_LOCAL + STORE parameter-binding prologue from a
+// one-parameter function, leaving a hand-built IR whose parameter slot is only
+// read through LOCAL (no ADDR_LOCAL anywhere).  The AOT must keep that local
+// inline in the native frame (its zeroed slot reads as 0, so f(p) = p + 7
+// becomes 7).
+bool strip_parameter_binding(rcif::RcifFile& file,
+                             const std::string& function_name) {
+    const rcif::StringTable strings = file.strings();
+    const rcif::SymbolTable symbols = file.symbols();
+    rcif::IrModule ir = file.ir();
+    bool changed = false;
+    for (rcif::Function& function : ir.functions) {
+        std::string name;
+        for (const rcif::Symbol& symbol : symbols.symbols) {
+            if (symbol.symbol_id != function.symbol_id) continue;
+            if (symbol.name_ref < strings.entries.size()) {
+                name = strings.entries[symbol.name_ref];
+            }
+        }
+        if (name != function_name || function.blocks.empty()) continue;
+        std::vector<rcif::Instruction>& instructions =
+            function.blocks.front().instructions;
+        if (instructions.size() < 3) continue;
+        if (instructions[0].opcode !=
+                static_cast<std::uint16_t>(rcif::Opcode::Arg) ||
+            instructions[1].opcode !=
+                static_cast<std::uint16_t>(rcif::Opcode::AddrLocal) ||
+            instructions[2].opcode !=
+                static_cast<std::uint16_t>(rcif::Opcode::Store)) {
+            continue;
+        }
+        instructions.erase(instructions.begin(), instructions.begin() + 3);
+        changed = true;
     }
     if (changed) file.set_ir(ir);
     return changed;
@@ -2888,18 +3408,22 @@ void test_generated_code_surface() {
     CHECK(!targets.empty());
     bool have_printf = false;
     bool have_exit = false;
+    bool have_write = false;
     bool have_indirect = false;
     for (const std::string& target : targets) {
         const bool internal = target.rfind(".Lrc_", 0) == 0;
         if (target == "printf") have_printf = true;
         if (target == "exit") have_exit = true;
+        if (target == "write") have_write = true;
         if (target == "r11") have_indirect = true;
         CHECK(internal || target == "printf" || target == "exit" ||
-              target == "abort" || target == "r11");
+              target == "write" || target == "calloc" || target == "r11");
     }
     CHECK(have_printf);
     CHECK(have_exit);
+    CHECK(have_write);
     CHECK(have_indirect);
+    CHECK(assembly.find("call abort") == std::string::npos);
     // The function value is loaded as the native label address, and indirect
     // calls go through the same generated-code labels (no runtime helper).
     CHECK(assembly.find("lea rax, [rip + .Lrc_fn_") != std::string::npos);
@@ -2944,6 +3468,145 @@ void test_generated_code_surface() {
     CHECK(prints == (std::vector<std::int64_t>{40, 5, 3}));
 }
 
+// M0.1 generated-code surface: functions without addressable/aggregate locals
+// do not allocate a heap block; addressable locals (including the ADDR_LOCAL +
+// STORE write path the M0 lowerer uses for every assigned local) and aggregates
+// go through the per-activation calloc block; a hand-built Local-only slot
+// stays inline on the stack; every runtime error has a stable code string plus
+// write/exit stubs; and abort is no longer a generated call target.
+void test_aot_m01_codegen_surface() {
+    {
+        // No local is ever addressed: no heap block is requested at all.
+        const std::string no_locals = "int main() { print(42); return 0; }\n";
+        rcif::RcifFile file;
+        rc::Diagnostics diagnostics;
+        CHECK(lower_for_aot(no_locals, file, diagnostics, "m01 plain"));
+        std::string assembly;
+        CHECK(rc::aot::emit_aot_x64_assembly(file, assembly, diagnostics));
+        CHECK(assembly.find("call calloc") == std::string::npos);
+        CHECK(assembly.find("call abort") == std::string::npos);
+        // The runtime-error surface is generated for every program.
+        CHECK(assembly.find(".Lrc_rt_fail:") != std::string::npos);
+        CHECK(assembly.find("call write") != std::string::npos);
+    }
+    {
+        const std::string escaped =
+            "int* f() { int x = 1; return &x; }\n"
+            "int main() { int* p = f(); print(*p); return 0; }\n";
+        rcif::RcifFile file;
+        rc::Diagnostics diagnostics;
+        CHECK(lower_for_aot(escaped, file, diagnostics, "m01 escaped"));
+        std::string assembly;
+        CHECK(rc::aot::emit_aot_x64_assembly(file, assembly, diagnostics));
+        CHECK(assembly.find("call calloc") != std::string::npos);
+        CHECK(assembly.find("call abort") == std::string::npos);
+    }
+    {
+        // The M0 lowerer writes a declared local through ADDR_LOCAL + STORE,
+        // so a source local is addressable in RCIF and gets stable heap
+        // storage.  (The lowerer has no separate "store local" opcode.)
+        const std::string assigned_local =
+            "int main() { int x = 40; print(x + 2); return 0; }\n";
+        rcif::RcifFile file;
+        rc::Diagnostics diagnostics;
+        CHECK(lower_for_aot(assigned_local, file, diagnostics, "m01 write"));
+        std::string assembly;
+        CHECK(rc::aot::emit_aot_x64_assembly(file, assembly, diagnostics));
+        CHECK(assembly.find("call calloc") != std::string::npos);
+    }
+    {
+        // A hand-built IR local that is only read (never ADDR_LOCAL) stays
+        // inline in the native frame: strip the parameter-binding prologue
+        // (ARG + ADDR_LOCAL + STORE) from f(int p) { return p + 7; }.
+        const std::string parameter_function =
+            "int f(int p) { return p + 7; }\n"
+            "int main() { print(f(3)); return 0; }\n";
+        rcif::RcifFile file;
+        rc::Diagnostics diagnostics;
+        CHECK(lower_for_aot(parameter_function, file, diagnostics,
+                            "m01 inline local"));
+        CHECK(strip_parameter_binding(file, "f"));
+        std::uint64_t fid = 0;
+        CHECK(function_id_by_name(file, "f", fid));
+        std::string assembly;
+        CHECK(rc::aot::emit_aot_x64_assembly(file, assembly, diagnostics));
+        const std::string label = ".Lrc_fn_" + std::to_string(fid) + ":";
+        const std::size_t start = assembly.find(label);
+        CHECK(start != std::string::npos);
+        if (start != std::string::npos) {
+            std::size_t end = assembly.find("\n.p2align 4", start);
+            if (end == std::string::npos) {
+                end = assembly.find("\n.Lrc_rt_", start);
+            }
+            const std::string body = assembly.substr(start, end - start);
+            CHECK(body.find("call calloc") == std::string::npos);
+            // The read-only slot is loaded straight from its inline frame slot.
+            CHECK(body.find("dword ptr [rbp - ") != std::string::npos);
+        }
+    }
+    {
+        // An aggregate local is heap-backed even when its address is never
+        // taken (aggregate locals are part of the M0.1 lifetime rule).
+        const std::string aggregate =
+            "int main() { int[3] a = {1, 2, 3}; print(a[1]); return 0; }\n";
+        rcif::RcifFile file;
+        rc::Diagnostics diagnostics;
+        CHECK(lower_for_aot(aggregate, file, diagnostics, "m01 aggregate"));
+        std::string assembly;
+        CHECK(rc::aot::emit_aot_x64_assembly(file, assembly, diagnostics));
+        CHECK(assembly.find("call calloc") != std::string::npos);
+    }
+    {
+        const std::string error_source =
+            "int main() { int z = 0; print(1 / z); return 0; }\n";
+        rcif::RcifFile file;
+        rc::Diagnostics diagnostics;
+        CHECK(lower_for_aot(error_source, file, diagnostics, "m01 errors"));
+        std::string assembly;
+        CHECK(rc::aot::emit_aot_x64_assembly(file, assembly, diagnostics));
+        for (const char* marker : {
+                 ".Lrc_rt_div_zero:",
+                 ".Lrc_rt_overflow:",
+                 ".Lrc_rt_shift:",
+                 ".Lrc_rt_float_to_int:",
+                 ".Lrc_rt_null:",
+                 ".Lrc_rt_bounds_array:",
+                 ".Lrc_rt_bounds_pointer:",
+                 ".Lrc_rt_null_function:",
+                 ".Lrc_rt_bad_function:",
+                 ".Lrc_rt_internal:",
+                 ".Lrc_rt_out_of_memory:",
+                 "runtime error[E_RUNTIME_DIV_ZERO]: division by zero",
+                 "runtime error[E_RUNTIME_OVERFLOW]: integer division overflow",
+                 "runtime error[E_RUNTIME_SHIFT]: shift count out of range",
+                 "runtime error[E_RUNTIME_FLOAT_TO_INT]: "
+                 "float-to-integer conversion is out of range",
+                 "runtime error[E_RUNTIME_NULL]: null pointer dereference",
+                 "runtime error[E_RUNTIME_BOUNDS]: array index out of bounds",
+                 "runtime error[E_RUNTIME_BOUNDS]: pointer index out of bounds",
+                 "runtime error[E_RUNTIME_NULL_FUNCTION]: "
+                 "call through an empty function value",
+                 "runtime error[E_RUNTIME_BAD_FUNCTION]: "
+                 "call through an invalid function value",
+                 "runtime error[E_RUNTIME_INTERNAL]: "
+                 "reached an unreachable program point",
+                 "runtime error[E_RUNTIME_OUT_OF_MEMORY]: "
+                 "cannot allocate local storage",
+                 "call write",
+                 "call exit",
+             }) {
+            CHECK(assembly.find(marker) != std::string::npos);
+        }
+        CHECK(assembly.find("call abort") == std::string::npos);
+        // The diagnostic is passed to write() with its byte length; STDOUT
+        // must never receive it (the stub loads stderr's descriptor 2).
+        CHECK(assembly.find("    mov ecx, 2\n") != std::string::npos);
+        CHECK(assembly.find("    call write\n") != std::string::npos);
+        CHECK(assembly.find("    mov ecx, 1\n    call exit\n") !=
+              std::string::npos);
+    }
+}
+
 // Stage-2A SSE2 surface: F64 constants, F32 rounding, IEEE comparisons and the
 // float-to-integer range trap must be emitted as plain SSE2 (no fast-math, no
 // bytecode/JIT/VM payload).  Stage 2B keeps D17 memory layout: a float global
@@ -2975,7 +3638,8 @@ void test_generated_float_code_surface() {
     CHECK(assembly.find(".long 0x3dcccccd") != std::string::npos);
     CHECK(assembly.find(".quad 0x3fb999999999999a") != std::string::npos);
     for (const char* marker : {"cvtsd2ss", "cvtss2sd", "addsd", "ucomisd",
-                               "cvttsd2si", "jbe .Lrc_trap", "jb .Lrc_trap"}) {
+                               "cvttsd2si", "jbe .Lrc_rt_float_to_int",
+                               "jb .Lrc_rt_float_to_int"}) {
         CHECK(assembly.find(marker) != std::string::npos);
     }
     for (const char* marker : {"RCS1", "D37", "RCIF", "rc_vm", "rc_jit",
@@ -2986,7 +3650,7 @@ void test_generated_float_code_surface() {
     for (const std::string& target : targets) {
         const bool internal = target.rfind(".Lrc_", 0) == 0;
         CHECK(internal || target == "printf" || target == "exit" ||
-              target == "abort");
+              target == "write" || target == "calloc");
     }
 }
 
@@ -3390,14 +4054,17 @@ int main(int argc, char** argv) {
 
     test_aot_source_cases();
     test_aot_stage2b_traps();
+    test_aot_runtime_arithmetic_traps();
     test_aot_stage2c_cases();
     test_aot_stage2c_traps();
+    test_aot_m01_addressable_locals();
     test_aot_source_rejections();
     test_unsupported_opcodes();
     test_unsupported_features();
     test_malformed_ir();
     test_aot_stage2c_malformed_ir();
     test_generated_code_surface();
+    test_aot_m01_codegen_surface();
     test_generated_float_code_surface();
     test_handbuilt_float_casts();
     test_handbuilt_class_layout();

@@ -870,6 +870,14 @@ int main() {
         {"void_pointer_index",
          "int main() { int x = 1; void* p = &x; p[0]; return 0; }",
          false, 0, "E_SEMA_INDEX_BASE"},
+        {"array_rvalue_reference_param",
+         "int f(int[2]&& x) { return x[0]; }\n"
+         "int main() { return 0; }",
+         false, 0, "E_SEMA_PARAM_ARRAY"},
+        {"array_rvalue_reference_return",
+         "int[2]&& f() { int[2] a = {1, 2}; return a; }\n"
+         "int main() { return 0; }",
+         false, 0, "E_SEMA_FUNCTION_RETURN_ARRAY"},
 
         // M0.1: struct rvalue-reference targets.
         {"rvalue_struct_member_and_params",

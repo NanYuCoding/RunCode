@@ -1,0 +1,4 @@
+struct S { int v; }
+int pick(S& s) { return 1; }
+int pick(const S& s) { return 2; }
+int main() { S a = {0}; const S b = {0}; return pick(a) * 10 + pick(b); }

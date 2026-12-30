@@ -2965,10 +2965,44 @@ bool Generator::emit_function(const rcif::Function& function,
                 }
                 TypeInfo pointee;
                 if (!type_info(base.info.pointee, pointee)) return false;
+                TypeInfo pointer;
+                if (!value_type(instruction.type_ref, pointer, context,
+                                "ADDR_ELEM result", false)) {
+                    return false;
+                }
+                if (!is_address_cat(pointer.cat)) {
+                    return malformed(context + ": ADDR_ELEM result type " +
+                                     pointer.text + " is not a pointer type");
+                }
                 TypeInfo element;
                 bool bounded = false;
                 U64 bound_count = 0;
-                if (pointee.cat == Cat::Aggregate && pointee.is_array) {
+                // A pointer to a plain Array is a pointer-to-array: `p[i]`
+                // steps over whole array objects (the result pointer still
+                // names the array type), while indexing INTO the array names
+                // its element and gets the static bound. A pointer to a Nominal
+                // over an array is a pointer to a nominal value: `p[i]` yields
+                // that nominal (stride = the nominal layout), while an address
+                // chain that indexes INTO the nominal array's backing storage
+                // names the underlying array element. The result pointer's
+                // pointee type decides which shape this ADDR_ELEM is.
+                const auto pointee_record_it = type_by_id_.find(base.info.pointee);
+                const bool pointee_is_plain_array =
+                    pointee_record_it != type_by_id_.end() &&
+                    pointee_record_it->second != nullptr &&
+                    pointee_record_it->second->kind == rcif::TypeKind::Array;
+                const bool pointee_is_nominal_array =
+                    pointee_record_it != type_by_id_.end() &&
+                    pointee_record_it->second != nullptr &&
+                    pointee_record_it->second->kind == rcif::TypeKind::Nominal &&
+                    pointee.is_array;
+                const bool decompose_array =
+                    pointee.cat == Cat::Aggregate && pointee.is_array &&
+                    ((pointee_is_plain_array &&
+                      pointer.pointee != base.info.pointee) ||
+                     (pointee_is_nominal_array &&
+                      pointer.pointee == pointee.element_type));
+                if (decompose_array) {
                     bounded = true;
                     bound_count = pointee.array_count;
                     if (!type_info(pointee.element_type, element)) {
@@ -2986,15 +3020,6 @@ bool Generator::emit_function(const rcif::Function& function,
                                            " is not supported by AOT stage 2B");
                     }
                     element = pointee;
-                }
-                TypeInfo pointer;
-                if (!value_type(instruction.type_ref, pointer, context,
-                                "ADDR_ELEM result", false)) {
-                    return false;
-                }
-                if (!is_address_cat(pointer.cat)) {
-                    return malformed(context + ": ADDR_ELEM result type " +
-                                     pointer.text + " is not a pointer type");
                 }
                 TypeInfo pointer_pointee;
                 if (!type_info(pointer.pointee, pointer_pointee)) return false;

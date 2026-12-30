@@ -9,7 +9,7 @@
 > D37 pre-execution verifier；
 > D37 ISA / D17 RCIF1 / D39 RCS1 的格式编码、RCS1 发射与 loader/linker stage 1
 > 已实现，但 JIT 非 M0 功能、缓存、Worker 调度尚未实现。
-> AOT 不经过 Runner；AOT stage 1 由 Compiler 产出原生 x64。
+> AOT 不经过 Runner；AOT stage 2C 由 Compiler 产出原生 x64。
 
 ## 1. 结构
 

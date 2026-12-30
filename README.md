@@ -97,8 +97,9 @@ code cache  RCC1
 工具链：
   M0 前端/类型检查/AST 解释器已实现并冻结
   RCIF1 / RCS1 后端格式库已实现（toolchain/format）
-  编译器可把 M0 正例全集（96/96）降为 RCIF1 并产出 .rci；D37 后端 stage 1、RCS1 容器 stage 1、RCS1 loader/linker stage 1、完整 D37 预执行 verifier 与 D37 VM stage 2 已实现，D37 JIT stage 2C（函数值/间接调用）已完成 M0 正例全集；AOT stage 2C（D17→Windows x64，函数值/间接调用）也已完成 M0 正例全集
-  RCS1 stage 1、loader/linker、D37 verifier、D37 VM stage 2 与 D37 JIT stage 2C（M0 正例全集 110/110）已实现；AOT stage 2C（110/110 M0 run，函数值/间接调用）已实现
+  编译器可把 M0 正例全集（101/101）降为 RCIF1 并产出 .rci；D37 后端 stage 1、RCS1 容器 stage 1、RCS1 loader/linker stage 1、完整 D37 预执行 verifier 与 D37 VM stage 2 已实现，D37 JIT stage 2C（函数值/间接调用）已完成 M0 正例全集；AOT stage 2C（D17→Windows x64，函数值/间接调用）也已完成 M0 正例全集
+  RCS1 stage 1、loader/linker、D37 verifier、D37 VM stage 2 与 D37 JIT stage 2C（M0 正例全集 115/115）已实现；AOT stage 2C（115/115 M0 run，函数值/间接调用）已实现
+  M0.1 语义收尾：named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、host print 函数值、AOT 地址可逃逸 local 生命周期与结构化 runtime error 已落地；固定数组越界按 M0 规范属 UB，仅提供部分诊断
   Builder / Debugger 仅有占位
 
 标准库：

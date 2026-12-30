@@ -16,6 +16,12 @@ executables pass in this tree (`263 passed, 0 failed`; `202 passed, 0 failed`).
 The audit created/modified only this report;
 no source, fixture, manifest, MVP, or design file was edited by this audit.
 
+M0.1 update: this audit's 263/202 baseline is historical. The current tree adds
+M0.1 tests (299 M0 regressions, 207 conformance rows, 192 fixture files) for
+named pointee const, struct/nominal-array rvalue references, nominal-array value
+ABI, host print function values, and pointer-to-array indexing. The rule counts
+below remain the audit's original 69-rule mapping.
+
 Rule-ID prefixes map to files as follows: `RC-LEX-*` and `RC-PRE-*` →
 `language/spec/01-lexical.md`; `RC-TYP-*` → `02-types.md`; `RC-DEC-*` →
 `03-declarations.md`; `RC-EXP-*` → `04-expressions.md`; `RC-STM-*` →

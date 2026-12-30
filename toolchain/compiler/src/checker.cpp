@@ -28,6 +28,29 @@ bool is_floating(TypePtr type) {
     return type && (type->kind == TypeKind::Float || type->kind == TypeKind::Double);
 }
 
+// For a nominal whose base chain ends at a fixed array, returns that backing
+// array type; otherwise nullptr. The checker always passes resolved types, so
+// the base chain is available through Type::element.
+TypePtr nominal_array_base(TypePtr type) {
+    if (!type || type->kind != TypeKind::Nominal) return nullptr;
+    TypePtr current = type;
+    int guard = 0;
+    while (current && current->kind == TypeKind::Nominal) {
+        if (++guard > 64) return nullptr;
+        current = current->element;
+    }
+    if (current && current->kind == TypeKind::Array) return current;
+    return nullptr;
+}
+
+// Plain arrays have no value ABI in M0, so no array rvalue can exist. A T&&
+// whose target is a plain array (rather than a nominal-over-array value) has
+// no representable callable surface and must be rejected at the front end.
+bool is_plain_array_rvalue_reference(TypePtr type) {
+    return type && type->kind == TypeKind::Reference && type->is_rvalue &&
+           type->element && type->element->kind == TypeKind::Array;
+}
+
 } // namespace
 
 Checker::Checker(Program& program, Diagnostics& diagnostics, HostTable hosts)
@@ -245,6 +268,11 @@ void Checker::check_function(FunctionDeclPtr decl) {
         error("E_SEMA_FUNCTION_RETURN_ARRAY", decl->location,
               "function '" + decl->name +
                   "' cannot return an array; return a pointer or a struct instead");
+    } else if (is_plain_array_rvalue_reference(return_type)) {
+        error("E_SEMA_FUNCTION_RETURN_ARRAY", decl->location,
+              "function '" + decl->name +
+                  "' cannot return an array rvalue reference; arrays have no "
+                  "value ABI in M0");
     }
     decl->return_type = return_type;
 
@@ -264,6 +292,10 @@ void Checker::check_function(FunctionDeclPtr decl) {
         if (resolved->kind == TypeKind::Array) {
             error("E_SEMA_PARAM_ARRAY", param.location,
                   "array parameters are not supported in M0; use a pointer");
+        } else if (is_plain_array_rvalue_reference(resolved)) {
+            error("E_SEMA_PARAM_ARRAY", param.location,
+                  "plain-array rvalue-reference parameters are not supported "
+                  "in M0; arrays have no value ABI");
         }
         if (!param_names.insert(param.name).second) {
             error("E_SEMA_PARAM_DUPLICATE", param.location,
@@ -594,7 +626,30 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
             error("E_SEMA_INCOMPLETE_ARRAY", SourceLocation{},
                   "array element count is unknown");
         }
+        // Remember the parsed element shape: a second resolve_type() call on
+        // the already-resolved result must not repeat the same diagnostic.
+        const bool fresh_element =
+            type->element &&
+            (type->element->kind == TypeKind::Named ||
+             type->element->kind == TypeKind::Array);
         TypePtr element = resolve_type(type->element, require_complete);
+        // M0 arrays are strictly one-dimensional. A plain array element is
+        // already rejected by the parser, but a nominal over a fixed array is
+        // syntactically a one-dimensional element that would still introduce a
+        // second array dimension. Reject it consistently here (the lowerer has
+        // the matching guard) instead of accepting in the checker and failing
+        // during lowering. `auto[]` produces an already-resolved element type
+        // and is guarded in infer_auto().
+        if (fresh_element && element &&
+            (element->kind == TypeKind::Array ||
+             (element->kind == TypeKind::Nominal &&
+              nominal_array_base(element) != nullptr))) {
+            error("E_SEMA_ARRAY_ELEMENT", SourceLocation{},
+                  "array element type " + type_name(element) +
+                      " is itself an array; M0 supports only one-dimensional "
+                      "arrays (arrays of arrays and arrays of nominal arrays "
+                      "are not supported)");
+        }
         TypePtr result = makeArray(element, type->array_size);
         result->is_const = type->is_const;
         return result;
@@ -604,6 +659,10 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
         if (result && result->kind == TypeKind::Array) {
             error("E_SEMA_FUNCTION_RETURN_ARRAY", SourceLocation{},
                   "a function type cannot return an array");
+        } else if (result && is_plain_array_rvalue_reference(result)) {
+            error("E_SEMA_FUNCTION_RETURN_ARRAY", SourceLocation{},
+                  "a function type cannot return an array rvalue reference; "
+                  "arrays have no value ABI in M0");
         }
         std::vector<TypePtr> params;
         for (const TypePtr& param : type->params) {
@@ -614,6 +673,10 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
             } else if (resolved && resolved->kind == TypeKind::Array) {
                 error("E_SEMA_FUNCTION_PARAM_ARRAY", SourceLocation{},
                       "a function type parameter cannot be an array in M0; use a pointer");
+            } else if (resolved && is_plain_array_rvalue_reference(resolved)) {
+                error("E_SEMA_FUNCTION_PARAM_ARRAY", SourceLocation{},
+                      "a function type parameter cannot be a plain-array "
+                      "rvalue reference in M0; arrays have no value ABI");
             }
             params.push_back(resolved);
         }
@@ -1066,18 +1129,26 @@ void Checker::check_initializer(TypePtr type, ExprPtr init) {
     }
 
     if (init->kind == ExprKind::InitList) {
-        if (type->kind == TypeKind::Array) {
-            if (type->array_size < 0) {
+        // A nominal over a fixed array shares the array's layout and supports
+        // aggregate initialization; validate the list against the backing
+        // array element type/count exactly like a plain array.
+        TypePtr array_type = type;
+        if (type && type->kind == TypeKind::Nominal) {
+            array_type = nominal_array_base(type);
+        }
+        if (array_type && array_type->kind == TypeKind::Array) {
+            if (array_type->array_size < 0) {
                 error("E_SEMA_ARRAY_SIZE", init->location,
                       "array size is unknown");
                 return;
             }
-            if (static_cast<int64_t>(init->args.size()) > type->array_size) {
+            if (static_cast<int64_t>(init->args.size()) >
+                array_type->array_size) {
                 error("E_SEMA_INIT_TOO_MANY", init->location,
                       "too many elements in array initializer");
             }
             for (const ExprPtr& element : init->args) {
-                check_initializer(type->element, element);
+                check_initializer(array_type->element, element);
             }
             return;
         }
@@ -2490,6 +2561,14 @@ bool Checker::infer_auto(TypePtr declared, ExprPtr initializer, TypePtr& inferre
                   "auto[] cannot infer an element type from void");
             return false;
         }
+        if (element->kind == TypeKind::Array ||
+            (element->kind == TypeKind::Nominal &&
+             nominal_array_base(element) != nullptr)) {
+            error("E_SEMA_ARRAY_ELEMENT", location,
+                  "auto[] cannot infer an array element type that is itself an "
+                  "array; M0 supports only one-dimensional arrays");
+            return false;
+        }
         TypePtr result = makeArray(element, static_cast<int64_t>(initializer->args.size()));
         result->is_const = declared->is_const;
         if (declared->element->is_const) {
@@ -2646,9 +2725,16 @@ bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
 
     if (same_type(from, to)) return true;
 
-    if (is_nominal(from) || is_nominal(to)) return false;
-
     const bool null_zero = expr->kind == ExprKind::NullLiteral && expr->null_value;
+    if (is_nominal(from) || is_nominal(to)) {
+        // A nominal over a fixed array is an aggregate zero type: `null` is
+        // its ordinary zero value (like a plain array/struct). Base-array
+        // values still require an explicit cast, so this is the only implicit
+        // conversion into a nominal array.
+        if (null_zero && is_nominal(to) && nominal_array_base(to)) return true;
+        return false;
+    }
+
     if (null_zero) {
         if (is_bool(to) || is_floating(to)) return true;
         if (to->kind == TypeKind::Char || to->kind == TypeKind::Short ||

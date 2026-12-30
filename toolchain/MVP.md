@@ -1,6 +1,6 @@
 # RunCode Compiler MVP (M0)
 
-> 状态：M0 前端与语义验证已实现并冻结；执行使用 AST 解释器；D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 111/111 M0 正例；AOT stage 2C 可原生执行 110/110 M0 run（函数值/间接调用完成，M0 正例全集）。后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（96/96）；D37 后端 stage 1、RCS1 容器 stage 1、loader/linker stage 1、D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2C 已实现；AOT 非 M0 功能尚未实现。
+> 状态：M0 前端与语义验证已实现并冻结；M0.1 语义收尾已落地（named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、host print 函数值、AOT local 生命周期与结构化 runtime error）。D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 116/116 M0 正例；AOT stage 2C 可原生执行 115/115 M0 run。后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（101/101）；D37 后端 stage 1、RCS1 容器 stage 1、loader/linker stage 1、D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2C 已实现；AOT 非 M0 功能尚未实现。
 > 本文件定义 M0 实现范围；不修改 `language/` 标准，也不定义 FFI/ABI。
 > 冻结规则见 `M0-FREEZE.md`。
 
@@ -132,18 +132,20 @@ ctest --test-dir toolchain/build --output-on-failure
   词法/语法解析
   声明、名称解析、类型检查
   AST 解释执行
-  RCIF1 lowering（全部 M0 正例 fixture 96/96；emit-rcif）
+  RCIF1 lowering（全部 M0 正例 fixture 101/101；emit-rcif）
   D37 后端 stage 1（D17→D37Function；604 项断言）
   RCS1 容器 stage 1（D37→RCSM1/RCS1；1345 项断言；emit-rcs）
   RCS1 loader/linker stage 1（654 项断言；load-rcs）
-  D37 verifier（596 项断言；111/111 M0 正例；verify-rcs）
-  AOT stage 2C（3201 项断言；110/110 M0 run；emit-aot-asm/aot）
-  D37 VM stage 2（1516 项断言；run-rcs；M0 正例 110 run + 1 check 全通过）
-  D37 JIT stage 2C（2769 项断言；run-jit-rcs；M0 正例 110/110 全通过）
+  D37 verifier（596 项断言；116/116 M0 正例；verify-rcs）
+  AOT stage 2C（3751 项断言；115/115 M0 run；emit-aot-asm/aot）
+  D37 VM stage 2（1527 项断言；run-rcs；M0 正例 115 run + 1 check 全通过）
+  D37 JIT stage 2C（2781 项断言；run-jit-rcs；M0 正例 115/115 全通过）
   宿主 print(int)
-  264 个 M0 回归测试
-  202 个 M0 conformance 条目（rule → fixture 映射）
-  3653 项 RCIF1 lowering 测试
+  M0.1：named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、
+    host print 函数值、AOT 地址可逃逸 local 生命周期、结构化 runtime error
+  299 个 M0 回归测试
+  207 个 M0 conformance 条目（rule → fixture 映射）
+  3830 项 RCIF1 lowering 测试
 
 M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 见 language/grammar/core.ebnf；M0 EBNF 只是其子集。
@@ -151,8 +153,10 @@ M0 语法子集：language/grammar/m0.ebnf
 尚未实现：
   AOT 非 M0 功能；真实 RELOCS/跨模块代码改写
   RCS1 真实 RELOCS/跨模块代码改写、debug/异常表
-  数组边界检查（运行时/JIT）；整数组 ABI 边界；rvalue array/struct targets；
-  named pointee const；host reference returns/间接 host
+  固定数组越界按 language spec 是 UB；AOT 对静态数组类型做范围诊断，
+  VM/JIT 只做 enclosing-cell 范围诊断，raw T* 无 extent/pointer provenance
+  数组 of nominal arrays（Buf[2]）按多维数组边界拒绝；plain array 仍无值 ABI
+  host reference returns 明确排除；host aggregate 参数/返回值不在 M0 host 面
   Builder、Debugger 的真实功能
   C ABI 扩展和标准库
 ```
@@ -169,18 +173,21 @@ M0 是标准核心的语言子集，不是完整语言版本 1：
   指针只支持解引用、成员访问和下标；不支持指针加减运算
   结构体类型使用裸名（Pair）；enum 成员使用 Color::Red 形式
   非 void 函数执行到末尾且未 return 时报运行期错误（main 例外）
-  数组不支持退化、传参和多维
+  数组不支持退化、传参、整体赋值和多维；nominal-over-array 作为 nominal 值支持
+  copy/参数/返回/cast/T&&；数组 of nominal arrays 仍按多维边界拒绝
   引用支持局部引用、引用参数、const 引用、引用返回、auto& 与引用折叠；
-  支持 T&& 参数/返回，但 T&& 变量、引用字段、全局引用变量仍拒绝；
+  支持 T&& 参数/返回（struct 与 nominal-array target），plain-array T&& 由 checker 拒绝；
+  T&& 变量、引用字段、全局引用变量仍拒绝；
   const T& 仍只绑定左值，不绑定临时值
   默认参数必须是编译期常量，且 M0 暂不支持引用形参的默认值
   namespace 支持嵌套/同名合并/限定查找；using/alias 尚未实现
   函数值/函数指针已支持值/指针调用、目标函数类型重载选择、
-  函数值/指针参数/返回/struct 字段；
+  函数值/指针参数/返回/struct 字段；host print 可作为函数值/&print；
+  host print 函数值为 direct host wrapper；
   不支持方法值/方法指针、calling convention、C varargs、
   返回数组的函数类型、显式函数值转 void*、nominal 函数指针调用
   class / template / lambda / exception 未实现
-  RCIF1 与 RCS1 stage 1 产物链、loader/linker stage 1、D37 verifier、D37 VM stage 2、D37 JIT stage 2C 已存在（emit-rcif / emit-rcs / load-rcs / verify-rcs / run-rcs / run-jit-rcs）；M0 正例集可由 VM 与 JIT 执行；AOT 未开始
+  RCIF1 与 RCS1 stage 1 产物链、loader/linker stage 1、D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2C 已存在（emit-rcif / emit-rcs / load-rcs / verify-rcs / run-rcs / run-jit-rcs / aot）；M0 正例集可由 VM、JIT、AOT 执行
   print(int) 是宿主符号，不是标准库
 ```
 

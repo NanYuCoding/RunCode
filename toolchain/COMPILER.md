@@ -10,19 +10,20 @@
 > struct/enum/nominal、1D 定长数组、指针、lvalue/rvalue 引用、
 > ternary/&&/|| 短接、compound/++--、sizeof、标量 null、exit、host print
 > CALL_NATIVE/IMPORTS、函数值/函数指针、运行时全局初始化、struct 按值 ABI、
-> nominal array/pointer base；M0 正例 fixture 96/96 已可 emit-rcif。
+> nominal array/pointer base；M0 正例 fixture 101/101 已可 emit-rcif。
 > D37 后端 stage 1（D17→D37Function，604 checks）、RCS1 容器 stage 1
 > （D37→RCSM1/RCS1，1345 checks，emit-rcs）、RCS1 loader/linker stage 1
-> （654 checks，load-rcs）、D37 VM stage 2（1516 checks，run-rcs；M0 正例全过）
-> 与 D37 JIT stage 2C（2769 checks，run-jit-rcs；M0 正例 110/110）、
-> D37 verifier（596 checks，verify-rcs；111/111）与 AOT stage 2C
-> （3201 checks，emit-aot-asm/aot；110/110 M0 run 原生）已实现；AOT 非 M0 功能尚未实现。
-> 整数组 ABI/边界检查、rvalue array/struct targets、named pointee const、
+> （654 checks，load-rcs）、D37 VM stage 2（1527 checks，run-rcs；M0 正例 115 run）
+> 与 D37 JIT stage 2C（2781 checks，run-jit-rcs；M0 正例 115/115）、
+> D37 verifier（596 checks，verify-rcs；116/116）与 AOT stage 2C
+> （3751 checks，emit-aot-asm/aot；115/115 M0 run 原生）已实现；AOT 非 M0 功能尚未实现。
+> M0.1 已补齐 named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、
+> host print 函数值、AOT local 生命周期与结构化 runtime error。
+> 固定数组越界按语言规范是 UB，只有部分诊断；数组 of nominal arrays 按多维边界拒绝。
 > RCS1 真实重定位/跨模块代码改写尚未实现。
 > 后端格式库（D37 ISA / D17 RCIF1 / D39 RCS1 的编码与校验）已实现；
 > D17 lowering、D37 后端、RCS1 容器 stage 1、loader/linker stage 1 与
-> D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2C 已串通；AOT 非 M0 功能尚未实现。M0 范围见
-> `MVP.md`，冻结规则见 `M0-FREEZE.md`。
+> D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2C 已串通；AOT 非 M0 功能尚未实现。M0 范围见> `MVP.md`，冻结规则见 `M0-FREEZE.md`。
 
 ## 1. 职责
 

@@ -204,3 +204,8 @@ RC-EXP-10	const_mod_zero.rc	compile-error	E_SEMA_CONST_DIV_ZERO
 RC-EXP-10	const_int_min_div.rc	compile-error	E_SEMA_CONST_OVERFLOW
 RC-EXP-10	const_long_min_div.rc	compile-error	E_SEMA_CONST_OVERFLOW
 RC-EXP-10	const_division_ok.rc	run	2
+RC-TYP-03	m01_named_const.rc	run	12
+RC-TYP-03	m01_struct_rvalue.rc	run	7
+RC-TYP-06	m01_nominal_array.rc	run	42
+RC-TYP-04	m01_host_value.rc	run	0
+RC-TYP-02	m01_pointer_to_array.rc	run	30

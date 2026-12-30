@@ -1,0 +1,4 @@
+struct S { int v; int[2] arr; }
+int take(S&& s) { return s.v + s.arr[0]; }
+S make() { S s = {3, {4, 5}}; return s; }
+int main() { return take(make()); }
