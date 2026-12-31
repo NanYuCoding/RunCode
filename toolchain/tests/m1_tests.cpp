@@ -497,12 +497,12 @@ int run_unit_cases() {
         {"class_template_rejected",
          "template<T> class C { int x; } int main() { return 0; }", false, 0,
          "E_PARSE_UNSUPPORTED_TEMPLATE"},
-        {"class_new_rejected",
-         "class C { int x; public { void f() { int* p = new int; } } } "
+        {"class_new_array_arguments_rejected",
+         "class C { int x; public { void f() { int* p = new int[2](1); } } } "
          "int main() { return 0; }",
          false, 0, "E_PARSE_UNSUPPORTED_OPERATOR"},
         {"class_delete_rejected",
-         "class C { int x; public { void f(int* p) { delete p; } } } "
+         "class C { int x; public { void f(void* p) { delete p; } } } "
          "int main() { return 0; }",
          false, 0, "E_SEMA_DELETE_TYPE"},
         {"class_nested_type_rejected",

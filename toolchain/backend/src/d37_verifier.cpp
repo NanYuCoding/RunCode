@@ -1763,9 +1763,6 @@ void Verifier::verify_instruction_fields(const LoadedFunction& fn,
     case fmt::RCSOpcode::CALL_METHOD:
     case fmt::RCSOpcode::CALL_VIRTUAL:
         fail(prefix + ": method/virtual calls are not part of M0");
-    case fmt::RCSOpcode::NEW_ARRAY:
-        fail(prefix + ": NEW_ARRAY is not part of the M1D class-object "
-             "surface (only NEW_OBJECT is supported)");
     case fmt::RCSOpcode::LOAD_FIELD:
     case fmt::RCSOpcode::STORE_FIELD:
     case fmt::RCSOpcode::LOAD_ELEM:
@@ -1836,6 +1833,11 @@ void Verifier::verify_instruction_fields(const LoadedFunction& fn,
         }
         break;
     case fmt::RCSOpcode::NEW_OBJECT:
+        if (ins.b != 0) {
+            fail(prefix + ": operand b must be 0 (got " + u64(ins.b) + ")");
+        }
+        break;
+    case fmt::RCSOpcode::NEW_ARRAY:
         if (ins.b != 0) {
             fail(prefix + ": operand b must be 0 (got " + u64(ins.b) + ")");
         }
@@ -1967,9 +1969,36 @@ Verifier::SimResult Verifier::simulate(ModuleState& st, const LoadedFunction& fn
             fail(context + ": NEW_OBJECT has no object type id");
         }
         const TypeInfo& object = resolve_type(st, ins.a, "NEW_OBJECT type");
-        if (!object.is_struct || object.type.kind != VKind::Aggregate) {
+        if (object.type.kind == VKind::Void ||
+            object.type.kind == VKind::Opaque ||
+            object.type.kind == VKind::Function) {
             fail(context + ": NEW_OBJECT type id " + u64(ins.a) +
-                 " is not a class/struct object type");
+                 " is not an allocatable object type");
+        }
+        VType address = make_address(st.index);
+        address.has_pointee = true;
+        address.pointee_module = st.index;
+        address.pointee_type_id = ins.a;
+        push(stack, address, false, fn.max_stack, context);
+        next();
+        return result;
+    }
+
+    case fmt::RCSOpcode::NEW_ARRAY: {
+        if (ins.a == 0) {
+            fail(context + ": NEW_ARRAY has no element type id");
+        }
+        const TypeInfo& element = resolve_type(st, ins.a, "NEW_ARRAY element");
+        if (element.type.kind == VKind::Void ||
+            element.type.kind == VKind::Opaque ||
+            element.type.kind == VKind::Function) {
+            fail(context + ": NEW_ARRAY element type id " + u64(ins.a) +
+                 " is not an allocatable element type");
+        }
+        const StackValue count = pop(stack, context);
+        if (count.type.kind != VKind::Int) {
+            fail(context + ": NEW_ARRAY element count is " +
+                 describe(count.type) + ", not an integer");
         }
         VType address = make_address(st.index);
         address.has_pointee = true;
@@ -1984,7 +2013,7 @@ Verifier::SimResult Verifier::simulate(ModuleState& st, const LoadedFunction& fn
         const StackValue operand = pop(stack, context);
         if (operand.type.kind != VKind::Address) {
             fail(context + ": DELETE operand is " + describe(operand.type) +
-                 ", not a class object pointer");
+                 ", not a pointer to a heap object");
         }
         if (!operand.type.has_pointee) {
             fail(context + ": DELETE operand has no statically known pointee "
@@ -1993,9 +2022,11 @@ Verifier::SimResult Verifier::simulate(ModuleState& st, const LoadedFunction& fn
         ModuleState& pointee_module = state(operand.type.pointee_module);
         const TypeInfo& pointee = resolve_type(
             pointee_module, operand.type.pointee_type_id, "DELETE pointee");
-        if (!pointee.is_struct) {
+        if (pointee.type.kind == VKind::Void ||
+            pointee.type.kind == VKind::Opaque ||
+            pointee.type.kind == VKind::Function) {
             fail(context + ": DELETE operand points at " +
-                 describe(pointee.type) + ", not a class/struct object");
+                 describe(pointee.type) + ", not a deletable object");
         }
         // A statically null DELETE is a valid no-op, so no null rejection.
         next();

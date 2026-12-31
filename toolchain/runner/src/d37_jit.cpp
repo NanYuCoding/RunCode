@@ -73,6 +73,10 @@ struct RuntimeContext {
     // M1D-B2a heap new/delete traps.
     int oom_trap = -1;
     int bad_delete_trap = -1;
+    // M1D-B2b NEW_ARRAY allocation failure (negative/overflowing count or an
+    // allocation beyond the address encoding); the cross-engine runtime code
+    // is E_RUNTIME_OUT_OF_MEMORY.
+    int array_oom_trap = -1;
     std::string dynamic_code;
     std::string dynamic_message;
 };
@@ -1341,6 +1345,7 @@ struct CompiledProgram {
     int address_trap = -1;
     int oom_trap = -1;
     int bad_delete_trap = -1;
+    int array_oom_trap = -1;
     std::vector<std::uint8_t> code;
     std::vector<FunctionRelocation> relocations;
     std::vector<std::uint64_t> function_addresses;
@@ -1664,6 +1669,46 @@ extern "C" std::uint64_t rc_d37jit_new_object(JitRuntime* rt,
     return encode_cell_address(cell->id, 0);
 }
 
+// M1D-B2b: NEW_ARRAY allocation. Count is the runtime element count (an
+// unsigned-normalized 64-bit value; a signed negative count arrives as a huge
+// value and fails the multiplication check), element_size is the D37 element
+// type's byte width. The allocation is one ordinary heap cell of exactly
+// count*element_size bytes, so ELEM_ADDR/LOAD_IND bounds checks use the cell's
+// root size and DELETE uses the same registry as NEW_OBJECT.
+extern "C" std::uint64_t rc_d37jit_new_array(JitRuntime* rt,
+                                             std::uint64_t count,
+                                             std::uint64_t element_size) {
+    if (rt == nullptr || rt->stop != 0) return 0;
+    if (element_size != 0 &&
+        count > std::numeric_limits<std::uint64_t>::max() / element_size) {
+        set_stop_trap(rt,
+                      rt->context != nullptr ? rt->context->array_oom_trap : -1);
+        return 0;
+    }
+    std::uint64_t total = count * element_size;
+    if (total == 0) total = 1;
+    if (total > kJitAddressOffsetMask) {
+        set_stop_trap(rt,
+                      rt->context != nullptr ? rt->context->array_oom_trap : -1);
+        return 0;
+    }
+    CellStore* store = static_cast<CellStore*>(rt->cells);
+    if (store == nullptr) {
+        set_stop_trap(rt,
+                      rt->context != nullptr ? rt->context->array_oom_trap : -1);
+        return 0;
+    }
+    JitCell* cell = store->add_cell(static_cast<std::size_t>(total));
+    if (cell == nullptr) {
+        set_stop_trap(rt,
+                      rt->context != nullptr ? rt->context->array_oom_trap : -1);
+        return 0;
+    }
+    cell->heap = true;
+    cell->released = false;
+    return encode_cell_address(cell->id, 0);
+}
+
 // M1D-B2a DELETE. A null pointer is a no-op (returns 1). A live heap cell at
 // offset 0 is released (returns 1); a local/global address, stale (double)
 // delete, interior pointer or unknown handle is rejected with the
@@ -1823,6 +1868,9 @@ public:
             out_.bad_delete_trap = add_trap(
                 kErrBadDelete,
                 "delete operand is not a live heap object pointer");
+            out_.array_oom_trap = add_trap(
+                "E_RUNTIME_OUT_OF_MEMORY",
+                "NEW_ARRAY allocation failed or exceeded a runtime limit");
             build_globals();
             build_functions();
             build_links();
@@ -3942,19 +3990,6 @@ private:
         }
 
         case fmt::RCSOpcode::NEW_OBJECT: {
-            const TypeMeta* meta = find_type_meta(f.module, ins.a);
-            if (meta == nullptr || !meta->is_struct) {
-                const Resolved resolved = resolve_type(f.module, ins.a);
-                if (resolved.kind == Resolved::Kind::Unsupported) {
-                    raise(D37JIT::kErrUnsupported,
-                          context + ": NEW_OBJECT type " +
-                              std::to_string(ins.a) + ": " + resolved.reason);
-                }
-                raise(D37JIT::kErrBadType,
-                      context + ": NEW_OBJECT type id " +
-                          std::to_string(ins.a) +
-                          " is not a class/struct object type");
-            }
             SType object =
                 value_type(f.module, ins.a, context + " NEW_OBJECT object");
             push_value(stack, SType::make_address(object));
@@ -3962,14 +3997,29 @@ private:
             return finish();
         }
 
+        case fmt::RCSOpcode::NEW_ARRAY: {
+            require(1);
+            const SType count = pop_value(stack, context + " NEW_ARRAY count");
+            if (!count.is_int()) {
+                raise(D37JIT::kErrBadType,
+                      context + ": NEW_ARRAY element count is " +
+                          describe_type(count) + ", not an integer");
+            }
+            SType element = value_type(f.module, ins.a,
+                                       context + " NEW_ARRAY element");
+            push_value(stack, SType::make_address(element));
+            next_successor();
+            return finish();
+        }
+
         case fmt::RCSOpcode::DELETE: {
             require(1);
             const SType operand = pop_value(stack, context + " DELETE");
-            if (!operand.is_handle()) {
+            if (!operand.is_address()) {
                 raise(D37JIT::kErrBadType,
                       context + ": DELETE operand is " +
                           describe_type(operand) +
-                          ", not a class object pointer");
+                          ", not a heap object pointer");
             }
             next_successor();
             return finish();
@@ -3977,7 +4027,6 @@ private:
 
         case fmt::RCSOpcode::CALL_METHOD:
         case fmt::RCSOpcode::CALL_VIRTUAL:
-        case fmt::RCSOpcode::NEW_ARRAY:
         case fmt::RCSOpcode::TEMP_ADDR:
         case fmt::RCSOpcode::LOAD_STATIC:
         case fmt::RCSOpcode::STORE_STATIC:
@@ -5214,14 +5263,18 @@ private:
             }
 
             case fmt::RCSOpcode::NEW_OBJECT: {
-                const TypeMeta* meta = find_type_meta(f.module, ins.a);
-                if (meta == nullptr || !meta->is_struct) {
+                const SType object = value_type(
+                    f.module, ins.a,
+                    context + " instruction " + std::to_string(idx) +
+                        " NEW_OBJECT object");
+                const std::uint64_t object_size = object.byte_size();
+                if (object_size == 0) {
                     raise(D37JIT::kErrInternal,
                           context + " instruction " + std::to_string(idx) +
-                              ": NEW_OBJECT layout was not validated");
+                              ": NEW_OBJECT object size was not validated");
                 }
                 a.mov_r64_r64(kAbiArg1, RBX);
-                a.mov_r64_imm64(kAbiArg2, meta->size);
+                a.mov_r64_imm64(kAbiArg2, object_size);
                 a.mov_r64_imm64(
                     RAX, static_cast<std::uint64_t>(
                              reinterpret_cast<std::uintptr_t>(
@@ -5230,6 +5283,31 @@ private:
                 a.test_r64_r64(RAX, RAX);
                 jcc_label(0x84, bail_label);  // je: allocation failed
                 store_slot(depth);
+                break;
+            }
+
+            case fmt::RCSOpcode::NEW_ARRAY: {
+                const SType element = value_type(
+                    f.module, ins.a,
+                    context + " instruction " + std::to_string(idx) +
+                        " NEW_ARRAY element");
+                const std::uint64_t element_size = element.byte_size();
+                if (element_size == 0) {
+                    raise(D37JIT::kErrInternal,
+                          context + " instruction " + std::to_string(idx) +
+                              ": NEW_ARRAY element size was not validated");
+                }
+                load_slot_reg(kAbiArg2, depth - 1);
+                a.mov_r64_r64(kAbiArg1, RBX);
+                a.mov_r64_imm64(kAbiArg3, element_size);
+                a.mov_r64_imm64(
+                    RAX, static_cast<std::uint64_t>(
+                             reinterpret_cast<std::uintptr_t>(
+                                 &rc_d37jit_new_array)));
+                a.call_r64(RAX);
+                a.test_r64_r64(RAX, RAX);
+                jcc_label(0x84, bail_label);  // je: allocation failed
+                store_slot(depth - 1);
                 break;
             }
 
@@ -5496,6 +5574,7 @@ struct D37JIT::Impl {
         context.address_trap = program.address_trap;
         context.oom_trap = program.oom_trap;
         context.bad_delete_trap = program.bad_delete_trap;
+        context.array_oom_trap = program.array_oom_trap;
         runtime.cells = &cell_store;
         runtime.functions = program.functions.data();
         runtime.function_count = program.functions.size();

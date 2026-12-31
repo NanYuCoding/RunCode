@@ -193,10 +193,13 @@ enum class ExprKind {
     This,
     InitList,
     // M1D-B2a: heap object allocation `new Class(args)` / `new Class` and
-    // `delete pointer`. A new expression reuses target_type (the class),
+    // `delete pointer`. M1D-B2b extends new to non-class objects and `new T[n]`.
+    // A new expression reuses target_type (the allocated object/element type),
     // args/arg_present (constructor arguments) and callee (the checker-selected
-    // constructor; null for the implicit default-construction path). A delete
-    // expression stores its pointer operand in lhs and has type void.
+    // constructor; null for the implicit default-construction path). For an
+    // array new, is_array_new is true and array_count holds the element-count
+    // expression. A delete expression stores its pointer operand in lhs and
+    // has type void.
     New,
     Delete,
 };
@@ -238,6 +241,10 @@ struct Expr {
     std::shared_ptr<Expr> third;
     std::vector<std::shared_ptr<Expr>> args;
     TypePtr target_type;
+    // M1D-B2b: `new T[n]` stores its element-count expression here and marks
+    // is_array_new; the element type is target_type.
+    std::shared_ptr<Expr> array_count;
+    bool is_array_new = false;
     FunctionDeclPtr callee;
     std::vector<unsigned char> arg_present;
     // Name expression that denotes a function (yields a function value or, under

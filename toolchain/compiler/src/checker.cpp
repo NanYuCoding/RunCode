@@ -4023,34 +4023,94 @@ TypePtr Checker::check_new(const ExprPtr& expr) {
     const SourceLocation& location = expr->location;
     TypePtr target = resolve_type(expr->target_type, true);
     expr->target_type = target;
-    if (!target || target->kind != TypeKind::Class) {
+    if (!target) {
+        error("E_SEMA_NEW_TYPE", location, "new has no target type");
+        return makePointer(makeScalar(TypeKind::Int));
+    }
+    // Class targets keep the M1D-B2a object-construction surface. Class arrays
+    // stay outside this slice: `new C[n]` is a semantic error, not an array
+    // allocation.
+    if (target->kind == TypeKind::Class) {
+        if (expr->is_array_new) {
+            error("E_SEMA_CLASS_TYPE", location,
+                  "class arrays are not supported in M1D-B2b: new " +
+                      type_name(target) + "[n] (use a class pointer or "
+                      "reference, or new C for one object)");
+            return makePointer(makeClassType(target->name));
+        }
+        if (target->is_const) {
+            error("E_SEMA_NEW_TYPE", location,
+                  "new of a const class type is not supported; new returns a "
+                  "non-const class pointer");
+            return makePointer(makeClassType(target->name));
+        }
+        auto class_it = classes_.find(target->name);
+        if (class_it == classes_.end() || !class_it->second.checked) {
+            error("E_SEMA_INCOMPLETE_TYPE", location,
+                  "class '" + target->name + "' is incomplete");
+            return makePointer(makeClassType(target->name));
+        }
+        FunctionDeclPtr selected;
+        // `new C()` and `new C` both request default construction; only
+        // arguments written between the parentheses count as explicit
+        // constructor arguments.
+        const bool has_ctor_init = !expr->args.empty();
+        if (!check_class_construction(class_it->second, location, expr->args,
+                                      expr->arg_present, target->name,
+                                      has_ctor_init, &selected)) {
+            return makePointer(makeClassType(target->name));
+        }
+        expr->callee = selected;
+        return makePointer(makeClassType(target->name));
+    }
+
+    // M1D-B2b: non-class new. void and reference targets are rejected; an
+    // array object is only spelled through the bracketed form below.
+    if (target->kind == TypeKind::Void) {
+        error("E_SEMA_NEW_TYPE", location, "new of void is not supported");
+        return makePointer(makeScalar(TypeKind::Int));
+    }
+    if (target->kind == TypeKind::Reference) {
         error("E_SEMA_NEW_TYPE", location,
-              "new requires a class type, got " + type_name(target));
-        return makePointer(makeClassType("<invalid>"));
+              "new of a reference type is not supported; new returns a "
+              "pointer to the allocated object");
+        return makePointer(makeScalar(TypeKind::Int));
+    }
+    if (target->kind == TypeKind::Function) {
+        error("E_SEMA_NEW_TYPE", location,
+              "new of a function type is not supported");
+        return makePointer(makeScalar(TypeKind::Int));
+    }
+    if (target->kind == TypeKind::Array ||
+        (target->kind == TypeKind::Nominal &&
+         nominal_array_base(target) != nullptr)) {
+        error("E_SEMA_NEW_TYPE", location,
+              "new of an array object type is not supported; use new T[n]");
+        return makePointer(target);
     }
     if (target->is_const) {
         error("E_SEMA_NEW_TYPE", location,
-              "new of a const class type is not supported; new returns a "
-              "non-const class pointer");
-        return makePointer(makeClassType(target->name));
+              "new of a const type is not supported; new returns a non-const "
+              "object pointer");
+        return makePointer(target);
     }
-    auto class_it = classes_.find(target->name);
-    if (class_it == classes_.end() || !class_it->second.checked) {
-        error("E_SEMA_INCOMPLETE_TYPE", location,
-              "class '" + target->name + "' is incomplete");
-        return makePointer(makeClassType(target->name));
+    if (expr->is_array_new) {
+        if (!expr->array_count) {
+            error("E_SEMA_ARRAY_SIZE", location,
+                  "new[] requires an element count expression");
+        } else {
+            TypePtr count = check_expr(expr->array_count);
+            if (!is_integer(count) || is_bool(count)) {
+                error("E_SEMA_ARRAY_SIZE", expr->array_count->location,
+                      "new[] element count must have an integer type, got " +
+                          type_name(count));
+            }
+        }
+    } else if (!expr->args.empty()) {
+        error("E_SEMA_NEW_TYPE", location,
+              "new of a non-class type does not take constructor arguments");
     }
-    FunctionDeclPtr selected;
-    // `new C()` and `new C` both request default construction; only arguments
-    // written between the parentheses count as explicit constructor arguments.
-    const bool has_ctor_init = !expr->args.empty();
-    if (!check_class_construction(class_it->second, location, expr->args,
-                                  expr->arg_present, target->name, has_ctor_init,
-                                  &selected)) {
-        return makePointer(makeClassType(target->name));
-    }
-    expr->callee = selected;
-    return makePointer(makeClassType(target->name));
+    return makePointer(target);
 }
 
 TypePtr Checker::check_delete(const ExprPtr& expr) {
@@ -4066,11 +4126,35 @@ TypePtr Checker::check_delete(const ExprPtr& expr) {
         return makeScalar(TypeKind::Void);
     }
     TypePtr operand = check_expr(expr->lhs);
-    if (!is_pointer(operand) || !operand->element ||
-        operand->element->kind != TypeKind::Class) {
+    if (!is_pointer(operand) || !operand->element) {
         error("E_SEMA_DELETE_TYPE", location,
-              "delete requires a pointer to a class type, got " +
+              "delete requires a pointer operand, got " +
                   type_name(operand));
+        return makeScalar(TypeKind::Void);
+    }
+    TypePtr pointee = operand->element;
+    if (pointee->kind != TypeKind::Class) {
+        // M1D-B2b unified delete: a pointer to a scalar, enum, struct, nominal
+        // alias or pointer object can name a `new` allocation. void, references,
+        // functions and array objects are not deletable targets.
+        if (pointee->kind == TypeKind::Void ||
+            pointee->kind == TypeKind::Reference ||
+            pointee->kind == TypeKind::Function ||
+            pointee->kind == TypeKind::Array ||
+            (pointee->kind == TypeKind::Nominal &&
+             nominal_array_base(pointee) != nullptr)) {
+            error("E_SEMA_DELETE_TYPE", location,
+                  "delete requires a pointer to a scalar, enum, struct, "
+                  "nominal alias, pointer or class object, got " +
+                      type_name(operand));
+            return makeScalar(TypeKind::Void);
+        }
+        if ((pointee->kind == TypeKind::Struct ||
+             pointee->kind == TypeKind::Nominal) &&
+            !pointee->is_complete) {
+            error("E_SEMA_INCOMPLETE_TYPE", location,
+                  "delete target '" + type_name(pointee) + "' is incomplete");
+        }
         return makeScalar(TypeKind::Void);
     }
     auto class_it = classes_.find(operand->element->name);

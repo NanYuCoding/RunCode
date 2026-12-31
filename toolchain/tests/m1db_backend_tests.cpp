@@ -1298,14 +1298,14 @@ int main() { return 0; }
     }
 
     const std::vector<CompileErrorCase> compile_errors = {
-        {"m1db_new_expression_rejected",
-         R"RC(int main() { int* p = new int; return 0; })RC",
+        {"m1db_new_array_arguments_rejected",
+         R"RC(int main() { int* p = new int[2](1); return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
-        // M1D-B2a implements class-object new/delete; these two positions pin
-        // the still-rejected array forms instead (same count).
+        // M1D-B2b implements non-class new and D37 NEW_ARRAY; class arrays stay
+        // rejected (E_SEMA_CLASS_TYPE) and delete[] stays a parse error.
         {"m1db_new_class_array_rejected",
          R"RC(class C { int x; public { C() : x(1) { } } } int main() { C* p = new C[2]; return 0; })RC",
-         "E_PARSE_UNSUPPORTED_OPERATOR"},
+         "E_SEMA_CLASS_TYPE"},
         {"m1db_delete_array_expression_rejected",
          R"RC(int main() { int* p = nullptr; delete[] p; return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},

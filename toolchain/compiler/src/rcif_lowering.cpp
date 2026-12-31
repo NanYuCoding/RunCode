@@ -6444,11 +6444,39 @@ bool Lowerer::emit_destructor_chain_via_pointer(
 // constructor chain runs against that pointer and the most-derived class id is
 // written before the pointer is returned as the expression value.
 bool Lowerer::lower_new_expression(const ExprPtr& expression) {
-    if (!expression->target_type ||
-        expression->target_type->kind != TypeKind::Class) {
+    if (!expression->target_type) {
         return fail(expression->location,
-                    "new expression has no class target type in the M1D-B2a "
-                    "lowering pass");
+                    "new expression has no target type in the lowering pass");
+    }
+    // M1D-B2b: non-class new. One object is zero-initialized (D17 New) or the
+    // runtime count expression is evaluated and consumed by D17 NewArray; both
+    // yield a T* without any construction calls.
+    if (expression->target_type->kind != TypeKind::Class) {
+        if (expression->target_type->kind == TypeKind::Void ||
+            expression->target_type->kind == TypeKind::Reference) {
+            return fail(expression->location,
+                        "new of void/reference is not supported in the "
+                        "M1D-B2b lowering pass");
+        }
+        const TypePtr pointer_type = makePointer(expression->target_type);
+        const std::uint64_t pointer_type_id = value_type_id(pointer_type);
+        if (failed_) return false;
+        if (expression->is_array_new) {
+            if (!expression->array_count) {
+                return fail(expression->location,
+                            "new array expression has no element count");
+            }
+            if (!lower_expression(expression->array_count)) return false;
+            emit(rcif::Opcode::NewArray, pointer_type_id);
+        } else {
+            emit(rcif::Opcode::New, pointer_type_id);
+        }
+        return !failed_;
+    }
+    if (expression->is_array_new) {
+        return fail(expression->location,
+                    "class array new expressions are not supported in "
+                    "M1D-B2b");
     }
     const ClassDecl* cls = direct_class_decl(expression->target_type);
     if (!cls) {
@@ -6541,11 +6569,19 @@ bool Lowerer::lower_delete_expression(const ExprPtr& expression) {
     if (expression->lhs->kind == ExprKind::NullLiteral) return true;
     const TypePtr& pointer_type = expression->lhs->type;
     if (!pointer_type || pointer_type->kind != TypeKind::Pointer ||
-        !pointer_type->element ||
-        pointer_type->element->kind != TypeKind::Class) {
+        !pointer_type->element) {
         return fail(expression->location,
-                    "delete requires a class pointer in the M1D-B2a lowering "
-                    "pass");
+                    "delete requires a pointer in the lowering pass");
+    }
+    // M1D-B2b: non-class delete has no destructor chain to run. The pointer is
+    // consumed by D37 DELETE, whose allocation registry rejects non-heap,
+    // stale and interior pointers with E_RUNTIME_BAD_DELETE.
+    if (pointer_type->element->kind != TypeKind::Class) {
+        if (!lower_expression(expression->lhs)) return false;
+        const std::uint64_t pointer_type_id = value_type_id(pointer_type);
+        if (failed_) return false;
+        emit(rcif::Opcode::Delete, pointer_type_id);
+        return !failed_;
     }
     const std::string static_class = pointer_type->element->name;
     const ClassDecl* cls = class_decl_by_name(static_class);

@@ -227,6 +227,7 @@ const char* opcode_name(std::uint16_t opcode) {
     case 0x3C: return "POP";
     case 0x3D: return "EXIT";
     case 0x3E: return "LOAD_FUNC";
+    case 0x3F: return "NEW_ARRAY";
     default: break;
     }
     return "UNKNOWN_D17_OPCODE";
@@ -2308,6 +2309,18 @@ bool Generator::compute_stack(const rcif::Function& function,
                 heap_used_ = true;
                 ++depth;
                 break;
+            case rcif::Opcode::NewArray:
+                if (!instruction.operands.empty()) {
+                    return malformed(context + ": NEW_ARRAY has operands");
+                }
+                if (instruction.type_ref == 0) {
+                    return malformed(context +
+                                     ": NEW_ARRAY has no result pointer type");
+                }
+                if (!need(1)) return false;
+                heap_used_ = true;
+                // count -> first-element pointer: the depth is unchanged.
+                break;
             case rcif::Opcode::Delete:
                 if (!instruction.operands.empty()) {
                     return malformed(context + ": DELETE has operands");
@@ -4272,19 +4285,89 @@ bool Generator::emit_function(const rcif::Function& function,
                                 false)) {
                     return false;
                 }
-                if (object.cat != Cat::Aggregate || !object.is_struct) {
+                if (object.cat == Cat::Void || object.cat == Cat::Opaque ||
+                    object.cat == Cat::Function || object.cat == Cat::Other) {
                     return unsupported(
-                        context + ": NEW object type is not a class/struct "
+                        context + ": NEW object type is not an allocatable "
                                   "object");
                 }
                 StackValue v = allocate(8, pointer);
                 v.type_id = instruction.type_ref;
                 v.bytes = 8;
-                // One zeroed heap object; libc calloc is the only AOT import
-                // used for class-object allocation. The runtime registry makes
-                // DELETE reject non-heap/stale pointers.
+                // One zeroed heap object (class/struct/scalar/pointer); libc
+                // calloc is the only AOT import used for heap allocation. The
+                // runtime registry makes DELETE reject non-heap/stale pointers.
                 line("mov ecx, 1");
                 line("mov edx, " + std::to_string(object.size));
+                line("call calloc");
+                line("test rax, rax");
+                line("jz .Lrc_rt_out_of_memory");
+                line("mov rcx, rax");
+                line("call .Lrc_heap_register");
+                line("test rax, rax");
+                line("jz .Lrc_rt_out_of_memory");
+                line("mov qword ptr " + mem_of_disp(v.disp) + ", rax");
+                stack.push_back(v);
+                heap_used_ = true;
+                break;
+            }
+            case rcif::Opcode::NewArray: {
+                if (!instruction.operands.empty()) {
+                    return malformed(context + ": NEW_ARRAY has operands");
+                }
+                if (instruction.type_ref == 0) {
+                    return malformed(
+                        context + ": NEW_ARRAY has no result pointer type");
+                }
+                TypeInfo pointer;
+                if (!value_type(instruction.type_ref, pointer, context,
+                                "NEW_ARRAY result", false)) {
+                    return false;
+                }
+                if (pointer.cat != Cat::Pointer) {
+                    return malformed(context +
+                                     ": NEW_ARRAY result type is not a pointer");
+                }
+                TypeInfo element;
+                if (!value_type(pointer.pointee, element, context,
+                                "NEW_ARRAY element", false)) {
+                    return false;
+                }
+                if (element.cat == Cat::Void || element.cat == Cat::Opaque ||
+                    element.cat == Cat::Function || element.cat == Cat::Other) {
+                    return unsupported(
+                        context + ": NEW_ARRAY element type is not an "
+                                  "allocatable element");
+                }
+                StackValue count;
+                if (!pop_value(count)) return false;
+                if (count.info.cat != Cat::Int) {
+                    return malformed(
+                        context + ": NEW_ARRAY element count is not an integer");
+                }
+                StackValue v = allocate(8, pointer);
+                v.type_id = instruction.type_ref;
+                v.bytes = 8;
+                // M1D-B2b: one calloc(count, element_size) allocation, exactly
+                // count elements with no header/cookie. A zero count allocates
+                // one element so the returned pointer is a real registered
+                // block (all ELEM_ADDR accesses still bounds-check against the
+                // allocated byte size). The heap registry makes DELETE reject
+                // non-heap/stale/interior pointers.
+                const std::string zero_label =
+                    function_label(plan.func_id) + "_na_zero_" +
+                    std::to_string(block.block_id) + "_" +
+                    std::to_string(index);
+                const std::uint64_t max_elements =
+                    element.size == 0 ? 0 : 0xFFFFFFu / element.size;
+                line("mov rcx, qword ptr " + mem_of_disp(count.disp));
+                line("test rcx, rcx");
+                line("jnz " + zero_label);
+                line("mov ecx, 1");
+                label(zero_label);
+                line("cmp rcx, " + std::to_string(max_elements));
+                line("ja .Lrc_rt_out_of_memory");
+                line("mov edx, " + std::to_string(element.size));
                 line("call calloc");
                 line("test rax, rax");
                 line("jz .Lrc_rt_out_of_memory");

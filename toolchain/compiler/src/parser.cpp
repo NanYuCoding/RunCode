@@ -1329,7 +1329,14 @@ TypePtr Parser::parse_type() {
         expect(TokenKind::RParen, "expected ')' after parenthesized type");
         return parse_type_suffix(std::move(inner));
     }
+    TypePtr head = parse_type_head();
+    return parse_type_suffix(std::move(head));
+}
 
+// M1D-B2b: the type specifier part of parse_type() without the trailing
+// suffixes. `new` reuses this so its own suffix parser can accept pointer and
+// reference spellings without consuming `[n]` as an array type suffix.
+TypePtr Parser::parse_type_head() {
     bool is_const = match(TokenKind::KwConst);
     bool is_unsigned = false;
     bool qualified = false;
@@ -1371,7 +1378,42 @@ TypePtr Parser::parse_type() {
     }
 
     base->is_const = is_const;
-    return parse_type_suffix(std::move(base));
+    return base;
+}
+
+// M1D-B2b: new_type = [const] new_type_atom { "*" | "&" | "&&" }. The bracket
+// suffix is deliberately not a type suffix here: `new T[n]` is the allocation
+// count, not an array-valued T. References are parsed so the checker can
+// reject them with a stable semantic diagnostic.
+TypePtr Parser::parse_new_type_suffix(TypePtr base) {
+    while (true) {
+        if (match(TokenKind::Star)) {
+            base = makePointer(std::move(base));
+            continue;
+        }
+        if (match(TokenKind::AndAnd)) {
+            base = makeReference(std::move(base), true);
+            continue;
+        }
+        if (match(TokenKind::Amp)) {
+            base = makeReference(std::move(base), false);
+            continue;
+        }
+        break;
+    }
+    return base;
+}
+
+TypePtr Parser::parse_new_type() {
+    if (check(TokenKind::LParen)) {
+        // Grouped new_type atom, e.g. `new (int*)`.
+        expect(TokenKind::LParen, "expected '('");
+        TypePtr inner = parse_type();
+        expect(TokenKind::RParen, "expected ')' after parenthesized new type");
+        return parse_new_type_suffix(std::move(inner));
+    }
+    TypePtr head = parse_type_head();
+    return parse_new_type_suffix(std::move(head));
 }
 
 TypePtr Parser::parse_base_type() {
@@ -1704,36 +1746,26 @@ ExprPtr Parser::parse_unary() {
 
     if (match(TokenKind::KwNew)) {
         const SourceLocation location = tokens_[index_ - 1].location;
-        // M1D-B2a: class-object new only. A fundamental type after `new` keeps
-        // the historical parser-level rejection (there is no M0/M1 fundamental
-        // allocation surface), and new[]/pointer/const forms are rejected here
-        // as well: only `new Class` / `new Class(args)` reaches the checker.
-        if (!check(TokenKind::Identifier)) {
-            fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
-                 "new of a fundamental type is not supported; new requires a "
-                 "class type");
-            return nullptr;
-        }
-        // Parse only the base class name: `new C(1, 2)` must not let the
-        // type parser treat `(1, 2)` as a function-type suffix.
-        TypePtr target = parse_base_type();
-        if (check(TokenKind::LBracket) || check(TokenKind::Star) ||
-            check(TokenKind::Amp) || check(TokenKind::AndAnd)) {
-            fail(location, "E_PARSE_UNSUPPORTED_OPERATOR",
-                 "new only supports a class object type; new[] and pointer/"
-                 "reference forms are not supported");
-            return nullptr;
-        }
-        if (!target || target->kind != TypeKind::Named) {
-            fail(location, "E_PARSE_UNSUPPORTED_OPERATOR",
-                 "new only supports a class object type; new[] and pointer "
-                 "forms are not supported");
-            return nullptr;
-        }
+        // M1D-B2b: new_type = [const] atom { "*" | "&" | "&&" }. The bracketed
+        // form is the allocation count, not part of T, and the checker decides
+        // which target types are legal (void/references/class arrays are
+        // rejected there).
+        TypePtr target = parse_new_type();
         auto expr = std::make_shared<Expr>();
         expr->kind = ExprKind::New;
         expr->location = location;
         expr->target_type = std::move(target);
+        if (match(TokenKind::LBracket)) {
+            expr->is_array_new = true;
+            expr->array_count = parse_expression();
+            expect(TokenKind::RBracket, "expected ']' after new array length");
+            if (check(TokenKind::LParen)) {
+                fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                     "new T[n] does not take constructor arguments");
+                return nullptr;
+            }
+            return expr;
+        }
         if (match(TokenKind::LParen)) {
             if (!check(TokenKind::RParen)) {
                 while (true) {

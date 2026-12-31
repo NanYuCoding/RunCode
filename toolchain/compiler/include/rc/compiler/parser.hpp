@@ -66,8 +66,11 @@ private:
     StmtPtr parse_exit();
 
     TypePtr parse_type();
+    TypePtr parse_type_head();
     TypePtr parse_base_type();
     TypePtr parse_type_suffix(TypePtr base);
+    TypePtr parse_new_type();
+    TypePtr parse_new_type_suffix(TypePtr base);
 
     ExprPtr parse_expression();
     ExprPtr parse_assignment();

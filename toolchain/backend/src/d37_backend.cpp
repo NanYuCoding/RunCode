@@ -40,7 +40,7 @@ const char* d17_opcode_name(std::uint16_t opcode) {
         "NEW",          "DELETE",     "CONSTRUCT",   "DESTRUCT",   "COPY",
         "MOVE",         "MAKE_RECORD", "EXTRACT",    "MAKE_ARRAY", "THROW",
         "TRY_BEGIN",    "TRY_END",    "CATCH",       "CLEANUP",    "TYPEID",
-        "POP",          "EXIT",       "LOAD_FUNC",
+        "POP",          "EXIT",       "LOAD_FUNC",   "NEW_ARRAY",
     };
     const std::size_t count = sizeof(names) / sizeof(names[0]);
     if (opcode < count) return names[opcode];
@@ -109,6 +109,7 @@ private:
                          const std::string& context);
     bool function_value_type(std::uint64_t type_id, const std::string& context);
     bool signed_integer_type(std::uint64_t type_id);
+    bool integer_type(std::uint64_t type_id);
     bool resolve_global_symbol(std::uint64_t symbol_id, std::uint32_t& index,
                                const std::string& context);
     bool resolve_function_symbol(std::uint64_t symbol_id, std::uint32_t& index,
@@ -813,6 +814,29 @@ bool Lowerer::signed_integer_type(std::uint64_t type_id) {
             return (record->flags & rcif::kTypeFlagUnsigned) == 0;
         case rcif::TypeKind::Enum:
             return (record->flags & rcif::kTypeFlagUnsigned) == 0;
+        case rcif::TypeKind::Nominal:
+            if (record->base_type_id == 0) return false;
+            current = record->base_type_id;
+            continue;
+        default:
+            return false;
+        }
+    }
+    return false;
+}
+
+bool Lowerer::integer_type(std::uint64_t type_id) {
+    std::uint64_t current = type_id;
+    for (std::size_t guard = 0; guard <= types_.types.size(); ++guard) {
+        const rcif::TypeRecord* record = find_type(current);
+        if (record == nullptr) return false;
+        switch (record->kind) {
+        case rcif::TypeKind::Char:
+        case rcif::TypeKind::Short:
+        case rcif::TypeKind::Int:
+        case rcif::TypeKind::Long:
+        case rcif::TypeKind::Enum:
+            return true;
         case rcif::TypeKind::Nominal:
             if (record->base_type_id == 0) return false;
             current = record->base_type_id;
@@ -1692,9 +1716,10 @@ bool Lowerer::translate_block(const rcif::Function& source,
             break;
         }
         case rcif::Opcode::New: {
-            // M1D-B2a: D17 New carries the result pointer type in type_ref.
-            // D37 NEW_OBJECT takes the object type id in `a` and pushes its
-            // pointer; the object is a class/struct record.
+            // M1D-B2b: D17 New carries the result pointer type in type_ref for
+            // both class and non-class objects. D37 NEW_OBJECT takes the object
+            // type id in `a` and pushes its pointer; the allocated object is
+            // zero-initialized by every engine.
             if (!check_operands(instruction, {}, context)) return false;
             if (instruction.type_ref == 0) {
                 return fail(context + ": NEW has no result pointer type id");
@@ -1704,12 +1729,14 @@ bool Lowerer::translate_block(const rcif::Function& source,
                 return false;
             }
             const rcif::TypeRecord* object = find_type(pointee);
-            if (object == nullptr ||
-                (object->kind != rcif::TypeKind::Class &&
-                 object->kind != rcif::TypeKind::Struct)) {
+            if (object == nullptr || object->kind == rcif::TypeKind::Void ||
+                object->kind == rcif::TypeKind::Reference ||
+                object->kind == rcif::TypeKind::RvalueReference ||
+                object->kind == rcif::TypeKind::Function ||
+                object->kind == rcif::TypeKind::Method) {
                 return fail(context + ": NEW object type id " +
                             std::to_string(pointee) +
-                            " is not a class/struct type");
+                            " is not an allocatable object type");
             }
             std::uint32_t a = 0;
             if (!to_u32(pointee, "NEW object type id", a)) return false;
@@ -1719,11 +1746,49 @@ bool Lowerer::translate_block(const rcif::Function& source,
             if (!push_value(stack, instruction.type_ref, context)) return false;
             break;
         }
+        case rcif::Opcode::NewArray: {
+            // M1D-B2b: D17 NewArray carries the result pointer type in type_ref
+            // and leaves the runtime element count on the stack. D37 NEW_ARRAY
+            // takes the element type id in `a` and pops that count.
+            if (!check_operands(instruction, {}, context)) return false;
+            if (instruction.type_ref == 0) {
+                return fail(context +
+                            ": NEW_ARRAY has no result pointer type id");
+            }
+            std::uint64_t element = 0;
+            if (!pointer_pointee(instruction.type_ref, element, context)) {
+                return false;
+            }
+            const rcif::TypeRecord* object = find_type(element);
+            if (object == nullptr || object->kind == rcif::TypeKind::Void ||
+                object->kind == rcif::TypeKind::Reference ||
+                object->kind == rcif::TypeKind::RvalueReference ||
+                object->kind == rcif::TypeKind::Function ||
+                object->kind == rcif::TypeKind::Method) {
+                return fail(context + ": NEW_ARRAY element type id " +
+                            std::to_string(element) +
+                            " is not an allocatable element type");
+            }
+            StackEntry count;
+            if (!pop_value(stack, count, context)) return false;
+            if (!integer_type(count.type_id)) {
+                return fail(context + ": NEW_ARRAY element count type id " +
+                            std::to_string(count.type_id) +
+                            " is not an integer type");
+            }
+            std::uint32_t a = 0;
+            if (!to_u32(element, "NEW_ARRAY element type id", a)) return false;
+            Layout layout;
+            if (!layout_of(element, layout)) return false;
+            emit(RCSOpcode::NEW_ARRAY, 0, 0, a, 0);
+            if (!push_value(stack, instruction.type_ref, context)) return false;
+            break;
+        }
         case rcif::Opcode::Delete: {
-            // M1D-B2a: DELETE frees one object of the pointer's static class.
-            // The destructor chain was already emitted by the D17 lowering;
-            // null is a runtime no-op and a non-heap/stale pointer is rejected
-            // by each engine's allocation registry.
+            // M1D-B2b: DELETE frees one object/array allocation. The destructor
+            // chain (class targets) was already emitted by the D17 lowering;
+            // null is a runtime no-op and a non-heap/stale/interior pointer is
+            // rejected by each engine's allocation registry.
             if (!check_operands(instruction, {}, context)) return false;
             if (instruction.type_ref != 0) {
                 std::uint64_t pointee = 0;
@@ -1731,12 +1796,14 @@ bool Lowerer::translate_block(const rcif::Function& source,
                     return false;
                 }
                 const rcif::TypeRecord* object = find_type(pointee);
-                if (object == nullptr ||
-                    (object->kind != rcif::TypeKind::Class &&
-                     object->kind != rcif::TypeKind::Struct)) {
+                if (object == nullptr || object->kind == rcif::TypeKind::Void ||
+                    object->kind == rcif::TypeKind::Reference ||
+                    object->kind == rcif::TypeKind::RvalueReference ||
+                    object->kind == rcif::TypeKind::Function ||
+                    object->kind == rcif::TypeKind::Method) {
                     return fail(context + ": DELETE pointee type id " +
                                 std::to_string(pointee) +
-                                " is not a class/struct type");
+                                " is not a deletable object type");
                 }
             }
             StackEntry value;
