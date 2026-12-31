@@ -14,6 +14,12 @@ RC-DEC-04.1	class_struct_params.rc	run	19
 RC-CLS-02	class_local_object.rc	run	231
 RC-TYP-03	class_ref_return.rc	run	9
 RC-CLS-02	class_check.rc	check	ok
+RC-CLS-02	class_global_default.rc	run	5
+RC-CLS-03	class_global_ctor_args.rc	run	7
+RC-CLS-02	class_global_alias.rc	run	7
+RC-CLS-02	class_global_virtual.rc	run	14
+RC-CLS-04	class_global_const.rc	run	8
+RC-CLS-03	class_global_order.rc	run	23
 M1C-SCOPE	../m1c/invalid_multiple_inheritance.rc	compile-error	E_PARSE_UNSUPPORTED_INHERITANCE
 M1C-SCOPE	../m1c/invalid_virtual_ctor.rc	compile-error	E_SEMA_VIRTUAL_CONSTRUCTOR
 M1C-SCOPE	../m1c/invalid_override_no_base.rc	compile-error	E_SEMA_OVERRIDE
@@ -24,7 +30,7 @@ M1A-SCOPE	invalid_new.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
 M1A-SCOPE	invalid_delete.rc	compile-error	E_SEMA_DELETE_TYPE
 M1A-SCOPE	invalid_class_param.rc	compile-error	E_SEMA_CLASS_PARAM
 M1A-SCOPE	invalid_class_return.rc	compile-error	E_SEMA_CLASS_RETURN
-M1A-SCOPE	invalid_class_global.rc	compile-error	E_SEMA_CLASS_GLOBAL
+M1A-SCOPE	invalid_class_global.rc	compile-error	E_SEMA_CLASS_INIT
 M1A-SCOPE	invalid_class_field.rc	compile-error	E_SEMA_CLASS_FIELD
 M1A-SCOPE	invalid_class_copy.rc	compile-error	E_SEMA_CLASS_INIT
 M1A-SCOPE	invalid_class_assign.rc	compile-error	E_SEMA_CLASS_ASSIGN

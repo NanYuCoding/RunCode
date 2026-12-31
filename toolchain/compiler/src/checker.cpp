@@ -1689,10 +1689,36 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
     variable->type = type;
     variable->is_const = type->is_const;
 
+    if (type->kind == TypeKind::Class) {
+        if (variable->init) {
+            error("E_SEMA_CLASS_INIT", variable->location,
+                  "class objects cannot be initialized with '='; use '" +
+                      type->name + " name(args);' or '" + type->name +
+                      " name;'");
+            return;
+        }
+        auto class_it = classes_.find(type->name);
+        if (class_it == classes_.end() || !class_it->second.checked) {
+            error("E_SEMA_INCOMPLETE_TYPE", variable->location,
+                  "class '" + type->name + "' is incomplete");
+            return;
+        }
+        if (functions_.count(variable->name) || globals_.count(variable->name) ||
+            enum_constants_.count(variable->name)) {
+            error("E_SEMA_GLOBAL_NAME_CONFLICT", variable->location,
+                  "global name conflicts with another symbol: " + variable->name);
+            return;
+        }
+        if (!check_constructor_call(class_it->second, variable, type->name)) return;
+        globals_[variable->name] = variable;
+        return;
+    }
+
     if (contains_class_value(type)) {
         error("E_SEMA_CLASS_GLOBAL", variable->location,
-              "class objects cannot be global variables in M1C: " + variable->name +
-                  " (a class pointer is allowed)");
+              "class objects cannot be stored by value in this global declaration: " +
+                  variable->name + " (only a single class object, a class pointer "
+                  "or a class reference is allowed)");
         return;
     }
 

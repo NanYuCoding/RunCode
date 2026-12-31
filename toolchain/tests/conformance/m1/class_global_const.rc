@@ -1,0 +1,9 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+    }
+}
+const C g(8);
+int main() { return g.get(); }

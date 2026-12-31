@@ -1,0 +1,10 @@
+int base = 3;
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+    }
+}
+C g(base + 4);
+int main() { return g.get(); }

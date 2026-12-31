@@ -75,8 +75,9 @@
 //     methods, constructors/destructors, single inheritance and virtual
 //     dispatch are therefore covered through the lowered form; a materialized
 //     vtable/typeinfo slot and D17 Method records are still rejected.  Class
-//     arrays, class-object globals by value and class values passed/returned/
-//     copied by value remain checker rejections (M1D-B2b);
+//     arrays and class values passed/returned/copied by value remain checker
+//     rejections (M1D-B2b); class-object globals by value are constructed by
+//     the hidden module init function;
 //   * internal local/global addresses and FIELD_ADDR/ELEM_ADDR offsets
 //     (LOAD_FIELD/STORE_FIELD/LOAD_ELEM/STORE_ELEM are not emitted by the
 //     current D17 lowering and remain rejected).
@@ -260,10 +261,10 @@
 //     aliases/target segments, non-print host imports and DEPENDS/cross-module
 //     linking; host::print remains integer-only;
 //   * multi-dimensional/zero-length arrays, arrays of arrays and arrays of
-//     references (the M0 lowering emits fixed 1D arrays only).  Class arrays,
-//     class-object globals by value, and class values passed/returned/copied by
-//     value remain checker rejections (M1D-B2b) and are not part of the AOT
-//     surface.  Arrays of function values are laid out as 8-byte elements by
+//     references (the M0 lowering emits fixed 1D arrays only).  Class arrays
+//     and class values passed/returned/copied by value remain checker
+//     rejections (M1D-B2b) and are not part of the AOT surface.  Arrays of
+//     function values are laid out as 8-byte elements by
 //     the D17 type table (the M0 checker rejects such source declarations, so
 //     this is only reachable through hand-built IR).
 //

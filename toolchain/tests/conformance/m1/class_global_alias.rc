@@ -1,0 +1,16 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+C g(1);
+C* p = &g;
+C& r = g;
+int main() {
+    p->set(4);
+    r.set(r.get() + 3);
+    return g.get();
+}

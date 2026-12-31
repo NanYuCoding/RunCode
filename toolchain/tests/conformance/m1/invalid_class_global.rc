@@ -1,4 +1,4 @@
-// expected: E_SEMA_CLASS_GLOBAL
+// expected: E_SEMA_CLASS_INIT
 class C { int x; }
-C g;
+C g = { };
 int main() { return 0; }

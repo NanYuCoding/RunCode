@@ -330,17 +330,30 @@ void Parser::parse_top_level() {
              "constructors and destructors inline in the class body");
     }
     if (check(TokenKind::LParen)) {
-        FunctionDeclPtr function = parse_function(std::move(type), name.text, location);
-        TopDecl top;
-        top.kind = TopKind::Function;
-        top.location = location;
-        top.function = std::move(function);
-        program_.declarations.push_back(std::move(top));
-        return;
+        // M1D-B2b: a top-level class-name declaration followed by '(' is a
+        // direct-initialized class-object global (`C g(args);`) unless the
+        // parenthesized list starts like a parameter list (`C f(int v)`,
+        // `C f(C v)`, `C f()`). A type name cannot start an argument
+        // expression, so the first-token test is unambiguous.
+        const bool class_object_global =
+            type && type->kind == TypeKind::Named &&
+            class_names_.count(type->name) != 0 &&
+            index_ + 1 < tokens_.size() &&
+            tokens_[index_ + 1].kind != TokenKind::RParen &&
+            !is_type_token_at(index_ + 1);
+        if (!class_object_global) {
+            FunctionDeclPtr function = parse_function(std::move(type), name.text, location);
+            TopDecl top;
+            top.kind = TopKind::Function;
+            top.location = location;
+            top.function = std::move(function);
+            program_.declarations.push_back(std::move(top));
+            return;
+        }
     }
 
     VariableDeclPtr variable = parse_variable(std::move(type), name.text, location, true, true,
-                                              false);
+                                              true);
     TopDecl top;
     top.kind = TopKind::Variable;
     top.location = location;
@@ -607,6 +620,7 @@ void Parser::parse_class() {
     decl->short_name = name.text;
     decl->location = name.location;
     type_names_.insert(qualified);
+    class_names_.insert(qualified);
 
     if (check(TokenKind::Semicolon)) {
         fail(current().location, "E_PARSE_UNSUPPORTED_CLASS_FORWARD",

@@ -100,6 +100,10 @@ private:
     Program& program_;
     std::size_t index_ = 0;
     std::unordered_set<std::string> type_names_;
+    // M1D-B2b: class names need a separate set at top level so `C g(args);`
+    // is parsed as a direct-initialized global object rather than a function
+    // declaration (`C g(int)` still parses as a function).
+    std::unordered_set<std::string> class_names_;
     std::vector<std::string> namespace_stack_;
 };
 

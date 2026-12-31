@@ -10424,10 +10424,86 @@ void test_incomplete_pointer_targets() {
     }
 }
 
+void test_class_object_global_lowering() {
+    Lowered lowered = lower_source(
+        "class C {\n"
+        "    int x;\n"
+        "    public {\n"
+        "        C(int v) : x(v) { }\n"
+        "        int get() const { return x; }\n"
+        "    }\n"
+        "}\n"
+        "C g(5);\n"
+        "int main() { return g.get(); }\n");
+    if (!expect_lowered(lowered, "class-object global with argument constructor")) {
+        return;
+    }
+    const rcif::GlobalTable globals = lowered.parsed.globals();
+    const rcif::IrModule module = lowered.parsed.ir();
+    const rcif::TypeTable types = lowered.parsed.types();
+    const rcif::StringTable strings = lowered.parsed.strings();
+    CHECK(globals.globals.size() == 1);
+    if (globals.globals.size() == 1) {
+        const rcif::Global& global = globals.globals[0];
+        CHECK(global.init_kind == rcif::GlobalInitKind::Function);
+        CHECK(global.init_ref == static_cast<std::uint64_t>(module.functions.size()));
+        const rcif::TypeRecord* record = types.find(global.type_id);
+        CHECK(record != nullptr && record->kind == rcif::TypeKind::Class);
+        if (record) {
+            // Class globals keep non-const storage (constructors receive C*);
+            // the type record carries the declared field and no method items.
+            CHECK(record->flags == 0);
+            std::size_t fields = 0;
+            bool has_x = false;
+            for (const rcif::TypeItem& item : record->items) {
+                if (item.role != rcif::TypeItemRole::Field) continue;
+                ++fields;
+                if (item.name_ref < strings.size() &&
+                    strings.at(static_cast<std::uint32_t>(item.name_ref)) ==
+                        "x") {
+                    has_x = true;
+                }
+            }
+            CHECK(fields == 1);
+            CHECK(has_x);
+        }
+    }
+    CHECK(module.functions.size() >= 2);
+    if (!module.functions.empty()) {
+        const rcif::Function& hidden = module.functions.back();
+        CHECK(hidden.symbol_id == 0);
+        CHECK(count_opcode(hidden, rcif::Opcode::AddrGlobal) >= 1);
+        CHECK(count_opcode(hidden, rcif::Opcode::Call) >= 1);
+    }
+    {
+        Lowered virtual_lowered = lower_source(
+            "class B {\n"
+            "    public {\n"
+            "        virtual int f() const { return 1; }\n"
+            "    }\n"
+            "}\n"
+            "B b;\n"
+            "int main() { return b.f(); }\n");
+        if (expect_lowered(virtual_lowered,
+                           "virtual class-object global class-id store")) {
+            const rcif::IrModule virtual_module = virtual_lowered.parsed.ir();
+            CHECK(!virtual_module.functions.empty());
+            if (!virtual_module.functions.empty()) {
+                const rcif::Function& hidden = virtual_module.functions.back();
+                CHECK(hidden.symbol_id == 0);
+                CHECK(count_opcode(hidden, rcif::Opcode::AddrGlobal) >= 1);
+                CHECK(count_opcode(hidden, rcif::Opcode::AddrField) >= 1);
+                CHECK(count_opcode(hidden, rcif::Opcode::Store) >= 1);
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main() {
     test_return_42();
+    test_class_object_global_lowering();
     test_main_fallthrough();
     test_nonvoid_fallthrough();
     test_arithmetic_and_call();
