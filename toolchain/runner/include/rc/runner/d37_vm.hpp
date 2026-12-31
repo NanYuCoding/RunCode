@@ -1,12 +1,13 @@
 #ifndef RC_RUNNER_D37_VM_HPP
 #define RC_RUNNER_D37_VM_HPP
 
-// D37 stage-2 bytecode VM (M0 execution surface).
+// D37 stage-2 bytecode VM (M0 execution surface plus the M1D-B2a class-object
+// heap surface).
 //
 // This executes the D37 instruction streams of a program produced by the RCS1
 // loader/linker (rc::backend::load_and_link_rcs).  It is a plain interpreter:
 // there is no JIT, no AOT and no code rewriting.  Stage 2 covers the complete
-// M0 positive execution surface:
+// M0 positive execution surface and the M1D-B2a class-object heap surface:
 //
 //   * stack / locals / globals: NOP, PUSH_NULL, PUSH_CONST, LOAD_LOCAL,
 //     STORE_LOCAL, LOAD_GLOBAL, STORE_GLOBAL, DUP, POP, SWAP, LOAD_FUNC.
@@ -61,20 +62,25 @@
 //
 // Stage-2 limits (rejected with E_D37_VM_UNSUPPORTED or a stable specific
 // error, never a crash):
-//   * no heap/object lifetime: NEW_OBJECT, NEW_ARRAY, DELETE, DESTROY, COPY,
-//     MOVE, CHECK_NULL, SIZE_OF, static locals/globals and the direct
+//   * M1D-B2a adds NEW_OBJECT/DELETE for class/struct objects (heap-owned
+//     cells); NEW_ARRAY, DESTROY, COPY, MOVE, CHECK_NULL, SIZE_OF, static
+//     locals/globals and the direct
 //     LOAD_FIELD/STORE_FIELD/LOAD_ELEM/STORE_ELEM/TEMP_ADDR forms are not
 //     implemented.  The M0 D17 lowering uses field/element *addresses* plus
 //     LOAD_IND/STORE_IND, which are implemented; the direct forms are not
 //     emitted by it.
-//   * no method/virtual calls, checked arithmetic (flags bit 1), nonzero aux
-//     operands, exceptions, destructors, templates/classes or other non-M0
-//     instructions.
+//   * CALL_METHOD/CALL_VIRTUAL, checked arithmetic (flags bit 1), nonzero aux
+//     operands, exceptions, D37 DESTROY, templates and other non-M0
+//     instructions remain rejected.  M1D source-level methods, constructors/
+//     destructors and virtual dispatch execute through lowered hidden member
+//     functions and generated class-id dispatchers, not through CALL_METHOD/
+//     CALL_VIRTUAL or the D37 DESTROY opcode.
 //   * Type/Const/Global imports remain rejected before execution; only
 //     function imports (resolved cross-module, or the unresolved host::print)
 //     are executed.  host::print is the only bound host function.
 //   * array bounds are the root cell's layout size; there is no pointer
-//     arithmetic beyond ELEM_ADDR/field indexing and no heap allocation.
+//     arithmetic beyond ELEM_ADDR/field indexing.  Heap allocation exists only
+//     as the M1D-B2a NEW_OBJECT class/struct object path.
 //   * address encoding limits: 32-bit cell id and 24-bit byte offset (a cell
 //     larger than 16 MiB cannot be field/element addressed); a function
 //     handle has a 24-bit module index and a 32-bit function index.

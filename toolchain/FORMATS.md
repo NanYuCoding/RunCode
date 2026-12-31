@@ -314,8 +314,9 @@ magic suffix = 1
   toolchain/tests/{isa,rcif,rcs,rcif_lowering,d37_backend,rcs_emitter}_tests.cpp
 
 未实现：
-  AOT 非 M0 功能（method/虚调用/heap/异常/static/checked 等）
-  签名块、缓存布局
+  M1D-B2b class arrays/new[]/delete[]、class-object globals by value、class 按值
+  参数/返回/字段/拷贝、完整 vtable/typeinfo
+  异常/static/checked/TLS；签名块、缓存布局
   RCS1 真实 RELOCS/跨模块代码改写、Debug/异常表
 ```
 
@@ -375,16 +376,19 @@ D17 RCIF1：
   M0.1 已补 named pointee const、struct/nominal-array T&&、host print 函数值；
   plain array still no value ABI；数组 of nominal arrays 按多维数组边界拒绝；
   固定数组越界按语言规范是 UB，只有部分诊断（AOT 静态数组类型、VM/JIT cell/负索引）；
-  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 161/161 M0 正例；AOT stage 2C 已覆盖 160/160 M0 run，AOT 非 M0 功能尚未实现
+  M1A-M1D-B2a 的 class/object 前端与后端 surface 已接入（class/struct 聚合、隐藏
+  成员函数、class-id dispatch、class-object heap new/delete；见 M1.md）
+  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 161/161 M0 正例；AOT stage 2C 已覆盖 160/160 M0 run；M1D-B2b class value surface 与完整 vtable/typeinfo 尚未实现
   D37 backend stage 1：D17→D37Function 已实现（619 checks；JMP/JZ/JNZ target 放 a、
   CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6；可达 D17 UNREACHABLE 且前一条不是
   EXIT 时发射 D37 UNREACHABLE=68，前一条是 EXIT 的结构项仍丢弃）；RCS1 stage 1 已把
   D37Function/D37Module 编码为 RCSM1 模块与 RCS1 容器（1345 checks；emit-rcs）；RCS1 loader/
   linker stage 1 已实现（654 checks；load-rcs；目标选择/符号/imports/init 顺序）；
   D37 VM stage 2 已实现（1615 checks；run-rcs；M0 正例 160 run + 1 check 全通过）；
-  D37 JIT stage 2C（2954 checks；run-jit-rcs；M0 正例 160/160 全通过；resolved Func imports）；
-  D37 verifier 已实现（612 checks；161/161 M0 正例；verify-rcs）；
-  AOT stage 2C 已实现（4405 checks；emit-aot-asm/aot；160/160 M0 run 原生）；AOT 非 M0 功能未实现
+  D37 JIT stage 2C（2954 checks；run-jit-rcs；M0 正例 160 run + 1 check 全通过；resolved Func imports）；
+  D37 verifier 已实现（641 checks；161/161 M0 正例；verify-rcs；含 M1D-B2a class-object 校验）；
+  AOT stage 2C 已实现（4405 checks；emit-aot-asm/aot；160/160 M0 run 原生；含 M1D-B2a class surface）；
+  AOT/JIT/VM/verifier 的 M1D-B2b、完整 vtable/typeinfo 与异常/static/checked 仍未实现
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
   UNREACHABLE，非 void 函数隐式末尾也用可达 UNREACHABLE 表示 M0 F1 陷阱；
   CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
@@ -417,7 +421,8 @@ RCS1 stage 1（编译器产物链，中间阶段）：
   CONST/TYPES/GLOBALS 复用 D17 编码；NAMES 为 D17 strings 原样拼接 + 限定 import
   名；SYMBOLS 为 D39 SymbolEntry（函数 def_offset 指向函数头；global/type/const
   def_offset 暂为 0）；IMPORTS 名 provider::name；D39 模块/容器由格式库重校验。
-  仍未实现：JIT/AOT、debug、异常表、真实 RELOCS/跨模块代码改写。
+  该 stage 1 范围不含 JIT/AOT；它们已由 D37 JIT stage 2C 与 AOT stage 2C 另行实现。
+  仍未实现：debug、异常表、真实 RELOCS/跨模块代码改写。
 ```
 
 ```text
@@ -430,8 +435,8 @@ RCS1 loader/linker stage 1：
   其他未解析 import 报错；重复强符号/循环依赖报错；非空 RELOCS 拒绝。
   初始化顺序：manifest 依赖拓扑，ready 时按 (init_rank, module_id) 稳定选择；
   每个模块收集 GLOBALS init_kind=Function 的 init_ref（D37 函数 id）。
-  未做：JIT/代码执行、真实 relocs/跨模块 CALL_EXT 改写、类型布局/ABI 运行时、
-  debug/异常表。
+  该 stage 1 不做 JIT/代码执行（D37 VM/JIT stage 2C 另行实现）；未做：真实
+  relocs/跨模块 CALL_EXT 改写、类型布局/ABI 运行时、debug/异常表。
 ```
 
 ```text
@@ -442,8 +447,12 @@ D37 VM stage 2：
   host::print 与已解析跨模块 Func import、EXIT、CONVERT、边界/空指针错误。
   运行时以 cell id + offset 的 8B address handle 表示指针；函数 handle 为
   module+function；cells 在 run 内按 M0 shared_ptr 语义保留。
-  仍不实现：JIT stage 2/AOT、部分 D37 验证器/异常/static/checked、heap/new/delete、
-  方法/虚调用、Type/Const/Global imports、debug/真实 RELOCS 跨模块代码改写。
+  已支持 M1D-B2a：NEW_OBJECT/DELETE 的 class-object heap、隐藏成员函数调用与
+  class-id virtual dispatch（由 lowering 生成的隐藏函数完成；CALL_METHOD/
+  CALL_VIRTUAL 仍拒绝）。
+  仍不实现：NEW_ARRAY、CALL_METHOD/CALL_VIRTUAL、异常/static/checked、Type/Const/
+  Global imports、debug/真实 RELOCS 跨模块代码改写。JIT stage 2 与 AOT 是独立执行链，
+  不属于 VM 的组成部分。
 ```
 
 ```text
@@ -459,9 +468,11 @@ D37 JIT stage 2C：
   returns/globals、FIELD_ADDR/ELEM_ADDR + cell/negative bounds、聚合/函数值 ABI、host::print、
   隐藏 init、EXIT；指向 local/global 的地址为 run 内保留的 cell；未取址 local
   用帧内缓冲。
-  仍拒绝（非 M0 范围）：CALL_METHOD/CALL_VIRTUAL、NEW/DELETE/COPY/MOVE/DESTROY/
-  CHECK_NULL/SIZE_OF、static/TLS、checked、异常、非 print host、resolved
-  cross-module Global/Type/Const imports 等。整程序任一函数超范围则拒绝（不回退 VM）。
+  已支持 M1D-B2a：NEW_OBJECT/DELETE 的 class-object heap、隐藏成员函数、class-id
+  virtual dispatch（lowering 不发射 CALL_METHOD/CALL_VIRTUAL）。
+  仍拒绝：CALL_METHOD/CALL_VIRTUAL、NEW_ARRAY、COPY/MOVE/DESTROY/CHECK_NULL/SIZE_OF、
+  static/TLS、checked、异常、非 print host、resolved cross-module Global/Type/Const
+  imports 等。整程序任一函数超范围则拒绝（不回退 VM）。
 ```
 
 ```text
@@ -471,8 +482,11 @@ D37 预执行 verifier：
   覆盖：全选模块/函数、TypeTable 布局、常量/global/init、完整 CFG/类型/栈
   dataflow、locals/globals/address、aggregate field/elem/stride、CALL/CALL_EXT/
   CALL_INDIRECT/LOAD_FUNC/function values、入口候选、flags/aux；不执行代码。
-  仍拒绝：method/virtual、heap、static、checked、未实现 opcode、非 M0 类型/常量；
-  动态索引 bounds 仍由 VM/JIT 运行时检查。
+  已支持 M1D-B2a：NEW_OBJECT/DELETE（struct/class 对象）、隐藏成员函数调用与
+  class-id dispatch 产生的普通指令。
+  仍拒绝：CALL_METHOD/CALL_VIRTUAL、NEW_ARRAY、struct/class 的 method/nested 类型项、
+  D17 base_type_id 继承记录、virtual/override/vtable 类型标志、static、checked、
+  未实现 opcode、非 M0 类型/常量；动态索引 bounds 仍由 VM/JIT 运行时检查。
 ```
 
 ```text
@@ -482,7 +496,7 @@ AOT stage 2C：
   RunCodeCompiler aot <src> <out.exe>：D17 -> 汇编 -> 系统 gcc 驱动组装/链接（便利路径）。
   RunCodeBuilder link <obj>... -o <exe> / build <src> -o <exe>：系统链接/端到端编排。
   自研 D17→x64 代码生成；生成 exe 无 JIT/VM/字节码；只依赖 libc
-  printf/exit/write/calloc；C main 包装运行隐藏 init 后调用用户 main。
+  printf/exit/write/calloc/free；C main 包装运行隐藏 init 后调用用户 main。
   支持 M0 正例全集：整数/布尔/float/double、struct/class/array、指针/引用/
   rvalue-ref、函数值/函数指针/LOAD_FUNC/CALL_INDIRECT、aggregate/float/ref 签名、
   locals/params/returns/globals、字段/元素布局、直接/间接 CALL/递归、host::print、
@@ -491,18 +505,26 @@ AOT stage 2C：
   CALL_INDIRECT 由函数值静态签名校验 argc/参数/返回，复用内部 ABI；运行时
   校验函数目标（null/数据/内部地址 trap）。
   AOT M0.1：ADDR_LOCAL/aggregate local 在调用入口 calloc 到进程保留的稳定堆块，
-  逃逸指针/引用不会随帧弹出失效；runtime error 写 stderr 的
+  逃逸指针/引用不会随帧弹出失效；这些堆块到进程退出才释放，内存随 activation
+  次数增长（审计限制 F5，见 MVP §7）。runtime error 写 stderr 的
   `runtime error[CODE]: message` 并以 1 退出（DIV_ZERO/OVERFLOW/SHIFT/
-  FLOAT_TO_INT/NULL/BOUNDS/NULL_FUNCTION/BAD_FUNCTION/INTERNAL/OUT_OF_MEMORY）。
+  FLOAT_TO_INT/NULL/BOUNDS/NULL_FUNCTION/BAD_FUNCTION/NO_RETURN/BAD_DELETE/INTERNAL/OUT_OF_MEMORY）。
   固定数组越界按 M0 是 UB；AOT 只对静态数组类型做检查，raw T* 无 extent。
-  仍拒绝（非 M0）：CALL_METHOD、method/nested/virtual/inheritance、heap、异常、
-  static/TLS、checked、非 print imports 等；arrays of nominal arrays 按多维数组拒绝。
+  已支持 M1D-B2a：class/struct 聚合与由 lowering 展平的继承布局、隐藏成员函数、
+  class-id virtual dispatch、NEW_OBJECT/DELETE（live-heap registry + libc free）。
+  仍拒绝：CALL_METHOD（D17 无 CALL_VIRTUAL）、Method 类型记录、D17 base_type_id
+  继承记录、virtual/override/final/vtable 类型标志、NEW_ARRAY/CONSTRUCT/DESTRUCT、异常、
+  static/TLS、checked、非 print imports 等；构造/析构由 lowering 的隐藏函数调用完成，
+  不发射 CONSTRUCT/DESTRUCT opcode；M1D-B2b class arrays/class-object globals/
+  by-value/copy 与完整 vtable/typeinfo 仍由 checker 拒绝；arrays of nominal arrays
+  按多维数组拒绝。
 ```
 
 ```text
 当前完整链路：format -> D17 lowerer -> D37 backend -> RCS1 emitter ->
 RCS1 loader/linker stage 1 -> D37 verifier -> D37 VM stage 2 / D37 JIT stage 2C；
 另有 D17 -> AOT stage 2C 原生 x64 exe。可产 .rci/.rcs、load/verify/run-rcs、
-run-jit-rcs 执行完整 M0 正例集；AOT 也可原生执行 160/160 M0 run。M0 默认 run
-仍走 AST 解释器。
+run-jit-rcs 执行完整 M0 正例集；AOT 也可原生执行 160/160 M0 run。上述执行链也
+适用于 M1A-M1D-B2a 的 class/object 后端面（见 M1.md）；M1D-B2b 仍拒绝。M0 默认
+run 仍走 AST 解释器。
 ```

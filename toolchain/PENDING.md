@@ -63,10 +63,13 @@ tmp sweep 时机
 ```
 
 ```text
-仍然未定：
-  语义级验证（类型/栈/调用签名）
-  JIT 映射
+已实现（不再待定）：
+  D37 verifier 对 M0/M1D 可发射代码的类型/栈/调用签名验证
+  D37 VM/JIT/AOT 对 M0/M1D 可发射代码的映射
+仍然未定/未实现：
+  未实现 opcode（checked、异常、static/TLS 等）的语义与映射
   异常/边界行为
+  完整 ISA 覆盖
 ```
 
 ## 4. 宿主 API 迁移
@@ -263,7 +266,10 @@ ISA 数值表：已冻结（见 §3）
 ```text
 标准库另见 stdlib/PENDING.md
 M0 前端、类型检查与 AST 解释器已实现并冻结（见 MVP.md、M0-FREEZE.md）；
-RCIF1/RCS1 格式库已实现；AOT object/Builder link/build 已实现；编译器 lowering、模块装载与真实 Debugger 仍待完成
+RCIF1/RCS1 格式库、D17 lowering、D37 backend、RCS1 loader/linker stage 1、
+D37 verifier、D37 VM/JIT、AOT、Builder object/link/build 与 M1A-M1D-B2a
+class/object 后端面均已实现。仍未实现：M1D-B2b class value surfaces、完整
+vtable/typeinfo、真实 RELOCS/跨模块代码改写、Debug/异常表与真实 Debugger。
 ```
 
 ## 12. RCIF1 类型/IR 剩余缺口
@@ -304,7 +310,8 @@ RCIF1/RCS1 格式库已实现；AOT object/Builder link/build 已实现；编译
   M0.1 named pointee const（checker const-lvalue + D17 const TypeRecord）
   M0.1 nominal-over-array 值 ABI（copy/赋值/参数/返回/cast/T&&；Buf[2] 多维拒绝）
   M0.1 host print 函数值 wrapper；AOT addressable local heap 生命周期与结构化 runtime error
-  M0 audit validation：M4 不完整类型（含 opaque 后端降级）、M5/M6 枚举比较/范围/++/复合赋值、M7 整结构赋值 const 字段、M8 零长/void 元素数组、M9-M12 float/整数转换与复合赋值、M13 switch case 转换、M14 指针 ==/!= 类型兼容、M15 指针规范地址相等、M16 大 unsigned long 字面量、M17 auto[N] 显式上界、M18 局部 grouped type（E_SEMA_* 诊断；456 回归/317 conformance）
+  M0 audit validation：M4 不完整类型（含 opaque 后端降级；rvalue-ref return 到 never-completed 目标仍 lowering 拒绝）、M5/M6 枚举比较/范围/++/复合赋值、M7 整结构赋值 const 字段、M8 零长/void 元素数组、M9-M12 float/整数转换与复合赋值、M13 switch case 转换、M14 指针 ==/!= 类型兼容、M15 指针规范地址相等（M0 Array/Struct；Class 布局未覆盖）、M16 大 unsigned long 字面量（仅直接目标；算术/一元不传播隐式无符号目标，负数大常量拒绝）、M17 auto[N] 显式上界、M18 局部 grouped type（需初始化器；`(int) x;` 仍为 cast）（E_SEMA_* 诊断；456 回归/317 conformance；F3/F4/F5 见 M0-COVERAGE §3.3）
+  M1A-M1D-B2a class/object 前端与 D17/D37/RCS1/VM/JIT/AOT 后端面（class/struct records、隐藏成员函数、class-id dispatch、class-object heap new/delete；见 M1.md）
   D17 lowering 已覆盖 M0 全部正例 fixture 161/161
   M0 F1：非 void 函数隐式末尾 → 可达 D17 UNREACHABLE → D37 UNREACHABLE(68)
     → VM/JIT/AOT E_RUNTIME_NO_RETURN；main 隐式 0 与 void RET 不变
@@ -312,9 +319,9 @@ RCIF1/RCS1 格式库已实现；AOT object/Builder link/build 已实现；编译
   RCS1 容器 stage 1：D37→RCSM1/RCS1（1345 checks；emit-rcs）
   RCS1 loader/linker stage 1：目标选择/符号/imports/init 顺序（654 checks；load-rcs）
   D37 VM stage 2：M0 正例全集（aggregate/指针/引用/函数值/全局初始化；1615 checks；run-rcs）
-  D37 JIT stage 2C：函数值/间接调用；完整 M0 正例 160/160（2954 checks；run-jit-rcs）；resolved Func imports
-  D37 verifier：完整预执行验证（612 checks；161/161 M0 正例；verify-rcs）
-  AOT stage 2C：D17→Windows x64 原生 exe（4405 checks；160/160 M0 run；函数值/间接调用；M0.1 lifetime/error）
+  D37 JIT stage 2C：函数值/间接调用；完整 M0 正例 160 run + 1 check（2954 checks；run-jit-rcs）；resolved Func imports
+  D37 verifier：完整预执行验证（641 checks；161/161 M0 正例；verify-rcs；含 M1D-B2a class-object 校验）
+  AOT stage 2C：D17→Windows x64 原生 exe（4405 checks；160/160 M0 run；函数值/间接调用；M0.1 lifetime/error；M1D-B2a class surface）
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E
 ```
 
@@ -326,7 +333,8 @@ RCIF1/RCS1 格式库已实现；AOT object/Builder link/build 已实现；编译
     enclosing-cell/负索引诊断，raw T* 无 extent/pointer provenance
     host reference returns 明确排除；host aggregate 参数/返回值不在 M0 host 面
     RCS1 真实重定位/跨模块代码改写、debug/异常表；
-    AOT 非 M0 功能；真实 RELOCS/跨模块代码改写；
+    M1D-B2b class arrays/class-object globals/by-value/copy、new[]/delete[]、完整 vtable/typeinfo；
+    真实 RELOCS/跨模块代码改写；
     Debugger；
     named TypeRecord 的其余 flags/visibility 语义；TypeSymbol 等 TYPES 元数据未完成
   未使用的不可表示命名类型会被跳过、使用时才拒绝
