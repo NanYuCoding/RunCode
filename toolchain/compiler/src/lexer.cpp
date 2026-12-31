@@ -1,6 +1,7 @@
 #include "rc/compiler/lexer.hpp"
 
 #include <cerrno>
+#include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <unordered_map>
@@ -493,7 +494,23 @@ Token Lexer::scan_number() {
         char* end = nullptr;
         errno = 0;
         token.float_value = std::strtod(numeric.c_str(), &end);
-        if (errno == ERANGE || end == numeric.c_str() || *end != '\0') {
+        // ERANGE also fires for nonzero subnormal results (for example
+        // 1e-320 in double). Those are valid finite literals, so only an
+        // overflow to infinity or a nonzero literal that underflows all the
+        // way to zero is rejected here. Target float overflow/underflow is
+        // diagnosed later, when the unique target type is known.
+        bool nonzero_significand = false;
+        for (const char digit : numeric) {
+            if (digit == 'e' || digit == 'E') break;
+            if (digit >= '1' && digit <= '9') {
+                nonzero_significand = true;
+                break;
+            }
+        }
+        const bool underflowed_to_zero =
+            errno == ERANGE && token.float_value == 0.0 && nonzero_significand;
+        if (end == numeric.c_str() || *end != '\0' ||
+            !std::isfinite(token.float_value) || underflowed_to_zero) {
             error("E_LEX_BAD_NUMBER", token.location, "invalid floating literal");
         }
         token.kind = TokenKind::FloatLiteral;

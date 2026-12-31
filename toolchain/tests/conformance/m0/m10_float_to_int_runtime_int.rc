@@ -1,0 +1,6 @@
+// M10: a runtime double-to-int conversion at 2^31 is out of range.
+int main() {
+    double d = 2147483648.0;
+    int i = (int)d;
+    return i;
+}

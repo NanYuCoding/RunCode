@@ -1,0 +1,7 @@
+// M12: int += long has a long result and narrows back to int.
+int main() {
+    int i = 1;
+    long l = 2;
+    i += l;
+    return i;
+}

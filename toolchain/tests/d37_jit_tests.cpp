@@ -1061,9 +1061,9 @@ void test_floating_point() {
         "return (int)f + (int)d - 7; }",
         7, {}, "int to float/double");
     expect_source_value(
-        "int main() { double d = 300.9; char c = (char)d; short s = (short)d; "
+        "int main() { double d = 100.9; char c = (char)d; short s = (short)d; "
         "return (int)c + (int)s; }",
-        88, {}, "double to char/short");
+        200, {}, "double to char/short");
     expect_source_value(
         "int main() { unsigned int u = 4000000000; double d = (double)u; "
         "return (d > 3999999999.0) ? 1 : 0; }",
@@ -1074,13 +1074,28 @@ void test_floating_point() {
         "return ((u / 1000000000) == 4) ? 1 : 0; }",
         1, {}, "double to unsigned int");
     expect_source_value(
-        "int main() { double d = -1.5; unsigned int u = (unsigned int)d; "
-        "return (int)(u >> 31); }",
-        1, {}, "negative double to unsigned int");
+        "int main() { unsigned long u = 9223372036854775808; "
+        "double d = (double)u; return (d == 9223372036854775808.0) ? 1 : 0; }",
+        1, {}, "unsigned long to double stays positive");
     expect_source_value(
         "int main() { unsigned long u = 9223372036854775808; "
-        "double d = (double)u; return (d < 0.0) ? 1 : 0; }",
-        1, {}, "unsigned long to double uses the signed bit pattern");
+        "float f = (float)u; return (f > 0.0) ? 1 : 0; }",
+        1, {}, "unsigned long to float stays positive");
+    expect_source_runtime_error(
+        "int main() { double d = -1.5; unsigned int u = (unsigned int)d; "
+        "return (int)(u >> 31); }",
+        "E_RUNTIME_FLOAT_TO_INT", "negative double to unsigned int");
+    expect_source_runtime_error(
+        "int main() { double d = 300.9; char c = (char)d; return (int)c; }",
+        "E_RUNTIME_FLOAT_TO_INT", "double to char out of range");
+    expect_source_runtime_error(
+        "int main() { double d = 9223372036854775808.0; long l = (long)d; "
+        "return (int)l; }",
+        "E_RUNTIME_FLOAT_TO_INT", "2^63 to signed long out of range");
+    expect_source_runtime_error(
+        "int main() { double d = 18446744073709551616.0; "
+        "unsigned long u = (unsigned long)d; return (int)u; }",
+        "E_RUNTIME_FLOAT_TO_INT", "2^64 to unsigned long out of range");
     expect_source_value(
         "int main() { long l = -1234567890123; double d = (double)l; "
         "return (d < -1234567890000.0) ? 1 : 0; }",

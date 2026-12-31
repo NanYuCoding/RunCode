@@ -1,0 +1,5 @@
+// M9: an explicit cast target is still the literal's unique float target.
+int main() {
+    float f = (float)1e-100;
+    return (int)f;
+}

@@ -1371,6 +1371,139 @@ int main() {
         {"m4_incomplete_sizeof",
          "struct S; int main() { return (int)sizeof(S); }",
          false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        // M9: a unique float target rejects literal overflow and nonzero
+        // underflow to zero, including through an explicit cast target.
+        // Subnormal results remain valid and a no-target literal is double.
+        {"m9_float_literal_overflow",
+         "int main() { float f = 1e100; return (int)f; }",
+         false, 0, "E_SEMA_INITIALIZER_TYPE"},
+        {"m9_float_literal_negative_overflow",
+         "int main() { float f = -1e100; return (int)f; }",
+         false, 0, "E_SEMA_INITIALIZER_TYPE"},
+        {"m9_float_literal_underflow",
+         "int main() { float f = 1e-100; return (int)f; }",
+         false, 0, "E_SEMA_INITIALIZER_TYPE"},
+        {"m9_float_literal_cast_overflow",
+         "int main() { float f = (float)1e100; return (int)f; }",
+         false, 0, "E_SEMA_CAST"},
+        {"m9_float_literal_cast_underflow",
+         "int main() { float f = (float)1e-100; return (int)f; }",
+         false, 0, "E_SEMA_CAST"},
+        {"m9_double_subnormal",
+         "int main() { double d = 1e-320; auto x = 1e-320; "
+         "return d > 0.0 && x > 0.0 && sizeof(d) == 8 && sizeof(x) == 8 ? 1 : 0; }",
+         true, 1},
+        {"m9_float_subnormal",
+         "int main() { float f = 1e-40; return f > 0.0 ? 1 : 0; }",
+         true, 1},
+        {"m9_double_underflow_zero",
+         "int main() { double d = 1e-400; return (int)d; }",
+         false, 0, "E_LEX_BAD_NUMBER"},
+
+        // M10: float-to-integer casts check the target integer type's own
+        // range (signed, unsigned, unsigned long), rejecting NaN at runtime;
+        // known constants are diagnosed at compile time. In-range values keep
+        // truncating toward zero.
+        {"m10_float_to_int_runtime_char",
+         "int main() { double d = 300.9; char c = (char)d; return (int)c; }",
+         true, 0, nullptr, "E_RUNTIME_FLOAT_TO_INT"},
+        {"m10_float_to_int_runtime_int",
+         "int main() { double d = 2147483648.0; int i = (int)d; return i; }",
+         true, 0, nullptr, "E_RUNTIME_FLOAT_TO_INT"},
+        {"m10_float_to_int_runtime_negative_unsigned",
+         "int main() { double d = -1.5; unsigned int u = (unsigned int)d; "
+         "return (int)u; }",
+         true, 0, nullptr, "E_RUNTIME_FLOAT_TO_INT"},
+        {"m10_float_to_int_runtime_unsigned_long",
+         "int main() { double d = 18446744073709551616.0; "
+         "unsigned long u = (unsigned long)d; return (int)u; }",
+         true, 0, nullptr, "E_RUNTIME_FLOAT_TO_INT"},
+        {"m10_float_to_int_runtime_nan",
+         "int main() { double z = 0.0; double n = z / z; int i = (int)n; return i; }",
+         true, 0, nullptr, "E_RUNTIME_FLOAT_TO_INT"},
+        {"m10_float_to_int_constant_range",
+         "int main() { int x = (int)1e100; return x; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+        {"m10_float_to_int_constant_char",
+         "int main() { char c = (char)300.0; return (int)c; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+        {"m10_float_to_int_constant_unsigned_negative",
+         "int main() { unsigned int u = (unsigned int)(-1.0); return (int)u; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+        {"m10_float_to_int_constant_unsigned_long_high",
+         "int main() { unsigned long u = (unsigned long)18446744073709551616.0; "
+         "return (int)u; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+        {"m10_float_to_int_constant_unsigned_long_ok",
+         "int main() { unsigned long u = (unsigned long)9223372036854775808.0; "
+         "return (u >> 63) == 1 ? 1 : 0; }",
+         true, 1},
+        {"m10_float_to_int_in_range_truncation",
+         "int main() { double d = 2.9; int i = (int)d; double h = -2.9; "
+         "long l = (long)h; return i == 2 && l == -2 ? 1 : 0; }",
+         true, 1},
+        {"m10_float_to_int_long_min_ok",
+         "int main() { double d = -9223372036854775808.0; long l = (long)d; "
+         "return l == -9223372036854775807 - 1 ? 1 : 0; }",
+         true, 1},
+        {"m10_float_to_int_unsigned_long_2p63_ok",
+         "int main() { double d = 9223372036854775808.0; "
+         "unsigned long u = (unsigned long)d; return (u >> 63) == 1 ? 1 : 0; }",
+         true, 1},
+
+        // M11: unsigned long to float/double uses the unsigned value, including
+        // rounding at 2^64, instead of the signed bit pattern.
+        {"m11_unsigned_long_to_double",
+         "int main() { unsigned long u = 9223372036854775808; "
+         "double d = (double)u; return d == 9223372036854775808.0 ? 1 : 0; }",
+         true, 1},
+        {"m11_unsigned_long_to_float",
+         "int main() { unsigned long u = 9223372036854775808; "
+         "float f = (float)u; return f > 0.0 ? 1 : 0; }",
+         true, 1},
+        {"m11_unsigned_long_rounding",
+         "int main() { unsigned long u = 9223372036854775808; "
+         "u = u + 9223372036854775807; double d = (double)u; "
+         "float f = (float)u; "
+         "return d == 18446744073709551616.0 && f == 18446744073709551616.0 ? 1 : 0; }",
+         true, 1},
+        {"m11_signed_long_to_double",
+         "int main() { long l = -1234567890123; double d = (double)l; "
+         "return d < -1234567890000.0 ? 1 : 0; }",
+         true, 1},
+
+        // M12: a compound assignment is checked like `a = a op b`. Narrowing
+        // results are rejected; widening/same-width results stay valid and the
+        // target lvalue is evaluated once.
+        {"m12_compound_narrow_char",
+         "int main() { char c = 1; c += 2; return (int)c; }",
+         false, 0, "E_SEMA_COMPOUND_TYPE"},
+        {"m12_compound_narrow_int",
+         "int main() { int i = 1; long l = 2; i += l; return i; }",
+         false, 0, "E_SEMA_COMPOUND_TYPE"},
+        {"m12_compound_narrow_unsigned_int",
+         "int main() { int i = 1; unsigned int u = 2; i += u; return i; }",
+         false, 0, "E_SEMA_COMPOUND_TYPE"},
+        {"m12_compound_narrow_float",
+         "int main() { float f = 1.0; f += 0.5; return (int)f; }",
+         false, 0, "E_SEMA_COMPOUND_TYPE"},
+        {"m12_compound_widening_unsigned",
+         "int main() { unsigned long ul = 9223372036854775808; long step = 1; "
+         "ul += step; return (ul >> 63) == 1 ? 1 : 0; }",
+         true, 1},
+        {"m12_compound_unsigned_rhs",
+         "int main() { unsigned int u = 5; u += -1; return (int)u; }",
+         true, 4},
+        {"m12_compound_common_type",
+         "int main() { int i = 3; i += 2; long l = 4; l += i; "
+         "double d = 1.5; d += 2; unsigned int u = 5; u += 2; "
+         "return i + (int)l + (int)d + (int)u + 3; }",
+         true, 27},
+        {"m12_compound_eval_once",
+         "int calls = 0; int value() { calls = calls + 1; return 2; } "
+         "int main() { int x = 1; x += value(); "
+         "return calls * 10 + x; }",
+         true, 13},
     };
 
     for (const TestCase& test : cases) {

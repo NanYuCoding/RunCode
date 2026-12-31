@@ -1,0 +1,5 @@
+// M9: a nonzero literal that underflows a float target to zero is rejected.
+int main() {
+    float f = 1e-100;
+    return (int)f;
+}

@@ -1,0 +1,6 @@
+// M10: a runtime double at 2^64 is outside the unsigned long range.
+int main() {
+    double d = 18446744073709551616.0;
+    unsigned long u = (unsigned long)d;
+    return (int)u;
+}

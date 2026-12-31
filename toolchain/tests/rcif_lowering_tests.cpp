@@ -7399,10 +7399,24 @@ void test_compound_assignment_lowering() {
         }
     }
     {
+        // M12: char += int has an int common type and is a narrowing target
+        // conversion, exactly like `c = c + 2`, so the front end rejects it.
         Lowered lowered = lower_source(
             "int main() { char c = 1; c += 2; c -= 1; c *= 3; c /= 2; "
             "c %= 2; c &= 7; c |= 8; c ^= 1; c <<= 1; c >>= 1; return c; }");
-        expect_lowered(lowered, "compound assignment narrow target conversions");
+        CHECK(!lowered.compile_ok);
+        expect_compile_rejected(
+            "compound assignment narrow target conversions",
+            "int main() { char c = 1; c += 2; c -= 1; c *= 3; c /= 2; "
+            "c %= 2; c &= 7; c |= 8; c ^= 1; c <<= 1; c >>= 1; return c; }",
+            "E_SEMA_COMPOUND_TYPE");
+    }
+    {
+        // Valid widening/same-width compound results still lower.
+        Lowered lowered = lower_source(
+            "int main() { long l = 1; l += 2; unsigned int u = 1; u += 2; "
+            "double d = 1.0; d += 2.0; return (int)(l + (long)u + (long)d); }");
+        expect_lowered(lowered, "compound assignment widening/same-width result");
     }
     {
         Lowered lowered = lower_source(

@@ -767,18 +767,49 @@ Value Interpreter::Impl::convert(Value value, TypePtr to) {
         if (value.kind == ValueKind::Bool) return make_int(to, value.integer != 0 ? 1 : 0);
         if (value.kind == ValueKind::Int) return make_int(to, value.integer);
         if (value.kind == ValueKind::Float) {
-            if (!std::isfinite(value.floating) ||
-                value.floating < static_cast<double>(std::numeric_limits<int64_t>::min()) ||
-                value.floating >= 9223372036854775808.0) {
+            // M10: truncate toward zero, but reject NaN and any value outside
+            // the target integer type's own range (including unsigned targets,
+            // unsigned long and negative values for unsigned targets).
+            const double number = value.floating;
+            const int64_t bits = integer_bits(to);
+            if (!std::isfinite(number)) {
                 fail("E_RUNTIME_FLOAT_TO_INT", "float-to-integer conversion is out of range");
             }
-            return make_int(to, static_cast<int64_t>(value.floating));
+            if (to->is_unsigned) {
+                const double upper =
+                    std::ldexp(1.0, static_cast<int>(bits));
+                if (number < 0.0 || number >= upper) {
+                    fail("E_RUNTIME_FLOAT_TO_INT",
+                         "float-to-integer conversion is out of range");
+                }
+                return make_int(to, static_cast<int64_t>(static_cast<uint64_t>(number)));
+            }
+            const double bound = std::ldexp(1.0, static_cast<int>(bits - 1));
+            if (number < -bound || number >= bound) {
+                fail("E_RUNTIME_FLOAT_TO_INT", "float-to-integer conversion is out of range");
+            }
+            return make_int(to, static_cast<int64_t>(number));
         }
         fail("E_RUNTIME_CONVERT", "cannot convert " + type_name(value.type) + " to " + type_name(to));
     }
 
     if (is_floating(to)) {
-        if (value.kind == ValueKind::Int) return make_float(to, static_cast<double>(value.integer));
+        if (value.kind == ValueKind::Int) {
+            // M11: convert the source integer according to its own signedness.
+            // Unsigned long values above INT64_MAX must stay positive.
+            if (value.type && value.type->is_unsigned) {
+                const int64_t bits = integer_bits(value.type);
+                if (bits >= 64) {
+                    return make_float(
+                        to, static_cast<double>(static_cast<uint64_t>(value.integer)));
+                }
+                const uint64_t mask = (uint64_t{1} << bits) - 1;
+                return make_float(
+                    to, static_cast<double>(
+                            static_cast<uint64_t>(value.integer) & mask));
+            }
+            return make_float(to, static_cast<double>(value.integer));
+        }
         if (value.kind == ValueKind::Float) return make_float(to, value.floating);
         if (value.kind == ValueKind::Bool) return make_float(to, value.integer != 0 ? 1.0 : 0.0);
         fail("E_RUNTIME_CONVERT", "cannot convert " + type_name(value.type) + " to " + type_name(to));

@@ -1,0 +1,5 @@
+// M9: a float target rejects a literal that overflows to infinity.
+int main() {
+    float f = 1e100;
+    return (int)f;
+}

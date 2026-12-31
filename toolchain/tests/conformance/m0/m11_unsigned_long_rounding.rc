@@ -1,0 +1,10 @@
+// M11: 2^64-1 rounds to 2^64 in both double and float without going negative.
+int main() {
+    unsigned long u = 9223372036854775808;
+    u = u + 9223372036854775807;
+    double d = (double)u;
+    float f = (float)u;
+    if (d != 18446744073709551616.0) { return 1; }
+    if (f != 18446744073709551616.0) { return 2; }
+    return 1;
+}

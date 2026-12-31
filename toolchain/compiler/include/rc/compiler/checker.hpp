@@ -215,6 +215,7 @@ private:
     TypePtr common_type(TypePtr a, TypePtr b) const;
     int integer_rank(TypePtr type) const;
     bool can_implicit(const ExprPtr& expr, TypePtr to) const;
+    bool can_implicit_numeric(TypePtr from, TypePtr to) const;
     bool can_explicit_cast(TypePtr from, TypePtr to) const;
     bool require_bool(const ExprPtr& expr, const std::string& context);
     bool require_integer(const ExprPtr& expr, const std::string& context);

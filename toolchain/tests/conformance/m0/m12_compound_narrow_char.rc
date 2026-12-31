@@ -1,0 +1,7 @@
+// M12: char += int has an int result and is a narrowing target conversion,
+// exactly like char c = c + 2.
+int main() {
+    char c = 1;
+    c += 2;
+    return (int)c;
+}

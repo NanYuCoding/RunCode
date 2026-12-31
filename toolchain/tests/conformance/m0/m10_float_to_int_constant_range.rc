@@ -1,0 +1,6 @@
+// M10: a known floating constant outside the target integer range is a
+// compile-time error.
+int main() {
+    int x = (int)1e100;
+    return x;
+}

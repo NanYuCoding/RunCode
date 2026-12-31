@@ -857,7 +857,7 @@ void test_aot_runtime_arithmetic_traps() {
         "    print(222);\n"
         "    return v + 77;\n"
         "}\n",
-        "111", "222", "jbe .Lrc_rt_float_to_int", "E_RUNTIME_FLOAT_TO_INT",
+        "111", "222", "jae .Lrc_rt_float_to_int", "E_RUNTIME_FLOAT_TO_INT",
         "float-to-integer conversion is out of range");
     check_aot_runtime_trap(
         "runtime_float_to_int_low",
@@ -869,6 +869,40 @@ void test_aot_runtime_arithmetic_traps() {
         "    return v + 77;\n"
         "}\n",
         "111", "222", "jb .Lrc_rt_float_to_int", "E_RUNTIME_FLOAT_TO_INT",
+        "float-to-integer conversion is out of range");
+    // M10: the target integer type's own width is checked, not just int64.
+    check_aot_runtime_trap(
+        "runtime_float_to_char_high",
+        "int main() {\n"
+        "    double d = 300.9;\n"
+        "    print(111);\n"
+        "    char v = (char)d;\n"
+        "    print(222);\n"
+        "    return v + 77;\n"
+        "}\n",
+        "111", "222", "jae .Lrc_rt_float_to_int", "E_RUNTIME_FLOAT_TO_INT",
+        "float-to-integer conversion is out of range");
+    check_aot_runtime_trap(
+        "runtime_float_to_unsigned_negative",
+        "int main() {\n"
+        "    double d = -1.5;\n"
+        "    print(111);\n"
+        "    unsigned int v = (unsigned int)d;\n"
+        "    print(222);\n"
+        "    return (int)v + 77;\n"
+        "}\n",
+        "111", "222", "jb .Lrc_rt_float_to_int", "E_RUNTIME_FLOAT_TO_INT",
+        "float-to-integer conversion is out of range");
+    check_aot_runtime_trap(
+        "runtime_float_to_unsigned_long_high",
+        "int main() {\n"
+        "    double d = 18446744073709551616.0;\n"
+        "    print(111);\n"
+        "    unsigned long v = (unsigned long)d;\n"
+        "    print(222);\n"
+        "    return (int)v + 77;\n"
+        "}\n",
+        "111", "222", "jae .Lrc_rt_float_to_int", "E_RUNTIME_FLOAT_TO_INT",
         "float-to-integer conversion is out of range");
 }
 
@@ -1456,7 +1490,7 @@ int main() {
     print((int)(back * 2.0));
     char c = 65;
     print((int)(double)c);
-    double nd = -1.5;
+    double nd = 1.5;
     print((int)(unsigned int)nd);
     print((int)(sizeof(float) + sizeof(double)));
     return 0;
@@ -3663,7 +3697,7 @@ void test_generated_float_code_surface() {
     CHECK(assembly.find(".long 0x3dcccccd") != std::string::npos);
     CHECK(assembly.find(".quad 0x3fb999999999999a") != std::string::npos);
     for (const char* marker : {"cvtsd2ss", "cvtss2sd", "addsd", "ucomisd",
-                               "cvttsd2si", "jbe .Lrc_rt_float_to_int",
+                               "cvttsd2si", "jae .Lrc_rt_float_to_int",
                                "jb .Lrc_rt_float_to_int"}) {
         CHECK(assembly.find(marker) != std::string::npos);
     }

@@ -489,14 +489,30 @@ Value convert_scalar(const Value& value, const SemType& target) {
         case SemKind::Float:
         case SemKind::Double: {
             const double number = bits_double(value.bits);
-            if (!std::isfinite(number) ||
-                number < static_cast<double>(std::numeric_limits<std::int64_t>::min()) ||
-                number >= 9223372036854775808.0) {
+            const unsigned width = target.width == 0 ? 64u : target.width;
+            if (!std::isfinite(number)) {
                 throw Failure{kErrFloatToInt,
                               "float-to-integer conversion is out of range"};
             }
-            return make_int_value(target,
-                                  static_cast<std::uint64_t>(static_cast<std::int64_t>(number)));
+            if (target.is_unsigned) {
+                const double upper =
+                    std::ldexp(1.0, static_cast<int>(width));
+                if (number < 0.0 || number >= upper) {
+                    throw Failure{kErrFloatToInt,
+                                  "float-to-integer conversion is out of range"};
+                }
+                return make_int_value(target,
+                                      static_cast<std::uint64_t>(number));
+            }
+            const double bound =
+                std::ldexp(1.0, static_cast<int>(width - 1));
+            if (number < -bound || number >= bound) {
+                throw Failure{kErrFloatToInt,
+                              "float-to-integer conversion is out of range"};
+            }
+            return make_int_value(
+                target,
+                static_cast<std::uint64_t>(static_cast<std::int64_t>(number)));
         }
         default:
             throw Failure{kErrConvert, std::string("cannot convert ") +
@@ -509,11 +525,26 @@ Value convert_scalar(const Value& value, const SemType& target) {
         switch (value.type.kind) {
         case SemKind::Bool:
             return make_float_value(target, value.bits != 0 ? 1.0 : 0.0);
-        case SemKind::Int:
-            // This deliberately follows the M0 interpreter: the stored
-            // integer bit pattern is interpreted as a signed 64-bit value.
-            return make_float_value(
-                target, static_cast<double>(static_cast<std::int64_t>(value.bits)));
+        case SemKind::Int: {
+            // M11: convert the stored integer according to its declared
+            // signedness. Unsigned long values above INT64_MAX stay positive.
+            const unsigned width =
+                value.type.width == 0 ? 64u : value.type.width;
+            double converted = 0.0;
+            if (value.type.is_unsigned) {
+                if (width >= 64) {
+                    converted = static_cast<double>(value.bits);
+                } else {
+                    const std::uint64_t mask =
+                        (std::uint64_t{1} << width) - 1;
+                    converted = static_cast<double>(value.bits & mask);
+                }
+            } else {
+                converted = static_cast<double>(
+                    static_cast<std::int64_t>(value.bits));
+            }
+            return make_float_value(target, converted);
+        }
         case SemKind::Float:
         case SemKind::Double:
             return make_float_value(target, bits_double(value.bits));
