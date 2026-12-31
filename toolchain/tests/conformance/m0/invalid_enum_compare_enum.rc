@@ -1,0 +1,9 @@
+// Expected: E_SEMA_COMPARE_TYPE.
+enum A { X }
+enum B { Y }
+
+int main() {
+    A a = A::X;
+    B b = B::Y;
+    return a != b ? 1 : 2;
+}

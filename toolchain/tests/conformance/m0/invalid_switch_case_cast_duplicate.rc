@@ -1,0 +1,12 @@
+// Expected: E_SEMA_CASE_DUPLICATE.
+int main() {
+    int x = 44;
+    switch (x) {
+    case (char)300:
+        return 1;
+    case 44:
+        return 2;
+    default:
+        return 3;
+    }
+}

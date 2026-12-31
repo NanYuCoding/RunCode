@@ -1,0 +1,9 @@
+int main() {
+    char c = 100;
+    switch (c) {
+    case 100:
+        return 9;
+    default:
+        return 0;
+    }
+}

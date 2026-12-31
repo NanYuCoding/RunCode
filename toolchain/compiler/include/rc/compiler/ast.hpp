@@ -421,6 +421,9 @@ using ClassDeclPtr = std::shared_ptr<ClassDecl>;
 struct EnumMember {
     std::string name;
     int64_t value = 0;
+    // Set by the parser when an omitted (auto-incremented) value no longer
+    // fits int64_t, so the checker can diagnose it without overflowing.
+    bool value_overflow = false;
     SourceLocation location;
 };
 

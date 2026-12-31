@@ -1,0 +1,8 @@
+enum Color { Red, Green }
+
+int main() {
+    Color c = Color::Red;
+    int n = c;
+    if ((int)c == 0 && c == (Color)0 && n == 0) { return 7; }
+    return 0;
+}

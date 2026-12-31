@@ -1127,6 +1127,131 @@ int main() {
          "return p == q ? 1 : 0; }",
          true, 1},
 
+        // M5: enum comparisons are limited to the same enum type. Mixing an
+        // enum with an integer or another enum requires an explicit cast.
+        {"m5_enum_compare_integer",
+         "enum Color { Red, Green }\n"
+         "int main() { Color c = Color::Red; return c == 0 ? 1 : 2; }",
+         false, 0, "E_SEMA_COMPARE_TYPE"},
+        {"m5_enum_compare_other_enum",
+         "enum A { X } enum B { Y }\n"
+         "int main() { A a = A::X; B b = B::Y; return a != b ? 1 : 2; }",
+         false, 0, "E_SEMA_COMPARE_TYPE"},
+        {"m5_enum_relational_integer",
+         "enum Color { Red, Green }\n"
+         "int main() { Color c = Color::Red; return c < 1 ? 1 : 2; }",
+         false, 0, "E_SEMA_RELATIONAL_TYPE"},
+        {"m5_enum_relational_other_enum",
+         "enum A { X } enum B { Y }\n"
+         "int main() { A a = A::X; B b = B::Y; return a < b ? 1 : 2; }",
+         false, 0, "E_SEMA_RELATIONAL_TYPE"},
+        {"m5_enum_same_compare_ok",
+         "enum E { A, B, C }\n"
+         "int main() { E a = E::A; E c = E::C; "
+         "if (a == c) { return 1; } if (!(a != c)) { return 2; } "
+         "if (!(a < c)) { return 3; } if (!(a <= c)) { return 4; } "
+         "if (c > a && c >= a) { return 9; } return 0; }",
+         true, 9},
+        {"m5_enum_cast_compare_ok",
+         "enum Color { Red, Green }\n"
+         "int main() { Color c = Color::Red; int n = c; "
+         "if ((int)c == 0 && c == (Color)0 && n == 0) { return 7; } return 0; }",
+         true, 7},
+
+        // M6: enum values (including auto-incremented ones) must fit the
+        // underlying int representation, and enum ++/-- or compound
+        // assignment cannot bypass the explicit integer-to-enum conversion.
+        {"m6_enum_value_too_large",
+         "enum E { A = 2147483648 }\nint main() { return 0; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+        {"m6_enum_value_too_small",
+         "enum E { A = -2147483649 }\nint main() { return 0; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+        {"m6_enum_auto_increment_overflow",
+         "enum E { A = 2147483647, B }\nint main() { return 0; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+        {"m6_enum_auto_increment_int64_overflow",
+         "enum E { A = 9223372036854775807, B }\nint main() { return 0; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+        {"m6_enum_value_range_boundary_ok",
+         "enum E { A = -2147483648, B = 2147483646, C }\n"
+         "int main() { return E::C == (E)2147483647 ? 3 : 0; }",
+         true, 3},
+        {"m6_enum_increment_requires_cast",
+         "enum E { A, B }\n"
+         "int main() { E e = E::A; e++; return (int)e; }",
+         false, 0, "E_SEMA_INCDEC_TYPE"},
+        {"m6_enum_prefix_increment_requires_cast",
+         "enum E { A, B }\n"
+         "int main() { E e = E::A; ++e; return (int)e; }",
+         false, 0, "E_SEMA_INCDEC_TYPE"},
+        {"m6_enum_compound_assign_requires_cast",
+         "enum E { A, B }\n"
+         "int main() { E e = E::A; e += E::B; return (int)e; }",
+         false, 0, "E_SEMA_COMPOUND_TYPE"},
+        {"m6_enum_compound_assign_integer",
+         "enum E { A, B }\n"
+         "int main() { E e = E::A; e += 1; return (int)e; }",
+         false, 0, "E_SEMA_COMPOUND_TYPE"},
+        {"m6_enum_explicit_update_ok",
+         "enum E { A, B }\n"
+         "int main() { E e = E::A; e = (E)((int)e + 1); "
+         "if (e == E::B) { return 5; } return 0; }",
+         true, 5},
+
+        // M13: switch case constants are converted in the switch's contextual
+        // type after explicit casts; duplicates are detected on converted
+        // values and labels that do not fit that type are rejected.
+        {"m13_switch_case_cast_truncation",
+         "int main() { int x = 44; switch (x) { "
+         "case (char)300: return 7; default: return 0; } }",
+         true, 7},
+        {"m13_switch_case_cast_expression",
+         "int main() { int x = 45; switch (x) { "
+         "case (char)300 + 1: return 6; default: return 0; } }",
+         true, 6},
+        {"m13_switch_case_cast_duplicate",
+         "int main() { int x = 44; switch (x) { "
+         "case (char)300: return 1; case 44: return 2; default: return 3; } }",
+         false, 0, "E_SEMA_CASE_DUPLICATE"},
+        {"m13_switch_case_range_invalid",
+         "int main() { char c = 1; switch (c) { "
+         "case 300: return 1; default: return 0; } }",
+         false, 0, "E_SEMA_CASE_TYPE"},
+        {"m13_switch_case_char_literal_ok",
+         "int main() { char c = 100; switch (c) { "
+         "case 100: return 9; default: return 0; } }",
+         true, 9},
+        {"m13_switch_case_enum_same_ok",
+         "enum E { A, B }\n"
+         "int main() { E e = E::B; switch (e) { "
+         "case E::A: return 1; case E::B: return 2; default: return 3; } }",
+         true, 2},
+        {"m13_switch_case_enum_cast_duplicate",
+         "enum E { A, B }\n"
+         "int main() { E e = E::A; switch (e) { "
+         "case E::A: return 1; case (E)0: return 2; default: return 3; } }",
+         false, 0, "E_SEMA_CASE_DUPLICATE"},
+        {"m13_switch_case_enum_integer_invalid",
+         "enum E { A, B }\n"
+         "int main() { E e = E::A; switch (e) { "
+         "case 0: return 1; default: return 0; } }",
+         false, 0, "E_SEMA_CASE_TYPE"},
+        {"m13_switch_case_enum_cast_ok",
+         "enum E { A, B }\n"
+         "int main() { E e = E::B; switch (e) { "
+         "case (E)1: return 8; default: return 0; } }",
+         true, 8},
+        {"m13_switch_case_other_enum_invalid",
+         "enum E { A, B } enum F { X }\n"
+         "int main() { E e = E::A; switch (e) { "
+         "case F::X: return 1; default: return 0; } }",
+         false, 0, "E_SEMA_CASE_TYPE"},
+        {"m13_switch_case_fallthrough_default_ok",
+         "int main() { int x = 1; int r = 0; switch (x) { "
+         "case 1: r += 1; case 2: r += 2; break; default: r = 100; } return r; }",
+         true, 3},
+
         // M17: only auto[] infer its bound. An explicit auto[N] is rejected,
         // including when the initializer count would have matched or differed.
         {"m17_auto_array_explicit_bound",

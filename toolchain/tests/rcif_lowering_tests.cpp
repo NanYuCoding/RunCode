@@ -7493,7 +7493,8 @@ void test_incdec_lowering() {
             "enum E { A, B } struct S { int v; } int g = 1; "
             "int main() { int x = 1; int& r = x; int[2] a = {1, 2}; "
             "int* p = &x; S s = {1}; E e = E::A; int i = 0; "
-            "x++; g--; s.v++; a[i]++; (*p)++; r++; ++e; "
+            "x++; g--; s.v++; a[i]++; (*p)++; r++; "
+            "e = (E)((int)e + 1); "
             "return x + g + s.v + a[i] + (int)e; }");
         expect_lowered(lowered, "incdec all lvalue target kinds");
     }

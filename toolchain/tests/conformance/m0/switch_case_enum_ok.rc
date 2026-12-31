@@ -1,0 +1,13 @@
+enum E { A, B }
+
+int main() {
+    E e = E::B;
+    switch (e) {
+    case E::A:
+        return 1;
+    case E::B:
+        return 2;
+    default:
+        return 3;
+    }
+}

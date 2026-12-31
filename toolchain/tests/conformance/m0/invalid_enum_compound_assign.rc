@@ -1,0 +1,8 @@
+// Expected: E_SEMA_COMPOUND_TYPE.
+enum E { A, B }
+
+int main() {
+    E e = E::A;
+    e += E::B;
+    return (int)e;
+}

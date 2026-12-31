@@ -1,0 +1,12 @@
+enum E { A, B, C }
+
+int main() {
+    E a = E::A;
+    E c = E::C;
+    if (a == c) { return 1; }
+    if (!(a != c)) { return 2; }
+    if (!(a < c)) { return 3; }
+    if (!(a <= c)) { return 4; }
+    if (c > a && c >= a) { return 9; }
+    return 0;
+}
