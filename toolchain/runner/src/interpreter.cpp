@@ -65,6 +65,48 @@ struct LValue {
     int64_t index = 0;
 };
 
+// M15: canonical object address for pointer equality. The interpreter stores
+// an object pointer either as the address of a Cell (&x, &s, &a) or as an
+// array storage plus element index (&a[i], &p[i]). Casts keep the stored form
+// and only change the pointer type, so equality must compare what the pointer
+// denotes rather than how it was formed. An aggregate cell has the same
+// address as its first element/member (C object-address semantics), so follow
+// address-zero subobjects until a non-aggregate cell is reached. Only the M0
+// aggregate kinds (Array/Struct) are unwrapped: M1 class objects have their
+// own layout (a virtual class may place a vtable slot at offset zero), so
+// class pointers stay cell-identical here. Function pointer cells hold a
+// Function value and stop there; null pointers have no target. This helper
+// does not affect pointer arithmetic, storage or ABI.
+const Cell* canonical_pointer_target(const Value& pointer) {
+    const Cell* cell = nullptr;
+    if (pointer.array) {
+        if (pointer.index < 0 ||
+            static_cast<std::size_t>(pointer.index) >= pointer.array->elements.size()) {
+            return nullptr;
+        }
+        cell = pointer.array->elements[static_cast<std::size_t>(pointer.index)].get();
+    } else if (pointer.cell) {
+        cell = pointer.cell.get();
+    } else {
+        return nullptr;
+    }
+    // Aggregate nesting is bounded by the type system; the guard only keeps
+    // malformed in-memory graphs from looping forever.
+    for (int guard = 0; cell != nullptr && guard < 1024; ++guard) {
+        if (cell->value.kind == ValueKind::Array && cell->value.array &&
+            !cell->value.array->elements.empty()) {
+            cell = cell->value.array->elements[0].get();
+            continue;
+        }
+        if (cell->value.kind == ValueKind::Struct && !cell->value.fields.empty()) {
+            cell = cell->value.fields[0].get();
+            continue;
+        }
+        break;
+    }
+    return cell;
+}
+
 struct RuntimeFailure {
     std::string code;
     std::string message;
@@ -1637,12 +1679,10 @@ Value Interpreter::Impl::eval_binary(const ExprPtr& expr) {
             return make_bool(expr->op == "==");
         }
         if (left.kind == ValueKind::Pointer && right.kind == ValueKind::Pointer) {
-            bool equal = false;
-            if (left.array && right.array) {
-                equal = left.array == right.array && left.index == right.index;
-            } else if (!left.array && !right.array) {
-                equal = left.cell == right.cell;
-            }
+            // M15: compare the canonical object address, not the stored
+            // form; cell-backed and array+index pointers denote the same
+            // address when they resolve to the same canonical cell.
+            bool equal = canonical_pointer_target(left) == canonical_pointer_target(right);
             if (expr->op == "!=") equal = !equal;
             return make_bool(equal);
         }

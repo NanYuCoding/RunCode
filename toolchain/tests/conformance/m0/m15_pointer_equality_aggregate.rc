@@ -1,0 +1,20 @@
+// M15: aggregate address-zero subobjects share the object address.
+struct S { int x; int y; }
+struct T { int[3] a; int y; }
+int main() {
+    S s = {1, 2};
+    if ((void*)&s != (void*)&s.x) { return 1; }
+    if ((void*)&s == (void*)&s.y) { return 2; }
+    S[3] arr = {{3, 4}, {5, 6}, {7, 8}};
+    S* p = (S*)&arr;
+    S* q = &arr[0];
+    if (p != q) { return 3; }
+    if ((void*)q != (void*)&q[0].x) { return 4; }
+    if ((void*)&arr[0] == (void*)&arr[1]) { return 5; }
+    T t = {{9, 10, 11}, 12};
+    if ((void*)&t != (void*)&t.a[0]) { return 6; }
+    if ((int*)&t != &t.a[0]) { return 7; }
+    int& r = arr[0].x;
+    if (&r != &arr[0].x) { return 8; }
+    return 9;
+}

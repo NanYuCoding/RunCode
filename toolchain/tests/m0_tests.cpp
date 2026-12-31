@@ -1127,6 +1127,77 @@ int main() {
          "return p == q ? 1 : 0; }",
          true, 1},
 
+        // M15: pointer equality/inequality compares the denoted object
+        // address, not the interpreter's storage form (cell address vs
+        // array+index), so object-pointer casts and address formation must
+        // not split equal addresses apart.
+        {"m15_pointer_equality_array_cast",
+         "int main() { int[3] a = {1,2,3}; int* p = (int*)&a; int* q = &a[0]; "
+         "return p == q ? 1 : 0; }",
+         true, 1},
+        {"m15_pointer_equality_void_array_first_element",
+         "int main() { int[3] a = {1,2,3}; void* p = (void*)&a; "
+         "void* q = (void*)&a[0]; if (p != q) { return 1; } "
+         "return p == q ? 2 : 0; }",
+         true, 2},
+        {"m15_pointer_equality_object_type_casts",
+         "int main() { int[3] a = {1,2,3}; int* p = (int*)&a; "
+         "char* c = (char*)p; long* l = (long*)c; void* v = (void*)l; "
+         "if (v != (void*)&a[0]) { return 1; } if (v != (void*)&a) { return 2; } "
+         "int* q = (int*)v; if (q != &a[0]) { return 3; } return 9; }",
+         true, 9},
+        {"m15_pointer_equality_pointer_to_array",
+         "int main() { int[3] a = {1,2,3}; int[3]* p = &a; "
+         "int[3]* q = (int[3]*)(void*)&a[0]; return p == q ? 1 : 0; }",
+         true, 1},
+        {"m15_pointer_equality_reference_element",
+         "int main() { int[3] a = {1,2,3}; int& r = a[0]; int* q = &a[0]; "
+         "return &r == q ? 1 : 0; }",
+         true, 1},
+        {"m15_pointer_equality_reference_second_element",
+         "int main() { int[3] a = {1,2,3}; int& r = a[1]; int* q = &a[1]; "
+         "return &r == q ? 1 : 0; }",
+         true, 1},
+        {"m15_pointer_equality_global_array",
+         "int[3] ga = {1,2,3};\n"
+         "int main() { int* p = (int*)&ga; return p == &ga[0] ? 1 : 0; }",
+         true, 1},
+        {"m15_pointer_equality_aggregate_first_subobject",
+         "struct S { int x; int y; }\n"
+         "struct T { int[3] a; int y; }\n"
+         "int main() { S s = {1,2}; T t = {{3,4,5},6}; "
+         "if ((void*)&s != (void*)&s.x) { return 1; } "
+         "if ((void*)&s == (void*)&s.y) { return 2; } "
+         "if ((void*)&t != (void*)&t.a[0]) { return 3; } "
+         "if ((int*)&t != &t.a[0]) { return 4; } return 9; }",
+         true, 9},
+        {"m15_pointer_equality_struct_first_field_cast",
+         "struct S { int x; int y; }\n"
+         "int main() { S s = {1,2}; int* p = (int*)&s; int* q = &s.x; "
+         "return p == q ? 1 : 0; }",
+         true, 1},
+        {"m15_pointer_equality_struct_array",
+         "struct S { int x; int y; }\n"
+         "int main() { S[3] a = {{1,2},{3,4},{5,6}}; S* p = (S*)&a; S* q = &a[0]; "
+         "if (p != q) { return 1; } if ((void*)q != (void*)&a[0].x) { return 2; } "
+         "if ((void*)&a[0] == (void*)&a[1]) { return 3; } return 9; }",
+         true, 9},
+        {"m15_pointer_inequality_distinct_elements",
+         "int main() { int[3] a = {1,2,3}; int* p = (int*)&a; "
+         "if (p == &a[1]) { return 1; } if (&a[0] == &a[1]) { return 2; } "
+         "if ((void*)&a == (void*)&a[1]) { return 3; } return 9; }",
+         true, 9},
+        {"m15_pointer_equality_compatible_void_const",
+         "int add(int a, int b) { return a + b; }\n"
+         "int main() { int[3] a = {1,2,3}; int* p = (int*)&a; "
+         "const int* cp = p; void* raw = p; "
+         "if (p != cp) { return 1; } if (p != raw) { return 2; } "
+         "if (cp != raw) { return 3; } if (p == nullptr) { return 4; } "
+         "int* n = nullptr; if (n != nullptr || n == p) { return 5; } "
+         "int(int, int)* f = &add; int(int, int)* g = &add; "
+         "if (f != g) { return 6; } return 9; }",
+         true, 9},
+
         // M5: enum comparisons are limited to the same enum type. Mixing an
         // enum with an integer or another enum requires an explicit cast.
         {"m5_enum_compare_integer",
