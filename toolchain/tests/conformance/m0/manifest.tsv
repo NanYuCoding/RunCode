@@ -2,6 +2,16 @@
 # Columns: rule<TAB>file<TAB>mode<TAB>expected
 # mode: run | compile-error | runtime-error | check
 # This is not full core-rule coverage; it maps M0-visible clauses to fixtures.
+# Optional host print expectations are comment directives, so the four-column
+# row format above stays unchanged for every manifest reader:
+#   # stdout<TAB>file<TAB>escaped-expected-output
+# A directive applies to every run row for that file; a run row without one
+# expects empty output. Escapes: \n \r \t \\.
+# stdout	basic.rc	42\n
+# stdout	control.rc	8\n
+# stdout	functions.rc	120\n
+# stdout	m01_host_value.rc	5\n7\n
+# stdout	struct_enum.rc	7\n
 RC-LEX-03	lex_comments.rc	run	0
 RC-LEX-03	invalid_block_comment.rc	compile-error	E_LEX_BLOCK_COMMENT
 RC-LEX-05	basic.rc	run	7

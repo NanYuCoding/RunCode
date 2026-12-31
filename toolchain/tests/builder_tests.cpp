@@ -207,13 +207,6 @@ struct ScopedEnvironment {
     }
 };
 
-std::filesystem::path system_temp_directory() {
-    char buffer[MAX_PATH + 1];
-    const DWORD length = GetTempPathA(MAX_PATH, buffer);
-    if (length > 0 && length <= MAX_PATH) return std::filesystem::path(buffer);
-    return std::filesystem::current_path();
-}
-
 #else // _WIN32
 
 ProcessResult run_process_capture(const std::string&,
@@ -224,10 +217,6 @@ ProcessResult run_process_capture(const std::string&,
 struct ScopedEnvironment {
     ScopedEnvironment(const std::string&, const std::string&) {}
 };
-
-std::filesystem::path system_temp_directory() {
-    return std::filesystem::temp_directory_path();
-}
 
 #endif // _WIN32
 
@@ -585,7 +574,7 @@ std::string g_builder;
 std::string g_compiler;
 std::string g_gcc;
 std::filesystem::path g_root;
-std::filesystem::path g_system_temp;
+std::filesystem::path g_private_temp;
 int g_counter = 0;
 
 std::string choose_gcc(const std::string& given) {
@@ -775,7 +764,7 @@ void test_emit_aot_obj() {
                         new_output_path("obj_extra", ".obj").string(), "extra"})
               .exit_code == 2);
 
-    const int temp_before = count_files_with_prefix(g_system_temp, "rc_aot_");
+    const int temp_before = count_files_with_prefix(g_private_temp, "rc_aot_");
 
     // Missing source file -> 2 (I/O).
     {
@@ -831,7 +820,7 @@ void test_emit_aot_obj() {
     }
     CHECK(std::filesystem::exists(object_path));
     check_object_file("emit-aot-obj", object_path);
-    CHECK(count_files_with_prefix(g_system_temp, "rc_aot_") == temp_before);
+    CHECK(count_files_with_prefix(g_private_temp, "rc_aot_") == temp_before);
 
     // Missing/unstartable system driver -> 2 (I/O), temp files cleaned.
     {
@@ -845,7 +834,7 @@ void test_emit_aot_obj() {
         CHECK(result.exit_code == 2);
         CHECK(!std::filesystem::exists(out));
     }
-    CHECK(count_files_with_prefix(g_system_temp, "rc_aot_") == temp_before);
+    CHECK(count_files_with_prefix(g_private_temp, "rc_aot_") == temp_before);
 
     // Existing emit-aot-asm stays unchanged.
     {
@@ -874,7 +863,7 @@ void test_emit_aot_obj() {
             verify_native_exe("aot still", exe_path, source);
         }
     }
-    CHECK(count_files_with_prefix(g_system_temp, "rc_aot_") == temp_before);
+    CHECK(count_files_with_prefix(g_private_temp, "rc_aot_") == temp_before);
 }
 
 void test_builder_link() {
@@ -911,7 +900,7 @@ void test_builder_link() {
         new_output_path("link_exe", ".exe");
     {
         const int builder_temp_before =
-            count_files_with_prefix(g_system_temp, "rc_builder_");
+            count_files_with_prefix(g_private_temp, "rc_builder_");
         const ProcessResult result = run_builder(
             {"link", object_path.string(), "-o", exe_path.string()});
         CHECK(result.started);
@@ -919,7 +908,7 @@ void test_builder_link() {
         if (result.exit_code != 0) {
             std::cerr << "builder link failed:\n" << result.output << '\n';
         }
-        CHECK(count_files_with_prefix(g_system_temp, "rc_builder_") ==
+        CHECK(count_files_with_prefix(g_private_temp, "rc_builder_") ==
               builder_temp_before);
     }
     verify_native_exe("link", exe_path, source);
@@ -1037,9 +1026,9 @@ void test_builder_build() {
     {
         ScopedEnvironment environment("RC_COMPILER", "");
         const int builder_temp_before =
-            count_files_with_prefix(g_system_temp, "rc_builder_");
+            count_files_with_prefix(g_private_temp, "rc_builder_");
         const int aot_temp_before =
-            count_files_with_prefix(g_system_temp, "rc_aot_");
+            count_files_with_prefix(g_private_temp, "rc_aot_");
         const std::filesystem::path exe_path =
             new_output_path("build_exe", ".exe");
         const ProcessResult result = run_builder(
@@ -1050,9 +1039,9 @@ void test_builder_build() {
             std::cerr << "builder build failed:\n" << result.output << '\n';
         }
         verify_native_exe("build", exe_path, source);
-        CHECK(count_files_with_prefix(g_system_temp, "rc_builder_") ==
+        CHECK(count_files_with_prefix(g_private_temp, "rc_builder_") ==
               builder_temp_before);
-        CHECK(count_files_with_prefix(g_system_temp, "rc_aot_") ==
+        CHECK(count_files_with_prefix(g_private_temp, "rc_aot_") ==
               aot_temp_before);
     }
 
@@ -1150,7 +1139,7 @@ void test_builder_build() {
     {
         ScopedEnvironment environment("RC_COMPILER", "");
         const int builder_temp_before =
-            count_files_with_prefix(g_system_temp, "rc_builder_");
+            count_files_with_prefix(g_private_temp, "rc_builder_");
         const std::filesystem::path exe_path =
             new_output_path("build_missing_source", ".exe");
         const ProcessResult result = run_builder(
@@ -1160,7 +1149,7 @@ void test_builder_build() {
         CHECK(result.exit_code == 2);
         CHECK(result.output.find("cannot open") != std::string::npos);
         CHECK(!std::filesystem::exists(exe_path));
-        CHECK(count_files_with_prefix(g_system_temp, "rc_builder_") ==
+        CHECK(count_files_with_prefix(g_private_temp, "rc_builder_") ==
               builder_temp_before);
     }
 
@@ -1173,9 +1162,9 @@ void test_builder_build() {
         const std::filesystem::path bad_source = new_source_path(
             "build_compile_error", "int[0] ga;\nint main() { return 0; }\n");
         const int builder_temp_before =
-            count_files_with_prefix(g_system_temp, "rc_builder_");
+            count_files_with_prefix(g_private_temp, "rc_builder_");
         const int aot_temp_before =
-            count_files_with_prefix(g_system_temp, "rc_aot_");
+            count_files_with_prefix(g_private_temp, "rc_aot_");
         const std::filesystem::path exe_path =
             new_output_path("build_compile_error", ".exe");
         const ProcessResult result = run_builder(
@@ -1184,9 +1173,9 @@ void test_builder_build() {
         CHECK(result.exit_code == 1);
         CHECK(result.output.find("E_SEMA_ARRAY_SIZE") != std::string::npos);
         CHECK(!std::filesystem::exists(exe_path));
-        CHECK(count_files_with_prefix(g_system_temp, "rc_builder_") ==
+        CHECK(count_files_with_prefix(g_private_temp, "rc_builder_") ==
               builder_temp_before);
-        CHECK(count_files_with_prefix(g_system_temp, "rc_aot_") ==
+        CHECK(count_files_with_prefix(g_private_temp, "rc_aot_") ==
               aot_temp_before);
     }
 
@@ -1195,7 +1184,7 @@ void test_builder_build() {
     {
         ScopedEnvironment environment("RC_COMPILER", "");
         const int builder_temp_before =
-            count_files_with_prefix(g_system_temp, "rc_builder_");
+            count_files_with_prefix(g_private_temp, "rc_builder_");
         const std::filesystem::path exe_path =
             g_root / "missing_output_directory" / "out.exe";
         const ProcessResult result = run_builder(
@@ -1204,7 +1193,7 @@ void test_builder_build() {
         CHECK(result.exit_code == 2);
         CHECK(result.output.find("output directory") != std::string::npos);
         CHECK(!std::filesystem::exists(exe_path));
-        CHECK(count_files_with_prefix(g_system_temp, "rc_builder_") ==
+        CHECK(count_files_with_prefix(g_private_temp, "rc_builder_") ==
               builder_temp_before);
     }
 
@@ -1214,7 +1203,7 @@ void test_builder_build() {
         ScopedEnvironment driver_environment(
             "RC_AOT_CC", (g_root / "missing_build_driver.exe").string());
         const int builder_temp_before =
-            count_files_with_prefix(g_system_temp, "rc_builder_");
+            count_files_with_prefix(g_private_temp, "rc_builder_");
         const std::filesystem::path exe_path =
             new_output_path("build_no_driver", ".exe");
         const ProcessResult result = run_builder(
@@ -1223,7 +1212,7 @@ void test_builder_build() {
         CHECK(result.started);
         CHECK(result.exit_code == 2);
         CHECK(!std::filesystem::exists(exe_path));
-        CHECK(count_files_with_prefix(g_system_temp, "rc_builder_") ==
+        CHECK(count_files_with_prefix(g_private_temp, "rc_builder_") ==
               builder_temp_before);
     }
 }
@@ -1260,7 +1249,20 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(g_root, error);
     CHECK(!error);
     if (error) return 1;
-    g_system_temp = system_temp_directory();
+
+    // Every child process uses this run's private temp directory. The cleanup
+    // checks count rc_aot_*/rc_builder_* files only here, so concurrently
+    // running tests that also write those prefixes into the shared system
+    // TEMP can no longer change the count.
+    g_private_temp = g_root / "temp";
+    std::filesystem::create_directories(g_private_temp, error);
+    if (error) {
+        std::cerr << "rc_builder_tests: cannot create private temp directory: "
+                  << g_private_temp << '\n';
+        return 1;
+    }
+    ScopedEnvironment temp_environment("TEMP", g_private_temp.string());
+    ScopedEnvironment tmp_environment("TMP", g_private_temp.string());
 
     test_help_and_usage();
     if (!g_gcc.empty()) {
