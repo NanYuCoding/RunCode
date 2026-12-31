@@ -3159,6 +3159,177 @@ void test_positive_signature_equivalence() {
 
 } // namespace
 
+void test_opaque_incomplete_pointer_types() {
+    // Real chain: a never-completed pointer target must load and verify. The
+    // opaque D17 record is a non-value pointee identity, not a layout.
+    {
+        RealPipeline pipeline = build_real(
+            "struct S;\n"
+            "enum E;\n"
+            "type T;\n"
+            "S* gs;\n"
+            "S* pass(S* p) { return p; }\n"
+            "void touch(S& r) { }\n"
+            "S& get(S& r) { return r; }\n"
+            "int main() {\n"
+            "    S* p = nullptr;\n"
+            "    S* q = gs;\n"
+            "    if (p == q) { return 1; }\n"
+            "    return 0;\n"
+            "}\n",
+            true);
+        CHECK(pipeline.ok);
+        if (pipeline.ok) {
+            verify_ok(pipeline.loaded, "opaque incomplete pointer targets");
+        }
+    }
+
+    // Hand-built positive: pointer/reference to an opaque Nominal with
+    // base_type_id 0 are 8-byte handles; the opaque record itself is only a
+    // pointee identity. Reference signatures over the opaque target verify.
+    {
+        Fixture f;
+        const std::uint32_t opaque =
+            f.builder.add_type(rcif::TypeKind::Nominal);
+        const std::uint32_t opaque_ptr = f.builder.add_pointer_type(opaque);
+        const std::uint32_t opaque_ref = f.builder.add_reference_type(opaque);
+        const std::uint32_t opaque_rvref =
+            f.builder.add_reference_type(opaque, true);
+        const std::uint32_t zero = f.builder.add_const_i64(f.int_type, 0);
+        f.builder.add_global(opaque_ptr);
+        f.builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, zero, f.int_type),
+             instr(RCSOpcode::RET, f.int_type)},
+            f.int_type, {opaque_ref}, 1, 2, "touch");
+        f.builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, zero, f.int_type),
+             instr(RCSOpcode::RET, f.int_type)},
+            f.int_type, {opaque_rvref}, 1, 2, "take_rv");
+        f.builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, opaque_ptr),
+             instr(RCSOpcode::STORE_LOCAL, 0, opaque_ptr),
+             instr(RCSOpcode::LOAD_LOCAL, 0, opaque_ptr),
+             instr(RCSOpcode::POP, 0, opaque_ptr),
+             instr(RCSOpcode::PUSH_CONST, zero, f.int_type),
+             instr(RCSOpcode::RET, f.int_type)},
+            f.int_type, {}, 1, 3, "main");
+        verify_ok(f.builder.program(),
+                  "opaque pointer local/global/reference signatures");
+    }
+
+    // Reject value uses of the opaque type. These are the operations the
+    // checker forbids (LOAD through a pointer, fields, arrays, globals,
+    // by-value parameters/returns); the verifier must not accept hand-built
+    // bytecode to them.
+    {
+        Fixture f;
+        const std::uint32_t opaque =
+            f.builder.add_type(rcif::TypeKind::Nominal);
+        f.builder.add_global(opaque);
+        const std::uint32_t zero = f.builder.add_const_i64(f.int_type, 0);
+        f.builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, zero, f.int_type),
+             instr(RCSOpcode::RET, f.int_type)},
+            f.int_type, {}, 0, 1, "main");
+        verify_bad(f.builder.program(), "opaque global type");
+    }
+    {
+        Fixture f;
+        const std::uint32_t opaque =
+            f.builder.add_type(rcif::TypeKind::Nominal);
+        const std::uint32_t zero = f.builder.add_const_i64(f.int_type, 0);
+        f.builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, zero, f.int_type),
+             instr(RCSOpcode::RET, f.int_type)},
+            f.int_type, {opaque}, 1, 2, "main");
+        verify_bad(f.builder.program(), "opaque by-value parameter");
+    }
+    {
+        Fixture f;
+        const std::uint32_t opaque =
+            f.builder.add_type(rcif::TypeKind::Nominal);
+        const std::uint32_t opaque_ref =
+            f.builder.add_reference_type(opaque, true);
+        const std::uint32_t zero = f.builder.add_const_i64(f.int_type, 0);
+        f.builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, zero, f.int_type),
+             instr(RCSOpcode::RET, f.int_type)},
+            opaque_ref, {}, 0, 1, "main");
+        verify_bad(f.builder.program(), "opaque rvalue-reference return");
+    }
+    {
+        Fixture f;
+        const std::uint32_t opaque =
+            f.builder.add_type(rcif::TypeKind::Nominal);
+        const std::uint32_t opaque_ptr = f.builder.add_pointer_type(opaque);
+        const std::uint32_t zero = f.builder.add_const_i64(f.int_type, 0);
+        f.builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, opaque_ptr),
+             instr(RCSOpcode::LOAD_IND, 0, opaque),
+             instr(RCSOpcode::POP, 0, opaque),
+             instr(RCSOpcode::PUSH_CONST, zero, f.int_type),
+             instr(RCSOpcode::RET, f.int_type)},
+            f.int_type, {}, 0, 2, "main");
+        verify_bad(f.builder.program(), "LOAD_IND of an opaque pointee");
+    }
+    {
+        Fixture f;
+        const std::uint32_t opaque =
+            f.builder.add_type(rcif::TypeKind::Nominal);
+        f.builder.add_struct_type({opaque});
+        const std::uint32_t zero = f.builder.add_const_i64(f.int_type, 0);
+        f.builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, zero, f.int_type),
+             instr(RCSOpcode::RET, f.int_type)},
+            f.int_type, {}, 0, 1, "main");
+        verify_bad(f.builder.program(), "struct field of opaque type");
+    }
+    {
+        Fixture f;
+        const std::uint32_t opaque =
+            f.builder.add_type(rcif::TypeKind::Nominal);
+        f.builder.add_array_type(opaque, {2});
+        const std::uint32_t zero = f.builder.add_const_i64(f.int_type, 0);
+        f.builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, zero, f.int_type),
+             instr(RCSOpcode::RET, f.int_type)},
+            f.int_type, {}, 0, 1, "main");
+        verify_bad(f.builder.program(), "array element of opaque type");
+    }
+    {
+        Fixture f;
+        const std::uint32_t opaque =
+            f.builder.add_type(rcif::TypeKind::Nominal);
+        const std::uint32_t opaque_ptr = f.builder.add_pointer_type(opaque);
+        const std::uint32_t zero = f.builder.add_const_i64(f.int_type, 0);
+        f.builder.add_function(
+            {instr(RCSOpcode::LOCAL_ADDR, 0, opaque_ptr),
+             instr(RCSOpcode::POP, 0, opaque_ptr),
+             instr(RCSOpcode::PUSH_CONST, zero, f.int_type),
+             instr(RCSOpcode::RET, f.int_type)},
+            f.int_type, {}, 1, 1, "main");
+        verify_bad(f.builder.program(), "LOCAL_ADDR of opaque local");
+    }
+    {
+        // Pointer pointee identity is part of assignability: int* does not
+        // become S* just because both are 8-byte handles.
+        Fixture f;
+        const std::uint32_t opaque =
+            f.builder.add_type(rcif::TypeKind::Nominal);
+        const std::uint32_t opaque_ptr = f.builder.add_pointer_type(opaque);
+        const std::uint32_t int_ptr = f.builder.add_pointer_type(f.int_type);
+        f.builder.add_global(opaque_ptr);
+        const std::uint32_t zero = f.builder.add_const_i64(f.int_type, 0);
+        f.builder.add_function(
+            {instr(RCSOpcode::PUSH_NULL, 0, int_ptr),
+             instr(RCSOpcode::STORE_GLOBAL, 0, opaque_ptr),
+             instr(RCSOpcode::PUSH_CONST, zero, f.int_type),
+             instr(RCSOpcode::RET, f.int_type)},
+            f.int_type, {}, 0, 2, "main");
+        verify_bad(f.builder.program(), "int* stored into opaque S* global");
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) {
         std::cerr << "usage: rc_d37_verifier_tests <manifest.tsv>\n";
@@ -3198,6 +3369,7 @@ int main(int argc, char** argv) {
     test_extra_metadata_errors();
     test_positive_signature_equivalence();
     test_extra_aggregate_identity_errors();
+    test_opaque_incomplete_pointer_types();
 
     std::cout << "checks: " << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;

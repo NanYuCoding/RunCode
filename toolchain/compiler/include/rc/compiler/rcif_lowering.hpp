@@ -116,8 +116,13 @@
 //         M0 arrays are one-dimensional); nominal structs keep their value-only
 //         zero/copy behavior and have no field access or ABI;
 //       - forward declarations: the complete definition is used when present.
-//         An incomplete or unsupported named type is rejected only when it is
-//         used or when its table record is required; no base is invented;
+//         A never-completed struct/enum/type is representable only as a
+//         pointer or reference target (M4): the pointer/reference keeps its
+//         normal 8-byte representation and the target is interned as the
+//         canonical opaque record below. Any by-value/array/sizeof use stays
+//         rejected (the checker rejects it first); no layout or base is
+//         invented for the opaque target. An unsupported named type is
+//         rejected when used or when its table record is required;
 //   * fixed one-dimensional array locals of supported scalar, enum,
 //     nominal-scalar, struct, nominal-composite (a nominal whose base is a
 //     struct), pointer or base-pointer nominal element types (arrays of
@@ -422,8 +427,9 @@
 //     array ABI; the checker already rejects plain array parameters/returns);
 //     nominal structs as parameters/returns/arguments (no ABI); struct casts;
 //     structs in arithmetic or conditions;
-//   * pointers to reference, nominal-composite, incomplete or otherwise
-//     unrepresentable types;
+//   * pointers to reference, nominal-composite or otherwise unrepresentable
+//     types (never-completed struct/enum/type targets are supported as opaque
+//     pointer targets; see "Opaque never-completed types" below);
 //   * pointer arithmetic and pointer ordering (`+`, `-`, `<`, `<=`, `>`, `>=`
 //     on pointers). `p[i]` indexing is supported and is not pointer
 //     arithmetic. A hand-built Program that supplies pointer arithmetic is
@@ -988,6 +994,29 @@
 // value. A reference-name assignment is a simple assignment: it stores through
 // the binding address and reloads the target for its expression value.
 //
+// Opaque never-completed types (M4)
+// --------------------------------
+// A named type that was forward-declared but never completed is accepted by
+// the checker as a pointer/reference target only. The lowerer represents each
+// such target as a canonical opaque D17 record:
+//   TypeRecord{ kind = TypeKind::Nominal, base_type_id = 0,
+//               name_ref = <qualified declared name>,
+//               flags = kTypeFlagConst for a const-qualified use,
+//               items = empty }.
+// It has no layout and no value ABI: D37 layout/verifier/VM/JIT/AOT resolve it
+// to a non-value "opaque" marker, and using it by value (LOAD/STORE through a
+// pointer to it, a field/element of it, a by-value parameter/return, a global
+// or sizeof) is rejected. Pointers and references to it remain ordinary 8-byte
+// handles; their pointee identity is the opaque record. The declared kind
+// (struct/enum/type) is intentionally dropped because all three have identical
+// opaque semantics and `type T;` has no underlying type. Never-completed named
+// types are interned lazily, only when used as a pointer/reference target, and
+// are not added to the named-type dependency order. Rvalue-reference
+// parameters with opaque targets lower as addresses; an rvalue-reference
+// *return* to an opaque target is rejected with E_LOWER_UNSUPPORTED because
+// M0 represents rvalue-reference returns as value returns and the target has no
+// layout (lvalue-reference returns lower as 8-byte addresses).
+//
 // Types, symbols and constants
 // ----------------------------
 // TYPES is built with local type IDs starting at 1 (0 is reserved as
@@ -1005,7 +1034,9 @@
 //      interned when needed. A Function record needed by a function-valued
 //      field is interned here (deduplicated by its signature); a Pointer(Function)
 //      function-pointer record is interned here as well. Forward declarations
-//      use the complete definition; incomplete/unrepresentable named types are
+//      use the complete definition; never-completed named types are interned
+//      lazily only when used as a pointer/reference target (canonical opaque
+//      Nominal record with base_type_id 0), and unrepresentable named types are
 //      skipped unless used. A complete named type may be reached recursively
 //      while its record is being built through a dependency cycle that is broken
 //      by a pointer somewhere in the cycle. In that case a placeholder record is

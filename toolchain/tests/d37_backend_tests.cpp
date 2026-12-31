@@ -1451,6 +1451,79 @@ void test_rejection_paths() {
     });
 }
 
+void test_incomplete_pointer_target_types() {
+    {
+        // M4: never-completed pointer targets lower through D37. The opaque
+        // D17 record is only a pointer pointee; D37 type translation and stream
+        // verification must accept it without inventing a layout.
+        rc::backend::D37Module module;
+        const bool ok = compile_to_d37(
+            R"(
+struct S;
+S* gs;
+S* pass(S* p) { return p; }
+int main() {
+    S* p = nullptr;
+    S* q = gs;
+    void* v = p;
+    S* r = (S*)v;
+    if (r == q) { return 1; }
+    return 0;
+}
+)",
+            module);
+        CHECK(ok);
+        if (!ok) return;
+        std::uint64_t opaque_id = 0;
+        for (const rcif::TypeRecord& record : module.types.types) {
+            if (record.kind == rcif::TypeKind::Nominal &&
+                record.base_type_id == 0) {
+                opaque_id = record.type_id;
+                break;
+            }
+        }
+        CHECK(opaque_id != 0);
+        if (opaque_id != 0) {
+            bool pointer_found = false;
+            for (const rcif::TypeRecord& record : module.types.types) {
+                if (record.kind == rcif::TypeKind::Pointer &&
+                    record.base_type_id == opaque_id) {
+                    pointer_found = true;
+                    break;
+                }
+            }
+            CHECK(pointer_found);
+        }
+        const rc::backend::D37Function* pass =
+            find_function(module, "pass");
+        const rc::backend::D37Function* main =
+            find_function(module, "main");
+        CHECK(pass != nullptr);
+        CHECK(main != nullptr);
+        if (pass != nullptr) CHECK(pass->parameter_count == 1);
+    }
+    {
+        // M4: reference parameters/returns over never-completed targets lower
+        // as 8-byte addresses; D37 carries the Reference/RvalueReference record
+        // with the opaque target id.
+        rc::backend::D37Module module;
+        const bool ok = compile_to_d37(
+            R"(
+struct S;
+void touch(S& r) { }
+S& get(S& r) { return r; }
+void take_rv(S&& r) { }
+int main() { return 0; }
+)",
+            module);
+        CHECK(ok);
+        if (!ok) return;
+        CHECK(find_function(module, "touch") != nullptr);
+        CHECK(find_function(module, "get") != nullptr);
+        CHECK(find_function(module, "take_rv") != nullptr);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1471,6 +1544,7 @@ int main() {
     test_max_locals_with_hidden_temps();
     test_unreachable_block_with_unsupported_instruction_is_skipped();
     test_rejection_paths();
+    test_incomplete_pointer_target_types();
 
     if (failed != 0) {
         std::cerr << "d37_backend_tests: " << failed << " of "

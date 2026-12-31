@@ -4836,6 +4836,68 @@ void test_cli(const std::string& cli_path) {
 
 } // namespace
 
+void test_m4_incomplete_pointer_targets() {
+    // M4: never-completed pointer/reference targets through the JIT, VM and
+    // M0 interpreter. Pointer values stay 8-byte addresses; no target layout is
+    // needed or accessed.
+    expect_source_value(
+        R"RC(struct S;
+enum E;
+type T;
+type P S*
+type A S*[2]
+S* gs;
+S* gs_copy = gs;
+E* ge;
+T* gt;
+S*[2] garr;
+P gp;
+A ga;
+struct Holder { S* s; E* e; T* t; }
+S* pass(S* p, S* q) { if (p == nullptr) { return q; } return p; }
+bool is_null(S* p) { if (p == nullptr) { return true; } return false; }
+int main() {
+    S* p = gs_copy;
+    S* q;
+    q = gs;
+    p = q;
+    P lp;
+    A la;
+    S*[2] local = { nullptr, nullptr };
+    local[0] = p;
+    local[1] = garr[0];
+    Holder h = { p, ge, gt };
+    void* v = p;
+    S* r = (S*)v;
+    const S* cp = r;
+    S* z = pass(local[0], p);
+    int score = 0;
+    if (is_null(q)) { score = score + 1; }
+    if (z == nullptr) { score = score + 1; }
+    if (h.s == nullptr) { score = score + 1; }
+    if (h.e == ge) { score = score + 1; }
+    if (h.t == gt) { score = score + 1; }
+    if (cp == nullptr) { score = score + 1; }
+    return score;
+}
+)RC",
+        6, {}, "m4 incomplete pointer targets");
+    expect_source_value(
+        R"RC(struct S;
+enum E;
+type T;
+void touch(S& r) { }
+S& get(S& r) { return r; }
+void touch_e(E& r) { }
+E& get_e(E& r) { return r; }
+void touch_t(T& r) { }
+T& get_t(T& r) { return r; }
+void take_rv(S&& r) { }
+int main() { return 0; }
+)RC",
+        0, {}, "m4 incomplete reference signatures");
+}
+
 int main(int argc, char** argv) {
     test_constants_arithmetic();
     test_widths_and_casts();
@@ -4845,6 +4907,7 @@ int main(int argc, char** argv) {
     test_calls_and_recursion();
     test_exit_entry_and_main();
     test_globals_and_init();
+    test_m4_incomplete_pointer_targets();
     test_host_print();
     test_repeat_runs();
     test_program_lifetime();

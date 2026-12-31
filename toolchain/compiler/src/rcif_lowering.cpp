@@ -536,7 +536,16 @@ private:
         // char[16]`). It has array storage and a first-class aggregate value
         // ABI (aggregate LOAD/STORE/ARG/CALL/RET like a struct). Plain
         // TypeClass::Array stays storage-only with no value ABI.
-        NominalArray
+        NominalArray,
+        // M4: a named type that was forward-declared but never completed
+        // (struct/enum/type). It has no layout and is not a value: the only
+        // representable uses are as a pointer target or a reference target,
+        // where it becomes the canonical opaque D17 record described at
+        // intern_named_type(). It is deliberately excluded from every
+        // by-value/array classification so `S s;`, `S f()`, `sizeof(S)` and
+        // arrays of S stay rejected (the checker already rejects them; the
+        // lowering keeps the same guard for hand-built Programs).
+        Opaque
     };
 
     struct NamedTypeEntry {
@@ -1388,6 +1397,21 @@ Lowerer::TypeClass Lowerer::named_type_class(const std::string& name,
         ~DepthGuard() { --depth; }
     } depth_guard(named_type_class_depth_);
     NamedTypeEntry& entry = found->second;
+    // M4: a named type that was declared but never completed has no layout and
+    // no value class. It is representable only as a pointer/reference target,
+    // where the pointee layout is never needed. The result depends on the
+    // `through_pointer` path and must not be cached in cached_class (the
+    // fixed-point sweep caches by-value Unsupported for the same entry).
+    // Forward-declared classes stay unsupported (not part of the M4 surface).
+    if (!entry.complete) {
+        if (entry.kind == NamedTypeEntry::Kind::Struct ||
+            entry.kind == NamedTypeEntry::Kind::Enum ||
+            entry.kind == NamedTypeEntry::Kind::Nominal) {
+            return through_pointer ? TypeClass::Opaque
+                                   : TypeClass::Unsupported;
+        }
+        return TypeClass::Unsupported;
+    }
     if (entry.class_state == 2) return entry.cached_class;
     if (entry.class_state == 1) {
         // A complete named type that is still being classified can be used
@@ -1614,14 +1638,20 @@ Lowerer::TypeClass Lowerer::classify_pointer_type(const TypePtr& type) {
     case TypeKind::Double:
         return is_supported_scalar_type(element) ? TypeClass::Pointer
                                                  : TypeClass::Unsupported;
-    case TypeKind::Enum:
-        return named_type_class(element->name, true) == TypeClass::Enum
+    case TypeKind::Enum: {
+        // A never-completed enum is an opaque pointer target (M4).
+        const TypeClass named = named_type_class(element->name, true);
+        return (named == TypeClass::Enum || named == TypeClass::Opaque)
                    ? TypeClass::Pointer
                    : TypeClass::Unsupported;
-    case TypeKind::Struct:
-        return named_type_class(element->name, true) == TypeClass::Struct
+    }
+    case TypeKind::Struct: {
+        // A never-completed struct is an opaque pointer target (M4).
+        const TypeClass named = named_type_class(element->name, true);
+        return (named == TypeClass::Struct || named == TypeClass::Opaque)
                    ? TypeClass::Pointer
                    : TypeClass::Unsupported;
+    }
     case TypeKind::Class:
         // Only the implicit `this` parameter and this->member chains create
         // class pointers in M1B; the checker rejects user-declared C*/C&.
@@ -1632,7 +1662,8 @@ Lowerer::TypeClass Lowerer::classify_pointer_type(const TypePtr& type) {
         const TypeClass named = named_type_class(element->name, true);
         return (named == TypeClass::NominalScalar ||
                 named == TypeClass::NominalPointer ||
-                named == TypeClass::NominalArray)
+                named == TypeClass::NominalArray ||
+                named == TypeClass::Opaque)
                    ? TypeClass::Pointer
                    : TypeClass::Unsupported;
     }
@@ -1851,7 +1882,31 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name, bool is_const)
         is_const ? entry.const_intern_in_progress : entry.intern_in_progress;
     if (type_id != 0) return type_id;
     const TypeClass type_class = named_type_class(name);
-    if (type_class == TypeClass::Unsupported) return 0;
+    if (type_class == TypeClass::Unsupported) {
+        // M4 canonical opaque record: a named type that was forward-declared
+        // but never completed (struct/enum/type) is interned as a
+        // TypeKind::Nominal record with base_type_id = 0 and the declared name
+        // in name_ref (+ kTypeFlagConst for a const-qualified use). It has no
+        // layout and no value ABI; D17/D37 consumers resolve it to a non-value
+        // "opaque" marker and may only use it as a pointer or reference target
+        // (the pointer/reference itself stays an 8-byte handle). The declared
+        // kind (struct/enum/type) is intentionally not preserved: only the
+        // name identity matters and all three are equally opaque until
+        // completion. `type T;` has no underlying type, so this is also the
+        // only representation that can be shared by all three.
+        if (named_type_class(name, true) != TypeClass::Opaque) return 0;
+        rcif::TypeRecord record;
+        record.kind = rcif::TypeKind::Nominal;
+        record.name_ref = string_id(entry.name);
+        record.base_type_id = 0;
+        record.flags = is_const ? rcif::kTypeFlagConst : 0;
+        if (failed_) return 0;
+        const std::string key =
+            "O:" + entry.name + (is_const ? ":c" : "");
+        const std::uint64_t id = add_type(key, std::move(record));
+        type_id = id;
+        return id;
+    }
 
     auto record_kind_for_class = [&entry](TypeClass cls) {
         switch (cls) {
@@ -2071,6 +2126,13 @@ std::uint64_t Lowerer::value_type_id(const TypePtr& type) {
         if (cls != TypeClass::Unsupported) {
             // Named pointee const: const Struct/Enum/Nominal uses a distinct
             // record carrying kTypeFlagConst (see intern_named_type).
+            const std::uint64_t id =
+                intern_named_type(type->name, type->is_const);
+            if (id != 0) return id;
+        } else if (named_type_class(type->name, true) == TypeClass::Opaque) {
+            // M4: a never-completed named type reached as a pointer/reference
+            // target (value_type_id is never called for a by-value use, which
+            // classifies as Unsupported). Intern the canonical opaque record.
             const std::uint64_t id =
                 intern_named_type(type->name, type->is_const);
             if (id != 0) return id;
@@ -3283,6 +3345,22 @@ bool Lowerer::validate_signature(const FunctionDecl& decl) {
                 target)) {
             return false;
         }
+        // M4: an lvalue reference return to a never-completed named type is
+        // an 8-byte address and lowers (the target layout is never touched).
+        // An rvalue-reference return, however, is represented as a value
+        // return of the target in the M0 backend ABI; a never-completed target
+        // has no layout, so reject it here instead of emitting a module that
+        // D37 verification/JIT/AOT would reject. (Rvalue-reference
+        // parameters are fine: they are plain addresses.)
+        if (decl.return_type->is_rvalue && target &&
+            named_type_class(target->name, true) == TypeClass::Opaque) {
+            return fail(decl.location,
+                        "return type " + describe_type(decl.return_type) +
+                            " of function '" + decl.name +
+                            "' is an rvalue reference to a never-completed "
+                            "type, which has no value layout and cannot be "
+                            "returned by value in the M0 RCIF lowering subset");
+        }
     } else {
         const TypeClass return_class = classify_type(decl.return_type);
         // Structs and nominal arrays have the by-value aggregate ABI. Plain
@@ -3479,7 +3557,17 @@ bool Lowerer::validate_reference_type(const TypePtr& type,
                         describe_type(target) +
                         ", which is not supported by the M0 RCIF lowering subset");
     }
-    const TypeClass target_class = classify_type(target);
+    TypeClass target_class = classify_type(target);
+    // M4: a reference to a never-completed named type needs no target layout.
+    // The checker permits it (function parameters/returns); the reference
+    // itself is still an 8-byte address and the opaque target is interned as a
+    // pointer target would be. No by-value use is introduced.
+    if (target_class == TypeClass::Unsupported &&
+        (target->kind == TypeKind::Struct || target->kind == TypeKind::Enum ||
+         target->kind == TypeKind::Nominal) &&
+        named_type_class(target->name, true) == TypeClass::Opaque) {
+        target_class = TypeClass::Opaque;
+    }
     if (target_class == TypeClass::NominalStruct) {
         return fail(location,
                     context + " is a reference to nominal-composite type " +
@@ -3499,15 +3587,16 @@ bool Lowerer::validate_reference_type(const TypePtr& type,
             target_class != TypeClass::NominalScalar &&
             target_class != TypeClass::Pointer &&
             target_class != TypeClass::Struct &&
-            target_class != TypeClass::NominalArray) {
+            target_class != TypeClass::NominalArray &&
+            target_class != TypeClass::Opaque) {
             return fail(location,
                         context + " has target type " + describe_type(target) +
                             ", which is not a representable rvalue-reference "
                             "target in the M0 RCIF lowering subset (rvalue "
                             "references are limited to scalar, enum, "
-                            "nominal-scalar, pointer, struct and nominal-array "
-                            "targets; plain arrays and nominal-composite "
-                            "targets are rejected)");
+                            "nominal-scalar, pointer, struct, nominal-array "
+                            "and opaque never-completed targets; plain arrays "
+                            "and nominal-composite targets are rejected)");
         }
         return true;
     }
@@ -3517,7 +3606,8 @@ bool Lowerer::validate_reference_type(const TypePtr& type,
         target_class != TypeClass::Pointer &&
         target_class != TypeClass::Struct &&
         target_class != TypeClass::Array &&
-        target_class != TypeClass::NominalArray) {
+        target_class != TypeClass::NominalArray &&
+        target_class != TypeClass::Opaque) {
         return fail(location,
                     context + " has target type " + describe_type(target) +
                         ", which is not a representable scalar, enum, "

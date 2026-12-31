@@ -40,6 +40,10 @@ enum class Cat {
     RvalueReference,
     Function,
     Aggregate,
+    // M4: a never-completed named type (D17 Nominal with base_type_id 0, the
+    // canonical opaque record). It has no layout and is never a value; only
+    // pointer/reference pointees carry it (as identity).
+    Opaque,
     Other
 };
 
@@ -53,6 +57,9 @@ struct TypeInfo {
     bool is_unsigned = false;
     bool method = false;
     U64 pointee = 0;
+    // M4: identity of an opaque (never-completed) named type, so pointer
+    // argument/local compatibility can compare two S* handles without a layout.
+    U64 opaque_id = 0;
     std::string text;
 
     // D17 memory layout, in bytes.  Scalars use their natural width (float is
@@ -348,6 +355,7 @@ U64 memory_size_of(const TypeInfo& info) {
     case Cat::RvalueReference:
     case Cat::Function: return 8;
     case Cat::Aggregate: return info.size;
+    case Cat::Opaque: return 0;
     default: return 8;
     }
 }
@@ -410,6 +418,8 @@ bool same_value_type(const TypeInfo& a, const TypeInfo& b) {
     case Cat::Function:
     case Cat::Aggregate:
         return true;
+    case Cat::Opaque:
+        return a.opaque_id == b.opaque_id;
     default:
         return false;
     }
@@ -728,6 +738,12 @@ bool Generator::value_type(U64 type_id, TypeInfo& out,
                            "CALL_METHOD and virtual/inheritance dispatch are "
                            "rejected)");
     }
+    if (out.cat == Cat::Opaque) {
+        return unsupported(context + ": " + std::string(role) + " type id " +
+                           std::to_string(type_id) +
+                           " is an opaque never-completed type with no "
+                           "layout/value representation");
+    }
     if (out.cat == Cat::Other) {
         return unsupported(context + ": " + std::string(role) + " type id " +
                            std::to_string(type_id) + " (" + out.text +
@@ -751,6 +767,12 @@ bool Generator::equivalent_value_types_depth(const TypeInfo& a,
                                              const TypeInfo& b,
                                              unsigned depth) {
     if (depth > 48) return false;
+    if (a.cat == Cat::Opaque || b.cat == Cat::Opaque) {
+        // Same D17 opaque record (same never-completed type) agrees; the
+        // pointer/reference handles are still 8-byte addresses.
+        return a.cat == Cat::Opaque && b.cat == Cat::Opaque &&
+               a.opaque_id == b.opaque_id;
+    }
     if (a.cat == Cat::Function || b.cat == Cat::Function) {
         if (a.cat != Cat::Function || b.cat != Cat::Function) return false;
         if (a.function_record == 0 || b.function_record == 0) return false;
@@ -1846,8 +1868,15 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
     }
     case rcif::TypeKind::Nominal: {
         if (record.base_type_id == 0) {
-            return bad("nominal type id " + std::to_string(type_id) +
-                       " has no underlying type");
+            // M4 canonical opaque record: a never-completed named type used as
+            // a pointer/reference target. No layout is invented; the opaque id
+            // keeps the type identity for pointer compatibility checks.
+            info.cat = Cat::Opaque;
+            info.opaque_id = type_id;
+            info.text = "opaque";
+            info.size = 0;
+            info.align = 1;
+            break;
         }
         TypeInfo base;
         if (!nested(record.base_type_id, base)) return false;

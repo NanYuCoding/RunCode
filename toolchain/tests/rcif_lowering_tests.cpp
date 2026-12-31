@@ -10247,6 +10247,183 @@ void test_nominal_array_and_pointer_unsupported_cases() {
     expect_program_rejected("nominal with function-type base", program);
 }
 
+void test_incomplete_pointer_targets() {
+    {
+        // M4: never-completed struct/enum/type targets become the canonical
+        // opaque D17 record. They are only reachable through pointer/reference
+        // types; no layout or fields are invented.
+        Lowered lowered = lower_source(
+            "struct S;\n"
+            "enum E;\n"
+            "type T;\n"
+            "S* gs;\n"
+            "E* ge;\n"
+            "T* gt;\n"
+            "const S* gc;\n"
+            "type P S*\n"
+            "type A S*[2]\n"
+            "P gp;\n"
+            "A ga;\n"
+            "int main() { S* p = nullptr; E* e; T* t; return 0; }\n");
+        if (!expect_lowered(lowered, "incomplete pointer targets")) return;
+        const rcif::TypeTable types = lowered.parsed.types();
+        const rcif::StringTable strings = lowered.parsed.strings();
+        const rcif::GlobalTable globals = lowered.parsed.globals();
+        const rcif::IrModule module = lowered.parsed.ir();
+
+        const rcif::TypeRecord* opaque_s =
+            named_type_record(types, strings, rcif::TypeKind::Nominal, "S");
+        const rcif::TypeRecord* opaque_e =
+            named_type_record(types, strings, rcif::TypeKind::Nominal, "E");
+        const rcif::TypeRecord* opaque_t =
+            named_type_record(types, strings, rcif::TypeKind::Nominal, "T");
+        CHECK(opaque_s != nullptr);
+        CHECK(opaque_e != nullptr);
+        CHECK(opaque_t != nullptr);
+        if (opaque_s) {
+            CHECK(opaque_s->base_type_id == 0);
+            CHECK(opaque_s->items.empty());
+            CHECK(opaque_s->flags == 0);
+            CHECK(pointer_type_record(types, opaque_s->type_id) != nullptr);
+        }
+        if (opaque_e) {
+            CHECK(opaque_e->base_type_id == 0);
+            CHECK(pointer_type_record(types, opaque_e->type_id) != nullptr);
+        }
+        if (opaque_t) {
+            CHECK(opaque_t->base_type_id == 0);
+            CHECK(pointer_type_record(types, opaque_t->type_id) != nullptr);
+        }
+        // const S* uses a distinct const opaque record and const pointer.
+        const rcif::TypeRecord* opaque_s_const = named_type_record_with_flags(
+            types, strings, rcif::TypeKind::Nominal, "S",
+            rcif::kTypeFlagConst);
+        CHECK(opaque_s_const != nullptr);
+        if (opaque_s_const) {
+            CHECK(opaque_s_const->base_type_id == 0);
+            CHECK(pointer_type_record(types, opaque_s_const->type_id) != nullptr);
+        }
+        // type P S* and type A S*[2] keep the pointer/array record identity.
+        const rcif::TypeRecord* p_alias =
+            named_type_record(types, strings, rcif::TypeKind::Nominal, "P");
+        const rcif::TypeRecord* a_alias =
+            named_type_record(types, strings, rcif::TypeKind::Nominal, "A");
+        CHECK(p_alias != nullptr);
+        CHECK(a_alias != nullptr);
+        if (p_alias && opaque_s) {
+            const rcif::TypeRecord* base = types.find(p_alias->base_type_id);
+            CHECK(base != nullptr && base->kind == rcif::TypeKind::Pointer);
+            if (base) CHECK(base->base_type_id == opaque_s->type_id);
+        }
+        const rcif::TypeRecord* s_pointer =
+            opaque_s ? pointer_type_record(types, opaque_s->type_id) : nullptr;
+        if (a_alias && s_pointer) {
+            const rcif::TypeRecord* base = types.find(a_alias->base_type_id);
+            CHECK(base != nullptr && base->kind == rcif::TypeKind::Array);
+            if (base) CHECK(base->base_type_id == s_pointer->type_id);
+        }
+        // gs ge gt gc gp ga
+        CHECK(globals.globals.size() == 6);
+        CHECK(module.functions.size() == 1);
+        if (module.functions.size() == 1) {
+            CHECK(module.functions[0].local_count == 3);
+        }
+    }
+    {
+        // Opaque records are interned lazily: an unused forward declaration
+        // adds no TYPES entry.
+        Lowered lowered = lower_source("struct U;\nint main() { return 0; }\n");
+        if (expect_lowered(lowered, "unused incomplete named type")) {
+            const rcif::TypeTable types = lowered.parsed.types();
+            const rcif::StringTable strings = lowered.parsed.strings();
+            CHECK(named_type_record(types, strings, rcif::TypeKind::Nominal,
+                                    "U") == nullptr);
+        }
+    }
+    {
+        // M4: lvalue-reference parameters/returns and rvalue-reference
+        // parameters over never-completed targets lower as 8-byte addresses
+        // whose target is the opaque record.
+        Lowered lowered = lower_source(
+            "struct S;\n"
+            "void touch(S& r) { }\n"
+            "S& get(S& r) { return r; }\n"
+            "void take_rv(S&& r) { }\n"
+            "int main() { return 0; }\n");
+        if (!expect_lowered(lowered, "incomplete reference signatures")) return;
+        const rcif::TypeTable types = lowered.parsed.types();
+        const rcif::StringTable strings = lowered.parsed.strings();
+        const rcif::SymbolTable symbols = lowered.parsed.symbols();
+        const rcif::TypeRecord* opaque_s =
+            named_type_record(types, strings, rcif::TypeKind::Nominal, "S");
+        CHECK(opaque_s != nullptr);
+        const rcif::Symbol* touch =
+            symbol_named(symbols, strings, rcif::SymbolKind::Function, "touch");
+        const rcif::Symbol* get =
+            symbol_named(symbols, strings, rcif::SymbolKind::Function, "get");
+        const rcif::Symbol* take_rv =
+            symbol_named(symbols, strings, rcif::SymbolKind::Function, "take_rv");
+        CHECK(touch != nullptr);
+        CHECK(get != nullptr);
+        CHECK(take_rv != nullptr);
+        if (touch && opaque_s) {
+            const rcif::TypeRecord* sig = types.find(touch->signature_ref);
+            CHECK(sig != nullptr && sig->kind == rcif::TypeKind::Function);
+            if (sig && sig->items.size() == 2) {
+                const rcif::TypeRecord* param =
+                    types.find(sig->items[1].type_id);
+                CHECK(param != nullptr &&
+                      param->kind == rcif::TypeKind::Reference);
+                if (param) CHECK(param->base_type_id == opaque_s->type_id);
+            } else {
+                CHECK(false);
+            }
+        }
+        if (get && opaque_s) {
+            const rcif::TypeRecord* sig = types.find(get->signature_ref);
+            CHECK(sig != nullptr && sig->kind == rcif::TypeKind::Function);
+            if (sig && sig->items.size() == 2) {
+                const rcif::TypeRecord* ret =
+                    types.find(sig->items[0].type_id);
+                CHECK(ret != nullptr &&
+                      ret->kind == rcif::TypeKind::Reference);
+                if (ret) CHECK(ret->base_type_id == opaque_s->type_id);
+            } else {
+                CHECK(false);
+            }
+        }
+        if (take_rv && opaque_s) {
+            const rcif::TypeRecord* sig = types.find(take_rv->signature_ref);
+            CHECK(sig != nullptr && sig->kind == rcif::TypeKind::Function);
+            if (sig && sig->items.size() == 2) {
+                const rcif::TypeRecord* param =
+                    types.find(sig->items[1].type_id);
+                CHECK(param != nullptr &&
+                      param->kind == rcif::TypeKind::RvalueReference);
+                if (param) CHECK(param->base_type_id == opaque_s->type_id);
+            } else {
+                CHECK(false);
+            }
+        }
+    }
+    {
+        // An rvalue-reference return to a never-completed type is represented
+        // as a value return by the M0 backend ABI and has no layout; the
+        // lowering rejects it with the stable lowering error.
+        Lowered lowered = lower_source(
+            "struct S;\nS&& f() { exit(0); }\nint main() { return 0; }\n");
+        CHECK(lowered.compile_ok);
+        CHECK(!lowered.lower_ok);
+        if (!lowered.lower_ok) {
+            const auto& entries = lowered.lowering_diagnostics.entries();
+            CHECK(!entries.empty());
+            if (!entries.empty()) {
+                CHECK(entries.front().code == "E_LOWER_UNSUPPORTED");
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -10383,6 +10560,7 @@ int main() {
     test_nominal_array_and_pointer_unsupported_cases();
     test_named_pointee_const_type_records();
     test_rvalue_reference_struct_targets();
+    test_incomplete_pointer_targets();
     test_host_import_lowering();
 
     std::cout << passed << " passed, " << failed << " failed\n";

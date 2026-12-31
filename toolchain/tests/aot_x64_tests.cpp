@@ -2052,6 +2052,60 @@ int main() {
     return (int)(s.f * 10.0);
 }
 )RC"},
+        {"m4_incomplete_pointer_targets",
+         R"RC(struct S;
+enum E;
+type T;
+type P S*
+type A S*[2]
+S* gs;
+S* gs_copy = gs;
+E* ge;
+T* gt;
+S*[2] garr;
+P gp;
+A ga;
+struct Holder { S* s; E* e; T* t; }
+S* pass(S* p, S* q) { if (p == nullptr) { return q; } return p; }
+bool is_null(S* p) { if (p == nullptr) { return true; } return false; }
+int main() {
+    S* p = gs_copy;
+    S* q;
+    q = gs;
+    p = q;
+    P lp;
+    A la;
+    S*[2] local = { nullptr, nullptr };
+    local[0] = p;
+    local[1] = garr[0];
+    Holder h = { p, ge, gt };
+    void* v = p;
+    S* r = (S*)v;
+    const S* cp = r;
+    S* z = pass(local[0], p);
+    int score = 0;
+    if (is_null(q)) { score = score + 1; }
+    if (z == nullptr) { score = score + 1; }
+    if (h.s == nullptr) { score = score + 1; }
+    if (h.e == ge) { score = score + 1; }
+    if (h.t == gt) { score = score + 1; }
+    if (cp == nullptr) { score = score + 1; }
+    return score;
+}
+)RC"},
+        {"m4_incomplete_reference_signatures",
+         R"RC(struct S;
+enum E;
+type T;
+void touch(S& r) { }
+S& get(S& r) { return r; }
+void touch_e(E& r) { }
+E& get_e(E& r) { return r; }
+void touch_t(T& r) { }
+T& get_t(T& r) { return r; }
+void take_rv(S&& r) { }
+int main() { return 0; }
+)RC"},
     };
 
     for (const auto& entry : cases) {

@@ -48,6 +48,11 @@ enum class VKind : std::uint8_t {
     Address,
     Function,
     Aggregate,
+    // M4: a never-completed named type (D17 Nominal with base_type_id 0, the
+    // canonical opaque record). It has no value representation and no layout;
+    // it may only appear as a pointer/reference pointee. Value uses are
+    // rejected by the operand/signature/aggregate checks.
+    Opaque,
 };
 
 struct VType {
@@ -113,6 +118,7 @@ std::string describe(const VType& type) {
     case VKind::Double: return "double";
     case VKind::Bool: return "bool";
     case VKind::Void: return "void";
+    case VKind::Opaque: return "opaque (never-completed) type";
     case VKind::Unknown: return "unknown";
     }
     return "unknown";
@@ -182,6 +188,17 @@ VType make_function(std::uint32_t module) {
     type.width = 64;
     type.size = 8;
     type.align = 8;
+    type.module = module;
+    return type;
+}
+
+// M4 canonical opaque type: no value, no layout. It is never a legal operand
+// type; only pointer/reference pointees carry it (as identity).
+VType make_opaque(std::uint32_t module) {
+    VType type;
+    type.kind = VKind::Opaque;
+    type.size = 0;
+    type.align = 1;
     type.module = module;
     return type;
 }
@@ -470,7 +487,12 @@ TypeInfo& Verifier::resolve_type_mut(ModuleState& st, std::uint64_t type_id,
     }
     case rcif::TypeKind::Nominal: {
         if (record.base_type_id == 0) {
-            fail(context + ": nominal type has no base type");
+            // M4 canonical opaque record: a never-completed named type used as
+            // a pointer/reference target. It has no layout and no value; the
+            // pointer/reference itself is an 8-byte address whose pointee
+            // identity is this record.
+            info.type = make_opaque(st.index);
+            break;
         }
         const TypeInfo& base =
             resolve_type(st, record.base_type_id, "nominal base");
@@ -555,6 +577,11 @@ TypeInfo& Verifier::resolve_type_mut(ModuleState& st, std::uint64_t type_id,
                         fail(context + ": rvalue-reference return targets "
                                        "void");
                     }
+                    if (target.type.kind == VKind::Opaque) {
+                        fail(context + ": rvalue-reference return targets an "
+                                       "opaque never-completed type, which "
+                                       "has no returnable value");
+                    }
                     signature.is_void = false;
                     signature.return_type = target.type;
                 } else {
@@ -563,6 +590,11 @@ TypeInfo& Verifier::resolve_type_mut(ModuleState& st, std::uint64_t type_id,
                     if (returned.type.kind == VKind::Void) {
                         signature.is_void = true;
                         signature.return_type = make_void(st.index);
+                    } else if (returned.type.kind == VKind::Opaque) {
+                        fail(context + ": function signature return type id " +
+                             u64(item.type_id) +
+                             " is an opaque never-completed type; a return "
+                             "must be a pointer/reference or a complete value");
                     } else {
                         signature.is_void = false;
                         signature.return_type = returned.type;
@@ -578,6 +610,12 @@ TypeInfo& Verifier::resolve_type_mut(ModuleState& st, std::uint64_t type_id,
                 if (parameter.type.kind == VKind::Void) {
                     fail(context + ": function signature parameter type id " +
                          u64(item.type_id) + " is void");
+                }
+                if (parameter.type.kind == VKind::Opaque) {
+                    fail(context + ": function signature parameter type id " +
+                         u64(item.type_id) +
+                         " is an opaque never-completed type; a parameter "
+                         "must be a pointer/reference or a complete value");
                 }
                 signature.params.push_back(parameter.type);
                 signature.param_type_ids.push_back(item.type_id);
@@ -609,6 +647,12 @@ TypeInfo& Verifier::resolve_type_mut(ModuleState& st, std::uint64_t type_id,
         if (element.type.kind == VKind::Void) {
             fail(context + ": array element type id " +
                  u64(record.base_type_id) + " is void");
+        }
+        if (element.type.kind == VKind::Opaque) {
+            fail(context + ": array element type id " +
+                 u64(record.base_type_id) +
+                 " is an opaque never-completed type; an element needs a "
+                 "complete layout");
         }
         if (record.array_bounds.empty()) {
             fail(context + ": array type has no array bounds");
@@ -665,6 +709,11 @@ TypeInfo& Verifier::resolve_type_mut(ModuleState& st, std::uint64_t type_id,
             if (field.type.kind == VKind::Void) {
                 fail(context + ": struct field type id " + u64(item.type_id) +
                      " is void");
+            }
+            if (field.type.kind == VKind::Opaque) {
+                fail(context + ": struct field type id " + u64(item.type_id) +
+                     " is an opaque never-completed type; a field needs a "
+                     "complete layout");
             }
             const std::uint64_t alignment =
                 field.type.align == 0 ? 1 : field.type.align;
@@ -740,6 +789,9 @@ std::uint64_t Verifier::nominal_root_id(ModuleState& st, std::uint64_t type_id,
         }
         const rcif::TypeRecord* record = raw_record(st, current, what);
         if (record->kind != rcif::TypeKind::Nominal) return current;
+        // M4 opaque nominal (no underlying type) is its own root: there is no
+        // further alias to follow and it cannot reach a Function record.
+        if (record->base_type_id == 0) return current;
         current = record->base_type_id;
     }
 }
@@ -927,6 +979,13 @@ bool Verifier::deep_agree(const VType& a, const VType& b, int depth) {
     switch (a.kind) {
     case VKind::Unknown: return false;
     case VKind::Void: return true;
+    case VKind::Opaque:
+        // Opaque identity is the D17 record itself. Same-module pointers to the
+        // same never-completed type agree; distinct opaque records (or one
+        // from another module) do not merge.
+        return a.has_type_id && b.has_type_id &&
+               a.type_id_module == b.type_id_module &&
+               a.type_id == b.type_id;
     case VKind::Bool: return true;
     case VKind::Float: return true;
     case VKind::Double: return true;
@@ -1370,6 +1429,11 @@ void Verifier::verify_globals(ModuleState& st) {
         if (type.kind == VKind::Void) {
             fail(context + ": global has void type id " +
                  u64(global.type_id));
+        }
+        if (type.kind == VKind::Opaque) {
+            fail(context + ": global has opaque type id " +
+                 u64(global.type_id) +
+                 " (a never-completed type has no storage layout)");
         }
         switch (global.init_kind) {
         case rcif::GlobalInitKind::Zero:
@@ -1873,7 +1937,14 @@ Verifier::SimResult Verifier::simulate(ModuleState& st, const LoadedFunction& fn
         }
     };
     auto operand_type = [&](std::uint64_t type_id, const char* what) {
-        return type_from_id(st, type_id, what);
+        VType type = type_from_id(st, type_id, what);
+        if (type.kind == VKind::Opaque) {
+            fail(context + ": " + what + " names opaque type id " +
+                 u64(type_id) +
+                 " (a never-completed type has no value representation; only "
+                 "a pointer/reference to it is a value)");
+        }
+        return type;
     };
 
     switch (opcode) {
@@ -2459,6 +2530,10 @@ Verifier::SimResult Verifier::simulate(ModuleState& st, const LoadedFunction& fn
         // reference return.  This mirrors the VM's require_value(ins.a) and
         // also covers a reference return's address value.
         const VType target = type_from_id(st, ins.a, "RET type");
+        if (target.kind == VKind::Opaque) {
+            fail(context + ": RET names opaque type id " + u64(ins.a) +
+                 " (a never-completed type has no returnable value)");
+        }
         if (!assignable(target, value.type)) {
             fail(context + ": RET cannot return " + describe(value.type) +
                  " from a function declared to return " +
@@ -2852,6 +2927,11 @@ void Verifier::verify_code(ModuleState& st, std::uint32_t function_index) {
                                       "LOCAL_ADDR pointee");
             if (type.kind == VKind::Void) {
                 fail(context + ": LOCAL_ADDR has a void pointee");
+            }
+            if (type.kind == VKind::Opaque) {
+                fail(context + ": LOCAL_ADDR names an opaque "
+                               "never-completed pointee type, which has no "
+                               "storage layout");
             }
             LocalBinding& binding = locals[ins.a];
             if (!binding.set) {

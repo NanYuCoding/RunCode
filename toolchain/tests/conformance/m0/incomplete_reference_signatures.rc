@@ -1,0 +1,11 @@
+struct S;
+enum E;
+type T;
+void touch(S& r) { }
+S& get(S& r) { return r; }
+void touch_e(E& r) { }
+E& get_e(E& r) { return r; }
+void touch_t(T& r) { }
+T& get_t(T& r) { return r; }
+void take_rv(S&& r) { }
+int main() { return 0; }
