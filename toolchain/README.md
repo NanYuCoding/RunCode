@@ -82,20 +82,22 @@ M0 范围、命令和限制见 MVP.md
   RunCodeCLI run-jit-rcs（RCS1 loader + D37 JIT stage 2C；完整 M0 正例集可执行）
   RunCodeCLI check / run / load-rcs / verify-rcs / run-rcs / run-jit-rcs
   M0 类型检查与 AST 解释执行
-  M1A class/object 前端与 AST 解释执行；M1B class 后端 parity；M1C 继承/virtual 前端+AST 解释器；M1D-A 非虚继承后端；M1D-B1 virtual dispatch 后端；M1D-B2a class heap new/delete
+  M1A class/object 前端与 AST 解释执行；M1B class 后端 parity；M1C 继承/virtual 前端+AST 解释器；M1D-A 非虚继承后端；M1D-B1 virtual dispatch 后端；M1D-B2a class heap new/delete；M1D-B2b 非 class new/new T[n]/统一 delete 与 class-object globals by value
   M0 测试（456 回归 / 317 conformance；class 拒绝负例已退役至 M1A）
-  M1A 测试（86 回归 / 44 conformance；见 M1.md）
+  M1A 测试（86 回归 / 50 conformance；见 M1.md）
   M1B class 后端 parity 测试（656 checks；interpreter/RCIF/D37/RCS1/VM/JIT/AOT）
   M1C 继承/virtual 测试（70 回归 / 37 conformance；前端+解释器）
   M1D-A 非虚继承后端测试（492 checks；19 cross-path cases）
   M1D-B1 virtual dispatch 后端测试（901 checks；36 cross-path cases；class-id dispatcher）
   M1D-B2a class heap new/delete 测试（571 checks；21 cross-path cases；VM/JIT/AOT heap）
+  M1D-B2b 非 class heap new/new T[n]/delete 测试（589 checks；interpreter/VM/JIT/AOT parity）
+  M1D-B2b class-object globals by value 测试（281 checks；interpreter/VM/JIT/AOT parity）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
-  RCIF1 lowering 测试（3903 项断言；M0 正例 fixture 161/161 可 emit-rcif）
+  RCIF1 lowering 测试（3925 项断言；M0 正例 fixture 161/161 可 emit-rcif）
   D37 后端测试（619 项断言；D17 当前全部发射 opcode 已映射）
   RCS1 发射测试（1345 项断言；D37Function/D37Module → RCSM1 模块/RCS1 容器）
   RCS1 loader/linker 测试（654 项断言；目标选择/符号/imports/init 顺序）
-  D37 verifier 测试（641 项断言；161/161 M0 正例真实链路；含 M1D-B2a class-object 校验）
+  D37 verifier 测试（641 项断言；161/161 M0 正例真实链路；含 M1D-B2a/B2b class 与 heap 校验）
   AOT stage 2C 测试（4405 项断言；160/160 M0 run 可原生执行）
   D37 VM 测试（1615 项断言；M0 正例 160 run + 1 check 全通过）
   D37 JIT 测试（2954 项断言；x86-64 M0 正例 160/160；含函数值/间接调用与 resolved Func imports）
@@ -103,7 +105,7 @@ M0 范围、命令和限制见 MVP.md
   Builder 测试（420 项断言；COFF object、link/build、原生 exe、退出码、临时文件清理）
 
 尚未实现：
-  M1D-B2b class arrays/new[]/delete[]、class object globals/by-value/copy、完整 vtable/typeinfo
+  M1D-B2b class arrays/new C[n]、class 按值参数/返回/字段/拷贝、global class destructor-at-exit、完整 vtable/typeinfo
   真实 RELOCS/跨模块代码改写、RCS1 debug/异常表
   固定数组越界按 language spec 属 UB；AOT 对静态数组类型做范围诊断，
   VM/JIT 只做 enclosing-cell 范围诊断，raw T* 无 extent 信息

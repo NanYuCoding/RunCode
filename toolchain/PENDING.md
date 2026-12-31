@@ -268,8 +268,10 @@ ISA 数值表：已冻结（见 §3）
 M0 前端、类型检查与 AST 解释器已实现并冻结（见 MVP.md、M0-FREEZE.md）；
 RCIF1/RCS1 格式库、D17 lowering、D37 backend、RCS1 loader/linker stage 1、
 D37 verifier、D37 VM/JIT、AOT、Builder object/link/build 与 M1A-M1D-B2a
-class/object 后端面均已实现。仍未实现：M1D-B2b class value surfaces、完整
-vtable/typeinfo、真实 RELOCS/跨模块代码改写、Debug/异常表与真实 Debugger。
+class/object 后端面均已实现。M1D-B2b 已实现非 class new/new T[n]/统一 delete 与
+class-object globals by value；仍未实现：class arrays/new C[n]、class 按值/拷贝、
+global class destructor-at-exit、完整 vtable/typeinfo、真实 RELOCS/跨模块代码改写、
+Debug/异常表与真实 Debugger。
 ```
 
 ## 12. RCIF1 类型/IR 剩余缺口
@@ -333,7 +335,7 @@ vtable/typeinfo、真实 RELOCS/跨模块代码改写、Debug/异常表与真实
     enclosing-cell/负索引诊断，raw T* 无 extent/pointer provenance
     host reference returns 明确排除；host aggregate 参数/返回值不在 M0 host 面
     RCS1 真实重定位/跨模块代码改写、debug/异常表；
-    M1D-B2b class arrays/class-object globals/by-value/copy、new[]/delete[]、完整 vtable/typeinfo；
+    M1D-B2b class arrays/new C[n]、class 按值/拷贝、global class destructor-at-exit、完整 vtable/typeinfo；
     真实 RELOCS/跨模块代码改写；
     Debugger；
     named TypeRecord 的其余 flags/visibility 语义；TypeSymbol 等 TYPES 元数据未完成

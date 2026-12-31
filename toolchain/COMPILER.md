@@ -18,8 +18,9 @@
 > D37 verifier（641 checks，verify-rcs；161/161；含 M1D-B2a class-object 校验）与
 > AOT stage 2C（4405 checks，emit-aot-obj/emit-aot-asm/aot；160/160 M0 run 原生；
 > 含 M1D-B2a class surface）与 Builder AOT object/link/build 已实现。
-> M1D-B2b 的 class arrays/class-object globals/by-value/copy 与完整 vtable/typeinfo
-> 尚未实现；AOT/JIT/VM/verifier 的 M1A-M1D-B2a 后端面已实现，不再作为“非 M0 功能
+> M1D-B2b 的非 class new/new T[n]/统一 delete 与 class-object globals by value
+> 已实现；class arrays/new C[n]、class 按值/拷贝、global class destructor-at-exit
+> 与完整 vtable/typeinfo 尚未实现；AOT/JIT/VM/verifier 的 M1A-M1D-B2a 后端面已实现，不再作为“非 M0 功能
 > 未实现”的整体缺口。
 > M0.1 已补齐 named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、
 > host print 函数值、AOT local 生命周期与结构化 runtime error。
