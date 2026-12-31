@@ -1,0 +1,7 @@
+// Expected: E_SEMA_RELATIONAL_TYPE.
+enum Color { Red, Green }
+
+int main() {
+    Color c = Color::Red;
+    return c < 1 ? 1 : 2;
+}

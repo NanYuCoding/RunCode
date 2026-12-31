@@ -1,0 +1,4 @@
+// Expected: E_SEMA_INTEGER_RANGE.
+enum E { A = 2147483648 }
+
+int main() { return 0; }

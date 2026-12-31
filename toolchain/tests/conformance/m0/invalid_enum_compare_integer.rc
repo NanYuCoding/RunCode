@@ -1,0 +1,7 @@
+// Expected: E_SEMA_COMPARE_TYPE.
+enum Color { Red, Green }
+
+int main() {
+    Color c = Color::Red;
+    return c == 0 ? 1 : 2;
+}

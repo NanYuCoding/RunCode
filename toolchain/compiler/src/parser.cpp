@@ -1,5 +1,6 @@
 #include "rc/compiler/parser.hpp"
 
+#include <limits>
 #include <utility>
 
 namespace rc {
@@ -403,6 +404,7 @@ void Parser::parse_enum() {
     decl->complete = true;
     expect(TokenKind::LBrace, "expected '{' after enum name");
     int64_t next_value = 0;
+    bool next_value_available = true;
     bool first = true;
     while (!check(TokenKind::RBrace)) {
         if (!first) {
@@ -415,6 +417,7 @@ void Parser::parse_enum() {
         EnumMember member;
         member.name = member_name.text;
         member.location = member_name.location;
+        bool explicit_value = false;
         if (match(TokenKind::Assign)) {
             bool negative = false;
             if (match(TokenKind::Minus)) negative = true;
@@ -423,10 +426,23 @@ void Parser::parse_enum() {
                 fail(value.location, "E_LEX_BAD_NUMBER", "invalid integer literal");
             }
             member.value = negative ? -value.int_value : value.int_value;
-        } else {
+            explicit_value = true;
+        } else if (next_value_available) {
             member.value = next_value;
+        } else {
+            // The previous member was already INT64_MAX (or itself an
+            // overflowing auto-increment). There is no representable next
+            // value; mark it for the checker instead of overflowing int64_t.
+            member.value_overflow = true;
         }
-        next_value = member.value + 1;
+        if (explicit_value || !member.value_overflow) {
+            if (member.value == std::numeric_limits<int64_t>::max()) {
+                next_value_available = false;
+            } else {
+                next_value = member.value + 1;
+                next_value_available = true;
+            }
+        }
         decl->members.push_back(std::move(member));
     }
     expect(TokenKind::RBrace, "expected '}' after enum body");

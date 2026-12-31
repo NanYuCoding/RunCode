@@ -1,0 +1,8 @@
+enum E { A, B }
+
+int main() {
+    E e = E::A;
+    e = (E)((int)e + 1);
+    if (e == E::B) { return 5; }
+    return 0;
+}

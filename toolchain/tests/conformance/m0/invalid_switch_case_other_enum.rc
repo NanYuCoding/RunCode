@@ -1,0 +1,13 @@
+// Expected: E_SEMA_CASE_TYPE.
+enum E { A, B }
+enum F { X }
+
+int main() {
+    E e = E::A;
+    switch (e) {
+    case F::X:
+        return 1;
+    default:
+        return 0;
+    }
+}

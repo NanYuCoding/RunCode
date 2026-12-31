@@ -1,0 +1,8 @@
+// Expected: E_SEMA_INCDEC_TYPE.
+enum E { A, B }
+
+int main() {
+    E e = E::A;
+    e++;
+    return (int)e;
+}

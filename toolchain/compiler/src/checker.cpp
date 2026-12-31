@@ -24,6 +24,22 @@ int64_t bits_for(TypePtr type) {
     }
 }
 
+// Apply the target integer width/signedness to a constant value, mirroring the
+// interpreter's integer conversion (truncate to the target width, then
+// interpret the result with the target signedness). M0's enum representation
+// is a signed 32-bit int.
+int64_t truncate_integer_constant(int64_t value, TypePtr type) {
+    if (!type) return value;
+    const int64_t bits = bits_for(type);
+    if (bits <= 0 || bits >= 64) return value;
+    const uint64_t mask = (uint64_t{1} << bits) - 1;
+    const uint64_t masked = static_cast<uint64_t>(value) & mask;
+    if (type->is_unsigned) return static_cast<int64_t>(masked);
+    const uint64_t sign = uint64_t{1} << (bits - 1);
+    if (masked & sign) return static_cast<int64_t>(masked | ~mask);
+    return static_cast<int64_t>(masked);
+}
+
 bool is_floating(TypePtr type) {
     return type && (type->kind == TypeKind::Float || type->kind == TypeKind::Double);
 }
@@ -261,6 +277,17 @@ void Checker::check_enum(EnumDeclPtr decl) {
         if (!member_names.insert(member.name).second) {
             error("E_SEMA_ENUM_MEMBER_DUPLICATE", member.location,
                   "duplicate enum member '" + member.name + "'");
+        }
+        // M6: every enumerator, including an auto-incremented one, must be
+        // representable by the enum's underlying integer representation
+        // (M0's enum representation is a signed 32-bit int). An explicit
+        // value can be outside that range even when it fits int64_t; a
+        // parser-detected auto-increment overflow sets value_overflow.
+        if (member.value_overflow ||
+            !fits_integer(member.value, makeScalar(TypeKind::Int))) {
+            error("E_SEMA_INTEGER_RANGE", member.location,
+                  "enum member '" + member.name +
+                      "' value is out of range for the underlying int type");
         }
         enum_constants_[name + "::" + member.name] = {decl, member.value};
     }
@@ -2253,7 +2280,9 @@ void Checker::check_stmt(const StmtPtr& stmt) {
     }
     case StmtKind::Switch: {
         TypePtr condition_type = check_expr(stmt->cond);
-        if (!is_integer_or_bool(condition_type) || is_bool(condition_type)) {
+        const bool valid_switch_type =
+            is_integer(condition_type) && !is_bool(condition_type);
+        if (!valid_switch_type) {
             error("E_SEMA_SWITCH_TYPE", stmt->location,
                   "switch condition must be an integer or enum");
         }
@@ -2273,16 +2302,38 @@ void Checker::check_stmt(const StmtPtr& stmt) {
                 if (!is_integer(label_type) || is_bool(label_type)) {
                     error("E_SEMA_CASE_TYPE", entry.location,
                           "case label must be an integer constant");
-                }
-                int64_t value = 0;
-                if (!const_int_value(entry.label, value)) {
-                    error("E_SEMA_CASE_CONSTANT", entry.location,
-                          "case label must be a constant expression");
                 } else {
-                    entry.constant_value = value;
-                    if (!values.insert(value).second) {
-                        error("E_SEMA_CASE_DUPLICATE", entry.location,
-                              "duplicate case value");
+                    int64_t value = 0;
+                    if (!const_int_value(entry.label, value)) {
+                        error("E_SEMA_CASE_CONSTANT", entry.location,
+                              "case label must be a constant expression");
+                    } else if (valid_switch_type) {
+                        // M13: a case label is a converted constant in the
+                        // switch's contextual type. The label value (with any
+                        // explicit casts already applied by const_int_value)
+                        // must be implicitly convertible to the switch type
+                        // and representable there. Detect duplicates after
+                        // that conversion, not on the unconverted spelling.
+                        if (!can_implicit(entry.label, condition_type)) {
+                            error("E_SEMA_CASE_TYPE", entry.location,
+                                  "case label of type " +
+                                      type_name(label_type) +
+                                      " cannot be converted to the switch type " +
+                                      type_name(condition_type));
+                        } else if (!fits_integer(value, condition_type)) {
+                            error("E_SEMA_CASE_TYPE", entry.location,
+                                  "case label value is out of range for the "
+                                  "switch type " +
+                                      type_name(condition_type));
+                        } else {
+                            const int64_t converted =
+                                truncate_integer_constant(value, condition_type);
+                            entry.constant_value = converted;
+                            if (!values.insert(converted).second) {
+                                error("E_SEMA_CASE_DUPLICATE", entry.location,
+                                      "duplicate case value");
+                            }
+                        }
                     }
                 }
             }
@@ -3562,6 +3613,18 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
             expr->rhs->type = makeScalar(TypeKind::Bool);
             right = expr->rhs->type;
         }
+        // M5: an enum compares only with the same enum. Comparing with an
+        // integer or a different enum requires an explicit cast to a common
+        // integer (or to the same enum) type; the implicit enum-to-integer
+        // degradation used by arithmetic does not apply to comparisons.
+        if (is_enum(left) || is_enum(right)) {
+            if (!(is_enum(left) && is_enum(right) && same_type(left, right))) {
+                error("E_SEMA_COMPARE_TYPE", expr->location,
+                      "enum comparisons require both operands to have the same "
+                      "enum type; cast to an integer or the same enum explicitly");
+            }
+            return makeScalar(TypeKind::Bool);
+        }
         if (is_numeric(left) && is_numeric(right)) {
             common_type(left, right);
             return makeScalar(TypeKind::Bool);
@@ -3593,6 +3656,17 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
     }
 
     if (expr->op == "<" || expr->op == "<=" || expr->op == ">" || expr->op == ">=") {
+        // M5: relational enum comparisons follow the same rule as equality:
+        // only the same enum type, and never an implicit enum/integer mix.
+        if (is_enum(left) || is_enum(right)) {
+            if (!(is_enum(left) && is_enum(right) && same_type(left, right))) {
+                error("E_SEMA_RELATIONAL_TYPE", expr->location,
+                      "enum relational comparisons require both operands to have "
+                      "the same enum type; cast to an integer or the same enum "
+                      "explicitly");
+            }
+            return makeScalar(TypeKind::Bool);
+        }
         if (!is_numeric(left) || !is_numeric(right)) {
             error("E_SEMA_RELATIONAL_TYPE", expr->location,
                   "relational operators require numeric operands");
@@ -3685,9 +3759,16 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
                       type_name(target));
         }
     } else {
-        if (!is_numeric(target)) {
+        // M6: `e op= v` is equivalent to `e = e op v`; the arithmetic result is
+        // an integer, so writing it back to an enum requires an explicit
+        // integer-to-enum conversion. Reject compound assignment on enum
+        // targets instead of silently promoting the operation.
+        if (!is_numeric(target) || is_enum(target)) {
             error("E_SEMA_COMPOUND_TYPE", expr->location,
-                  "compound assignment requires a numeric target");
+                  is_enum(target)
+                      ? "compound assignment requires a numeric target; enum "
+                        "values must be updated through an explicit cast"
+                      : "compound assignment requires a numeric target");
         } else if (!can_implicit(expr->rhs, target)) {
             error("E_SEMA_COMPOUND_TYPE", expr->location,
                   "compound assignment right operand has incompatible type");
@@ -3764,9 +3845,15 @@ TypePtr Checker::check_incdec(const ExprPtr& expr) {
         error("E_SEMA_INCDEC_CONST", expr->location,
               "cannot modify a const object");
     }
-    if (!is_numeric(type)) {
+    // M6: ++/-- on an enum would compute an integer and write it back to the
+    // enum without the explicit integer-to-enum conversion the language
+    // requires. Enums are numeric for arithmetic but not for modification.
+    if (!is_numeric(type) || is_enum(type)) {
         error("E_SEMA_INCDEC_TYPE", expr->location,
-              "increment/decrement requires a numeric operand");
+              is_enum(type)
+                  ? "increment/decrement requires a numeric operand; enum "
+                    "values must be updated through an explicit cast"
+                  : "increment/decrement requires a numeric operand");
     }
     return type;
 }
@@ -4676,8 +4763,16 @@ bool Checker::const_int_value(const ExprPtr& expr, int64_t& value) {
         int64_t operand = 0;
         if (!const_int_value(expr->lhs, operand)) return false;
         if (expr->op == "+") { value = operand; return true; }
-        if (expr->op == "-") { value = -operand; return true; }
-        if (expr->op == "~") { value = ~operand; return true; }
+        if (expr->op == "-") {
+            value = truncate_integer_constant(
+                static_cast<int64_t>(uint64_t{0} - static_cast<uint64_t>(operand)),
+                expr->type);
+            return true;
+        }
+        if (expr->op == "~") {
+            value = truncate_integer_constant(~operand, expr->type);
+            return true;
+        }
         if (expr->op == "!") { value = operand == 0 ? 1 : 0; return true; }
         return false;
     }
@@ -4686,16 +4781,53 @@ bool Checker::const_int_value(const ExprPtr& expr, int64_t& value) {
         int64_t right = 0;
         if (!const_int_value(expr->lhs, left) ||
             !const_int_value(expr->rhs, right)) return false;
-        if (expr->op == "+") { value = left + right; return true; }
-        if (expr->op == "-") { value = left - right; return true; }
-        if (expr->op == "*") { value = left * right; return true; }
-        if (expr->op == "/" && right != 0) { value = left / right; return true; }
-        if (expr->op == "%" && right != 0) { value = left % right; return true; }
-        if (expr->op == "&") { value = left & right; return true; }
-        if (expr->op == "|") { value = left | right; return true; }
-        if (expr->op == "^") { value = left ^ right; return true; }
-        if (expr->op == "<<") { value = left << right; return true; }
-        if (expr->op == ">>") { value = left >> right; return true; }
+        // Arithmetic/bitwise results follow the expression's own integer type,
+        // exactly like a runtime evaluation (two's-complement wrap at the
+        // result width). Comparisons produce a bool 0/1 and are not wrapped.
+        const auto normalize = [&](int64_t result) {
+            return truncate_integer_constant(result, expr->type);
+        };
+        if (expr->op == "+") {
+            value = normalize(static_cast<int64_t>(static_cast<uint64_t>(left) +
+                                                   static_cast<uint64_t>(right)));
+            return true;
+        }
+        if (expr->op == "-") {
+            value = normalize(static_cast<int64_t>(static_cast<uint64_t>(left) -
+                                                   static_cast<uint64_t>(right)));
+            return true;
+        }
+        if (expr->op == "*") {
+            value = normalize(static_cast<int64_t>(static_cast<uint64_t>(left) *
+                                                   static_cast<uint64_t>(right)));
+            return true;
+        }
+        if (expr->op == "/") {
+            if (right == 0) return false;
+            if (left == std::numeric_limits<int64_t>::min() && right == -1) return false;
+            value = normalize(left / right);
+            return true;
+        }
+        if (expr->op == "%") {
+            if (right == 0) return false;
+            if (left == std::numeric_limits<int64_t>::min() && right == -1) return false;
+            value = normalize(left % right);
+            return true;
+        }
+        if (expr->op == "&") { value = normalize(left & right); return true; }
+        if (expr->op == "|") { value = normalize(left | right); return true; }
+        if (expr->op == "^") { value = normalize(left ^ right); return true; }
+        if (expr->op == "<<" || expr->op == ">>") {
+            const int64_t shift_bits = bits_for(expr->type);
+            if (shift_bits <= 0 || right < 0 || right >= shift_bits) return false;
+            if (expr->op == "<<") {
+                value = normalize(static_cast<int64_t>(
+                    static_cast<uint64_t>(left) << static_cast<unsigned>(right)));
+            } else {
+                value = normalize(left >> static_cast<unsigned>(right));
+            }
+            return true;
+        }
         if (expr->op == "==") { value = left == right ? 1 : 0; return true; }
         if (expr->op == "!=") { value = left != right ? 1 : 0; return true; }
         if (expr->op == "<") { value = left < right ? 1 : 0; return true; }
@@ -4709,8 +4841,24 @@ bool Checker::const_int_value(const ExprPtr& expr, int64_t& value) {
         if (!const_int_value(expr->lhs, condition)) return false;
         return const_int_value(condition ? expr->rhs : expr->third, value);
     }
-    case ExprKind::Cast:
-        return const_int_value(expr->lhs, value);
+    case ExprKind::Cast: {
+        int64_t operand = 0;
+        if (!const_int_value(expr->lhs, operand)) return false;
+        const TypePtr target = expr->target_type;
+        if (!target) return false;
+        // M13: a cast in a constant expression converts the operand to the
+        // target type. Integer casts truncate to the target width and
+        // reinterpret with the target signedness, matching runtime conversion.
+        if (target->kind == TypeKind::Bool) {
+            value = operand == 0 ? 0 : 1;
+            return true;
+        }
+        if (is_integer(target)) {
+            value = truncate_integer_constant(operand, target);
+            return true;
+        }
+        return false;
+    }
     case ExprKind::Sizeof: {
         if (expr->target_type) {
             TypePtr type = resolve_type(expr->target_type, true);

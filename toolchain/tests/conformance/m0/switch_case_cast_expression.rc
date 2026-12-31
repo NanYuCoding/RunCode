@@ -1,0 +1,9 @@
+int main() {
+    int x = 45;
+    switch (x) {
+    case (char)300 + 1:
+        return 6;
+    default:
+        return 0;
+    }
+}
