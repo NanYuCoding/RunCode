@@ -1,0 +1,11 @@
+int main() {
+    int x = 7;
+    int* p = &x;
+    const int* cp = p;
+    void* raw = p;
+    if (p != cp) { return 1; }
+    if (p != raw) { return 2; }
+    if (cp != raw) { return 3; }
+    if (p == nullptr) { return 4; }
+    return 9;
+}

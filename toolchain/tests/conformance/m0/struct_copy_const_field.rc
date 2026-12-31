@@ -1,0 +1,6 @@
+struct S { const int v; }
+int main() {
+    S a = { 7 };
+    S b = a;
+    return b.v;
+}

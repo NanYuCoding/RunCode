@@ -6703,8 +6703,12 @@ void test_pointer_rejections() {
         "void pointer indexing",
         "int main() { int x = 1; void* p = &x; p[0]; return 0; }\n",
         "E_SEMA_INDEX_BASE");
-    expect_rejected("pointer to void array",
-                    "int main() { void[2]* p = nullptr; return 0; }\n");
+    // M8: void-element arrays (including through a pointer to array) are
+    // rejected by the checker before lowering.
+    expect_compile_rejected(
+        "pointer to void array",
+        "int main() { void[2]* p = nullptr; return 0; }\n",
+        "E_SEMA_ARRAY_ELEMENT");
     {
         Lowered lowered = lower_source(
             "int main() { int x = 1; int* p = &x; int y = (*p = 2); return y; }\n");
@@ -7122,8 +7126,10 @@ void test_rejections() {
             }
         }
     }
-    expect_rejected("array of void elements",
-                    "int main() { void[2] v; return 0; }");
+    // M8: void-element arrays are rejected by the checker before lowering.
+    expect_compile_rejected("array of void elements",
+                            "int main() { void[2] v; return 0; }",
+                            "E_SEMA_ARRAY_ELEMENT");
     {
         Lowered lowered = lower_source(
             "int main() { int[2] a; int x = (a[0] = 1); return x; }");

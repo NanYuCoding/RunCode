@@ -799,19 +799,21 @@ void test_emit_aot_obj() {
         CHECK(result.exit_code == 2);
         CHECK(!std::filesystem::exists(object_path));
     }
-    // Compile/assembly failure -> 1, no output object.
+    // Front-end compile failure -> 1, no output object. (M8 makes the
+    // zero-length array a checker error; the AOT zero-length guard is covered
+    // directly by the hand-built RCIF1 tests in rc_aot_x64_tests.)
     {
-        const std::string unsupported =
+        const std::string compile_error =
             "int[0] ga;\nint main() { return 0; }\n";
         const std::filesystem::path bad_source =
-            new_source_path("obj_unsupported", unsupported);
+            new_source_path("obj_compile_error", compile_error);
         const std::filesystem::path object_path =
-            new_output_path("obj_unsupported", ".obj");
+            new_output_path("obj_compile_error", ".obj");
         const ProcessResult result = run_compiler(
             {"emit-aot-obj", bad_source.string(), object_path.string()});
         CHECK(result.started);
         CHECK(result.exit_code == 1);
-        CHECK(result.output.find("E_AOT_UNSUPPORTED") != std::string::npos);
+        CHECK(result.output.find("E_SEMA_ARRAY_SIZE") != std::string::npos);
         CHECK(!std::filesystem::exists(object_path));
     }
 
@@ -1162,23 +1164,25 @@ void test_builder_build() {
               builder_temp_before);
     }
 
-    // Compile failure: compiler's 1 and its E_AOT_UNSUPPORTED diagnostic
-    // propagate; no output and no temporary object.
+    // Compile failure: compiler's 1 and its front-end diagnostic propagate;
+    // no output and no temporary object. (M8 makes the zero-length array a
+    // checker error; the AOT zero-length guard is covered directly by the
+    // hand-built RCIF1 tests in rc_aot_x64_tests.)
     {
         ScopedEnvironment environment("RC_COMPILER", "");
         const std::filesystem::path bad_source = new_source_path(
-            "build_unsupported", "int[0] ga;\nint main() { return 0; }\n");
+            "build_compile_error", "int[0] ga;\nint main() { return 0; }\n");
         const int builder_temp_before =
             count_files_with_prefix(g_system_temp, "rc_builder_");
         const int aot_temp_before =
             count_files_with_prefix(g_system_temp, "rc_aot_");
         const std::filesystem::path exe_path =
-            new_output_path("build_unsupported", ".exe");
+            new_output_path("build_compile_error", ".exe");
         const ProcessResult result = run_builder(
             {"build", bad_source.string(), "-o", exe_path.string()});
         CHECK(result.started);
         CHECK(result.exit_code == 1);
-        CHECK(result.output.find("E_AOT_UNSUPPORTED") != std::string::npos);
+        CHECK(result.output.find("E_SEMA_ARRAY_SIZE") != std::string::npos);
         CHECK(!std::filesystem::exists(exe_path));
         CHECK(count_files_with_prefix(g_system_temp, "rc_builder_") ==
               builder_temp_before);

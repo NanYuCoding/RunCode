@@ -1,0 +1,5 @@
+// Expected: E_SEMA_ARRAY_ELEMENT.
+type V void[2]
+int main() {
+    return 0;
+}

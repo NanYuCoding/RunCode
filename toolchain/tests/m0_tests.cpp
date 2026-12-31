@@ -1027,6 +1027,123 @@ int main() {
          "int main() { int(int) f = print; int(int)* p = &print; "
          "return f(7) + (*p)(8); }",
          true, 0},
+
+        // M7: a whole-struct assignment writes every field, so a struct with a
+        // const field is not assignable. Copying *from* it remains valid.
+        {"m7_struct_assign_const_field",
+         "struct S { const int v; }\n"
+         "int main() { S a = {1}; S b = {2}; a = b; return a.v; }",
+         false, 0, "E_SEMA_ASSIGN_CONST"},
+        {"m7_struct_assign_const_field_pointer",
+         "struct S { const int v; }\n"
+         "int main() { S a = {1}; S b = {2}; S* p = &a; *p = b; return a.v; }",
+         false, 0, "E_SEMA_ASSIGN_CONST"},
+        {"m7_struct_assign_const_field_reference",
+         "struct S { const int v; }\n"
+         "int main() { S a = {1}; S b = {2}; S& r = a; r = b; return a.v; }",
+         false, 0, "E_SEMA_ASSIGN_CONST"},
+        {"m7_struct_assign_const_field_ref_return",
+         "struct S { const int v; }\n"
+         "S& get(S& s) { return s; }\n"
+         "int main() { S a = {1}; S b = {2}; get(a) = b; return a.v; }",
+         false, 0, "E_SEMA_ASSIGN_CONST"},
+        {"m7_struct_assign_const_field_nested",
+         "struct I { const int v; } struct O { I i; int w; }\n"
+         "int main() { O a = {{1}, 2}; O b = {{3}, 4}; a = b; return a.w; }",
+         false, 0, "E_SEMA_ASSIGN_CONST"},
+        {"m7_struct_copy_const_field_ok",
+         "struct S { const int v; }\n"
+         "int main() { S a = {1}; S b = a; return b.v; }",
+         true, 1},
+        {"m7_struct_assign_pointer_to_const_field_ok",
+         "struct S { const int* p; int v; }\n"
+         "int main() { int x = 1; int y = 2; S a = {&x, 1}; S b = {&y, 2}; "
+         "a = b; return *a.p; }",
+         true, 2},
+
+        // M8: zero-length and void-element arrays are rejected wherever the
+        // array type is formed, while arrays of void pointers stay valid.
+        {"m8_zero_length_array",
+         "int main() { int[0] a = {}; return 0; }",
+         false, 0, "E_SEMA_ARRAY_SIZE"},
+        {"m8_zero_length_array_alias",
+         "type A int[0]\nint main() { return 0; }",
+         false, 0, "E_SEMA_ARRAY_SIZE"},
+        {"m8_zero_length_array_pointer",
+         "int main() { int[0]* p = nullptr; return 0; }",
+         false, 0, "E_SEMA_ARRAY_SIZE"},
+        {"m8_empty_array_inference",
+         "int main() { int[] a = {}; return 0; }",
+         false, 0, "E_SEMA_ARRAY_SIZE"},
+        {"m8_void_array",
+         "int main() { void[2] v; return 0; }",
+         false, 0, "E_SEMA_ARRAY_ELEMENT"},
+        {"m8_void_array_field",
+         "struct S { void[2] v; }\nint main() { return 0; }",
+         false, 0, "E_SEMA_ARRAY_ELEMENT"},
+        {"m8_void_array_alias",
+         "type V void[2]\nint main() { return 0; }",
+         false, 0, "E_SEMA_ARRAY_ELEMENT"},
+        {"m8_void_array_pointer",
+         "int main() { void[2]* p = nullptr; return 0; }",
+         false, 0, "E_SEMA_ARRAY_ELEMENT"},
+        {"m8_void_pointer_array_ok",
+         "int main() { void*[2] p = { nullptr, nullptr }; "
+         "if (p[0] != nullptr) { return 1; } return 3; }",
+         true, 3},
+
+        // M14: pointer equality is limited to compatible object pointers,
+        // nullptr, and the same function pointer type.
+        {"m14_pointer_compare_unrelated",
+         "int main() { int x = 1; char c = 1; int* p = &x; char* q = &c; "
+         "return p == q ? 1 : 0; }",
+         false, 0, "E_SEMA_COMPARE_TYPE"},
+        {"m14_pointer_compare_function_object",
+         "int add(int a, int b) { return a + b; }\n"
+         "int main() { int x = 1; int* p = &x; int(int, int)* f = &add; "
+         "return p == f ? 1 : 0; }",
+         false, 0, "E_SEMA_COMPARE_TYPE"},
+        {"m14_pointer_compare_function_mismatch",
+         "int one(int a) { return a; } int two(int a, int b) { return a + b; }\n"
+         "int main() { int(int)* p = &one; int(int, int)* q = &two; "
+         "return p != q ? 1 : 0; }",
+         false, 0, "E_SEMA_COMPARE_TYPE"},
+        {"m14_pointer_compare_void_ok",
+         "int main() { int x = 7; int* p = &x; const int* cp = p; void* raw = p;\n"
+         "if (p != cp) { return 1; } if (p != raw) { return 2; }\n"
+         "if (cp != raw) { return 3; } if (p == nullptr) { return 4; } return 9; }",
+         true, 9},
+        {"m14_pointer_compare_const_ok",
+         "int main() { int x = 1; int* p = &x; const int* q = p; "
+         "return p == q ? 1 : 0; }",
+         true, 1},
+        {"m14_pointer_compare_void_const_ok",
+         "int main() { int x = 1; int* p = &x; const int* q = p; void* raw = p; "
+         "if (q != raw) { return 0; } return 1; }",
+         true, 1},
+        {"m14_pointer_compare_same_function_ok",
+         "int add(int a, int b) { return a + b; }\n"
+         "int main() { int(int, int)* p = &add; int(int, int)* q = &add; "
+         "return p == q ? 1 : 0; }",
+         true, 1},
+
+        // M17: only auto[] infer its bound. An explicit auto[N] is rejected,
+        // including when the initializer count would have matched or differed.
+        {"m17_auto_array_explicit_bound",
+         "int main() { auto[3] a = {1, 2, 3}; return a[1]; }",
+         false, 0, "E_SEMA_AUTO_DEDUCTION"},
+        {"m17_auto_array_explicit_bound_mismatch",
+         "int main() { auto[2] a = {1, 2, 3}; return a[1]; }",
+         false, 0, "E_SEMA_AUTO_DEDUCTION"},
+        {"m17_auto_array_explicit_bound_no_init",
+         "int main() { auto[2] a; return 0; }",
+         false, 0, "E_SEMA_AUTO_DEDUCTION"},
+        {"m17_auto_array_explicit_bound_zero",
+         "int main() { auto[0] a = {}; return 0; }",
+         false, 0, "E_SEMA_AUTO_DEDUCTION"},
+        {"m17_auto_array_inference_ok",
+         "int main() { auto[] a = {2, 4, 6}; return a[0] + a[2]; }",
+         true, 8},
     };
 
     for (const TestCase& test : cases) {

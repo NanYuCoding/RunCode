@@ -1,0 +1,5 @@
+// Expected: E_SEMA_AUTO_DEDUCTION.
+int main() {
+    auto[2] a = {1, 2, 3};
+    return a[1];
+}

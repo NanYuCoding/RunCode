@@ -23,10 +23,16 @@ M1A 子集 EBNF：language/grammar/m1.ebnf（M0 + class/object 前端）
 
 > M1A/M1B/M1C/M1D-A/M1D-B1/M1D-B2a note：M1 接管 class/object 前端、AST 解释器、M1B 后端 parity、M1C 继承/virtual 前端/解释器、M1D-A 非虚继承后端、M1D-B1 virtual dispatch 后端与 M1D-B2a class heap new/delete（见 `M1.md`），因此退役了
 > M0 的 `class_unsupported` 负例与 `M0-SCOPE invalid_class.rc` 行/夹具。M0 现为
-> 313 回归 / 215 conformance；M0 语义与其余冻结规则不变（新增 H1/H2/H3、F2 与 M0 F1 fallthrough 回归）。
+> 341 回归 / 235 conformance；M0 语义与其余冻结规则不变（新增 H1/H2/H3、F2、F1 fallthrough 及 M7/M8/M14/M17 回归）。
 > M0 F1 修复：非 void 函数可落到函数末尾时按 MVP §6 编译并在执行到达隐式末尾时报
 > `E_RUNTIME_NO_RETURN`；main 的隐式 0 与 void 函数不变。仍未新增语言特性，也不放宽
 > 其他 M0 语义。
+>
+> M0 audit validation note：M7（整结构赋值目标含 const 字段 → `E_SEMA_ASSIGN_CONST`，从
+> const 字段结构体复制仍合法）、M8（零长数组与 void 元素数组在所有成形态 → 
+> `E_SEMA_ARRAY_SIZE` / `E_SEMA_ARRAY_ELEMENT`）、M14（指针 `==`/`!=` 只接受兼容对象指针、
+> nullptr 与同类型函数指针 → `E_SEMA_COMPARE_TYPE`）、M17（`auto[N]` 显式上界 →
+> `E_SEMA_AUTO_DEDUCTION`）已修复；只补诊断与回归，M0 仍为 341 回归 / 235 conformance。
 
 ```text
 冻结后允许：

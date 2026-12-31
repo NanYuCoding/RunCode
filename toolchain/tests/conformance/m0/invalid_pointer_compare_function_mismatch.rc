@@ -1,0 +1,8 @@
+// Expected: E_SEMA_COMPARE_TYPE.
+int one(int a) { return a; }
+int two(int a, int b) { return a + b; }
+int main() {
+    int(int)* p = &one;
+    int(int, int)* q = &two;
+    return p != q ? 1 : 0;
+}

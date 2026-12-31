@@ -198,6 +198,16 @@ private:
                      const SourceLocation& location);
     bool valid_type_base(TypePtr type) const;
     bool valid_array_element(TypePtr type) const;
+    // True when an aggregate target cannot be assigned as a whole because a
+    // (possibly nested or array-held) field is const. Pointers to such
+    // aggregates are not const fields themselves: only the aggregate's own
+    // object representation is inspected.
+    bool type_has_const_field(TypePtr type) const;
+    // M0 pointer equality: same object type (possibly through a const
+    // qualification or an accessible base edge), void* against an object
+    // pointer, and same-type function pointers. nullptr is handled by the
+    // caller because it is not a pointer type.
+    bool pointer_equality_compatible(const TypePtr& a, const TypePtr& b) const;
     bool same_type(const TypePtr& a, const TypePtr& b) const;
     bool is_integer_literal(const ExprPtr& expr) const;
     bool fits_integer(int64_t value, TypePtr type) const;

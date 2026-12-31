@@ -1723,6 +1723,84 @@ bool Checker::valid_array_element(TypePtr type) const {
     }
 }
 
+bool Checker::type_has_const_field(TypePtr type) const {
+    if (!type) return false;
+    if (type->is_const) return true;
+    if (type->kind == TypeKind::Nominal) {
+        int guard = 0;
+        TypePtr current = type;
+        while (current && current->kind == TypeKind::Nominal) {
+            if (++guard > 64) return false;
+            if (current->is_const) return true;
+            current = current->element;
+        }
+        return type_has_const_field(current);
+    }
+    if (type->kind == TypeKind::Array) {
+        // A const element makes the array field const as a whole. For a
+        // nested aggregate, keep walking down to the struct fields.
+        if (type->element && type->element->is_const) return true;
+        return type_has_const_field(type->element);
+    }
+    if (type->kind != TypeKind::Struct) return false;
+    auto it = structs_.find(type->name);
+    if (it == structs_.end() || !it->second) return false;
+    for (const Field& field : it->second->fields) {
+        if (field.is_const) return true;
+        if (field.type && type_has_const_field(field.type)) return true;
+    }
+    return false;
+}
+
+bool Checker::pointer_equality_compatible(const TypePtr& a,
+                                         const TypePtr& b) const {
+    if (!a || !b || a->kind != TypeKind::Pointer || b->kind != TypeKind::Pointer)
+        return false;
+    TypePtr pa = a->element;
+    TypePtr pb = b->element;
+    if (!pa || !pb) return false;
+
+    // Function pointers compare only with the same function type. An object
+    // pointer never compares with a function pointer, even through void*.
+    const bool a_function = pa->kind == TypeKind::Function;
+    const bool b_function = pb->kind == TypeKind::Function;
+    if (a_function || b_function) {
+        return a_function && b_function && same_type(a, b);
+    }
+
+    if (same_type(a, b)) return true;
+
+    // void* is the common object pointer type. A pointer to a const object
+    // also compares with it: M0 cannot spell `const void*`, but the comparison
+    // itself is symmetric and does not drop or add an object type.
+    if (pa->kind == TypeKind::Void || pb->kind == TypeKind::Void) return true;
+
+    // T* and const T* compare through the implicit qualification. Strip only
+    // the first pointee level's const: deeper qualifiers must already match,
+    // so int** and const int** are still rejected.
+    {
+        TypePtr ua = std::make_shared<Type>(*pa);
+        TypePtr ub = std::make_shared<Type>(*pb);
+        ua->is_const = false;
+        ub->is_const = false;
+        if (same_type(ua, ub)) return true;
+    }
+
+    // Derived* and base* compare through the accessible base edge, with the
+    // same const-drop rule as the implicit pointer conversion.
+    if (is_class(pa) && is_class(pb)) {
+        if (class_base_relationship(pa, pb, false) &&
+            !(pa->is_const && !pb->is_const)) {
+            return true;
+        }
+        if (class_base_relationship(pb, pa, false) &&
+            !(pb->is_const && !pa->is_const)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void Checker::compute_struct_layout(StructDeclPtr decl) {
     int64_t offset = 0;
     int64_t alignment = 1;
@@ -1809,6 +1887,24 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
             error("E_SEMA_FUNCTION_ARRAY", SourceLocation{},
                   "an array of function values is not allowed; use an array of function pointers");
         }
+        // M17: M0 only supports auto[] inference. An explicit auto[N] bound
+        // must be rejected rather than silently replaced by the initializer
+        // count during auto deduction.
+        if (type->element && type->element->kind == TypeKind::Auto &&
+            type->array_size >= 0) {
+            error("E_SEMA_AUTO_DEDUCTION", SourceLocation{},
+                  "auto[] does not take an explicit array bound; use auto[]");
+            return makeScalar(TypeKind::Int);
+        }
+        if (type->array_size == 0) {
+            // M8: zero-length arrays have no M0 object representation. Return
+            // a harmless one-element placeholder array so a second
+            // resolve_type() call on the same declaration does not repeat the
+            // diagnostic or cascade into initializer checking.
+            error("E_SEMA_ARRAY_SIZE", SourceLocation{},
+                  "array must have a positive element count");
+            return makeArray(makeScalar(TypeKind::Int), 1);
+        }
         if (require_complete && type->array_size < 0) {
             error("E_SEMA_INCOMPLETE_ARRAY", SourceLocation{},
                   "array element count is unknown");
@@ -1820,6 +1916,13 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
             (type->element->kind == TypeKind::Named ||
              type->element->kind == TypeKind::Array);
         TypePtr element = resolve_type(type->element, require_complete);
+        // M8: void has no object representation, so it cannot be an array
+        // element. `void*` elements are pointers and remain valid.
+        if (element && element->kind == TypeKind::Void) {
+            error("E_SEMA_ARRAY_ELEMENT", SourceLocation{},
+                  "array element type cannot be void");
+            return makeArray(makeScalar(TypeKind::Int), 1);
+        }
         // M0 arrays are strictly one-dimensional. A plain array element is
         // already rejected by the parser, but a nominal over a fixed array is
         // syntactically a one-dimensional element that would still introduce a
@@ -3469,6 +3572,13 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
             return makeScalar(TypeKind::Bool);
         }
         if (is_pointer(left) && is_pointer(right)) {
+            if (pointer_equality_compatible(left, right)) {
+                return makeScalar(TypeKind::Bool);
+            }
+            error("E_SEMA_COMPARE_TYPE", expr->location,
+                  "pointer operands are not comparable; == / != require "
+                  "compatible object pointer types, nullptr, or the same "
+                  "function pointer type");
             return makeScalar(TypeKind::Bool);
         }
         error("E_SEMA_COMPARE_TYPE", expr->location,
@@ -3520,9 +3630,26 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
         error("E_SEMA_ASSIGN_LVALUE", expr->location,
               "assignment target must be an lvalue");
     }
-    if (is_const_lvalue(expr->lhs)) {
+    const bool const_target = is_const_lvalue(expr->lhs);
+    if (const_target) {
         error("E_SEMA_ASSIGN_CONST", expr->location,
               "cannot assign to a const object");
+    }
+    // M7: a whole-struct assignment writes every field, so a struct with a
+    // const field (directly, nested, or in an array field) is not assignable
+    // even when the target object itself is not const. Copying *from* such a
+    // struct remains valid. Unwrap nominal aliases; class assignment keeps
+    // its own M1 rule below.
+    TypePtr aggregate = target;
+    int nominal_guard = 0;
+    while (aggregate && aggregate->kind == TypeKind::Nominal &&
+           ++nominal_guard <= 64) {
+        aggregate = aggregate->element;
+    }
+    if (!const_target && aggregate && aggregate->kind == TypeKind::Struct &&
+        type_has_const_field(aggregate)) {
+        error("E_SEMA_ASSIGN_CONST", expr->location,
+              "cannot assign to a struct with const fields");
     }
     if (contains_class_value(target)) {
         error("E_SEMA_CLASS_ASSIGN", expr->location,
@@ -4039,6 +4166,15 @@ TypePtr Checker::argument_target(const std::vector<FunctionInfo>& list,
 bool Checker::infer_auto(TypePtr declared, ExprPtr initializer, TypePtr& inferred,
                          const SourceLocation& location) {
     if (!declared) return false;
+    // M17: M0 only supports auto[] inference. An explicit bound would be
+    // silently replaced by the initializer count below, so reject it first
+    // (even when the initializer is missing).
+    if (declared->kind == TypeKind::Array && declared->element &&
+        declared->element->kind == TypeKind::Auto && declared->array_size >= 0) {
+        error("E_SEMA_AUTO_DEDUCTION", location,
+              "auto[] does not take an explicit array bound; use auto[]");
+        return false;
+    }
     if (!initializer) {
         error("E_SEMA_AUTO_INIT", location, "auto requires an initializer");
         return false;

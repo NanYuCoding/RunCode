@@ -1,0 +1,5 @@
+// Expected: E_SEMA_ARRAY_ELEMENT.
+int main() {
+    void[2]* p = nullptr;
+    return 0;
+}

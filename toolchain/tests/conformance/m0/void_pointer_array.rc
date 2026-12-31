@@ -1,0 +1,6 @@
+int main() {
+    void*[2] p = { nullptr, nullptr };
+    if (p[0] != nullptr) { return 1; }
+    if (p[1] != nullptr) { return 2; }
+    return 4;
+}

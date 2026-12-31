@@ -2177,51 +2177,38 @@ int main() { return self(5) + down(3); }
 // Rejection tests
 // ---------------------------------------------------------------------------
 
-void expect_aot_unsupported_source(const std::string& label,
+void expect_front_end_error_source(const std::string& label,
                                    const std::string& source,
-                                   const std::string& expected_substring = {}) {
-    rcif::RcifFile file;
+                                   const std::string& expected_code) {
+    rc::Program program;
     rc::Diagnostics diagnostics;
-    if (!lower_for_aot(source, file, diagnostics, label.c_str())) {
-        CHECK(false);
-        return;
-    }
-    rc::Diagnostics aot_diagnostics;
-    std::string assembly = "sentinel";
-    const bool emitted =
-        rc::aot::emit_aot_x64_assembly(file, assembly, aot_diagnostics);
-    CHECK(!emitted);
-    CHECK(assembly.empty());
-    CHECK(!aot_diagnostics.entries().empty());
-    if (!aot_diagnostics.entries().empty()) {
-        CHECK(aot_diagnostics.entries().front().code ==
-              rc::aot::kAotUnsupportedCode);
-        std::cerr << "  [" << label << "] " << aot_diagnostics.format("<test>");
-        if (!expected_substring.empty()) {
-            CHECK(aot_diagnostics.format("<test>").find(expected_substring) !=
-                  std::string::npos);
-        }
+    rc::Compiler compiler;
+    const bool compiled = compiler.compile(source, program, diagnostics, true);
+    CHECK(!compiled);
+    const std::string formatted = diagnostics.format("<test>");
+    CHECK(formatted.find(expected_code) != std::string::npos);
+    if (compiled || formatted.find(expected_code) == std::string::npos) {
+        std::cerr << "  [" << label << "] " << formatted;
     }
 }
 
-void test_aot_source_rejections() {
+void test_zero_length_array_front_end_rejection() {
     // Function values and indirect calls are accepted since stage 2C (see
-    // test_aot_stage2c_cases).  The remaining source-reachable AOT rejection
-    // is the zero-length array, which the M0 front end still lets through as
-    // an empty fixed-array type; a used local array is elided by the lowering,
-    // so the global/field spellings are the reachable whole-program cases.
-    // Every rejection stays whole-program E_AOT_UNSUPPORTED with no fallback.
-    expect_aot_unsupported_source(
+    // test_aot_stage2c_cases). M8 makes the M0 front end reject zero-length
+    // arrays (including struct fields), which removes the source-reachable
+    // zero-length-array AOT rejection. The AOT zero-length-array guard stays
+    // covered by test_unsupported_features with a hand-built RCIF1 array type.
+    expect_front_end_error_source(
         "zero_length_global_array",
         "int[0] ga;\n"
         "int main() { return 0; }\n",
-        "zero length");
-    expect_aot_unsupported_source(
+        "E_SEMA_ARRAY_SIZE");
+    expect_front_end_error_source(
         "zero_length_array_field",
         "struct S { int[0] a; }\n"
         "S gs;\n"
         "int main() { return 0; }\n",
-        "zero length");
+        "E_SEMA_ARRAY_SIZE");
 }
 
 rcif::RcifFile lower_ok_source(const std::string& source, const char* label) {
@@ -2626,6 +2613,25 @@ void test_unsupported_opcodes() {
 }
 
 void test_unsupported_features() {
+    // A zero-length array type is no longer reachable from M0 source (the
+    // checker rejects it as E_SEMA_ARRAY_SIZE since M8), so keep the AOT
+    // whole-program guard covered with a hand-built RCIF1 type record.
+    {
+        rcif::RcifFile file = lower_ok_source(
+            "int[2] ga;\nint main() { return 0; }\n", "zero length base");
+        rcif::TypeTable types = file.types();
+        bool mutated = false;
+        for (rcif::TypeRecord& record : types.types) {
+            if (record.kind == rcif::TypeKind::Array) {
+                record.array_bounds.assign(1, 0);
+                mutated = true;
+                break;
+            }
+        }
+        CHECK(mutated);
+        file.set_types(types);
+        expect_unsupported_file(file, "zero length array");
+    }
     // Header target and required features.
     {
         rcif::RcifFile file =
@@ -3685,16 +3691,18 @@ void test_cli() {
     }
     const std::string valid_source =
         "int main() { int x = 40; print(x + 2); return 7; }\n";
-    // Stage 2C accepts function values and indirect calls.  A zero-length
-    // global array is still a source-reachable whole-program AOT rejection
-    // (E_AOT_UNSUPPORTED) for the CLI exit-code matrix.
-    const std::string unsupported_source =
+    // Stage 2C accepts function values and indirect calls. Since M8 the M0
+    // front end rejects zero-length arrays, so this source exercises the
+    // compile-failure (exit 1) row of the CLI exit-code matrix instead of an
+    // AOT-stage rejection. E_AOT_UNSUPPORTED stays covered by the direct
+    // hand-built RCIF1 tests.
+    const std::string compile_error_source =
         "int[0] ga;\n"
         "int main() { return 0; }\n";
     const std::filesystem::path valid_path =
         new_source_path("cli_valid", valid_source);
-    const std::filesystem::path unsupported_path =
-        new_source_path("cli_unsupported", unsupported_source);
+    const std::filesystem::path compile_error_path =
+        new_source_path("cli_compile_error", compile_error_source);
 
     // Existing commands still behave as before.
     {
@@ -3703,9 +3711,11 @@ void test_cli() {
         CHECK(result.exit_code == 0);
     }
     {
-        const ProcessResult result = run_cli({"check", unsupported_path.string()});
+        const ProcessResult result =
+            run_cli({"check", compile_error_path.string()});
         CHECK(result.started);
-        CHECK(result.exit_code == 0); // doubles compile in the front end
+        CHECK(result.exit_code == 1);
+        CHECK(result.output.find("E_SEMA_ARRAY_SIZE") != std::string::npos);
     }
     {
         const ProcessResult result = run_cli({"check"});
@@ -3769,10 +3779,10 @@ void test_cli() {
         const std::string asm_path =
             new_output_path("cli_bad_asm", ".s").string();
         const ProcessResult result =
-            run_cli({"emit-aot-asm", unsupported_path.string(), asm_path});
+            run_cli({"emit-aot-asm", compile_error_path.string(), asm_path});
         CHECK(result.started);
         CHECK(result.exit_code == 1);
-        CHECK(result.output.find("E_AOT_UNSUPPORTED") != std::string::npos);
+        CHECK(result.output.find("E_SEMA_ARRAY_SIZE") != std::string::npos);
         CHECK(!std::filesystem::exists(asm_path));
     }
     {
@@ -3805,10 +3815,10 @@ void test_cli() {
         const std::filesystem::path exe_path =
             new_output_path("cli_bad_src", ".exe");
         const ProcessResult result = run_cli(
-            {"aot", unsupported_path.string(), exe_path.string()});
+            {"aot", compile_error_path.string(), exe_path.string()});
         CHECK(result.started);
         CHECK(result.exit_code == 1);
-        CHECK(result.output.find("E_AOT_UNSUPPORTED") != std::string::npos);
+        CHECK(result.output.find("E_SEMA_ARRAY_SIZE") != std::string::npos);
         CHECK(!std::filesystem::exists(exe_path));
     }
     {
@@ -4077,7 +4087,7 @@ int main(int argc, char** argv) {
     test_aot_stage2c_cases();
     test_aot_stage2c_traps();
     test_aot_m01_addressable_locals();
-    test_aot_source_rejections();
+    test_zero_length_array_front_end_rejection();
     test_unsupported_opcodes();
     test_unsupported_features();
     test_malformed_ir();

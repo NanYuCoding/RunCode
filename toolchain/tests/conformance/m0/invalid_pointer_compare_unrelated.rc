@@ -1,0 +1,8 @@
+// Expected: E_SEMA_COMPARE_TYPE.
+int main() {
+    int x = 1;
+    char c = 1;
+    int* p = &x;
+    char* q = &c;
+    return p == q ? 1 : 0;
+}
