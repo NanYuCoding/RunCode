@@ -14,9 +14,9 @@ RC-DEC-04.1	class_struct_params.rc	run	19
 RC-CLS-02	class_local_object.rc	run	231
 RC-TYP-03	class_ref_return.rc	run	9
 RC-CLS-02	class_check.rc	check	ok
-M1A-SCOPE	invalid_inheritance.rc	compile-error	E_PARSE_UNSUPPORTED_INHERITANCE
-M1A-SCOPE	invalid_virtual.rc	compile-error	E_PARSE_UNSUPPORTED_VIRTUAL
-M1A-SCOPE	invalid_override.rc	compile-error	E_PARSE_UNSUPPORTED_VIRTUAL
+M1C-SCOPE	../m1c/invalid_multiple_inheritance.rc	compile-error	E_PARSE_UNSUPPORTED_INHERITANCE
+M1C-SCOPE	../m1c/invalid_virtual_ctor.rc	compile-error	E_SEMA_VIRTUAL_CONSTRUCTOR
+M1C-SCOPE	../m1c/invalid_override_no_base.rc	compile-error	E_SEMA_OVERRIDE
 M1A-SCOPE	invalid_static.rc	compile-error	E_PARSE_UNSUPPORTED_STATIC
 M1A-SCOPE	invalid_operator.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
 M1A-SCOPE	invalid_template.rc	compile-error	E_PARSE_UNSUPPORTED_TEMPLATE
@@ -40,7 +40,7 @@ RC-CLS-04	invalid_this_outside.rc	compile-error	E_SEMA_THIS_OUTSIDE
 M1A-SCOPE	invalid_method_default.rc	compile-error	E_SEMA_METHOD_DEFAULT
 M1A-SCOPE	invalid_method_decl_only.rc	compile-error	E_PARSE_UNSUPPORTED_OUT_OF_LINE
 RC-CLS-02	invalid_access_nested.rc	compile-error	E_PARSE_ACCESS_NESTED
-M1A-SCOPE	invalid_class_pointer.rc	compile-error	E_SEMA_CLASS_POINTER
+M1C-SCOPE	../m1c/invalid_class_pointer_init.rc	compile-error	E_SEMA_INITIALIZER_TYPE
 M1A-SCOPE	invalid_ctor_duplicate.rc	compile-error	E_SEMA_FUNCTION_REDEFINITION
 M1A-SCOPE	invalid_no_default_ctor.rc	compile-error	E_SEMA_MISSING_ARGUMENT
 M1A-SCOPE	invalid_ctor_empty.rc	compile-error	E_PARSE_CONSTRUCTOR_EMPTY

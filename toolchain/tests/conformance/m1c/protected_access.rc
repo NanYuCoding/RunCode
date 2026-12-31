@@ -1,0 +1,3 @@
+class B { protected { int x; } public { B(int v) : x(v) { } int get() const { return x; } } }
+class D : public B { public { D() : B(5) { } int read() const { return x; } } }
+int main() { D d; return d.read(); }

@@ -1,0 +1,2 @@
+class C { int x; }
+int main() { C c; C* p = c; return 0; }

@@ -1,0 +1,5 @@
+class B { public { int x; B(int v) : x(v) { } virtual int f() const { return x; } } }
+class D : public B { public { int y; D(int a, int b) : B(a), y(b) { } int f() const override { return y; } } }
+B* gp;
+B& gr = *gp;
+int main() { D d(1, 8); gp = &d; return gr.f(); }

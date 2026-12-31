@@ -1,0 +1,3 @@
+class B { public { int x; B(int v) : x(v) { } } }
+class D : protected B { public { D() : B(4) { } B* up() { return this; } } }
+int main() { D d; B* p = d.up(); return p->x; }

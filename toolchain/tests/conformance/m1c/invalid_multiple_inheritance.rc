@@ -1,0 +1,4 @@
+class A { public { int x; } }
+class B { public { int y; } }
+class C : public A, public B { public { int z; } }
+int main() { return 0; }

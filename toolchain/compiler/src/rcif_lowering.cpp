@@ -8065,9 +8065,166 @@ bool Lowerer::convert_to(const TypePtr& from, const TypePtr& to,
 
 } // namespace
 
+namespace {
+
+// M1D (D17 backend parity for inheritance/virtual dispatch) is not implemented
+// yet. Reject every program that uses the M1C class surface cleanly instead of
+// letting the M0/M1B lowerer fail on a half-lowered class form.
+bool m1c_type_uses_class_indirection(const TypePtr& type) {
+    if (!type) return false;
+    if (type->kind == TypeKind::Pointer || type->kind == TypeKind::Reference) {
+        for (TypePtr current = type->element; current;) {
+            if (current->kind == TypeKind::Class) return true;
+            if (current->kind == TypeKind::Function) {
+                if (m1c_type_uses_class_indirection(current->element)) return true;
+                for (const TypePtr& param : current->params) {
+                    if (m1c_type_uses_class_indirection(param)) return true;
+                }
+                return false;
+            }
+            if (current->kind == TypeKind::Array) {
+                current = current->element;
+                continue;
+            }
+            if (current->kind == TypeKind::Pointer || current->kind == TypeKind::Reference) {
+                current = current->element;
+                continue;
+            }
+            return false;
+        }
+        return false;
+    }
+    if (type->kind == TypeKind::Array) {
+        return m1c_type_uses_class_indirection(type->element);
+    }
+    if (type->kind == TypeKind::Function) {
+        if (m1c_type_uses_class_indirection(type->element)) return true;
+        for (const TypePtr& param : type->params) {
+            if (m1c_type_uses_class_indirection(param)) return true;
+        }
+    }
+    return false;
+}
+
+bool m1c_expr(const ExprPtr& expr) {
+    if (!expr) return false;
+    if (expr->kind != ExprKind::This && expr->type &&
+        m1c_type_uses_class_indirection(expr->type)) {
+        return true;
+    }
+    if (expr->target_type && m1c_type_uses_class_indirection(expr->target_type)) {
+        return true;
+    }
+    if (m1c_expr(expr->lhs) || m1c_expr(expr->rhs) || m1c_expr(expr->third)) return true;
+    for (const ExprPtr& arg : expr->args) {
+        if (m1c_expr(arg)) return true;
+    }
+    return false;
+}
+
+bool m1c_stmt(const StmtPtr& stmt) {
+    if (!stmt) return false;
+    if (stmt->var) {
+        if (m1c_type_uses_class_indirection(stmt->var->type)) return true;
+        if (stmt->var->init && m1c_expr(stmt->var->init)) return true;
+        for (const ExprPtr& arg : stmt->var->ctor_args) {
+            if (m1c_expr(arg)) return true;
+        }
+    }
+    if (m1c_expr(stmt->expr) || m1c_expr(stmt->cond) || m1c_expr(stmt->step)) return true;
+    if (m1c_stmt(stmt->init)) return true;
+    if (m1c_stmt(stmt->then_branch)) return true;
+    if (m1c_stmt(stmt->else_branch)) return true;
+    if (m1c_stmt(stmt->body)) return true;
+    for (const StmtPtr& child : stmt->statements) {
+        if (m1c_stmt(child)) return true;
+    }
+    for (const SwitchCase& item : stmt->cases) {
+        if (m1c_expr(item.label)) return true;
+        for (const StmtPtr& child : item.statements) {
+            if (m1c_stmt(child)) return true;
+        }
+    }
+    return false;
+}
+
+bool m1c_function(const FunctionDeclPtr& function) {
+    if (!function) return false;
+    if (m1c_type_uses_class_indirection(function->return_type)) return true;
+    for (const Param& param : function->params) {
+        if (m1c_type_uses_class_indirection(param.type)) return true;
+        if (m1c_expr(param.default_value)) return true;
+    }
+    if (function->is_virtual || function->is_override || function->is_final ||
+        function->is_pure) {
+        return true;
+    }
+    for (const MemberInit& init : function->member_inits) {
+        if (init.is_base) return true;
+        if (m1c_expr(init.value)) return true;
+        for (const ExprPtr& arg : init.args) {
+            if (m1c_expr(arg)) return true;
+        }
+    }
+    for (const StmtPtr& stmt : function->body) {
+        if (m1c_stmt(stmt)) return true;
+    }
+    return false;
+}
+
+bool m1c_top(const TopDecl& top) {
+    switch (top.kind) {
+    case TopKind::Class: {
+        const ClassDeclPtr& cls = top.class_decl;
+        if (!cls) return false;
+        if (cls->has_base || cls->is_final || cls->is_abstract) return true;
+        for (const Field& field : cls->fields) {
+            if (m1c_type_uses_class_indirection(field.type)) return true;
+        }
+        for (const FunctionDeclPtr& method : cls->methods) {
+            if (m1c_function(method)) return true;
+        }
+        for (const FunctionDeclPtr& ctor : cls->ctors) {
+            if (m1c_function(ctor)) return true;
+        }
+        if (cls->dtor && m1c_function(cls->dtor)) return true;
+        return false;
+    }
+    case TopKind::Struct:
+        if (top.struct_decl) {
+            for (const Field& field : top.struct_decl->fields) {
+                if (m1c_type_uses_class_indirection(field.type)) return true;
+            }
+        }
+        return false;
+    case TopKind::Type:
+        return top.type_decl &&
+               m1c_type_uses_class_indirection(top.type_decl->underlying);
+    case TopKind::Function:
+        return m1c_function(top.function);
+    case TopKind::Variable:
+        return top.variable &&
+               (m1c_type_uses_class_indirection(top.variable->type) ||
+                m1c_expr(top.variable->init));
+    default:
+        return false;
+    }
+}
+
+} // namespace
+
 bool lower_to_rcif(const Program& program, const HostTable& hosts,
                    format::rcif::RcifFile& out, Diagnostics& diagnostics) {
     out = format::rcif::RcifFile{};
+
+    for (const TopDecl& top : program.declarations) {
+        if (m1c_top(top)) {
+            diagnostics.error(kLowerUnsupportedCode, top.location,
+                              "M1C class inheritance/virtual dispatch is not "
+                              "supported by the M1D lowering yet");
+            return false;
+        }
+    }
 
     try {
         Lowerer lowerer(program, hosts, diagnostics);

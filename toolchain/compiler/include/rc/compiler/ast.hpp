@@ -319,11 +319,22 @@ enum class Access {
     Private,
 };
 
-// Constructor member initializer `field(expr)` (M1A: direct fields only).
+// Constructor member initializer: `field(expr)` (direct fields) or
+// `Base(args...)` (M1C base-class construction).
 struct MemberInit {
     std::string field;
     ExprPtr value;
     SourceLocation location;
+    // M1C base-class initializer.
+    bool is_base = false;
+    std::vector<ExprPtr> args;
+    std::vector<unsigned char> arg_present;
+    // Checker-selected base constructor (null means the base's implicit
+    // default construction path).
+    FunctionDeclPtr constructor;
+    // Checker-computed absolute field index in the flattened class layout;
+    // -1 for a base initializer.
+    int64_t field_index = -1;
 };
 
 struct FunctionDecl {
@@ -344,6 +355,14 @@ struct FunctionDecl {
     Access access = Access::Public;
     std::string owner_class;
     std::vector<MemberInit> member_inits;
+
+    // M1C member function specifiers and the override identity used for
+    // virtual dispatch (name + const + parameter types, return type excluded).
+    bool is_virtual = false;
+    bool is_override = false;
+    bool is_final = false;
+    bool is_pure = false;
+    std::string signature_key;
 };
 
 struct Field {
@@ -353,6 +372,8 @@ struct Field {
     bool is_const = false;
     Access access = Access::Public;
     SourceLocation location;
+    // M1C: qualified name of the class that declared this field.
+    std::string owner_class;
 };
 
 struct StructDecl {
@@ -366,14 +387,22 @@ struct StructDecl {
 
 using StructDeclPtr = std::shared_ptr<StructDecl>;
 
-// M1A class declaration (no inheritance, no virtuals, no static members).
+// Class declaration. M1C adds single inheritance and virtual dispatch.
 struct ClassDecl {
     std::string name;        // qualified name
     std::string short_name;  // unqualified name (constructor/destructor spelling)
-    std::vector<Field> fields;
-    std::vector<FunctionDeclPtr> methods;  // ordinary methods only
+    std::vector<Field> fields;      // fields declared by this class only
+    std::vector<Field> all_fields;  // base fields first, then own fields (checker)
+    std::vector<FunctionDeclPtr> methods;  // ordinary methods declared here only
     std::vector<FunctionDeclPtr> ctors;
     FunctionDeclPtr dtor;
+    // M1C inheritance and class specifiers.
+    bool has_base = false;
+    std::string base_name;        // qualified base class name
+    std::string base_short_name;  // unqualified base name (initializer spelling)
+    Access base_access = Access::Public;
+    bool is_final = false;
+    bool is_abstract = false;
     bool complete = false;
     int64_t size = 0;
     int64_t align = 1;

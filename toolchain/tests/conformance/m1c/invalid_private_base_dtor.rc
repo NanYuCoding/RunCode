@@ -1,0 +1,3 @@
+class B { int x; private { ~B() { } } public { B() : x(1) { } } }
+class D : public B { public { D() { } } }
+int main() { D d; return 0; }

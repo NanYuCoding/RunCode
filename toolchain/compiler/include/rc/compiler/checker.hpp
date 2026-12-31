@@ -44,15 +44,22 @@ private:
         Access access = Access::Public;
         TypePtr return_type;
         std::vector<TypePtr> param_types;
+        // Qualified class that declared this member (for M1C access checks).
+        std::string owner_class;
     };
 
     struct ClassInfo {
         ClassDeclPtr decl;
+        // Visible methods: inherited overloads plus this class's own methods
+        // (an override replaces the matching inherited entry).
         std::unordered_map<std::string, std::vector<MethodInfo>> methods;
-        std::vector<MethodInfo> ctors;
+        // Methods declared directly by this class.
+        std::unordered_map<std::string, std::vector<MethodInfo>> own_methods;
+        std::vector<MethodInfo> ctors;  // own constructors only
         bool has_dtor = false;
         MethodInfo dtor;
         bool checked = false;
+        bool checking = false;
     };
 
     void check_top(const TopDecl& top);
@@ -67,12 +74,31 @@ private:
 
     const ClassInfo* find_class(const std::string& name) const;
     const Field* find_class_field(const ClassInfo& info, const std::string& name) const;
+    const Field* find_own_class_field(const ClassInfo& info, const std::string& name) const;
     const std::vector<MethodInfo>* find_class_methods(const ClassInfo& info,
                                                       const std::string& name) const;
     bool class_has_method_named(const ClassInfo& info, const std::string& name) const;
     bool access_allowed(Access access, const std::string& owner) const;
+    // M1C hierarchy and access helpers.
+    bool class_derives_from(const std::string& derived,
+                            const std::string& base) const;
+    bool class_path(const std::string& derived, const std::string& base,
+                    std::vector<const ClassInfo*>* path) const;
+    bool member_access_allowed(Access access, const std::string& owner,
+                               const std::string& object_class) const;
+    bool base_conversion_allowed(const std::string& derived,
+                                 const std::string& base) const;
+    bool class_base_relationship(const TypePtr& from, const TypePtr& to,
+                                 bool explicit_cast) const;
+    std::string method_signature_key(const std::vector<TypePtr>& params,
+                                     bool is_const) const;
+    std::string signature_type_key(const TypePtr& type) const;
+    bool class_default_constructible(const ClassInfo& info) const;
+    bool base_destructors_accessible_from_derived(const ClassInfo& info) const;
     TypePtr this_type() const;
     bool type_mentions_class(TypePtr type) const;
+    bool contains_class_value(TypePtr type) const;
+    bool type_uses_class_pointer_or_reference(TypePtr type) const;
     bool is_class(TypePtr type) const;
     const MethodInfo* resolve_method_call(const std::vector<MethodInfo>& list,
                                           const ExprPtr& call, bool receiver_const,

@@ -21,6 +21,16 @@ add_test(
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1/manifest.tsv
 )
 
+# M1C inheritance/virtual front end + AST interpreter (no backend parity yet).
+add_executable(rc_m1c_tests m1c_tests.cpp)
+target_link_libraries(rc_m1c_tests PRIVATE rc_compiler RunCodeRunner)
+add_test(NAME rc_m1c_tests COMMAND rc_m1c_tests)
+add_test(
+    NAME rc_m1c_conformance
+    COMMAND rc_m1c_tests
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1c/manifest.tsv
+)
+
 # M1B backend parity: class programs through D17 RCIF1 -> D37 -> RCS1 ->
 # verifier/VM/JIT and the native AOT CLI, compared with the AST interpreter.
 add_executable(rc_m1b_backend_tests m1b_backend_tests.cpp)

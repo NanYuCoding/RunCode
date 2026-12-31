@@ -25,7 +25,7 @@ is now implemented; Debugger remains a placeholder.
 
 M1A update: the class/object front end and AST interpreter are now implemented
 under M1A (`toolchain/M1.md`); M1B adds D17/D37/RCS1/VM/JIT/AOT class backend
-parity. Classes are superseded out of the M0 frozen
+parity and M1C adds inheritance/virtual front end + AST interpreter. Classes are superseded out of the M0 frozen
 surface. The M0 `class_unsupported` regression and the `M0-SCOPE
 invalid_class.rc` manifest row/fixture were retired, so the M0 counts are now
 **298** regressions and **206** conformance rows. M0 positives are unchanged.
@@ -347,9 +347,9 @@ missing. This report measures only rule coverage, not those pipeline gaps.
   entries": `manifest.tsv` contains 206 data rows, and
   `toolchain/build/tests/rc_m0_conformance.exe` reports `206 passed, 0 failed`.
 - `toolchain/tests/CMakeLists.txt` registers the M0 tests
-  (`rc_m0_tests`, `rc_m0_conformance`) plus the M1A tests
-  (`rc_m1_tests`, `rc_m1_conformance`), M1B backend parity, and the
-  format/backend suites; `ctest --test-dir toolchain/build` reports 19/19 passed.
+  (`rc_m0_tests`, `rc_m0_conformance`) plus the M1A/M1C tests,
+  M1B backend parity, and the format/backend suites;
+  `ctest --test-dir toolchain/build` reports 21/21 passed.
 - Those 206 rows are all RC-rule rows: the single original `M0-SCOPE`
   `invalid_class.rc` row was retired under M1A (classes now belong to the M1A
   surface). The 206 rows cover **36 distinct rule IDs** (191 fixture files).

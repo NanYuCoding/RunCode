@@ -949,7 +949,8 @@ int main(int argc, char** argv) {
          "class C { int x; } int main() { C c; C d = c; return 0; }",
          "E_SEMA_CLASS_INIT"},
         {"m1b_inheritance",
-         "class A { int x; } class B : A { int y; } int main() { return 0; }",
+         "class A { int x; } class B { int y; } class C : A, B { int z; } "
+         "int main() { return 0; }",
          "E_PARSE_UNSUPPORTED_INHERITANCE"},
         {"m1b_new_delete",
          "class C { int x; public { void f() { int* p = new int; } } } "

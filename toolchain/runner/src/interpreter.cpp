@@ -304,9 +304,17 @@ struct Interpreter::Impl {
 
     struct DestructionEntry {
         std::shared_ptr<Cell> object;
-        FunctionDeclPtr destructor;
+        // Most-derived destructor first, then each base destructor.
+        std::vector<FunctionDeclPtr> destructors;
         std::string class_name;
     };
+    struct ConstructionContext {
+        const Cell* object = nullptr;
+        std::string class_name;
+    };
+    // Active constructor/destructor bodies: virtual calls on that object
+    // dispatch as the class whose constructor/destructor is running.
+    std::vector<ConstructionContext> construction_;
     // Aligned with scopes_: class objects whose destructor must run when the
     // scope exits normally.
     std::vector<std::vector<DestructionEntry>> destruction_scopes_;
@@ -450,6 +458,20 @@ struct Interpreter::Impl {
     void pop_scope(bool run_destructors = true);
     void run_destructor(const DestructionEntry& entry);
     void apply_member_initializers(const FunctionDeclPtr& decl);
+    void run_base_constructor(const FunctionDeclPtr& decl,
+                              const std::shared_ptr<Cell>& this_cell);
+    void call_default_constructor(const ClassDeclPtr& cls,
+                                  const std::shared_ptr<Cell>& this_cell,
+                                  const std::string& dynamic_class);
+    void call_constructor_with_args(const FunctionDeclPtr& ctor,
+                                    const std::vector<ExprPtr>& arg_exprs,
+                                    const std::vector<unsigned char>& arg_present,
+                                    const std::shared_ptr<Cell>& this_cell);
+    FunctionDeclPtr virtual_target(const FunctionDeclPtr& decl,
+                                   const std::string& dynamic_class,
+                                   const Cell* object = nullptr) const;
+    std::vector<FunctionDeclPtr> destructor_chain(const std::string& class_name) const;
+    const std::vector<Field>& class_fields(const ClassDeclPtr& decl) const;
     std::shared_ptr<Cell> object_cell_from_this() const;
     std::shared_ptr<Cell> construct_class_object(const VariableDeclPtr& variable);
     std::shared_ptr<Cell> global_cell(const std::string& name) const;
@@ -614,7 +636,8 @@ Value Interpreter::Impl::default_value(TypePtr type) {
         value.kind = ValueKind::Class;
         auto it = classes_.find(type->name);
         if (it != classes_.end()) {
-            for (const Field& field : it->second->fields) {
+            const std::vector<Field>& fields = class_fields(it->second);
+            for (const Field& field : fields) {
                 value.fields.push_back(make_cell(default_value(field.type)));
             }
         }
@@ -852,8 +875,64 @@ void Interpreter::Impl::pop_scope(bool run_destructors) {
     }
 }
 
+const std::vector<Field>& Interpreter::Impl::class_fields(
+    const ClassDeclPtr& decl) const {
+    if (!decl) {
+        static const std::vector<Field> empty;
+        return empty;
+    }
+    return decl->all_fields.empty() ? decl->fields : decl->all_fields;
+}
+
+std::vector<FunctionDeclPtr> Interpreter::Impl::destructor_chain(
+    const std::string& class_name) const {
+    std::vector<FunctionDeclPtr> chain;
+    std::string current = class_name;
+    for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
+        auto it = classes_.find(current);
+        if (it == classes_.end() || !it->second) break;
+        if (it->second->dtor) chain.push_back(it->second->dtor);
+        if (!it->second->has_base) break;
+        current = it->second->base_name;
+    }
+    return chain;
+}
+
+FunctionDeclPtr Interpreter::Impl::virtual_target(
+    const FunctionDeclPtr& decl, const std::string& dynamic_class,
+    const Cell* object) const {
+    if (!decl || !decl->is_virtual) return decl;
+    std::string current = dynamic_class;
+    for (auto it = construction_.rbegin(); it != construction_.rend(); ++it) {
+        if (it->object == object && !it->class_name.empty()) {
+            current = it->class_name;
+            break;
+        }
+    }
+    for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
+        auto it = classes_.find(current);
+        if (it == classes_.end() || !it->second) break;
+        for (const FunctionDeclPtr& method : it->second->methods) {
+            if (!method) continue;
+            if (method->name != decl->name) continue;
+            if (method->signature_key != decl->signature_key) continue;
+            if (method->is_pure) {
+                fail("E_RUNTIME_PURE_VIRTUAL",
+                     "pure virtual member function '" + decl->name +
+                         "' has no final overrider in '" + dynamic_class + "'");
+            }
+            return method;
+        }
+        if (!it->second->has_base) break;
+        current = it->second->base_name;
+    }
+    fail("E_RUNTIME_PURE_VIRTUAL",
+         "virtual member function '" + decl->name +
+             "' has no final overrider in '" + dynamic_class + "'");
+}
+
 void Interpreter::Impl::run_destructor(const DestructionEntry& entry) {
-    if (!entry.destructor || !entry.object) return;
+    if (!entry.object || entry.destructors.empty()) return;
     Value this_value;
     this_value.type = makePointer(makeClassType(entry.class_name));
     this_value.kind = ValueKind::Pointer;
@@ -861,7 +940,10 @@ void Interpreter::Impl::run_destructor(const DestructionEntry& entry) {
     auto this_cell = make_cell(this_value);
     std::vector<Value> args;
     std::vector<std::shared_ptr<Cell>> arg_cells;
-    call_user_function(entry.destructor, args, arg_cells, this_cell);
+    for (const FunctionDeclPtr& destructor : entry.destructors) {
+        if (!destructor || !destructor->has_body) continue;
+        call_user_function(destructor, args, arg_cells, this_cell);
+    }
 }
 
 std::shared_ptr<Cell> Interpreter::Impl::object_cell_from_this() const {
@@ -881,24 +963,126 @@ void Interpreter::Impl::apply_member_initializers(const FunctionDeclPtr& decl) {
     if (object_value.kind != ValueKind::Class || !object_value.type) {
         fail("E_RUNTIME_CONSTRUCT", "constructor receiver is not a class object");
     }
-    auto class_it = classes_.find(object_value.type->name);
+    auto class_it = classes_.find(decl->owner_class);
+    if (class_it == classes_.end()) {
+        class_it = classes_.find(object_value.type->name);
+    }
     if (class_it == classes_.end()) {
         fail("E_RUNTIME_CONSTRUCT", "unknown class type");
     }
     const ClassDeclPtr& class_decl = class_it->second;
-    // C++/spec order: member initializers run in field declaration order, not
-    // in the order they are written.
-    for (std::size_t i = 0; i < class_decl->fields.size(); ++i) {
-        const Field& field = class_decl->fields[i];
+    const std::vector<Field>& fields = class_fields(class_decl);
+    // Initializers run in field declaration order, not source order. Base
+    // fields are owned by the base constructor and are skipped here.
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        const Field& field = fields[i];
         for (const MemberInit& init : decl->member_inits) {
-            if (init.field != field.name || !init.value) continue;
-            Value value = init_value(field.type, init.value);
-            if (i >= object_value.fields.size()) {
+            if (init.is_base || init.field != field.name || !init.value) continue;
+            std::size_t index = i;
+            if (init.field_index >= 0) index = static_cast<std::size_t>(init.field_index);
+            if (index >= object_value.fields.size()) {
                 fail("E_RUNTIME_CONSTRUCT", "class object has no storage for field");
             }
-            write_cell(object_value.fields[i], convert(value, field.type));
+            if (field.type && field.type->kind == TypeKind::Reference) {
+                object_value.fields[index] = eval_lvalue(init.value).cell;
+                break;
+            }
+            Value value = init_value(field.type, init.value);
+            write_cell(object_value.fields[index], convert(value, field.type));
             break;
         }
+    }
+}
+
+void Interpreter::Impl::call_constructor_with_args(
+    const FunctionDeclPtr& ctor, const std::vector<ExprPtr>& arg_exprs,
+    const std::vector<unsigned char>& arg_present,
+    const std::shared_ptr<Cell>& this_cell) {
+    if (!ctor) fail("E_RUNTIME_UNDEFINED_CTOR", "missing constructor");
+    if (arg_exprs.size() > ctor->params.size()) {
+        fail("E_RUNTIME_ARGUMENTS", "too many constructor arguments for '" +
+                                        ctor->owner_class + "'");
+    }
+    std::vector<Value> args(ctor->params.size());
+    std::vector<std::shared_ptr<Cell>> arg_cells(ctor->params.size());
+    for (std::size_t i = 0; i < ctor->params.size(); ++i) {
+        const TypePtr& param_type = ctor->params[i].type;
+        const bool present = i < arg_exprs.size() &&
+                             (i >= arg_present.size() || arg_present[i] != 0) &&
+                             arg_exprs[i] != nullptr;
+        if (!present) {
+            fail("E_RUNTIME_ARGUMENTS", "missing constructor argument for '" +
+                                            ctor->owner_class + "'");
+        }
+        if (param_type && param_type->kind == TypeKind::Reference) {
+            if (param_type->is_rvalue) {
+                args[i] = convert(eval(arg_exprs[i]), param_type->element);
+                arg_cells[i] = make_cell(clone(args[i]));
+            } else {
+                arg_cells[i] = eval_lvalue(arg_exprs[i]).cell;
+            }
+        } else {
+            args[i] = convert(eval(arg_exprs[i]), param_type);
+        }
+    }
+    call_user_function(ctor, args, arg_cells, this_cell);
+}
+
+void Interpreter::Impl::call_default_constructor(
+    const ClassDeclPtr& cls, const std::shared_ptr<Cell>& this_cell,
+    const std::string& dynamic_class) {
+    if (!cls) return;
+    if (!cls->ctors.empty()) {
+        FunctionDeclPtr zero;
+        for (const FunctionDeclPtr& ctor : cls->ctors) {
+            if (ctor && ctor->params.empty()) {
+                zero = ctor;
+                break;
+            }
+        }
+        if (!zero) {
+            fail("E_RUNTIME_UNDEFINED_CTOR",
+                 "base class '" + cls->name + "' has no default constructor");
+        }
+        std::vector<ExprPtr> no_args;
+        std::vector<unsigned char> no_present;
+        call_constructor_with_args(zero, no_args, no_present, this_cell);
+        return;
+    }
+    if (cls->has_base) {
+        auto base_it = classes_.find(cls->base_name);
+        if (base_it != classes_.end()) {
+            call_default_constructor(base_it->second, this_cell, dynamic_class);
+        }
+    }
+}
+
+void Interpreter::Impl::run_base_constructor(const FunctionDeclPtr& decl,
+                                             const std::shared_ptr<Cell>& this_cell) {
+    if (!decl || !decl->is_constructor) return;
+    auto owner_it = classes_.find(decl->owner_class);
+    if (owner_it == classes_.end() || !owner_it->second) return;
+    const ClassDeclPtr& cls = owner_it->second;
+    if (!cls->has_base) return;
+    auto base_it = classes_.find(cls->base_name);
+    if (base_it == classes_.end()) {
+        fail("E_RUNTIME_CONSTRUCT", "unknown base class '" + cls->base_name + "'");
+    }
+    const ClassDeclPtr& base = base_it->second;
+    const MemberInit* base_init = nullptr;
+    for (const MemberInit& init : decl->member_inits) {
+        if (init.is_base) {
+            base_init = &init;
+            break;
+        }
+    }
+    if (base_init && base_init->constructor) {
+        call_constructor_with_args(base_init->constructor, base_init->args,
+                                   base_init->arg_present, this_cell);
+    } else {
+        std::string dynamic_class;
+        if (this_cell && this_cell->value.type) dynamic_class = this_cell->value.type->name;
+        call_default_constructor(base, this_cell, dynamic_class);
     }
 }
 
@@ -910,52 +1094,30 @@ std::shared_ptr<Cell> Interpreter::Impl::construct_class_object(
         fail("E_RUNTIME_CONSTRUCT", "unknown class type '" + type->name + "'");
     }
     auto object_cell = make_cell(default_value(type));
+    Value this_value;
+    this_value.type = makePointer(makeClassType(type->name));
+    this_value.kind = ValueKind::Pointer;
+    this_value.cell = object_cell;
+    auto this_cell = make_cell(this_value);
+
     if (variable->constructor) {
-        const FunctionDeclPtr& ctor = variable->constructor;
-        if (variable->ctor_args.size() > ctor->params.size()) {
-            fail("E_RUNTIME_ARGUMENTS", "too many constructor arguments for '" +
-                                            type->name + "'");
-        }
-        std::vector<Value> args(ctor->params.size());
-        std::vector<std::shared_ptr<Cell>> arg_cells(ctor->params.size());
-        for (std::size_t i = 0; i < ctor->params.size(); ++i) {
-            const TypePtr& param_type = ctor->params[i].type;
-            const bool present = i < variable->ctor_args.size() &&
-                                 (i >= variable->ctor_arg_present.size() ||
-                                  variable->ctor_arg_present[i] != 0) &&
-                                 variable->ctor_args[i] != nullptr;
-            if (!present) {
-                fail("E_RUNTIME_ARGUMENTS", "missing constructor argument for '" +
-                                                type->name + "'");
-            }
-            if (param_type && param_type->kind == TypeKind::Reference) {
-                if (param_type->is_rvalue) {
-                    args[i] = convert(eval(variable->ctor_args[i]), param_type->element);
-                    arg_cells[i] = make_cell(clone(args[i]));
-                } else {
-                    arg_cells[i] = eval_lvalue(variable->ctor_args[i]).cell;
-                }
-            } else {
-                args[i] = convert(eval(variable->ctor_args[i]), param_type);
-            }
-        }
-        Value this_value;
-        this_value.type = makePointer(makeClassType(type->name));
-        this_value.kind = ValueKind::Pointer;
-        this_value.cell = object_cell;
-        call_user_function(ctor, args, arg_cells, make_cell(this_value));
+        call_constructor_with_args(variable->constructor, variable->ctor_args,
+                                   variable->ctor_arg_present, this_cell);
     } else if (variable->has_ctor_init) {
         fail("E_RUNTIME_UNDEFINED_CTOR",
              "class '" + type->name + "' has no constructor to call");
+    } else {
+        call_default_constructor(class_it->second, this_cell, type->name);
     }
 
-    if (class_it->second->dtor) {
+    std::vector<FunctionDeclPtr> destructors = destructor_chain(type->name);
+    if (!destructors.empty()) {
         if (destruction_scopes_.empty()) {
             fail("E_RUNTIME_SCOPE", "no active local scope for class object");
         }
         DestructionEntry entry;
         entry.object = object_cell;
-        entry.destructor = class_it->second->dtor;
+        entry.destructors = std::move(destructors);
         entry.class_name = type->name;
         destruction_scopes_.back().push_back(std::move(entry));
     }
@@ -1158,8 +1320,9 @@ LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
         } else if (struct_value.kind == ValueKind::Class) {
             auto it = classes_.find(struct_value.type->name);
             if (it == classes_.end()) fail("E_RUNTIME_MEMBER", "unknown class type");
-            for (std::size_t i = 0; i < it->second->fields.size(); ++i) {
-                if (it->second->fields[i].name == expr->name) {
+            const std::vector<Field>& fields = class_fields(it->second);
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                if (fields[i].name == expr->name) {
                     LValue result;
                     result.cell = struct_value.fields[i];
                     return result;
@@ -1569,8 +1732,8 @@ bool Interpreter::Impl::is_host_function(const std::string& name) const {
 
 Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
     if (expr->method_call) {
-        const FunctionDeclPtr& decl = expr->callee;
-        if (!decl || !decl->has_body) {
+        const FunctionDeclPtr& static_decl = expr->callee;
+        if (!static_decl) {
             fail("E_RUNTIME_UNDEFINED_FUNCTION", "undefined member function");
         }
 
@@ -1589,7 +1752,7 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
             if (!member || member->kind != ExprKind::Member) {
                 fail("E_RUNTIME_CALL", "member call does not have a member expression");
             }
-            bool receiver_const = decl->is_const_method;
+            bool receiver_const = static_decl->is_const_method;
             if (member->arrow) {
                 Value pointer = eval(member->lhs);
                 if (pointer.kind != ValueKind::Pointer) {
@@ -1624,11 +1787,24 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
                 this_value.type = makePointer(class_type);
             }
         }
-        if (decl->is_const_method && this_value.type &&
+        if (static_decl->is_const_method && this_value.type &&
             this_value.type->kind == TypeKind::Pointer && this_value.type->element) {
             TypePtr class_type = makeClassType(this_value.type->element->name);
             class_type->is_const = true;
             this_value.type = makePointer(class_type);
+        }
+
+        std::string dynamic_class;
+        if (this_object && this_object->value.type &&
+            this_object->value.type->kind == TypeKind::Class) {
+            dynamic_class = this_object->value.type->name;
+        } else {
+            dynamic_class = static_decl->owner_class;
+        }
+        FunctionDeclPtr decl = virtual_target(static_decl, dynamic_class,
+                                              this_object ? this_object.get() : nullptr);
+        if (!decl || !decl->has_body) {
+            fail("E_RUNTIME_UNDEFINED_FUNCTION", "undefined member function");
         }
 
         if (expr->args.size() != decl->params.size()) {
@@ -1798,7 +1974,26 @@ Value Interpreter::Impl::call_user_function(
             declare_local(decl->params[i].name, make_cell(clone(args[i])));
         }
     }
+    struct ConstructionGuard {
+        std::vector<ConstructionContext>& stack;
+        ConstructionGuard(std::vector<ConstructionContext>& s,
+                          const ConstructionContext& context)
+            : stack(s) {
+            stack.push_back(context);
+        }
+        ~ConstructionGuard() { stack.pop_back(); }
+    };
+    std::unique_ptr<ConstructionGuard> construction_guard;
+    if ((decl->is_constructor || decl->is_destructor) && this_cell &&
+        this_cell->value.kind == ValueKind::Pointer && this_cell->value.cell) {
+        ConstructionContext context;
+        context.object = this_cell->value.cell.get();
+        context.class_name = decl->owner_class;
+        construction_guard =
+            std::make_unique<ConstructionGuard>(construction_, context);
+    }
     if (decl->is_constructor) {
+        if (this_cell) run_base_constructor(decl, this_cell);
         apply_member_initializers(decl);
     }
 
@@ -2097,11 +2292,20 @@ void Interpreter::Impl::initialize_globals() {
         Value value = default_value(variable->type);
         globals_[variable->name] = make_cell(std::move(value));
     }
+    // Ordinary globals first: a class reference global usually binds through
+    // an already-initialized global pointer.
     for (const VariableDeclPtr& variable : globals_order_) {
-        if (variable->init) {
-            Value value = init_value(variable->type, variable->init);
-            write_cell(globals_[variable->name], convert(value, variable->type));
-        }
+        if (!variable->init) continue;
+        if (variable->type && variable->type->kind == TypeKind::Reference) continue;
+        Value value = init_value(variable->type, variable->init);
+        write_cell(globals_[variable->name], convert(value, variable->type));
+    }
+    // Reference globals alias the referred cell instead of storing a value.
+    for (const VariableDeclPtr& variable : globals_order_) {
+        if (!variable->init) continue;
+        if (!variable->type || variable->type->kind != TypeKind::Reference) continue;
+        LValue target = eval_lvalue(variable->init);
+        globals_[variable->name] = target.cell;
     }
 }
 

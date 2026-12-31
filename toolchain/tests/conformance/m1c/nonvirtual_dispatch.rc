@@ -1,0 +1,3 @@
+class B { public { int f() { return 1; } } }
+class D : public B { public { int f() { return 2; } } }
+int main() { D d; B* p = &d; return p->f() * 10 + d.f(); }

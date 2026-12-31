@@ -1,0 +1,90 @@
+(*
+  RunCode M1C grammar delta (normative parser surface for class inheritance and
+  virtual dispatch). This file replaces the corresponding M1A productions in
+  m1.ebnf. Everything else in m1.ebnf (translation units, namespaces, structs,
+  enums, types, statements, expressions, parameters, and the M1A class body
+  rules) stays unchanged unless listed here.
+
+  M1C adds:
+    - single public/private/protected base classes
+    - class and method final, method virtual/override/final, pure virtual = 0
+    - base-class constructor initializers Base(args...)
+    - class pointer/reference types at the ordinary type positions (the type
+      grammar is already shared with M1A; the checker decides which class
+      pointer/reference positions are valid)
+    - class reference fields and class reference globals
+
+  M1C remains a strict subset of core.ebnf. Multiple inheritance, virtual
+  bases, struct inheritance, new/delete, templates, operators/conversion
+  operators, static members, method values/pointers, exceptions, out-of-line
+  definitions, and default arguments on member functions are not productions
+  here; the parser/checker reject them explicitly.
+*)
+
+(* Replace the M1A class_declaration production. Omitted base access is public.
+   One base class only. Struct inheritance is rejected by the parser. *)
+class_declaration =
+    "class" IDENT [ "final" ] [ base_clause ] "{" { class_member } "}"
+    ;
+
+base_clause = ":" [ base_access ] qualified_identifier ;
+base_access = "public" | "private" | "protected" ;
+
+(* The class_member_item alternatives stay as in m1.ebnf:
+     field_declaration | class_constructor | class_destructor |
+     class_method_declaration
+   The three member productions below replace their M1A versions. *)
+
+(* A constructor cannot be virtual. Base initializers appear in the member
+   initializer list as the direct base class name; omitted base construction
+   selects the base's default constructor (which must exist). *)
+class_constructor =
+    IDENT "(" [ parameter_list ] ")"
+      [ ":" member_initializer_list ] block
+    ;
+
+(* A destructor may be virtual/override/final and may be pure virtual. A pure
+   destructor is declaration-only and makes the class abstract. *)
+class_destructor =
+    [ "virtual" ] "~" IDENT "(" ")" { member_specifier }
+      ( "= 0" ";" | block )
+    ;
+
+(* A method may be virtual, may carry override/final, and may be pure virtual.
+   A pure method is declaration-only and makes the class abstract. Non-pure
+   methods remain inline-defined in M1C. *)
+class_method_declaration =
+    [ "virtual" ] type IDENT "(" [ parameter_list ] ")" [ "const" ]
+      { member_specifier }
+      ( "= 0" ";" | block )
+    ;
+
+member_specifier = "override" | "final" ;
+
+member_initializer_list =
+    member_initializer { "," member_initializer }
+    ;
+
+(* Disambiguation is by name: an initializer whose IDENT is the direct base
+   class name is a base constructor call; every other member initializer is a
+   direct field initializer with exactly one expression. *)
+member_initializer = base_initializer | field_initializer ;
+base_initializer = qualified_identifier "(" [ expression { "," expression } ] ")" ;
+field_initializer = IDENT "(" expression ")" ;
+
+(* Semantic notes (not expressible in EBNF):
+   - single inheritance only; base fields are laid out before derived fields;
+   - the base class must be complete (classes may be defined later in the same
+     translation unit; the checker checks the base first);
+   - override must match a virtual base function's const/parameter signature
+     and return type; final methods cannot be overridden; final classes cannot
+     be derived from;
+   - a class with an unoverridden pure virtual method or pure virtual
+     destructor is abstract and cannot be instantiated;
+   - class objects remain non-copyable and cannot be stored/passed/returned by
+     value; class pointers and references are the polymorphic surface;
+   - class reference fields must be initialized by every constructor of the
+     declaring class; base reference fields are initialized by the base
+     constructor;
+   - class reference globals must bind to an lvalue at static initialization.
+*)

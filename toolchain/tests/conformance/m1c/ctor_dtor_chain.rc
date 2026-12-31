@@ -1,0 +1,4 @@
+int log = 0;
+class B { int x; public { B(int v) : x(v) { log = log * 10 + 1; } ~B() { log = log * 10 + 2; } int get() { return x; } } }
+class D : public B { int y; public { D(int a, int b) : B(a), y(b) { log = log * 10 + 3; } ~D() { log = log * 10 + 4; } } }
+int main() { { D d(1, 2); } if (log == 1342) { return 7; } return 0; }

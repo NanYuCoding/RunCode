@@ -1,0 +1,3 @@
+class B final { public { int x; } }
+class D : public B { public { int y; } }
+int main() { return 0; }

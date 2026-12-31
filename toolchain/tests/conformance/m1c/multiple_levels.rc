@@ -1,0 +1,5 @@
+int log = 0;
+class A { int a; public { A(int v) : a(v) { log = log * 10 + 1; } virtual ~A() { log = log * 10 + 4; } virtual int f() const { return a; } } }
+class B : public A { int b; public { B(int x, int y) : A(x), b(y) { log = log * 10 + 2; } ~B() { log = log * 10 + 5; } int f() const override { return a + b; } } }
+class D : public B { int d; public { D(int x, int y, int z) : B(x, y), d(z) { log = log * 10 + 3; } ~D() { log = log * 10 + 6; } int f() const override { return d; } } }
+int main() { { D d(1, 2, 3); B* p = &d; A* q = &d; if (p->f() != 3 || q->f() != 3) { return 0; } if (log != 123) { return 0; } } if (log == 123654) { return 8; } return 0; }

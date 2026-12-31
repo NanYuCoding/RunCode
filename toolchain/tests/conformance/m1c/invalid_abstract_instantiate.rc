@@ -1,0 +1,2 @@
+class B { public { virtual int f() = 0; } }
+int main() { B b; return 0; }

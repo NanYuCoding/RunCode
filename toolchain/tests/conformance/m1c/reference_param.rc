@@ -1,0 +1,4 @@
+class B { int x; public { B(int v) : x(v) { } virtual int f() const { return x; } } }
+class D : public B { int y; public { D(int a, int b) : B(a), y(b) { } int f() const override { return y; } } }
+int call(B& b) { return b.f(); } B& pick(B& b) { return b; }
+int main() { D d(1, 7); return call(pick(d)); }

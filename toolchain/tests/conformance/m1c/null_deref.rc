@@ -1,0 +1,2 @@
+class B { public { int x; } }
+int main() { B* p = nullptr; return p->x; }
