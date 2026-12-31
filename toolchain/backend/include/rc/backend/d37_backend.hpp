@@ -168,7 +168,11 @@
 //              function.  The hidden init function is an ordinary D17 Function
 //              (it is emitted last by the D17 lowering, has symbol_id 0 and a
 //              void return); it is mapped like every other function, with
-//              return_type_id 0 and parameter_count 0.
+//              return_type_id 0 and parameter_count 0. The additive hidden
+//              module-teardown function is likewise symbol-less, void and
+//              parameterless, but carries D17 Function::flags bit 2
+//              (kFunctionFlagModuleTeardown); the D37Function records it as
+//              hidden_teardown. No GLOBALS record references it.
 // This stage does not synthesize init code; the consumer can run the hidden
 // init function through its D37 function id.  D17 Global::flags must be 0
 // (the D17 lowering never sets static/thread-local/guard flags); a nonzero
@@ -219,7 +223,9 @@
 //   Field, Elem, Land, Lor, Bitcast, CallMethod, Switch, New, Delete,
 //   Construct, Destruct, Copy, Move, MakeRecord, Extract, MakeArray, Throw,
 //   TryBegin, TryEnd, Catch, Cleanup, TypeId, and any unknown opcode.
-// Also rejected: D17 function flags (template bodies/specializations),
+// Also rejected: D17 function flags other than the additive module-teardown
+// marker (template bodies/specializations and unknown bits), a module-teardown
+// flag on a function with a nonzero symbol id,
 // non-empty exception records, non-Function/non-Global symbols, Function/
 // Global symbols whose definition_ref cannot be resolved, malformed operand
 // kinds/counts, unresolved symbol/global/constant/import references, type
@@ -268,6 +274,12 @@ struct D37Function {
     std::uint32_t max_locals = 0;
     std::uint32_t max_stack = 0;      // maximum evaluation-stack depth in 8-byte slots
     std::uint16_t target_id = 0;      // copied from D17 Function::target_id
+    // M1D-B2b: the hidden module-teardown function. True only for the
+    // symbol-less D17 Function whose flags carry
+    // rcif::kFunctionFlagModuleTeardown. The hidden init function keeps
+    // hidden_teardown == false. RCS1 stores this in the CODE FunctionHeader
+    // flags bit 0 (kRcsFunctionFlagHiddenTeardown).
+    bool hidden_teardown = false;
     std::vector<rc::format::RCSInstr> code;
     std::vector<D37Block> blocks;
 };

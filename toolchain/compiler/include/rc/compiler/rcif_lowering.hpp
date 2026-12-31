@@ -536,9 +536,25 @@
 // then runs the selected (or implicit default) constructor against the global
 // address in source order, storing the most-derived class id after the
 // constructor chain. Module-scope class arrays follow the same rule with a
-// per-element construction loop (index order, compile-time count); they have no
-// destructor-at-exit pass. Class globals have no '=' copy initialization and no
-// destructor-at-exit hook (the module lifecycle has no teardown phase).
+// per-element construction loop (index order, compile-time count); a single
+// class-array destruction entry handles local reverse-index destruction, while
+// global class arrays currently have construction only (no teardown registration
+// in this slice). Class globals have no '=' copy initialization.
+//
+// M1D-B2b module teardown: when at least one class-object global has a
+// destructor chain, one hidden teardown Function is emitted after the hidden
+// init function and runs once after the program entry returns normally. Its
+// function id is Nf + 2 when the hidden init function exists (class-object
+// globals always require it), symbol_id 0, no parameters, void return
+// (return_type_id 0), no SYMBOLS entry and D17 Function::flags ==
+// kFunctionFlagModuleTeardown (0x0004); every other Function flags value is
+// unchanged. Its body destroys each such global in reverse declaration
+// (construction) order with the same static destructor chain the lowering
+// uses for a class local: derived destructor bodies first, then base bodies,
+// skipping classes with no concrete destructor body. Globals whose class has
+// no destructor chain (including every M0/M1 global and trivial classes) emit
+// no call, and a program with no destructible class global gets no hidden
+// teardown function at all.
 //
 // Hidden module global-init function convention:
 //   * at most one hidden Function is added, and only when at least one global

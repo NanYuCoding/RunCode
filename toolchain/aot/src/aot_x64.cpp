@@ -119,6 +119,10 @@ struct FunctionPlan {
     U64 func_id = 0;
     U64 symbol_id = 0;
     bool hidden_init = false;
+    // M1D-B2b: hidden module-teardown function (D17 flags bit 2,
+    // kFunctionFlagModuleTeardown). Called once by the generated C main
+    // wrapper after the user main returns normally.
+    bool hidden_teardown = false;
     bool is_main = false;
     FunctionSig sig;
     U64 local_count = 0;
@@ -524,6 +528,8 @@ private:
     std::unordered_set<U64> type_visiting_;
 
     U64 init_func_id_ = 0;
+    // Hidden module-teardown function id, or 0 when the module has none.
+    U64 teardown_func_id_ = 0;
     U64 main_func_id_ = 0;
     // M1D-B2a: at least one NEW_OBJECT/DELETE instruction was emitted. The
     // heap-object registry helpers and their .bss storage are emitted only for
@@ -1122,11 +1128,24 @@ bool Generator::prepare_functions() {
     if (!init_refs.empty()) init_func_id_ = *init_refs.begin();
 
     for (const rcif::Function& function : ir_.functions) {
-        if (function.flags != 0) {
+        // M1D-B2b: accept only the additive module-teardown flag; template
+        // bodies/specialization and every other bit stay unsupported.
+        const bool teardown_flag =
+            (function.flags & rcif::kFunctionFlagModuleTeardown) != 0;
+        if ((function.flags &
+             static_cast<std::uint16_t>(
+                 ~rcif::kFunctionFlagModuleTeardown)) != 0) {
             return unsupported("function " +
                                std::to_string(function.func_id) +
                                " uses D17 function flags/template bodies, which "
                                "AOT stage 2A does not support");
+        }
+        if (teardown_flag && function.symbol_id != 0) {
+            return malformed("function " +
+                             std::to_string(function.func_id) +
+                             " carries the module-teardown flag but has "
+                             "symbol_id " +
+                             std::to_string(function.symbol_id));
         }
         if (!function.exceptions.empty()) {
             return unsupported("function " +
@@ -1156,7 +1175,18 @@ bool Generator::prepare_functions() {
         plan.func_id = function.func_id;
         plan.symbol_id = function.symbol_id;
         plan.local_count = function.local_count;
-        if (function.symbol_id == 0) {
+        if (teardown_flag) {
+            if (teardown_func_id_ != 0) {
+                return malformed("more than one hidden module-teardown "
+                                 "function (function ids " +
+                                 std::to_string(teardown_func_id_) + " and " +
+                                 std::to_string(function.func_id) + ")");
+            }
+            teardown_func_id_ = function.func_id;
+            plan.hidden_teardown = true;
+            plan.name = "<hidden module-teardown>";
+            plan.sig.return_type = 0;
+        } else if (function.symbol_id == 0) {
             if (function.func_id != init_func_id_) {
                 return unsupported(
                     "function " + std::to_string(function.func_id) +
@@ -1412,10 +1442,11 @@ bool Generator::prepare_symbols() {
                              std::to_string(symbol.symbol_id) +
                              " does not match its IR function record");
         }
-        if (plans_.at(function->first).hidden_init) {
+        if (plans_.at(function->first).hidden_init ||
+            plans_.at(function->first).hidden_teardown) {
             return malformed("Function symbol " +
                              std::to_string(symbol.symbol_id) +
-                             " names the hidden global-init function");
+                             " names a hidden init/teardown function");
         }
         std::string name;
         if (!string_at(symbol.name_ref, name)) {
@@ -4113,10 +4144,10 @@ bool Generator::emit_function(const rcif::Function& function,
                     return malformed(context + ": RET has operands");
                 }
                 if (instruction.type_ref != 0) {
-                    if (plan.hidden_init) {
+                    if (plan.hidden_init || plan.hidden_teardown) {
                         return malformed(context +
-                                         ": the hidden global-init function "
-                                         "must return void");
+                                         ": a hidden module init/teardown "
+                                         "function must return void");
                     }
                     if (plan.return_info.cat == Cat::Void) {
                         return malformed(context +
@@ -4586,13 +4617,29 @@ bool Generator::emit_program(std::string& out) {
     // registers touched by generated code are volatile; XMM6-XMM15 are unused.
     text << "    push rdi\n";
     text << "    push rsi\n";
-    text << "    sub rsp, 32\n";
+    // M1D-B2b: when a module teardown function exists, the wrapper needs one
+    // extra 16-byte stack slot to hold main's return value across the
+    // teardown call (the teardown call's 32-byte shadow space starts at RSP,
+    // so the saved value lives at [rsp+32]). Programs without teardown keep
+    // the exact pre-teardown wrapper and 32-byte frame.
+    const bool has_teardown = teardown_func_id_ != 0;
+    text << (has_teardown ? "    sub rsp, 48\n" : "    sub rsp, 32\n");
     if (init_func_id_ != 0) {
         text << "    call " << function_label(init_func_id_) << "\n";
     }
     text << "    call " << function_label(main_func_id_) << "\n";
+    if (has_teardown) {
+        // The user entry returned normally: run the hidden module teardown
+        // (global class-object destructors) exactly once, then restore the
+        // entry's return code. An EXIT in the entry or in a destructor calls
+        // libc exit directly and never returns here, so teardown is never
+        // reached on that path.
+        text << "    mov dword ptr [rsp + 32], eax\n";
+        text << "    call " << function_label(teardown_func_id_) << "\n";
+        text << "    mov eax, dword ptr [rsp + 32]\n";
+    }
     text << "    and eax, 0xff\n";
-    text << "    add rsp, 32\n";
+    text << (has_teardown ? "    add rsp, 48\n" : "    add rsp, 32\n");
     text << "    pop rsi\n";
     text << "    pop rdi\n";
     text << "    leave\n";

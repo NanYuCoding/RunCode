@@ -745,8 +745,13 @@ private:
         // array_count == 0 is a single class object; a positive value is the
         // number of elements, destroyed from array_count-1 down to 0. The
         // element address is slot + element * physical class record size,
-        // emitted as ADDR_LOCAL + constant index + ADDR_ELEM.
+        // emitted as ADDR_LOCAL/ADDR_GLOBAL + constant index + ADDR_ELEM.
         std::uint64_t array_count = 0;
+        // M1D-B2b module teardown: a class-object global is addressed through
+        // its D17 global symbol instead of a local slot. The static
+        // destruction chain is otherwise identical to a class local.
+        bool is_global = false;
+        std::uint64_t global_symbol_id = 0;
     };
     bool collect_class_members();
     // M1D-B1: virtual-dispatch metadata. Every class in a single-inheritance
@@ -920,6 +925,11 @@ private:
     // runtime-initialized global in source order and then evaluates the
     // initializers in source order.
     bool lower_global_init_function();
+    // M1D-B2b: hidden module-teardown function. Emitted only when at least one
+    // class-object global has a non-trivial destructor chain; destroys those
+    // globals in reverse declaration (construction) order. Its D17 function
+    // flags carry kFunctionFlagModuleTeardown and it has symbol_id 0.
+    bool lower_global_teardown_function();
     bool emit_runtime_global_initializer(const GlobalEntry& global);
     // M1D-B2b: construct one class-object global in the hidden module init
     // function (selected constructor or the implicit default chain), then
@@ -1098,6 +1108,12 @@ private:
     // user function and it has no Symbol (symbol_id 0).
     bool global_init_needed_ = false;
     std::uint64_t global_init_func_id_ = 0;
+    // Hidden module teardown function (M1D-B2b). Emitted only when at least
+    // one class-object global has a destructor chain; its D17 function id
+    // follows the hidden init function (teardown implies runtime
+    // initialization for every class-object global).
+    bool global_teardown_needed_ = false;
+    std::uint64_t global_teardown_func_id_ = 0;
 
     // Named type declarations in complete-definition order (fully qualified
     // names, as the parser/checker store them).
@@ -1170,6 +1186,9 @@ bool Lowerer::run() {
     }
     if (global_init_needed_) {
         if (!lower_global_init_function()) return false;
+    }
+    if (global_teardown_needed_) {
+        if (!lower_global_teardown_function()) return false;
     }
     return populate_file();
 }
@@ -4958,6 +4977,27 @@ bool Lowerer::build_tables() {
         mark_runtime();
     }
 
+    // M1D-B2b module teardown: emit the hidden teardown function only when at
+    // least one class-object global has a destructor chain. Classes with no
+    // destructor chain (including trivial classes) and every non-class global
+    // add nothing (existing programs keep their exact IR function set and
+    // output). The hidden function id follows every user function and, when
+    // present, the hidden init function.
+    global_teardown_needed_ = false;
+    global_teardown_func_id_ = 0;
+    for (const GlobalEntry& global : globals_) {
+        if (global.reference) continue;
+        if (!global.decl->type || global.decl->type->kind != TypeKind::Class) {
+            continue;
+        }
+        if (!class_has_destructor_chain(global.decl->type->name)) continue;
+        global_teardown_needed_ = true;
+        global_teardown_func_id_ =
+            static_cast<std::uint64_t>(entries_.size()) + 1 +
+            (global_init_needed_ ? 1u : 0u);
+        break;
+    }
+
     for (const FunctionEntry& entry : entries_) {
         rcif::Symbol symbol;
         symbol.symbol_id = entry.symbol_id;
@@ -5754,6 +5794,63 @@ bool Lowerer::lower_global_init_function() {
     for (const GlobalEntry& global : globals_) {
         if (global.init_kind != rcif::GlobalInitKind::Function) continue;
         if (!emit_runtime_global_initializer(global)) {
+            builder_ = nullptr;
+            return false;
+        }
+    }
+    if (!terminated_) {
+        emit(rcif::Opcode::Ret, 0);
+        terminated_ = true;
+    }
+    builder.locals(local_count_);
+    builder_ = nullptr;
+    module_.functions.push_back(builder.function());
+    scopes_.clear();
+    controls_.clear();
+    return true;
+}
+
+// M1D-B2b module teardown: destroy every class-object global that has a
+// destructor chain, in reverse declaration order (the order is the reverse of
+// the hidden init function's construction order). The per-object chain is the
+// same static chain class locals use, so a derived destructor runs before its
+// base destructors and a virtual destructor behaves exactly as it does for a
+// local of the same static class. Globals without a destructor chain emit no
+// call. The function has symbol_id 0, takes no arguments, returns void and is
+// marked only by kFunctionFlagModuleTeardown.
+bool Lowerer::lower_global_teardown_function() {
+    current_entry_ = nullptr;
+    scopes_.clear();
+    scopes_.emplace_back();
+    destruction_scopes_.clear();
+    destruction_scopes_.emplace_back();
+    class_local_unsafe_context_ = false;
+    local_count_ = 0;
+    controls_.clear();
+    next_block_id_ = 0;
+    current_block_id_ = 0;
+    terminated_ = false;
+
+    rcif::FunctionBuilder builder(global_teardown_func_id_, 0);
+    builder.target(static_cast<std::uint16_t>(rcif::TargetId::Portable))
+        .unit(0)
+        .flags(rcif::kFunctionFlagModuleTeardown);
+    builder.begin_block(current_block_id_);
+    next_block_id_ = 1;
+    builder_ = &builder;
+
+    for (auto it = globals_.rbegin(); it != globals_.rend(); ++it) {
+        const GlobalEntry& global = *it;
+        if (global.reference) continue;
+        if (!global.decl->type || global.decl->type->kind != TypeKind::Class) {
+            continue;
+        }
+        if (!class_has_destructor_chain(global.decl->type->name)) continue;
+        DestructionEntry entry;
+        entry.class_name = global.decl->type->name;
+        entry.is_global = true;
+        entry.global_symbol_id = global.symbol_id;
+        if (!emit_destructor_call(entry, global.decl->location)) {
             builder_ = nullptr;
             return false;
         }
@@ -7608,8 +7705,8 @@ bool Lowerer::emit_destructor_call(const DestructionEntry& entry,
                                 current + "' in destructor chain");
             }
             // A pure virtual destructor has no body and no hidden entry; only
-            // concrete destructor bodies participate in the local destruction
-            // chain (virtual destructor dispatch through delete is M1D-B2).
+            // concrete destructor bodies participate in the destruction chain
+            // (virtual destructor dispatch through delete is M1D-B2).
             if (cls->dtor && !cls->dtor->is_pure && cls->dtor->has_body) {
                 auto entry_found =
                     member_entry_by_decl_.find(cls->dtor.get());
@@ -7621,12 +7718,21 @@ bool Lowerer::emit_destructor_call(const DestructionEntry& entry,
                 const FunctionEntry& dtor_entry =
                     entries_[entry_found->second];
                 if (entry.array_count == 0) {
-                    emit(rcif::Opcode::AddrLocal, pointer_type_id,
-                         {rcif::Operand::immediate(entry.slot)});
+                    if (entry.is_global) {
+                        emit(rcif::Opcode::AddrGlobal, pointer_type_id,
+                             {rcif::Operand::symbol_id(entry.global_symbol_id)});
+                    } else {
+                        emit(rcif::Opcode::AddrLocal, pointer_type_id,
+                             {rcif::Operand::immediate(entry.slot)});
+                    }
                 } else {
                     AddressRoot root;
-                    root.is_global = false;
-                    root.slot = entry.slot;
+                    root.is_global = entry.is_global;
+                    if (entry.is_global) {
+                        root.symbol_id = entry.global_symbol_id;
+                    } else {
+                        root.slot = entry.slot;
+                    }
                     root.type = makeArray(
                         makeClassType(entry.class_name),
                         static_cast<std::int64_t>(entry.array_count));

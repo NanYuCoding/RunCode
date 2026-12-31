@@ -1335,6 +1335,11 @@ struct CompiledProgram {
     std::vector<std::vector<std::uint8_t>> global_init;
     std::vector<SType> global_types;
     std::vector<std::uint32_t> init_sequence;
+    // M1D-B2b: hidden module-teardown functions in reverse init_order (a
+    // module tears down before its dependencies). Each function tears down its
+    // own class-object globals in reverse construction order. Empty when no
+    // module has a teardown function.
+    std::vector<std::uint32_t> teardown_sequence;
     std::vector<EntrySymbol> global_entries;
     std::vector<EntrySymbol> local_entries;
     std::vector<FunctionMeta> functions;
@@ -2962,7 +2967,34 @@ private:
                 }
                 out_.init_sequence.push_back(flat);
             }
+            // M1D-B2b: collect the hidden module-teardown function (if any).
+            // The per-module sequence is reversed after the loop so modules
+            // tear down in reverse init_order.
+            if (mod.hidden_teardown_function != backend::kLoadedNoIndex) {
+                if (mod.hidden_teardown_function >= mod.functions.size()) {
+                    raise(D37JIT::kErrBadState,
+                          "module teardown refers to function " +
+                              std::to_string(mod.hidden_teardown_function) +
+                              " outside module " +
+                              std::to_string(module_index));
+                }
+                const std::uint32_t flat =
+                    modules_[module_index].function_base +
+                    mod.hidden_teardown_function;
+                if (functions_[flat].param_count != 0) {
+                    raise(D37JIT::kErrModuleInit,
+                          "module teardown function " +
+                              std::to_string(mod.hidden_teardown_function) +
+                              " of module " + std::to_string(module_index) +
+                              " takes " +
+                              std::to_string(functions_[flat].param_count) +
+                              " parameter(s); teardown functions take none");
+                }
+                out_.teardown_sequence.push_back(flat);
+            }
         }
+        std::reverse(out_.teardown_sequence.begin(),
+                     out_.teardown_sequence.end());
     }
 
     SType& local_type(std::uint32_t module_index, FuncData& f,
@@ -5877,6 +5909,27 @@ ExecutionResult D37JIT::Impl::execute(const std::string& entry) {
     }
     result.ok = true;
     result.exit_code = static_cast<int>(value & 0xFFu);
+
+    // M1D-B2b module teardown: after a normal entry return, run each module's
+    // hidden teardown function in reverse init_order. An EXIT or runtime error
+    // raised by a destructor takes over the result through the same runtime
+    // stop state the entry uses; a normal entry EXIT returns above and never
+    // reaches this loop, so destructors are not run on that path.
+    for (std::uint32_t flat : program.teardown_sequence) {
+        if (flat >= program.functions.size() ||
+            program.function_addresses[flat] == 0) {
+            result.ok = false;
+            result.error_code = kErrModuleInit;
+            result.error_message = "module teardown function is not compiled";
+            return result;
+        }
+        impl.call_root(flat);
+        if (impl.runtime.stop == 2) return finish_exit();
+        if (impl.runtime.stop == 1) {
+            impl.fill_error(result);
+            return result;
+        }
+    }
     return result;
 }
 

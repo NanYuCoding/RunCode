@@ -100,9 +100,13 @@
 //     0 and return_type_id 0; every other function has a nonzero return type;
 //   * every instruction stream decodes and passes rcs_verify_stream with the
 //     module's constant/local/global/function/import bounds.
-// A symbol-less function (D37 symbol_id 0) is the hidden module global-init
-// function.  At most one such function is allowed.  It appears in CODE but has
-// no D39 symbol.
+// A symbol-less function (D37 symbol_id 0) is a hidden module function: flags
+// 0 is the hidden module global-init function and flags bit 0
+// (kRcsFunctionFlagHiddenTeardown, the additive M1D-B2b extension) is the
+// hidden module-teardown function. At most one of each is allowed. Both appear
+// in CODE but have no D39 symbol; all other function flags values are rejected.
+// A teardown function is not referenced by any GLOBALS record and is not part
+// of init_functions; it runs after the entry returns normally.
 //
 // Symbols and D39 implicit ids
 // ----------------------------
@@ -179,10 +183,15 @@
 // For each selected module the loader scans GLOBALS in record order, collects
 // every init_kind == Function init_ref, deduplicates by D37 function id and
 // preserves first-seen order in LoadedModule::init_functions.  The hidden
-// symbol_id 0 function, when present, is exposed as
-// LoadedModule::hidden_init_function.  For a later JIT the per-module sequence
-// is init_functions; the hidden function is normally the single entry emitted
-// by the D17 lowering.
+// symbol_id 0 function with flags 0, when present, is exposed as
+// LoadedModule::hidden_init_function.  The additive hidden module-teardown
+// function is exposed as LoadedModule::hidden_teardown_function and is never
+// part of init_functions.  For a later JIT the per-module init sequence is
+// init_functions; the hidden init function is normally the single entry emitted
+// by the D17 lowering. Teardown is run after the entry returns, walking
+// LoadedProgram::init_order in reverse (a module tear-down runs before its
+// dependencies' tear-down) and calling each module's hidden teardown function
+// once. It does not run when the entry exits through EXIT or fails at run time.
 //
 // The final module order is a topological order of the selected modules:
 // MANIFEST dependencies name "from depends on to", so `to` initializes before
@@ -251,7 +260,13 @@ struct LoadedFunction {
     std::uint32_t max_stack = 0;
     std::uint32_t header_offset = 0;
     std::uint32_t code_offset = 0;
+    // Symbol-less hidden functions. Exactly one function per module may be the
+    // hidden init function (CODE FunctionHeader flags 0) and at most one may
+    // be the hidden module-teardown function (flags bit 0,
+    // kRcsFunctionFlagHiddenTeardown). `hidden_init` is the original field;
+    // `hidden_teardown` is the additive M1D-B2b field.
     bool hidden_init = false;
+    bool hidden_teardown = false;
     std::vector<rc::format::RCSInstr> code;
 };
 
@@ -335,8 +350,14 @@ struct LoadedModule {
     std::vector<std::uint32_t> local_symbols; // indexes into symbols
     // Deduplicated init_kind == Function init_refs, first-seen GLOBALS order.
     std::vector<std::uint32_t> init_functions;
-    // The function with D37 symbol_id 0, or kLoadedNoIndex.
+    // The function with D37 symbol_id 0 and CODE FunctionHeader flags 0, or
+    // kLoadedNoIndex.
     std::uint32_t hidden_init_function = kLoadedNoIndex;
+    // M1D-B2b additive: the function with D37 symbol_id 0 and CODE
+    // FunctionHeader flags bit 0 (the hidden module-teardown function), or
+    // kLoadedNoIndex. It is run once after the program entry returns normally
+    // (never on exit/runtime-error paths).
+    std::uint32_t hidden_teardown_function = kLoadedNoIndex;
 };
 
 struct LoadedExcludedModule {

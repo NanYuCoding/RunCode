@@ -1289,8 +1289,9 @@ void Verifier::verify_function_metadata(ModuleState& st) {
         }
         const LoadedFunction& target =
             mod.functions[symbol.definition_index];
-        if (target.hidden_init) {
-            fail(context + " points at the hidden symbol-less init function");
+        if (target.hidden_init || target.hidden_teardown) {
+            fail(context + " points at a hidden symbol-less init/teardown "
+                 "function");
         }
         if (defining[symbol.definition_index] != nullptr) {
             fail(context + " and another D39 Func symbol both define function " +
@@ -1300,35 +1301,53 @@ void Verifier::verify_function_metadata(ModuleState& st) {
     }
 
     std::size_t hidden_count = 0;
+    std::size_t hidden_teardown_count = 0;
     for (std::size_t i = 0; i < function_count; ++i) {
         const LoadedFunction& function = mod.functions[i];
         const std::string context = "module " + u64(st.index) +
                                     " function " + u64(i);
         FunctionInfo info;
 
-        if (function.symbol_id == 0 && !function.hidden_init) {
-            fail(context + ": symbol_id 0 function is not marked hidden_init");
+        if (function.symbol_id == 0 && !function.hidden_init &&
+            !function.hidden_teardown) {
+            fail(context + ": symbol_id 0 function is not marked hidden_init or "
+                 "hidden_teardown");
         }
-        if (function.hidden_init) {
-            ++hidden_count;
-            if (hidden_count > 1) {
-                fail("module " + u64(st.index) + " contains more than one "
-                     "hidden symbol-less init function");
+        if (function.hidden_init && function.hidden_teardown) {
+            fail(context + ": function is marked as both hidden init and hidden "
+                 "teardown");
+        }
+        if (function.hidden_init || function.hidden_teardown) {
+            const char* kind = function.hidden_teardown ? "teardown" : "init";
+            if (function.hidden_teardown) {
+                ++hidden_teardown_count;
+                if (hidden_teardown_count > 1) {
+                    fail("module " + u64(st.index) + " contains more than one "
+                         "hidden symbol-less teardown function");
+                }
+            } else {
+                ++hidden_count;
+                if (hidden_count > 1) {
+                    fail("module " + u64(st.index) + " contains more than one "
+                         "hidden symbol-less init function");
+                }
             }
             if (function.symbol_id != 0) {
-                fail(context + ": hidden init function has nonzero symbol_id " +
+                fail(context + ": hidden " + kind +
+                     " function has nonzero symbol_id " +
                      u64(function.symbol_id));
             }
             if (defining[i] != nullptr) {
-                fail(context + ": the hidden init function must not have a "
-                     "D39 Func symbol");
+                fail(context + ": the hidden " + kind +
+                     " function must not have a D39 Func symbol");
             }
             if (function.parameter_count != 0) {
-                fail(context + ": hidden init function takes " +
+                fail(context + ": hidden " + kind + " function takes " +
                      u64(function.parameter_count) + " parameter(s)");
             }
             if (function.return_type_id != 0) {
-                fail(context + ": hidden init function has return_type_id " +
+                fail(context + ": hidden " + kind +
+                     " function has return_type_id " +
                      u64(function.return_type_id) + " (must be 0)");
             }
             if (function.parameter_count > function.max_locals) {
@@ -1574,9 +1593,16 @@ void Verifier::verify_imports(ModuleState& st) {
             }
             const FunctionInfo& provider =
                 provider_state.functions[import.provider_function];
+            const bool provider_teardown =
+                provider_state.mod->functions[import.provider_function]
+                    .hidden_teardown;
             if (provider.hidden) {
-                fail(context + ": resolved import points at a hidden init "
-                     "function");
+                fail(context +
+                     (provider_teardown
+                          ? ": resolved import points at a hidden module-teardown "
+                            "function"
+                          : ": resolved import points at a hidden init "
+                            "function"));
             }
             if (!signatures_equivalent(st.index, expected,
                                        provider_state.index,
@@ -1682,9 +1708,9 @@ void Verifier::verify_entry_candidates() {
     }
     const LoadedFunction& function = st.mod->functions[entry.function_index];
     const FunctionInfo& info = st.functions[entry.function_index];
-    if (function.hidden_init) {
-        fail("entry candidate 'main' refers to the hidden symbol-less init "
-             "function");
+    if (function.hidden_init || function.hidden_teardown) {
+        fail("entry candidate 'main' refers to a hidden symbol-less "
+             "init/teardown function");
     }
     if (function.parameter_count != 0) {
         fail("entry candidate 'main' takes " +
@@ -2202,8 +2228,13 @@ Verifier::SimResult Verifier::simulate(ModuleState& st, const LoadedFunction& fn
         }
         const FunctionInfo& callee = st.functions[ins.a];
         if (callee.hidden) {
-            fail(context + ": LOAD_FUNC refers to the hidden symbol-less init "
-                 "function " + u64(ins.a));
+            fail(context +
+                 (st.mod->functions[ins.a].hidden_teardown
+                      ? ": LOAD_FUNC refers to the hidden symbol-less module-"
+                        "teardown function "
+                      : ": LOAD_FUNC refers to the hidden symbol-less init "
+                        "function ") +
+                 u64(ins.a));
         }
         const std::uint64_t signature_id =
             load_func_signature_id(st, ins.b, "LOAD_FUNC result");

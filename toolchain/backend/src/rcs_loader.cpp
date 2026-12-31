@@ -164,7 +164,8 @@ private:
                     std::uint16_t module_target_id, std::size_t constant_count,
                     std::size_t global_count, std::size_t import_count,
                     std::uint32_t module_index, std::vector<LoadedFunction>& functions,
-                    std::uint32_t& hidden_index);
+                    std::uint32_t& hidden_index,
+                    std::uint32_t& hidden_teardown_index);
     bool validate_globals(const LoadedModule& module, const rcif::GlobalTable& table,
                           LoadedModule& out);
     bool validate_symbols(LoadedModule& module);
@@ -451,8 +452,10 @@ bool Loader::parse_code(const Bytes& code, std::uint32_t module_id,
                         std::size_t global_count, std::size_t import_count,
                         std::uint32_t module_index,
                         std::vector<LoadedFunction>& functions,
-                        std::uint32_t& hidden_index) {
+                        std::uint32_t& hidden_index,
+                        std::uint32_t& hidden_teardown_index) {
     hidden_index = kLoadedNoIndex;
+    hidden_teardown_index = kLoadedNoIndex;
     if (code.size() < kRcsCodeHeaderSize) {
         return fail("module " + std::to_string(module_id) + ": CODE payload is " +
                     std::to_string(code.size()) + " bytes; the stage-1 header needs " +
@@ -569,7 +572,7 @@ bool Loader::parse_code(const Bytes& code, std::uint32_t module_id,
                         std::to_string(exception_count) +
                         " is unsupported in stage 1 (no exception table payload)");
         }
-        if (flags != 0) {
+        if ((flags & ~kRcsFunctionFlagsMask) != 0) {
             return fail(context + ": unsupported function header flags " +
                         std::to_string(flags));
         }
@@ -582,20 +585,36 @@ bool Loader::parse_code(const Bytes& code, std::uint32_t module_id,
                         " exceeds max_locals " + std::to_string(max_locals));
         }
         const bool hidden = symbol_id == 0;
+        const bool hidden_teardown_flag =
+            (flags & kRcsFunctionFlagHiddenTeardown) != 0;
+        if (hidden_teardown_flag && !hidden) {
+            return fail(context + ": the hidden teardown flag requires "
+                        "symbol_id 0");
+        }
         if (hidden) {
             if (return_type_id != 0) {
-                return fail(context + ": the hidden init function must have "
-                            "return_type_id 0");
+                return fail(context + ": a hidden symbol-less function must "
+                            "have return_type_id 0");
             }
             if (parameter_count != 0) {
-                return fail(context + ": the hidden init function must have "
-                            "parameter_count 0");
+                return fail(context + ": a hidden symbol-less function must "
+                            "have parameter_count 0");
             }
-            if (hidden_index != kLoadedNoIndex) {
-                return fail("module " + std::to_string(module_id) +
-                            ": more than one symbol_id 0 (hidden init) function");
+            if (hidden_teardown_flag) {
+                if (hidden_teardown_index != kLoadedNoIndex) {
+                    return fail("module " + std::to_string(module_id) +
+                                ": more than one hidden module-teardown "
+                                "function");
+                }
+                hidden_teardown_index = static_cast<std::uint32_t>(index);
+            } else {
+                if (hidden_index != kLoadedNoIndex) {
+                    return fail("module " + std::to_string(module_id) +
+                                ": more than one symbol_id 0 (hidden init) "
+                                "function");
+                }
+                hidden_index = static_cast<std::uint32_t>(index);
             }
-            hidden_index = static_cast<std::uint32_t>(index);
         } else if (return_type_id == 0) {
             return fail(context + ": a symbol-bearing function must have a nonzero "
                         "return_type_id");
@@ -651,7 +670,8 @@ bool Loader::parse_code(const Bytes& code, std::uint32_t module_id,
         function.max_stack = max_stack;
         function.header_offset = static_cast<std::uint32_t>(expected_header_offset);
         function.code_offset = static_cast<std::uint32_t>(expected_code_offset);
-        function.hidden_init = hidden;
+        function.hidden_init = hidden && !hidden_teardown_flag;
+        function.hidden_teardown = hidden && hidden_teardown_flag;
 
         limits.local_count = max_locals;
         std::string decode_detail;
@@ -726,8 +746,9 @@ bool Loader::validate_symbols(LoadedModule& module) {
             }
             const LoadedFunction& function =
                 module.functions[static_cast<std::size_t>(function_index)];
-            if (function.hidden_init || function.symbol_id == 0) {
-                return fail(context + " points at the hidden symbol_id 0 function, "
+            if (function.hidden_init || function.hidden_teardown ||
+                function.symbol_id == 0) {
+                return fail(context + " points at a hidden symbol-id-0 function, "
                             "which must not have a D39 symbol");
             }
             if (!function_symbol_ids.insert(function.symbol_id).second) {
@@ -837,19 +858,20 @@ bool Loader::validate_symbols(LoadedModule& module) {
                     " has no D39 Global symbol");
     }
 
-    // Every function except the hidden init function must have exactly one
-    // D39 Func symbol, and the hidden init function must have none.
+    // Every function except the hidden init/teardown functions must have
+    // exactly one D39 Func symbol; both hidden functions must have none.
     for (std::size_t index = 0; index < module.functions.size(); ++index) {
         const LoadedFunction& function = module.functions[index];
         const std::string context = "module " + std::to_string(module.module_id) +
                                     " function " + std::to_string(index);
-        if (function.hidden_init) {
+        if (function.hidden_init || function.hidden_teardown) {
             if (function_has_symbol[index]) {
-                return fail(context + ": the hidden init function must not have a "
-                            "D39 symbol");
+                return fail(context + ": a hidden init/teardown function must not "
+                            "have a D39 symbol");
             }
             if (function.symbol_id != 0) {
-                return fail(context + ": hidden init function has nonzero symbol_id");
+                return fail(context + ": hidden init/teardown function has nonzero "
+                            "symbol_id");
             }
             continue;
         }
@@ -932,13 +954,15 @@ bool Loader::load_module(const RcsContainerModule& container_module,
 
     // CODE parsing needs the constant/global/import counts for verification.
     std::uint32_t hidden_index = kLoadedNoIndex;
+    std::uint32_t hidden_teardown_index = kLoadedNoIndex;
     if (!parse_code(module_section(module_image, RcsModuleSectionId::Code), module_id,
                     header.target_id, out.constants.constants.size(),
                     globals.globals.size(), out.imports.size(), module_index,
-                    out.functions, hidden_index)) {
+                    out.functions, hidden_index, hidden_teardown_index)) {
         return false;
     }
     out.hidden_init_function = hidden_index;
+    out.hidden_teardown_function = hidden_teardown_index;
 
     if (!validate_globals(out, globals, out)) return false;
     if (!validate_symbols(out)) return false;

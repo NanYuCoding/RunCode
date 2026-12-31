@@ -79,7 +79,8 @@
 //         +28 u32 instruction_count
 //         +32 u32 code_offset
 //         +36 u32 exception_count  (0)
-//         +40 u32 flags            (0)
+//         +40 u32 flags            (0, or kRcsFunctionFlagHiddenTeardown for
+//                                  the hidden module-teardown function)
 //         +44 u32 reserved         (0)
 //   instruction streams in function order, each at its code_offset:
 //         rcs_encode_stream(D37Function::code), exactly 12*instruction_count
@@ -135,8 +136,10 @@
 //
 // SYMBOLS
 //   One D39 SymbolEntry per D17 symbol, in D17 symbol order.  No symbol is
-//   fabricated for the hidden global-init function (symbol_id 0); it appears
-//   only in the CODE function table/headers.  D17 symbol ids are not stored in
+//   fabricated for the hidden global-init function or the hidden
+//   module-teardown function (both have symbol_id 0); they appear only in the
+//   CODE function table/headers, distinguished there by FunctionHeader flags
+//   bit 0.  D17 symbol ids are not stored in
 //   D39 (D39 symbols are implicit by position).
 //     kind:  Function -> FUNC, Type -> TYPE, Global -> GLOBAL,
 //            Constant -> CONST.  TemplateGroup/TemplateMember are unsupported.
@@ -228,6 +231,14 @@ inline constexpr std::size_t kRcsFunctionHeaderCodeOffsetOffset = 32;
 inline constexpr std::size_t kRcsFunctionHeaderExceptionCountOffset = 36;
 inline constexpr std::size_t kRcsFunctionHeaderFlagsOffset = 40;
 inline constexpr std::size_t kRcsFunctionHeaderReservedOffset = 44;
+
+// FunctionHeader flags (additive M1D-B2b extension). Bit 0 marks the hidden
+// module-teardown function: symbol_id 0, return_type_id 0, parameter_count 0.
+// All other bits and all other functions use flags 0, so every pre-teardown
+// RCS1 module is byte-for-byte unchanged.
+inline constexpr std::uint32_t kRcsFunctionFlagHiddenTeardown = 0x00000001u;
+inline constexpr std::uint32_t kRcsFunctionFlagsMask =
+    kRcsFunctionFlagHiddenTeardown;
 
 static_assert(kRcsCodeHeaderSize == 8, "stage-1 CODE header is version + count");
 static_assert(kRcsCodeFunctionTableEntrySize == 16,

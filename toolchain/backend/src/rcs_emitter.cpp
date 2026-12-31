@@ -111,6 +111,13 @@ bool Emitter::build_code(Bytes& code, std::vector<std::uint32_t>& header_offsets
             return fail("function " + std::to_string(index) + " has symbol_id " +
                         std::to_string(function.symbol_id) + " outside the 32-bit CODE range");
         }
+        if (function.hidden_teardown &&
+            (function.symbol_id != 0 || function.return_type_id != 0 ||
+             function.parameter_count != 0)) {
+            return fail("function " + std::to_string(index) +
+                        " is marked as the hidden module-teardown function but "
+                        "has a symbol, return type or parameters");
+        }
         if (function.return_type_id > kMaxU32) {
             return fail("function " + std::to_string(index) + " has return_type_id " +
                         std::to_string(function.return_type_id) +
@@ -166,7 +173,8 @@ bool Emitter::build_code(Bytes& code, std::vector<std::uint32_t>& header_offsets
         rc::format::append_u32(code, instruction_counts[index]);
         rc::format::append_u32(code, code_offsets[index]);
         rc::format::append_u32(code, 0); // exception_count; no exception table yet
-        rc::format::append_u32(code, 0); // flags
+        rc::format::append_u32(
+            code, function.hidden_teardown ? kRcsFunctionFlagHiddenTeardown : 0u);
         rc::format::append_u32(code, 0); // reserved
     }
     for (std::size_t index = 0; index < count; ++index) {
