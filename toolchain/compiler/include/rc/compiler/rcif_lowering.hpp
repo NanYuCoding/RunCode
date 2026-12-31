@@ -19,6 +19,14 @@
 // one hidden module global-init function for globals whose initializers cannot
 // be represented as Zero/Const.
 //
+// M1B adds the M1A class surface. A class is lowered as a D17 TypeKind::Class
+// record carrying its declared fields (field items only; no Method items).
+// Methods, constructors and destructors are lowered as hidden free functions
+// with an explicit leading `this` parameter (Class* / const Class*), and a
+// local class object is an aggregate local plus hidden constructor/destructor
+// calls. Member access and `this` use the ordinary address/load/store/call
+// instructions. No new D17/D37 opcode or runtime ABI is introduced.
+//
 // Entry point:
 //   bool lower_to_rcif(const Program&, const HostTable&, RcifFile&, Diagnostics&);
 //

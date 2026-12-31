@@ -1,10 +1,10 @@
 // M1A class/object front-end and AST-interpreter tests.
 //
-// M1A is front-end + interpreter only: the D17 RCIF1 lowering must reject
-// class programs cleanly (E_LOWER_UNSUPPORTED). Every positive case below is
-// compiled by the real compiler and executed by the AST interpreter; negative
-// cases assert the stable diagnostic code. The emit-rcif rejection cases call
-// the lowering entry point directly.
+// Every positive case below is compiled by the real compiler and executed by
+// the AST interpreter; negative cases assert the stable diagnostic code. The
+// M1B case calls the lowering entry point directly and requires an M1A class
+// program to lower to RCIF1 (the M1B backend execution matrix lives in
+// m1b_backend_tests.cpp).
 
 #include "rc/compiler/compiler.hpp"
 #include "rc/compiler/rcif_lowering.hpp"
@@ -29,7 +29,7 @@ struct TestCase {
     const char* expected_compile_code = nullptr;
     const char* expected_runtime_code = nullptr;
     bool require_main = true;
-    bool expect_lower_reject = false;
+    bool expect_lower_success = false;
 };
 
 int failures = 0;
@@ -71,15 +71,15 @@ void run_case(const TestCase& test) {
         return;
     }
 
-    if (test.expect_lower_reject) {
+    if (test.expect_lower_success) {
         rc::Diagnostics lowering_diagnostics;
         rc::format::rcif::RcifFile file;
         const bool lowered = rc::lower_to_rcif(program, compiler.hosts(), file,
                                                lowering_diagnostics);
         const std::string formatted = lowering_diagnostics.format("<test>");
-        if (lowered || !contains(formatted, "E_LOWER_UNSUPPORTED")) {
-            fail(test, "expected emit-rcif rejection E_LOWER_UNSUPPORTED, got " +
-                           (lowered ? std::string("lowering success") : formatted));
+        if (!lowered) {
+            fail(test, "expected emit-rcif success for the M1B class program, got " +
+                           formatted);
             return;
         }
         ++passed;
@@ -513,7 +513,7 @@ int run_unit_cases() {
         {"class_trailing_semicolon_rejected",
          "class C { int x; }; int main() { return 0; }", false, 0,
          "E_PARSE_CLASS_SEMICOLON"},
-        {"class_emit_rcif_rejected",
+        {"class_emit_rcif_supported",
          "class C { int x; public { C(int v) : x(v) { } int get() const { return x; } } } "
          "int main() { C c(1); return c.get(); }",
          true, 0, nullptr, nullptr, true, true},

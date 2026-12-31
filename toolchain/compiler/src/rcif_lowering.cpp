@@ -99,6 +99,9 @@ std::string describe_type(const TypePtr& type) {
     case TypeKind::Struct:
         text += "struct " + type->name;
         break;
+    case TypeKind::Class:
+        text += "class " + type->name;
+        break;
     case TypeKind::Enum:
         text += "enum " + type->name;
         break;
@@ -147,6 +150,7 @@ std::string signature_type_key(const TypePtr& type) {
         return "A" + std::to_string(type->array_size) + "(" +
                signature_type_key(type->element) + ")";
     case TypeKind::Struct: return "Nstruct:" + type->name;
+    case TypeKind::Class: return "Nclass:" + type->name;
     case TypeKind::Enum: return "Nenum:" + type->name;
     case TypeKind::Nominal: return "Nnominal:" + type->name;
     case TypeKind::Named: return "Nnamed:" + type->name;
@@ -201,6 +205,7 @@ bool same_signature_type(const TypePtr& a, const TypePtr& b) {
         return a->array_size == b->array_size &&
                same_signature_type(a->element, b->element);
     case TypeKind::Struct:
+    case TypeKind::Class:
     case TypeKind::Enum:
     case TypeKind::Named:
     case TypeKind::Nominal:
@@ -474,6 +479,12 @@ private:
         ControlKind kind = ControlKind::Loop;
         std::uint64_t break_target = 0;
         std::uint64_t continue_target = 0;
+        // M1B: scope depths to destroy when a jump leaves the construct.
+        // break destroys the scope of the loop/switch itself and every inner
+        // scope; continue keeps the for-loop's own scope (the for-init locals
+        // live across iterations) and destroys only inner scopes.
+        std::size_t break_scope = 0;
+        std::size_t continue_scope = 0;
     };
 
     // Composite-type classification. Scalar/Enum/NominalScalar/Pointer are
@@ -505,12 +516,16 @@ private:
     };
 
     struct NamedTypeEntry {
-        enum class Kind { Struct, Enum, Nominal };
+        enum class Kind { Struct, Enum, Nominal, Class };
         Kind kind = Kind::Struct;
         std::string name;
         StructDeclPtr struct_decl;
         EnumDeclPtr enum_decl;
         TypeDeclPtr type_decl;
+        // M1B: a class is interned as a D17 TypeKind::Class aggregate whose
+        // Field items are the declared fields. Methods/constructors/
+        // destructors are lowered as hidden free functions, not TypeItems.
+        ClassDeclPtr class_decl;
         bool complete = false;
         int class_state = 0; // 0 unknown, 1 computing, 2 done
         TypeClass cached_class = TypeClass::Unsupported;
@@ -647,10 +662,38 @@ private:
     TypePtr nominal_underlying_type(const TypePtr& type) const;
     bool prepare_named_type_strings();
     bool intern_all_named_types();
-    const StructDecl* struct_decl_for_type(const TypePtr& type) const;
     const StructDecl* direct_struct_decl(const TypePtr& type) const;
+    const ClassDecl* direct_class_decl(const TypePtr& type) const;
+    const ClassDecl* class_decl_by_name(const std::string& name) const;
+    // Field vector of a struct, a class or a nominal over either. M1B uses
+    // the same field/index lowering for classes as for structs.
+    const std::vector<Field>* fields_for_type(const TypePtr& type) const;
     bool find_struct_field(const TypePtr& struct_type, const std::string& name,
                            std::uint64_t& index, TypePtr& field_type) const;
+
+    // ---- M1B class lowering ----------------------------------------------
+    // One local class object whose destructor must run when its lexical scope
+    // is left. Slots are compile-time local slot numbers; the entry is added
+    // after the constructor call is emitted and removed with the scope.
+    struct DestructionEntry {
+        std::uint64_t slot = 0;
+        std::string class_name;
+    };
+    bool collect_class_members();
+    bool lower_class_local(const VariableDeclPtr& var);
+    bool lower_this_expression(const ExprPtr& expression);
+    bool lower_method_call(const ExprPtr& expression);
+    bool emit_bound_argument(const ExprPtr& argument, bool present,
+                             const Param& param, const std::string& label,
+                             std::size_t index);
+    bool emit_this_pointer(const TypePtr& target_type,
+                           const SourceLocation& location);
+    bool emit_scope_destructors(std::size_t target_depth,
+                                const SourceLocation& location);
+    bool emit_destructor_call(const DestructionEntry& entry,
+                              const SourceLocation& location);
+    bool emit_constructor_member_initializers(const FunctionDecl& decl);
+    TypePtr class_this_type(const std::string& class_name, bool is_const) const;
     // Mirrors Checker::is_lvalue for the expression forms this pass accepts. A
     // non-addressable struct value used as a member/index base (a struct
     // returned by value from a call) is materialized into a hidden local temp.
@@ -860,10 +903,12 @@ private:
 
     void push_scope() {
         scopes_.emplace_back();
+        destruction_scopes_.emplace_back();
     }
 
     void pop_scope() {
         scopes_.pop_back();
+        destruction_scopes_.pop_back();
     }
 
     void declare_local(const std::string& name, LocalSlot slot) {
@@ -924,10 +969,25 @@ private:
     std::unordered_map<std::string, std::uint64_t> type_ids_;
     std::unordered_map<std::string, std::uint64_t> constant_ids_;
 
+    // Class members are lowered as hidden free functions. The checker-selected
+    // member declaration in the AST points to the original FunctionDecl; this
+    // map resolves it to the hidden entry (the hidden decl carries the extra
+    // leading `this` parameter and a unique internal name).
+    std::unordered_map<const FunctionDecl*, std::size_t> member_entry_by_decl_;
+
     // Function-local lowering state.
     const FunctionEntry* current_entry_ = nullptr;
     rcif::FunctionBuilder* builder_ = nullptr;
     std::vector<std::unordered_map<std::string, LocalSlot>> scopes_;
+    // Parallel to scopes_: class locals declared in each lexical scope, in
+    // declaration order. Cleanup runs in reverse order when the scope exits.
+    std::vector<std::vector<DestructionEntry>> destruction_scopes_;
+    // True while lowering a statement that is not a direct block/function/
+    // for-init statement (an unbraced if/loop body or a switch case statement).
+    // A class local there could be skipped or repeated at run time, so its
+    // compile-time destructor list would be wrong; such declarations are
+    // rejected with E_LOWER_UNSUPPORTED instead of miscompiled.
+    bool class_local_unsafe_context_ = false;
     std::uint64_t local_count_ = 0;
     std::uint64_t next_block_id_ = 0;
     std::uint64_t current_block_id_ = 0;
@@ -941,6 +1001,7 @@ bool Lowerer::run() {
     if (!collect_named_types()) return false;
     if (!finalize_named_type_classes()) return false;
     if (!collect_functions()) return false;
+    if (!collect_class_members()) return false;
     // Host-value wrappers are appended to entries_ before collect_globals so
     // the global symbol ids computed there stay unique (globals follow every
     // function symbol, including the synthesized wrappers).
@@ -969,6 +1030,7 @@ bool Lowerer::collect_named_types() {
         StructDeclPtr struct_decl;
         EnumDeclPtr enum_decl;
         TypeDeclPtr type_decl;
+        ClassDeclPtr class_decl;
         if (top.kind == TopKind::Struct && top.struct_decl) {
             kind = NamedTypeEntry::Kind::Struct;
             name = top.struct_decl->name;
@@ -984,6 +1046,11 @@ bool Lowerer::collect_named_types() {
             name = top.type_decl->name;
             complete = top.type_decl->complete;
             type_decl = top.type_decl;
+        } else if (top.kind == TopKind::Class && top.class_decl) {
+            kind = NamedTypeEntry::Kind::Class;
+            name = top.class_decl->name;
+            complete = top.class_decl->complete;
+            class_decl = top.class_decl;
         } else {
             continue;
         }
@@ -1005,6 +1072,8 @@ bool Lowerer::collect_named_types() {
                 entry.struct_decl = struct_decl;
             } else if (kind == NamedTypeEntry::Kind::Enum) {
                 entry.enum_decl = enum_decl;
+            } else if (kind == NamedTypeEntry::Kind::Class) {
+                entry.class_decl = class_decl;
             } else {
                 entry.type_decl = type_decl;
             }
@@ -1054,6 +1123,9 @@ Lowerer::TypeClass Lowerer::named_type_class(const std::string& name,
         case NamedTypeEntry::Kind::Struct:
             return (entry.complete && entry.struct_decl) ? TypeClass::Struct
                                                          : TypeClass::Unsupported;
+        case NamedTypeEntry::Kind::Class:
+            return (entry.complete && entry.class_decl) ? TypeClass::Struct
+                                                        : TypeClass::Unsupported;
         case NamedTypeEntry::Kind::Nominal: {
             if (!entry.complete || !entry.type_decl ||
                 !entry.type_decl->underlying) {
@@ -1112,6 +1184,26 @@ Lowerer::TypeClass Lowerer::named_type_class(const std::string& name,
     case NamedTypeEntry::Kind::Enum:
         if (entry.complete && entry.enum_decl) result = TypeClass::Enum;
         break;
+    case NamedTypeEntry::Kind::Class: {
+        if (!entry.complete || !entry.class_decl) break;
+        result = TypeClass::Struct;
+        for (const Field& field : entry.class_decl->fields) {
+            const TypeClass field_class = classify_type(field.type);
+            if (field_class != TypeClass::Scalar &&
+                field_class != TypeClass::Enum &&
+                field_class != TypeClass::NominalScalar &&
+                field_class != TypeClass::Pointer &&
+                field_class != TypeClass::Struct &&
+                field_class != TypeClass::Array &&
+                field_class != TypeClass::NominalArray &&
+                field_class != TypeClass::Function &&
+                field_class != TypeClass::NominalPointer) {
+                result = TypeClass::Unsupported;
+                break;
+            }
+        }
+        break;
+    }
     case NamedTypeEntry::Kind::Struct: {
         if (!entry.complete || !entry.struct_decl) break;
         result = TypeClass::Struct;
@@ -1239,6 +1331,12 @@ Lowerer::TypeClass Lowerer::classify_pointer_type(const TypePtr& type) {
         return named_type_class(element->name, true) == TypeClass::Struct
                    ? TypeClass::Pointer
                    : TypeClass::Unsupported;
+    case TypeKind::Class:
+        // Only the implicit `this` parameter and this->member chains create
+        // class pointers in M1B; the checker rejects user-declared C*/C&.
+        return named_type_class(element->name, true) == TypeClass::Struct
+                   ? TypeClass::Pointer
+                   : TypeClass::Unsupported;
     case TypeKind::Nominal: {
         const TypeClass named = named_type_class(element->name, true);
         return (named == TypeClass::NominalScalar ||
@@ -1283,6 +1381,11 @@ Lowerer::TypeClass Lowerer::classify_type(const TypePtr& type,
                        TypeClass::Struct
                    ? TypeClass::Struct
                    : TypeClass::Unsupported;
+    case TypeKind::Class:
+        return named_type_class(type->name, through_pointer) ==
+                       TypeClass::Struct
+                   ? TypeClass::Struct
+                   : TypeClass::Unsupported;
     case TypeKind::Nominal: {
         const TypeClass named =
             named_type_class(type->name, through_pointer);
@@ -1308,6 +1411,7 @@ void Lowerer::collect_by_value_named_edges(
     if (!type) return;
     switch (type->kind) {
     case TypeKind::Struct:
+    case TypeKind::Class:
     case TypeKind::Nominal: {
         auto found = named_types_.find(type->name);
         if (found != named_types_.end() && found->second.complete) {
@@ -1332,6 +1436,10 @@ std::unordered_set<std::string> Lowerer::by_value_cycle_names() const {
         std::unordered_set<std::string> out;
         if (entry.kind == NamedTypeEntry::Kind::Struct && entry.struct_decl) {
             for (const Field& field : entry.struct_decl->fields) {
+                collect_by_value_named_edges(field.type, out);
+            }
+        } else if (entry.kind == NamedTypeEntry::Kind::Class && entry.class_decl) {
+            for (const Field& field : entry.class_decl->fields) {
                 collect_by_value_named_edges(field.type, out);
             }
         } else if (entry.kind == NamedTypeEntry::Kind::Nominal &&
@@ -1414,6 +1522,11 @@ bool Lowerer::prepare_named_type_strings() {
             for (const Field& field : entry.struct_decl->fields) {
                 string_id(field.name);
             }
+        } else if (entry.kind == NamedTypeEntry::Kind::Class &&
+                   entry.class_decl) {
+            for (const Field& field : entry.class_decl->fields) {
+                string_id(field.name);
+            }
         } else if (entry.kind == NamedTypeEntry::Kind::Enum && entry.enum_decl) {
             for (const EnumMember& member : entry.enum_decl->members) {
                 string_id(member.name);
@@ -1443,10 +1556,13 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name, bool is_const)
     const TypeClass type_class = named_type_class(name);
     if (type_class == TypeClass::Unsupported) return 0;
 
-    auto record_kind_for_class = [](TypeClass cls) {
+    auto record_kind_for_class = [&entry](TypeClass cls) {
         switch (cls) {
         case TypeClass::Enum: return rcif::TypeKind::Enum;
-        case TypeClass::Struct: return rcif::TypeKind::Struct;
+        case TypeClass::Struct:
+            return entry.kind == NamedTypeEntry::Kind::Class
+                       ? rcif::TypeKind::Class
+                       : rcif::TypeKind::Struct;
         default: return rcif::TypeKind::Nominal;
         }
     };
@@ -1497,11 +1613,21 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name, bool is_const)
         break;
     }
     case TypeClass::Struct: {
-        record.kind = rcif::TypeKind::Struct;
+        const bool is_class = entry.kind == NamedTypeEntry::Kind::Class;
+        record.kind = is_class ? rcif::TypeKind::Class : rcif::TypeKind::Struct;
         record.name_ref = string_id(entry.name);
         record.base_type_id = 0;
         record.flags = named_flags;
-        if (entry.struct_decl) {
+        if (is_class && entry.class_decl) {
+            for (const Field& field : entry.class_decl->fields) {
+                rcif::TypeItem item;
+                item.role = rcif::TypeItemRole::Field;
+                item.name_ref = string_id(field.name);
+                item.type_id = value_type_id(field.type);
+                if (failed_) return 0;
+                record.items.push_back(item);
+            }
+        } else if (!is_class && entry.struct_decl) {
             for (const Field& field : entry.struct_decl->fields) {
                 rcif::TypeItem item;
                 item.role = rcif::TypeItemRole::Field;
@@ -1636,7 +1762,7 @@ std::uint64_t Lowerer::value_type_id(const TypePtr& type) {
         if (is_supported_array_type(type)) return intern_array_type(type);
     }
     if (type->kind == TypeKind::Enum || type->kind == TypeKind::Struct ||
-        type->kind == TypeKind::Nominal) {
+        type->kind == TypeKind::Class || type->kind == TypeKind::Nominal) {
         const TypeClass cls = classify_type(type);
         if (cls != TypeClass::Unsupported) {
             // Named pointee const: const Struct/Enum/Nominal uses a distinct
@@ -1697,7 +1823,28 @@ const StructDecl* Lowerer::direct_struct_decl(const TypePtr& type) const {
     return found->second.struct_decl.get();
 }
 
-const StructDecl* Lowerer::struct_decl_for_type(const TypePtr& type) const {
+const ClassDecl* Lowerer::direct_class_decl(const TypePtr& type) const {
+    if (!type || type->kind != TypeKind::Class) return nullptr;
+    auto found = named_types_.find(type->name);
+    if (found == named_types_.end() ||
+        found->second.kind != NamedTypeEntry::Kind::Class ||
+        !found->second.class_decl || !found->second.complete) {
+        return nullptr;
+    }
+    return found->second.class_decl.get();
+}
+
+const ClassDecl* Lowerer::class_decl_by_name(const std::string& name) const {
+    auto found = named_types_.find(name);
+    if (found == named_types_.end() ||
+        found->second.kind != NamedTypeEntry::Kind::Class ||
+        !found->second.class_decl || !found->second.complete) {
+        return nullptr;
+    }
+    return found->second.class_decl.get();
+}
+
+const std::vector<Field>* Lowerer::fields_for_type(const TypePtr& type) const {
     TypePtr current = type;
     int guard = 0;
     while (current && current->kind == TypeKind::Nominal) {
@@ -1708,18 +1855,27 @@ const StructDecl* Lowerer::struct_decl_for_type(const TypePtr& type) const {
         }
         current = found->second.type_decl->underlying;
     }
-    return direct_struct_decl(current);
+    if (!current) return nullptr;
+    if (current->kind == TypeKind::Struct) {
+        const StructDecl* decl = direct_struct_decl(current);
+        return decl ? &decl->fields : nullptr;
+    }
+    if (current->kind == TypeKind::Class) {
+        const ClassDecl* decl = direct_class_decl(current);
+        return decl ? &decl->fields : nullptr;
+    }
+    return nullptr;
 }
 
 bool Lowerer::find_struct_field(const TypePtr& struct_type,
                                 const std::string& name, std::uint64_t& index,
                                 TypePtr& field_type) const {
-    const StructDecl* decl = direct_struct_decl(struct_type);
-    if (!decl) return false;
-    for (std::size_t i = 0; i < decl->fields.size(); ++i) {
-        if (decl->fields[i].name == name) {
+    const std::vector<Field>* fields = fields_for_type(struct_type);
+    if (!fields) return false;
+    for (std::size_t i = 0; i < fields->size(); ++i) {
+        if ((*fields)[i].name == name) {
             index = static_cast<std::uint64_t>(i);
-            field_type = decl->fields[i].type;
+            field_type = (*fields)[i].type;
             return true;
         }
     }
@@ -1784,13 +1940,13 @@ bool Lowerer::emit_path_address(const AddressRoot& root,
             current = element_type;
             continue;
         }
-        const StructDecl* decl = struct_decl_for_type(current);
-        if (!decl || step.index >= decl->fields.size()) {
+        const std::vector<Field>* fields = fields_for_type(current);
+        if (!fields || step.index >= fields->size()) {
             return fail(SourceLocation{},
                         "internal lowering error: invalid struct field path");
         }
         const TypePtr& field_type =
-            decl->fields[static_cast<std::size_t>(step.index)].type;
+            (*fields)[static_cast<std::size_t>(step.index)].type;
         const std::uint64_t field_type_id = value_type_id(field_type);
         if (failed_) return false;
         const std::uint64_t pointer_type_id = intern_pointer_type(field_type_id);
@@ -1833,14 +1989,14 @@ bool Lowerer::emit_zero_aggregate(const AddressRoot& root, const TypePtr& type,
         emit(rcif::Opcode::Store, 0);
         return !failed_;
     }
-    const StructDecl* decl = struct_decl_for_type(type);
-    if (!decl) {
+    const std::vector<Field>* fields = fields_for_type(type);
+    if (!fields) {
         return fail(location,
                     "zero initialization of type " + describe_type(type) +
                         " is not supported by the M0 RCIF lowering subset");
     }
-    for (std::size_t i = 0; i < decl->fields.size(); ++i) {
-        const TypePtr& field_type = decl->fields[i].type;
+    for (std::size_t i = 0; i < fields->size(); ++i) {
+        const TypePtr& field_type = (*fields)[i].type;
         std::vector<AddressStep> field_path = path;
         AddressStep step;
         step.kind = AddressStep::Kind::Field;
@@ -1873,17 +2029,17 @@ bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
                                            const std::vector<AddressStep>& path) {
     // A nominal struct follows its base struct for field-by-field layout and
     // initialization (used for arrays of nominal composites / struct fields).
-    const StructDecl* decl = struct_decl_for_type(type);
-    if (!decl || !init || init->kind != ExprKind::InitList) {
+    const std::vector<Field>* fields = fields_for_type(type);
+    if (!fields || !init || init->kind != ExprKind::InitList) {
         return fail(init ? init->location : SourceLocation{},
                     "struct initializer list has no complete struct type");
     }
-    if (init->args.size() > decl->fields.size()) {
+    if (init->args.size() > fields->size()) {
         return fail(init->location,
                     "initializer list has more fields than struct '" + type->name + "'");
     }
-    for (std::size_t i = 0; i < decl->fields.size(); ++i) {
-        const TypePtr& field_type = decl->fields[i].type;
+    for (std::size_t i = 0; i < fields->size(); ++i) {
+        const TypePtr& field_type = (*fields)[i].type;
         const ExprPtr value = i < init->args.size() ? init->args[i] : nullptr;
         std::vector<AddressStep> field_path = path;
         AddressStep step;
@@ -1906,7 +2062,7 @@ bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
                 }
             } else {
                 return fail(value->location,
-                            "array field '" + decl->fields[i].name +
+                            "array field '" + (*fields)[i].name +
                                 "' of struct '" + type->name +
                                 "' must be initialized with an initializer list or "
                                 "null; whole-array copies are not supported in this "
@@ -1983,7 +2139,7 @@ bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
             continue;
         }
         return fail(init->location,
-                    "field '" + decl->fields[i].name + "' of struct '" + type->name +
+                    "field '" + (*fields)[i].name + "' of struct '" + type->name +
                         "' has type " + describe_type(field_type) +
                         ", which cannot be initialized in this pass");
     }
@@ -2306,21 +2462,25 @@ bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
         const TypePtr& base_type = expression->lhs->type;
         TypePtr struct_type;
         if (expression->arrow) {
-            // ADDR_FIELD accepts a struct address or a pointer value; for '->'
-            // the pointer value is the address of the struct.
+            // ADDR_FIELD accepts a struct/class address or a pointer value; for
+            // '->' the pointer value is the address of the struct/class. M1B
+            // class pointers come from `this` and this->member chains.
             if (!base_type || base_type->kind != TypeKind::Pointer ||
                 !base_type->element ||
-                base_type->element->kind != TypeKind::Struct) {
+                (base_type->element->kind != TypeKind::Struct &&
+                 base_type->element->kind != TypeKind::Class)) {
                 return fail(expression->location,
                             "pointer member access ('->') requires a pointer to "
-                            "struct in this pass");
+                            "struct or class in this pass");
             }
             struct_type = base_type->element;
             if (!lower_expression(expression->lhs)) return false;
         } else {
-            if (!base_type || base_type->kind != TypeKind::Struct) {
+            if (!base_type ||
+                (base_type->kind != TypeKind::Struct &&
+                 base_type->kind != TypeKind::Class)) {
                 return fail(expression->location,
-                            "member access requires a struct value in this pass");
+                            "member access requires a struct or class value in this pass");
             }
             struct_type = base_type;
             if (is_lvalue_expression(expression->lhs)) {
@@ -2659,6 +2819,32 @@ bool Lowerer::collect_host_value_wrappers() {
         case TopKind::Variable:
             if (top.variable) {
                 scan_expr_for_host_values(top.variable->init, order);
+            }
+            break;
+        case TopKind::Class:
+            if (top.class_decl) {
+                for (const FunctionDeclPtr& method : top.class_decl->methods) {
+                    if (method) {
+                        for (const StmtPtr& statement : method->body) {
+                            scan_stmt_for_host_values(statement, order);
+                        }
+                    }
+                }
+                for (const FunctionDeclPtr& ctor : top.class_decl->ctors) {
+                    if (ctor) {
+                        for (const StmtPtr& statement : ctor->body) {
+                            scan_stmt_for_host_values(statement, order);
+                        }
+                        for (const MemberInit& init : ctor->member_inits) {
+                            scan_expr_for_host_values(init.value, order);
+                        }
+                    }
+                }
+                if (top.class_decl->dtor) {
+                    for (const StmtPtr& statement : top.class_decl->dtor->body) {
+                        scan_stmt_for_host_values(statement, order);
+                    }
+                }
             }
             break;
         default:
@@ -3516,6 +3702,47 @@ bool Lowerer::compute_sizeof_type_impl(const TypePtr& type,
         align = element_align;
         return true;
     }
+    case TypeKind::Class: {
+        const ClassDecl* class_decl = class_decl_by_name(type->name);
+        if (!class_decl) {
+            return fail(location,
+                        "sizeof of incomplete or unknown class type " +
+                            describe_type(type) +
+                            " is not supported by the M0 RCIF lowering pass");
+        }
+        const std::string key = "C:" + type->name;
+        if (std::find(stack.begin(), stack.end(), key) != stack.end()) {
+            return fail(location,
+                        "sizeof of class type " + describe_type(type) +
+                            " requires a recursive by-value layout, which is not "
+                            "supported by the M0 RCIF lowering pass");
+        }
+        stack.push_back(key);
+        if (class_decl->fields.empty()) {
+            size = 1;
+            align = 1;
+            stack.pop_back();
+            return true;
+        }
+        std::int64_t offset = 0;
+        std::int64_t max_align = 1;
+        for (const Field& field : class_decl->fields) {
+            std::int64_t field_size = 0;
+            std::int64_t field_align = 1;
+            if (!compute_sizeof_type_impl(field.type, location, field_size,
+                                          field_align, stack)) {
+                stack.pop_back();
+                return false;
+            }
+            offset = align_up(offset, field_align);
+            offset += field_size;
+            if (field_align > max_align) max_align = field_align;
+        }
+        size = align_up(offset, max_align);
+        align = max_align;
+        stack.pop_back();
+        return true;
+    }
     case TypeKind::Struct: {
         auto found = named_types_.find(type->name);
         if (found == named_types_.end() || !found->second.complete ||
@@ -4157,6 +4384,9 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
     current_entry_ = &entry;
     scopes_.clear();
     scopes_.emplace_back();
+    destruction_scopes_.clear();
+    destruction_scopes_.emplace_back();
+    class_local_unsafe_context_ = false;
     local_count_ = 0;
     controls_.clear();
     next_block_id_ = 0;
@@ -4224,6 +4454,16 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
         emit(rcif::Opcode::Store, 0);
     }
 
+    // M1B constructor prologue: apply the member initializer list in field
+    // declaration order (the checker has already validated it) before the
+    // constructor body runs.
+    if (entry.decl->is_constructor) {
+        if (!emit_constructor_member_initializers(*entry.decl)) {
+            builder_ = nullptr;
+            return false;
+        }
+    }
+
     for (const StmtPtr& statement : entry.decl->body) {
         if (terminated_) break;
         lower_statement(statement);
@@ -4236,6 +4476,10 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
     const TypePtr& return_type = entry.decl->return_type;
     if (!terminated_) {
         if (return_type && return_type->kind == TypeKind::Void) {
+            if (!emit_scope_destructors(0, entry.decl->location)) {
+                builder_ = nullptr;
+                return false;
+            }
             emit(rcif::Opcode::Ret, 0);
             terminated_ = true;
         } else if (return_type && return_type->kind == TypeKind::Reference) {
@@ -4247,6 +4491,10 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
                             "lowering subset");
         } else if (entry.decl->name == "main") {
             if (!emit_zero_constant(return_type, entry.decl->location)) {
+                builder_ = nullptr;
+                return false;
+            }
+            if (!emit_scope_destructors(0, entry.decl->location)) {
                 builder_ = nullptr;
                 return false;
             }
@@ -4347,6 +4595,9 @@ bool Lowerer::lower_global_init_function() {
     current_entry_ = nullptr;
     scopes_.clear();
     scopes_.emplace_back();
+    destruction_scopes_.clear();
+    destruction_scopes_.emplace_back();
+    class_local_unsafe_context_ = false;
     local_count_ = 0;
     controls_.clear();
     next_block_id_ = 0;
@@ -4442,14 +4693,29 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
     switch (statement->kind) {
     case StmtKind::Block: {
         push_scope();
+        const bool saved_unsafe = class_local_unsafe_context_;
+        // Direct statements of a block are executed in order whenever the
+        // block is entered, so class locals declared there have a well-defined
+        // destructor scope.
+        class_local_unsafe_context_ = false;
         for (const StmtPtr& child : statement->statements) {
             if (terminated_) break;
             lower_statement(child);
             if (failed_) {
+                class_local_unsafe_context_ = saved_unsafe;
                 pop_scope();
                 return false;
             }
         }
+        if (!terminated_) {
+            if (!emit_scope_destructors(scopes_.size() - 1,
+                                        statement->location)) {
+                class_local_unsafe_context_ = saved_unsafe;
+                pop_scope();
+                return false;
+            }
+        }
+        class_local_unsafe_context_ = saved_unsafe;
         pop_scope();
         return terminated_;
     }
@@ -4482,6 +4748,7 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
                             "void function '" + current_entry_->decl->name +
                                 "' cannot return a value in the M0 RCIF lowering pass");
             }
+            if (!emit_scope_destructors(0, statement->location)) return false;
             emit(rcif::Opcode::Ret, 0);
             terminated_ = true;
             return true;
@@ -4511,6 +4778,7 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
                 }
                 const std::uint64_t target_type_id = value_type_id(target);
                 if (failed_) return false;
+                if (!emit_scope_destructors(0, statement->location)) return false;
                 emit(rcif::Opcode::Ret, target_type_id);
                 terminated_ = true;
                 return true;
@@ -4520,6 +4788,7 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
             // lvalue of the target type (and const-correct); this pass only
             // emits the address chain.
             if (!emit_lvalue_address(statement->expr)) return false;
+            if (!emit_scope_destructors(0, statement->location)) return false;
             emit(rcif::Opcode::Ret, current_entry_->return_type_id);
             terminated_ = true;
             return true;
@@ -4528,6 +4797,7 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
                             statement->expr->location)) {
             return false;
         }
+        if (!emit_scope_destructors(0, statement->location)) return false;
         emit(rcif::Opcode::Ret, current_entry_->return_type_id);
         terminated_ = true;
         return true;
@@ -4593,7 +4863,12 @@ bool Lowerer::lower_if(const StmtPtr& statement) {
     emit_cond_br(then_block, statement->else_branch ? else_block : join_block);
 
     begin_block(then_block);
-    lower_statement(statement->then_branch);
+    {
+        const bool saved_unsafe = class_local_unsafe_context_;
+        class_local_unsafe_context_ = true;
+        lower_statement(statement->then_branch);
+        class_local_unsafe_context_ = saved_unsafe;
+    }
     if (failed_) return false;
     const bool then_falls_through = !terminated_;
     if (then_falls_through) emit_br(join_block);
@@ -4601,7 +4876,12 @@ bool Lowerer::lower_if(const StmtPtr& statement) {
     bool else_falls_through = false;
     if (statement->else_branch) {
         begin_block(else_block);
-        lower_statement(statement->else_branch);
+        {
+            const bool saved_unsafe = class_local_unsafe_context_;
+            class_local_unsafe_context_ = true;
+            lower_statement(statement->else_branch);
+            class_local_unsafe_context_ = saved_unsafe;
+        }
         if (failed_) return false;
         else_falls_through = !terminated_;
         if (else_falls_through) emit_br(join_block);
@@ -4637,8 +4917,14 @@ bool Lowerer::lower_while(const StmtPtr& statement) {
     emit_cond_br(body_block, end_block);
 
     begin_block(body_block);
-    controls_.push_back(ControlContext{ControlKind::Loop, end_block, cond_block});
-    lower_statement(statement->body);
+    controls_.push_back(ControlContext{ControlKind::Loop, end_block, cond_block,
+                                       scopes_.size(), scopes_.size()});
+    {
+        const bool saved_unsafe = class_local_unsafe_context_;
+        class_local_unsafe_context_ = true;
+        lower_statement(statement->body);
+        class_local_unsafe_context_ = saved_unsafe;
+    }
     controls_.pop_back();
     if (failed_) return false;
     if (!terminated_) emit_br(cond_block);
@@ -4659,8 +4945,14 @@ bool Lowerer::lower_do_while(const StmtPtr& statement) {
     emit_br(body_block);
 
     begin_block(body_block);
-    controls_.push_back(ControlContext{ControlKind::Loop, end_block, cond_block});
-    lower_statement(statement->body);
+    controls_.push_back(ControlContext{ControlKind::Loop, end_block, cond_block,
+                                       scopes_.size(), scopes_.size()});
+    {
+        const bool saved_unsafe = class_local_unsafe_context_;
+        class_local_unsafe_context_ = true;
+        lower_statement(statement->body);
+        class_local_unsafe_context_ = saved_unsafe;
+    }
     controls_.pop_back();
     if (failed_) return false;
     if (!terminated_) emit_br(cond_block);
@@ -4676,17 +4968,28 @@ bool Lowerer::lower_do_while(const StmtPtr& statement) {
 bool Lowerer::lower_for(const StmtPtr& statement) {
     // The for-init local is visible through the condition, body and step.
     push_scope();
+    const std::size_t for_scope = scopes_.size() - 1;
     if (statement->init) {
+        const bool saved_unsafe = class_local_unsafe_context_;
+        class_local_unsafe_context_ = false;
         lower_statement(statement->init);
+        class_local_unsafe_context_ = saved_unsafe;
         if (failed_) {
             pop_scope();
             return false;
         }
     }
 
+    const bool for_has_destructors =
+        !destruction_scopes_[for_scope].empty();
     const std::uint64_t cond_block = allocate_block();
     const std::uint64_t body_block = allocate_block();
     const std::uint64_t step_block = allocate_block();
+    // The extra exit block exists only when the for-scope owns class locals
+    // (a class local in the for-init). M0-only loops keep their original block
+    // numbering and instruction stream byte-for-byte.
+    const std::uint64_t exit_block =
+        for_has_destructors ? allocate_block() : 0;
     const std::uint64_t end_block = allocate_block();
 
     emit_br(cond_block);
@@ -4701,11 +5004,20 @@ bool Lowerer::lower_for(const StmtPtr& statement) {
         pop_scope();
         return false;
     }
-    emit_cond_br(body_block, end_block);
+    // The condition-false exit destroys the for-scope (for-init class objects)
+    // before reaching the join. A break destroys the same scopes on its own
+    // path and jumps straight to end_block, so cleanup is never run twice.
+    emit_cond_br(body_block, for_has_destructors ? exit_block : end_block);
 
     begin_block(body_block);
-    controls_.push_back(ControlContext{ControlKind::Loop, end_block, step_block});
-    lower_statement(statement->body);
+    controls_.push_back(ControlContext{ControlKind::Loop, end_block, step_block,
+                                       for_scope, for_scope + 1});
+    {
+        const bool saved_unsafe = class_local_unsafe_context_;
+        class_local_unsafe_context_ = true;
+        lower_statement(statement->body);
+        class_local_unsafe_context_ = saved_unsafe;
+    }
     controls_.pop_back();
     if (failed_) {
         pop_scope();
@@ -4721,6 +5033,15 @@ bool Lowerer::lower_for(const StmtPtr& statement) {
         }
     }
     emit_br(cond_block);
+
+    if (for_has_destructors) {
+        begin_block(exit_block);
+        if (!emit_scope_destructors(for_scope, statement->location)) {
+            pop_scope();
+            return false;
+        }
+        emit_br(end_block);
+    }
 
     begin_block(end_block);
     pop_scope();
@@ -4794,13 +5115,19 @@ bool Lowerer::lower_switch(const StmtPtr& statement) {
     }
 
     push_scope();
-    controls_.push_back(
-        ControlContext{ControlKind::Switch, end_block, 0});
+    const std::size_t switch_scope = scopes_.size() - 1;
+    controls_.push_back(ControlContext{ControlKind::Switch, end_block, 0,
+                                       switch_scope, switch_scope});
     for (std::size_t i = 0; i < statement->cases.size(); ++i) {
         begin_block(case_blocks[i]);
         for (const StmtPtr& child : statement->cases[i].statements) {
             if (terminated_) break;
-            lower_statement(child);
+            {
+                const bool saved_unsafe = class_local_unsafe_context_;
+                class_local_unsafe_context_ = true;
+                lower_statement(child);
+                class_local_unsafe_context_ = saved_unsafe;
+            }
             if (failed_) {
                 controls_.pop_back();
                 pop_scope();
@@ -4811,6 +5138,14 @@ bool Lowerer::lower_switch(const StmtPtr& statement) {
             if (i + 1 < statement->cases.size()) {
                 emit_br(case_blocks[i + 1]);
             } else {
+                // Normal fallthrough leaves the switch scope; break paths
+                // already destroyed it and branch directly to end_block.
+                if (!emit_scope_destructors(switch_scope,
+                                            statement->location)) {
+                    controls_.pop_back();
+                    pop_scope();
+                    return false;
+                }
                 emit_br(end_block);
             }
         }
@@ -4866,13 +5201,21 @@ bool Lowerer::lower_break(const StmtPtr& statement) {
         return fail(statement->location,
                     "break is not inside a loop or switch");
     }
-    emit_br(controls_.back().break_target);
+    const ControlContext& context = controls_.back();
+    if (!emit_scope_destructors(context.break_scope, statement->location)) {
+        return false;
+    }
+    emit_br(context.break_target);
     return true;
 }
 
 bool Lowerer::lower_continue(const StmtPtr& statement) {
     for (auto it = controls_.rbegin(); it != controls_.rend(); ++it) {
         if (it->kind == ControlKind::Loop) {
+            if (!emit_scope_destructors(it->continue_scope,
+                                        statement->location)) {
+                return false;
+            }
             emit_br(it->continue_target);
             return true;
         }
@@ -4912,6 +5255,9 @@ bool Lowerer::lower_exit(const StmtPtr& statement) {
 bool Lowerer::lower_local(const VariableDeclPtr& var) {
     if (!var) {
         return fail(SourceLocation{}, "incomplete local variable declaration");
+    }
+    if (var->type && var->type->kind == TypeKind::Class) {
+        return lower_class_local(var);
     }
     if (var->type && var->type->kind == TypeKind::Reference) {
         if (var->type->is_rvalue) {
@@ -5112,6 +5458,442 @@ bool Lowerer::lower_local(const VariableDeclPtr& var) {
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// M1B class lowering (hidden `this`-parameter free functions)
+// ---------------------------------------------------------------------------
+
+TypePtr Lowerer::class_this_type(const std::string& class_name,
+                                 bool is_const) const {
+    TypePtr class_type = makeClassType(class_name);
+    class_type->is_const = is_const;
+    return makePointer(class_type);
+}
+
+bool Lowerer::emit_this_pointer(const TypePtr& target_type,
+                                const SourceLocation& location) {
+    LocalSlot slot;
+    if (!lookup_local("this", slot) || !slot.type ||
+        slot.type->kind != TypeKind::Pointer) {
+        return fail(location,
+                    "'this' is not bound to a class pointer in this function");
+    }
+    const std::uint64_t type_id = value_type_id(slot.type);
+    if (failed_) return false;
+    emit(rcif::Opcode::Local, type_id,
+         {rcif::Operand::immediate(slot.slot)});
+    if (target_type && !same_value_type(slot.type, target_type)) {
+        if (!convert_to(slot.type, target_type, location)) return false;
+    }
+    return !failed_;
+}
+
+bool Lowerer::lower_this_expression(const ExprPtr& expression) {
+    if (!expression->type || expression->type->kind != TypeKind::Pointer) {
+        return fail(expression->location,
+                    "'this' has an unsupported type " +
+                        describe_type(expression->type));
+    }
+    return emit_this_pointer(expression->type, expression->location);
+}
+
+bool Lowerer::emit_bound_argument(const ExprPtr& argument, bool present,
+                                  const Param& param, const std::string& label,
+                                  std::size_t index) {
+    if (!argument || !present) {
+        return fail(param.location,
+                    "missing argument " + std::to_string(index + 1) +
+                        " of '" + label + "'");
+    }
+    if (!param.type) {
+        return fail(param.location,
+                    "parameter " + std::to_string(index + 1) + " of '" + label +
+                        "' has no resolved type");
+    }
+    if (param.type->kind == TypeKind::Reference) {
+        TypePtr target;
+        if (!validate_reference_type(
+                param.type, param.location,
+                "parameter " + std::to_string(index + 1) + " ('" + param.name +
+                    "') of '" + label + "'",
+                target)) {
+            return false;
+        }
+        if (param.type->is_rvalue) {
+            if (!target) {
+                return fail(argument->location,
+                            "rvalue-reference argument " +
+                                std::to_string(index + 1) + " of '" + label +
+                                "' has no target type");
+            }
+            const std::uint64_t temp_slot = local_count_;
+            ++local_count_;
+            if (!lower_value_as(argument, target, argument->location)) {
+                return false;
+            }
+            const std::uint64_t target_type_id = value_type_id(target);
+            if (failed_) return false;
+            const std::uint64_t pointer_type_id =
+                intern_pointer_type(target_type_id);
+            if (failed_) return false;
+            emit(rcif::Opcode::AddrLocal, pointer_type_id,
+                 {rcif::Operand::immediate(temp_slot)});
+            emit(rcif::Opcode::Store, 0);
+            if (failed_) return false;
+            emit(rcif::Opcode::AddrLocal, pointer_type_id,
+                 {rcif::Operand::immediate(temp_slot)});
+            if (failed_) return false;
+            return true;
+        }
+        return emit_lvalue_address(argument);
+    }
+    if (classify_type(argument->type) == TypeClass::Array) {
+        return fail(argument->location,
+                    "plain array values cannot be passed as member function "
+                    "arguments in the RCIF lowering pass (no array ABI)");
+    }
+    return lower_value_as(argument, param.type, argument->location);
+}
+
+bool Lowerer::lower_method_call(const ExprPtr& expression) {
+    if (!expression->callee) {
+        return fail(expression->location,
+                    "member call has no selected member declaration");
+    }
+    auto entry_found = member_entry_by_decl_.find(expression->callee.get());
+    if (entry_found == member_entry_by_decl_.end()) {
+        return fail(expression->location,
+                    "member function '" + expression->callee->name +
+                        "' has no M1B lowering entry");
+    }
+    const FunctionEntry& entry = entries_[entry_found->second];
+    const FunctionDecl& method = *expression->callee;
+    if (entry.decl->params.empty()) {
+        return fail(expression->location,
+                    "internal lowering error: hidden member function has no "
+                    "this parameter");
+    }
+    const TypePtr& this_param = entry.decl->params[0].type;
+
+    if (expression->implicit_this) {
+        if (!emit_this_pointer(this_param, expression->location)) return false;
+    } else {
+        if (!expression->lhs ||
+            expression->lhs->kind != ExprKind::Member ||
+            !expression->lhs->lhs) {
+            return fail(expression->location,
+                        "member call has no receiver expression");
+        }
+        const ExprPtr& receiver = expression->lhs->lhs;
+        if (receiver->kind == ExprKind::This) {
+            if (!emit_this_pointer(this_param, expression->location)) {
+                return false;
+            }
+        } else {
+            if (!receiver->type || receiver->type->kind != TypeKind::Class) {
+                return fail(expression->location,
+                            "member call receiver has type " +
+                                describe_type(receiver->type) +
+                                ", not a class object");
+            }
+            if (!emit_lvalue_address(receiver)) return false;
+            // Class local storage and all its addresses use the non-const class
+            // record (constructors/destructors always take C*); a const method
+            // call converts the C* to const C* here.
+            const TypePtr from =
+                makePointer(makeClassType(receiver->type->name));
+            if (!convert_to(from, this_param, expression->location)) {
+                return false;
+            }
+        }
+    }
+
+    const std::string label = method.owner_class.empty()
+                                  ? method.name
+                                  : method.owner_class + "::" + method.name;
+    if (expression->args.size() > method.params.size()) {
+        return fail(expression->location,
+                    "member function '" + label + "' expects at most " +
+                        std::to_string(method.params.size()) +
+                        " arguments, got " +
+                        std::to_string(expression->args.size()));
+    }
+    for (std::size_t i = 0; i < method.params.size(); ++i) {
+        const bool present =
+            i < expression->args.size() && expression->args[i] != nullptr &&
+            !(i < expression->arg_present.size() &&
+              expression->arg_present[i] == 0);
+        if (!emit_bound_argument(present ? expression->args[i] : nullptr,
+                                 present, method.params[i], label, i)) {
+            return false;
+        }
+    }
+
+    std::uint64_t call_type_id = 0;
+    const TypePtr& return_type = method.return_type;
+    if (return_type && return_type->kind == TypeKind::Reference &&
+        return_type->is_rvalue) {
+        if (!return_type->element) {
+            return fail(expression->location,
+                        "member function '" + label +
+                            "' returns an rvalue reference with no target type");
+        }
+        call_type_id = value_type_id(return_type->element);
+    } else if (!return_type || return_type->kind == TypeKind::Void) {
+        call_type_id = 0;
+    } else {
+        call_type_id = entry.return_type_id;
+    }
+    if (failed_) return false;
+    emit(rcif::Opcode::Call, call_type_id,
+         {rcif::Operand::symbol_id(entry.symbol_id)});
+    return !failed_;
+}
+
+bool Lowerer::lower_class_local(const VariableDeclPtr& var) {
+    if (!var->type || var->type->kind != TypeKind::Class) return false;
+    if (class_local_unsafe_context_) {
+        return fail(var->location,
+                    "class local '" + var->name +
+                        "' is declared in an unbraced conditional/loop body or "
+                        "switch case; M1B requires class local declarations to "
+                        "be direct statements of a block, function body or "
+                        "for-init so the destructor scope is represented");
+    }
+    const ClassDecl* cls = direct_class_decl(var->type);
+    if (!cls) {
+        return fail(var->location,
+                    "class local '" + var->name + "' has unknown class type " +
+                        describe_type(var->type));
+    }
+    if (var->init) {
+        return fail(var->location,
+                    "class local '" + var->name +
+                        "' has an initializer expression; M1A class locals only "
+                        "support constructor initialization");
+    }
+    if (!var->constructor && var->has_ctor_init) {
+        return fail(var->location,
+                    "class local '" + var->name +
+                        "' has constructor arguments but no selected constructor");
+    }
+
+    const std::uint64_t slot = local_count_;
+    ++local_count_;
+    // The object's storage is non-const: constructors and destructors always
+    // receive a non-const C*, and a const object's constness is enforced by
+    // the checker on method/field uses. The local binding itself keeps the
+    // declared (possibly const) class type.
+    TypePtr class_type = makeClassType(var->type->name);
+    AddressRoot root;
+    root.is_global = false;
+    root.slot = slot;
+    root.type = class_type;
+    if (!emit_zero_aggregate(root, class_type, {}, var->location)) {
+        return false;
+    }
+
+    if (var->constructor) {
+        auto entry_found =
+            member_entry_by_decl_.find(var->constructor.get());
+        if (entry_found == member_entry_by_decl_.end()) {
+            return fail(var->location,
+                        "constructor of class '" + cls->name +
+                            "' has no M1B lowering entry");
+        }
+        const FunctionEntry& entry = entries_[entry_found->second];
+        const FunctionDecl& ctor = *var->constructor;
+        const std::uint64_t class_type_id = value_type_id(class_type);
+        if (failed_) return false;
+        const std::uint64_t pointer_type_id =
+            intern_pointer_type(class_type_id);
+        if (failed_) return false;
+        emit(rcif::Opcode::AddrLocal, pointer_type_id,
+             {rcif::Operand::immediate(slot)});
+        if (var->ctor_args.size() > ctor.params.size()) {
+            return fail(var->location,
+                        "too many constructor arguments for class '" +
+                            cls->name + "'");
+        }
+        const std::string label = cls->name + "::" + cls->short_name;
+        for (std::size_t i = 0; i < ctor.params.size(); ++i) {
+            const bool present =
+                i < var->ctor_args.size() && var->ctor_args[i] != nullptr &&
+                !(i < var->ctor_arg_present.size() &&
+                  var->ctor_arg_present[i] == 0);
+            if (!emit_bound_argument(present ? var->ctor_args[i] : nullptr,
+                                     present, ctor.params[i], label, i)) {
+                return false;
+            }
+        }
+        emit(rcif::Opcode::Call, 0,
+             {rcif::Operand::symbol_id(entry.symbol_id)});
+        if (failed_) return false;
+    }
+
+    LocalSlot local;
+    // Storage is addressed as the non-const class; the checker has already
+    // enforced const-object reads/writes. Keeping one slot type for all
+    // accesses avoids conflicting addr-local pointee types in the verifier.
+    local.type = class_type;
+    local.slot = slot;
+    declare_local(var->name, local);
+
+    if (cls->dtor) {
+        if (destruction_scopes_.empty()) {
+            return fail(var->location,
+                        "internal lowering error: no active scope for class "
+                        "local '" + var->name + "'");
+        }
+        DestructionEntry entry;
+        entry.slot = slot;
+        entry.class_name = var->type->name;
+        destruction_scopes_.back().push_back(std::move(entry));
+    }
+    return true;
+}
+
+bool Lowerer::emit_destructor_call(const DestructionEntry& entry,
+                                   const SourceLocation& location) {
+    const ClassDecl* cls = class_decl_by_name(entry.class_name);
+    if (!cls || !cls->dtor) {
+        return fail(location,
+                    "internal lowering error: class '" + entry.class_name +
+                        "' has no destructor to call");
+    }
+    auto entry_found = member_entry_by_decl_.find(cls->dtor.get());
+    if (entry_found == member_entry_by_decl_.end()) {
+        return fail(location,
+                    "destructor of class '" + entry.class_name +
+                        "' has no M1B lowering entry");
+    }
+    const FunctionEntry& dtor_entry = entries_[entry_found->second];
+    TypePtr class_type = makeClassType(entry.class_name);
+    const std::uint64_t class_type_id = value_type_id(class_type);
+    if (failed_) return false;
+    const std::uint64_t pointer_type_id =
+        intern_pointer_type(class_type_id);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrLocal, pointer_type_id,
+         {rcif::Operand::immediate(entry.slot)});
+    emit(rcif::Opcode::Call, 0,
+         {rcif::Operand::symbol_id(dtor_entry.symbol_id)});
+    return !failed_;
+}
+
+bool Lowerer::emit_scope_destructors(std::size_t target_depth,
+                                     const SourceLocation& location) {
+    if (target_depth > destruction_scopes_.size()) target_depth = destruction_scopes_.size();
+    for (std::size_t depth = destruction_scopes_.size(); depth > target_depth;
+         --depth) {
+        const std::vector<DestructionEntry>& entries =
+            destruction_scopes_[depth - 1];
+        for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+            if (!emit_destructor_call(*it, location)) return false;
+        }
+    }
+    return true;
+}
+
+bool Lowerer::emit_constructor_member_initializers(const FunctionDecl& decl) {
+    if (!decl.is_constructor) return true;
+    const ClassDecl* cls = class_decl_by_name(decl.owner_class);
+    if (!cls) {
+        return fail(decl.location,
+                    "constructor '" + decl.name +
+                        "' has no class declaration in the lowering pass");
+    }
+    LocalSlot this_slot;
+    if (!lookup_local("this", this_slot)) {
+        return fail(decl.location,
+                    "constructor '" + decl.name + "' has no this parameter");
+    }
+    const std::uint64_t this_type_id = value_type_id(this_slot.type);
+    if (failed_) return false;
+    for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+        const Field& field = cls->fields[i];
+        const MemberInit* selected = nullptr;
+        for (const MemberInit& init : decl.member_inits) {
+            if (init.field == field.name) {
+                selected = &init;
+                break;
+            }
+        }
+        if (!selected || !selected->value) continue;
+        // M1A order: field declaration order. Evaluate the initializer value,
+        // then take this->field and store; this mirrors the interpreter's
+        // zero-then-initialize constructor prologue.
+        if (!lower_value_as(selected->value, field.type,
+                            selected->value->location)) {
+            return false;
+        }
+        emit(rcif::Opcode::Local, this_type_id,
+             {rcif::Operand::immediate(this_slot.slot)});
+        const std::uint64_t field_type_id = value_type_id(field.type);
+        if (failed_) return false;
+        const std::uint64_t field_pointer_id =
+            intern_pointer_type(field_type_id);
+        if (failed_) return false;
+        emit(rcif::Opcode::AddrField, field_pointer_id,
+             {rcif::Operand::immediate(static_cast<std::uint64_t>(i))});
+        emit(rcif::Opcode::Store, 0);
+        if (failed_) return false;
+    }
+    return true;
+}
+
+bool Lowerer::collect_class_members() {
+    for (const TopDecl& top : program_.declarations) {
+        if (top.kind != TopKind::Class || !top.class_decl) continue;
+        const ClassDeclPtr& cls = top.class_decl;
+        auto add_member = [&](const FunctionDeclPtr& member,
+                              bool force_nonconst_this) -> bool {
+            if (!member || !member->has_body) {
+                return fail(member ? member->location : cls->location,
+                            "class member '" + cls->name +
+                                "' has no body and cannot be lowered");
+            }
+            auto hidden = std::make_shared<FunctionDecl>(*member);
+            hidden->name = "$class$" + cls->name + "$" + member->name + "$" +
+                           std::to_string(entries_.size());
+            Param this_param;
+            this_param.name = "this";
+            const bool this_const =
+                !force_nonconst_this &&
+                !member->is_constructor && !member->is_destructor &&
+                member->is_const_method;
+            this_param.type = class_this_type(cls->name, this_const);
+            this_param.location = member->location;
+            hidden->params.insert(hidden->params.begin(), this_param);
+            if (!validate_signature(*hidden)) return false;
+            const std::string key = function_key(*hidden);
+            if (entry_index_by_key_.find(key) != entry_index_by_key_.end()) {
+                return fail(member->location,
+                            "duplicate hidden class-member lowering entry for '" +
+                                cls->name + "::" + member->name + "'");
+            }
+            FunctionEntry entry;
+            entry.decl = hidden;
+            entry.key = key;
+            entry.func_id = static_cast<std::uint64_t>(entries_.size()) + 1;
+            entry.symbol_id = entry.func_id;
+            entry_index_by_key_[key] = entries_.size();
+            member_entry_by_decl_[member.get()] = entries_.size();
+            entries_.push_back(std::move(entry));
+            return true;
+        };
+        for (const FunctionDeclPtr& method : cls->methods) {
+            if (!add_member(method, false)) return false;
+        }
+        for (const FunctionDeclPtr& ctor : cls->ctors) {
+            if (!add_member(ctor, true)) return false;
+        }
+        if (cls->dtor) {
+            if (!add_member(cls->dtor, true)) return false;
+        }
+    }
+    return true;
+}
+
 bool Lowerer::lower_value_as(const ExprPtr& expression, const TypePtr& target,
                              const SourceLocation& location) {
     if (!expression) {
@@ -5244,6 +6026,8 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
         return fail(expression->location,
                     "nullptr is only supported in pointer value contexts in the M0 "
                     "RCIF lowering pass");
+    case ExprKind::This:
+        return lower_this_expression(expression);
     case ExprKind::Name: {
         LocalSlot slot;
         if (lookup_local(expression->name, slot)) {
@@ -6786,6 +7570,9 @@ bool Lowerer::emit_function_value(const ExprPtr& name,
 }
 
 bool Lowerer::lower_call(const ExprPtr& expression) {
+    if (expression->method_call) {
+        return lower_method_call(expression);
+    }
     if (expression->indirect_call) {
         return lower_indirect_call(expression);
     }
@@ -7113,6 +7900,7 @@ bool Lowerer::same_value_type(const TypePtr& a, const TypePtr& b) const {
     case TypeKind::Enum:
     case TypeKind::Nominal:
     case TypeKind::Struct:
+    case TypeKind::Class:
         return a->name == b->name;
     case TypeKind::Function:
         // Function values are identified by their signature (the same
@@ -7280,19 +8068,6 @@ bool Lowerer::convert_to(const TypePtr& from, const TypePtr& to,
 bool lower_to_rcif(const Program& program, const HostTable& hosts,
                    format::rcif::RcifFile& out, Diagnostics& diagnostics) {
     out = format::rcif::RcifFile{};
-
-    // M1A class support is interpreter-only. Reject class programs before the
-    // M0 RCIF1 lowering touches them, so `emit-rcif`/`emit-rcs`/AOT fail with a
-    // stable diagnostic instead of crashing or emitting a partial image.
-    for (const TopDecl& top : program.declarations) {
-        if (top.kind == TopKind::Class) {
-            diagnostics.error("E_LOWER_UNSUPPORTED", top.location,
-                              "class declarations are not supported by the RCIF1 "
-                              "lowering in M1A (backend parity is planned for M1B)");
-            out = format::rcif::RcifFile{};
-            return false;
-        }
-    }
 
     try {
         Lowerer lowerer(program, hosts, diagnostics);
