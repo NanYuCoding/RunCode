@@ -953,8 +953,12 @@ bool Lowerer::layout_of_impl(std::uint64_t type_id, Layout& out,
     }
     case rcif::TypeKind::Nominal: {
         if (record->base_type_id == 0) {
+            // M4 canonical opaque record (never-completed named type): it is
+            // valid only as a pointer/reference pointee and has no D37 value
+            // layout. Pointers/references to it are 8-byte handles, so this
+            // path is reached only by an illegal by-value use.
             fail("nominal type id " + std::to_string(type_id) +
-                 " has no base type");
+                 " is an opaque never-completed type and has no D37 layout");
             ok = false;
             break;
         }

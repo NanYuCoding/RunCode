@@ -241,6 +241,8 @@ RC-DEC-01	incomplete_pointer_ref.rc	run	0
 RC-DEC-01	incomplete_pointer_array.rc	run	0
 RC-DEC-01	incomplete_ref_completion.rc	run	5
 RC-TYP-06	incomplete_alias_pointer.rc	run	24
+RC-DEC-01	incomplete_pointer_variables.rc	run	6
+RC-TYP-03	incomplete_reference_signatures.rc	run	0
 RC-DEC-01	invalid_incomplete_array.rc	compile-error	E_SEMA_INCOMPLETE_TYPE
 RC-DEC-01	invalid_incomplete_array_pointer.rc	compile-error	E_SEMA_INCOMPLETE_TYPE
 RC-DEC-01	invalid_incomplete_array_field.rc	compile-error	E_SEMA_INCOMPLETE_TYPE

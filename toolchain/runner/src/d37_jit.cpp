@@ -2090,6 +2090,20 @@ private:
                     " has no target type record");
                 break;
             }
+            // M4: a reference whose target is a never-completed named type
+            // (the canonical D17 opaque Nominal with base_type_id 0) is still
+            // an 8-byte address. Do not resolve the target: it has no value
+            // representation. This lets reference parameters/returns use
+            // incomplete targets without inventing a layout.
+            const rcif::TypeRecord* reference_target =
+                m.module->types.find(record->base_type_id);
+            if (reference_target != nullptr &&
+                reference_target->kind == rcif::TypeKind::Nominal &&
+                reference_target->base_type_id == 0) {
+                result.kind = Resolved::Kind::Value;
+                result.type = SType::make_address();
+                break;
+            }
             Resolved base = resolve_type(module_index, record->base_type_id);
             if (base.kind == Resolved::Kind::Value) {
                 result.kind = Resolved::Kind::Value;

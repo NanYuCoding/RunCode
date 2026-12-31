@@ -1466,6 +1466,18 @@ int main() {
          "type A S*[2]\n"
          "int main() { return (int)(sizeof(P) + sizeof(A)); }",
          true, 24},
+        {"m4_incomplete_pointer_locals_ok",
+         "struct S; enum E; type T; S* g; E* ge; T* gt;\n"
+         "S* id(S* p) { return p; }\n"
+         "int main() { S* p = nullptr; S* q; q = id(p); g = q; "
+         "return g == nullptr ? 3 : 4; }",
+         true, 3},
+        {"m4_incomplete_reference_definitions_ok",
+         "struct S;\n"
+         "void touch(S& r) { }\n"
+         "S& get(S& r) { return r; }\n"
+         "int main() { return 0; }",
+         true, 0},
 
         // M4: an array element must be complete, including when the array is
         // only used as a pointer target (S[2]*), and a type Base must be
