@@ -4,6 +4,7 @@
 #include <limits>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <utility>
 
 namespace rc::format::rcif {
@@ -1800,7 +1801,7 @@ void validate_ir(const IrModule& module) {
         std::numeric_limits<std::uint32_t>::max()) {
         fail(ErrorCode::CountOverflow, "IR function_count exceeds u32");
     }
-    std::set<std::pair<std::uint64_t, std::uint16_t>> variants;
+    std::set<std::tuple<std::uint64_t, std::uint16_t, std::uint16_t>> variants;
     for (const Function& function : module.functions) {
         if (function.target_id > kTargetIdMax) {
             fail(ErrorCode::BadTargetId,
@@ -1853,8 +1854,17 @@ void validate_ir(const IrModule& module) {
                 }
             }
         }
+        // D17 variants are keyed by (symbol_id, target_id). The module
+        // teardown extension adds a second symbol-less function (the hidden
+        // init function is already symbol-less), so symbol-less functions also
+        // carry their D17 function flags in the key. Functions with a real
+        // symbol keep the original two-field key; files without teardown
+        // functions therefore validate exactly as before.
+        const std::uint16_t variant_flags =
+            function.symbol_id == 0 ? function.flags : 0;
         if (!variants
-                 .insert(std::make_pair(function.symbol_id, function.target_id))
+                 .insert(std::make_tuple(function.symbol_id, function.target_id,
+                                         variant_flags))
                  .second) {
             fail(ErrorCode::DuplicateFunctionVariant,
                  "IR has more than one function for symbol " +

@@ -2833,6 +2833,33 @@ struct D37VM::Impl {
                                      sem_kind_name(return_value.type.kind) +
                                      " value, not an integer");
         }
+        // M1D-B2b module teardown: after a normal entry return, run each
+        // selected module's hidden teardown function. Modules are torn down in
+        // reverse init_order (a module before its dependencies); inside a
+        // module the hidden teardown function destroys its class-object
+        // globals in reverse construction order. EXIT/runtime errors raised by
+        // a destructor propagate through call_root exactly like ones raised by
+        // the entry; an EXIT from the entry itself never reaches here, so
+        // destructors are not run on that path and never run twice.
+        for (auto it = program_->init_order.rbegin();
+             it != program_->init_order.rend(); ++it) {
+            const std::uint32_t module_index = *it;
+            const backend::LoadedModule& mod = module(module_index);
+            if (mod.hidden_teardown_function == backend::kLoadedNoIndex) {
+                continue;
+            }
+            const backend::LoadedFunction& fn =
+                function(module_index, mod.hidden_teardown_function);
+            if (fn.parameter_count != 0) {
+                fail(kErrModuleInit,
+                     "module teardown function " +
+                         std::to_string(mod.hidden_teardown_function) +
+                         " of module " + std::to_string(module_index) +
+                         " takes " + std::to_string(fn.parameter_count) +
+                         " parameter(s); teardown functions take none");
+            }
+            call_root(module_index, mod.hidden_teardown_function, nullptr);
+        }
         return static_cast<int>(return_value.bits & 0xFFu);
     }
 };

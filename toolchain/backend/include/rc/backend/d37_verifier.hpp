@@ -31,8 +31,8 @@
 //   pointers/references, arrays, structs, function/method signatures),
 //   constants (I64/U64/F64/Null only), globals and global initialization
 //   (Zero/Const/Function, range/kind checks, hidden init function),
-//   function headers, D39 Func signatures and the hidden symbol-less init
-//   function, imports (function imports only; resolved cross-module providers
+//   function headers, D39 Func signatures and the hidden symbol-less
+//   init/teardown functions, imports (function imports only; resolved cross-module providers
 //   and the unresolved host::print binding), and the module init list.
 // * Global init order must be a permutation of the selected modules.
 // * Per function: the whole instruction stream must be reachable from
@@ -64,10 +64,11 @@
 // * Function values carry their Function/Method signature through locals,
 //   stack values, conversions and calls.  Function-typed parameters, returns,
 //   stores and indirect calls require a matching signature.
-// * Hidden init functions must be symbol-less, take no parameters and return
-//   nothing; the module init list must match the Function-initialized
-//   globals.  A `main` entry candidate (when present) must take no parameters
-//   and return an integer.
+// * Hidden init and module-teardown functions must be symbol-less, take no
+//   parameters and return nothing (the two kinds are exclusive, at most one of
+//   each per module, and no D39 Func symbol may point at either); the module
+//   init list must match the Function-initialized globals.  A `main` entry
+//   candidate (when present) must take no parameters and return an integer.
 // * Unsupported features are rejected with clear diagnostics rather than
 //   accepted: CALL_METHOD/CALL_VIRTUAL (NEW_OBJECT/NEW_ARRAY/DELETE are
 //   supported; DELETE accepts a statically null operand),

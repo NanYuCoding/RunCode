@@ -371,6 +371,12 @@ struct Interpreter::Impl {
     // Aligned with scopes_: class objects whose destructor must run when the
     // scope exits normally.
     std::vector<std::vector<DestructionEntry>> destruction_scopes_;
+    // M1D-B2b module teardown: class-object globals with a destructor chain,
+    // in construction (global declaration) order. They run in reverse order
+    // only when the program ends normally; explicit exit and runtime errors
+    // never reach the teardown. The vector is emptied when teardown starts so
+    // a destructor's own exit/error cannot lead to a second run.
+    std::vector<DestructionEntry> global_destruction_entries_;
     // Canonical cells for function pointers so that &f compares equal to &f.
     std::unordered_map<const FunctionDecl*, std::shared_ptr<Cell>> function_pointer_cells_;
     std::unordered_map<std::string, std::shared_ptr<Cell>> host_pointer_cells_;
@@ -510,6 +516,9 @@ struct Interpreter::Impl {
     void push_scope();
     void pop_scope(bool run_destructors = true);
     void run_destructor(const DestructionEntry& entry);
+    // M1D-B2b: run the global class-object destructors in reverse construction
+    // order. Called once by run() after main returns normally.
+    void run_global_destructors();
     void apply_member_initializers(const FunctionDeclPtr& decl);
     void run_base_constructor(const FunctionDeclPtr& decl,
                               const std::shared_ptr<Cell>& this_cell);
@@ -1032,6 +1041,14 @@ void Interpreter::Impl::run_destructor(const DestructionEntry& entry) {
     for (const FunctionDeclPtr& destructor : entry.destructors) {
         if (!destructor || !destructor->has_body) continue;
         call_user_function(destructor, args, arg_cells, this_cell);
+    }
+}
+
+void Interpreter::Impl::run_global_destructors() {
+    std::vector<DestructionEntry> entries;
+    entries.swap(global_destruction_entries_);
+    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+        run_destructor(*it);
     }
 }
 
@@ -2576,6 +2593,7 @@ void Interpreter::Impl::setup() {
 }
 
 void Interpreter::Impl::initialize_globals() {
+    global_destruction_entries_.clear();
     for (const VariableDeclPtr& variable : globals_order_) {
         Value value = default_value(variable->type);
         globals_[variable->name] = make_cell(std::move(value));
@@ -2587,10 +2605,30 @@ void Interpreter::Impl::initialize_globals() {
     // same order the D17 hidden module init function uses.
     for (const VariableDeclPtr& variable : globals_order_) {
         if (variable->type && variable->type->kind == TypeKind::Class) {
-            // No destructor registration: the current module lifecycle has no
-            // exit/finalization hook (the D17 hidden init function has no
-            // teardown counterpart), so global class destructors do not run.
-            globals_[variable->name] = construct_class_object(variable, false);
+            // Construct without the per-scope registration hook; instead
+            // record the object in the module-level teardown list in
+            // construction order. A class with no concrete destructor body
+            // (including every trivial class) adds no entry, so it gains no
+            // destructor call.
+            auto cell = construct_class_object(variable, false);
+            globals_[variable->name] = cell;
+            std::vector<FunctionDeclPtr> destructors =
+                destructor_chain(variable->type->name);
+            bool destroyable = false;
+            for (const FunctionDeclPtr& destructor : destructors) {
+                if (destructor && !destructor->is_pure &&
+                    destructor->has_body) {
+                    destroyable = true;
+                    break;
+                }
+            }
+            if (destroyable) {
+                DestructionEntry entry;
+                entry.object = cell;
+                entry.destructors = std::move(destructors);
+                entry.class_name = variable->type->name;
+                global_destruction_entries_.push_back(std::move(entry));
+            }
             continue;
         }
         if (!variable->init) continue;
@@ -2617,7 +2655,13 @@ int Interpreter::Impl::run() {
     Value result = call_user_function(main_function_, arguments, argument_cells);
     if (is_integer(result.type)) {
         Value integer = convert(result, makeScalar(TypeKind::Int));
-        return static_cast<int>(integer.integer & 0xFF);
+        const int exit_code = static_cast<int>(integer.integer & 0xFF);
+        // M1D-B2b module teardown: a normal main return runs global
+        // class-object destructors in reverse construction order, once. An
+        // explicit exit or a runtime error unwinds out of call_user_function
+        // and never reaches this point, so those paths run no destructors.
+        run_global_destructors();
+        return exit_code;
     }
     fail("E_RUNTIME_MAIN_RETURN", "main did not return an integer");
 }

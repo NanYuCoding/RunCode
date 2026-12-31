@@ -31,7 +31,12 @@
 //   * globals with Zero, Const and hidden-init Function initialization,
 //     including aggregate/pointer/function-call/function-value initializers
 //     and the C main wrapper that runs the hidden init function before the
-//     user main;
+//     user main; M1D-B2b adds the hidden module-teardown function (D17
+//     Function flags bit 2): the wrapper calls it once after the user main
+//     returns normally and before it returns to the C runtime, preserving the
+//     entry's return code. An EXIT in the entry or a destructor calls libc
+//     exit directly, and runtime-error stubs also call exit(1), so teardown is
+//     never run on those paths;
 //   * language pointers and references as real 8-byte native addresses in
 //     locals, parameters, returns, globals, struct fields and arrays:
 //     null/nullptr, &, *, ->, p[i], pointer/reference casts (including void*

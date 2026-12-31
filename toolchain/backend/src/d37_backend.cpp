@@ -333,10 +333,21 @@ bool Lowerer::build_functions() {
     for (std::size_t i = 0; i < ir_.functions.size(); ++i) {
         const rcif::Function& source = ir_.functions[i];
         const std::string context = "function " + std::to_string(source.func_id);
-        if (source.flags != 0) {
+        // M1D-B2b: the one supported D17 function flag is the module-teardown
+        // marker. Template-body/specialization flags and any other bit stay
+        // unsupported. A teardown function must be symbol-less.
+        const bool module_teardown =
+            (source.flags & rcif::kFunctionFlagModuleTeardown) != 0;
+        if ((source.flags &
+             static_cast<std::uint16_t>(
+                 ~rcif::kFunctionFlagModuleTeardown)) != 0) {
             return fail(context + ": D17 function flags " +
                         std::to_string(source.flags) +
                         " (template bodies/specializations) are not supported");
+        }
+        if (module_teardown && source.symbol_id != 0) {
+            return fail(context +
+                        ": D17 module-teardown flag requires symbol_id 0");
         }
         if (!source.exceptions.empty()) {
             return fail(context + ": D17 exception records are not supported");
@@ -352,10 +363,13 @@ bool Lowerer::build_functions() {
         function.symbol_id = source.symbol_id;
         function.target_id = source.target_id;
         if (source.symbol_id == 0) {
-            // Symbol-less functions (the hidden global-init function in the
-            // M0 lowering) have no signature; they are void-like.
+            // Symbol-less functions (the hidden global-init function and the
+            // additive hidden module-teardown function) have no signature;
+            // they are void-like. The D17 flag is the only thing that
+            // distinguishes the teardown function from the init function.
             function.return_type_id = 0;
             function.parameter_count = 0;
+            function.hidden_teardown = module_teardown;
         } else {
             auto found = symbol_by_id_.find(source.symbol_id);
             if (found == symbol_by_id_.end()) {

@@ -817,6 +817,13 @@ inline GlobalTable decode_globals(const Bytes& data) {
 
 inline constexpr std::uint16_t kFunctionFlagTemplateBody = 0x0001u;
 inline constexpr std::uint16_t kFunctionFlagSpecializationBody = 0x0002u;
+// M1D-B2b module teardown (additive). A symbol-less D17 Function with flag
+// bit 2 set is the hidden module-teardown function emitted after the hidden
+// module-init function. It takes no parameters, returns void (return_type_id
+// and symbol_id 0) and runs once after the program entry returns normally.
+// Bit 2 was reserved before this extension; functions without it (including
+// the hidden init function) are unchanged.
+inline constexpr std::uint16_t kFunctionFlagModuleTeardown = 0x0004u;
 
 enum class Opcode : std::uint16_t {
     Nop = 0x00,
@@ -969,7 +976,11 @@ bool is_terminator_opcode(std::uint16_t opcode) noexcept;
 //     terminator from is_terminator_opcode();
 //   * operand kinds are 0..6;
 //   * exception block references are 0 or name a block of the same function;
-//   * (symbol_id, target_id) pairs are unique across the module.
+//   * (symbol_id, target_id) pairs are unique across the module; for
+//     symbol-less functions (symbol_id 0) the D17 function flags join the key,
+//     so the hidden init function and the additive hidden module-teardown
+//     function (kFunctionFlagModuleTeardown) can coexist while two functions
+//     with the same symbol/flags/target remain duplicates.
 // It does not validate COND_BR operand/target layout (D17 defines none), does
 // not enforce signature equality of variants, TARGETS membership, or
 // TRY_*/CATCH opcode/table agreement (see file header).
