@@ -1315,8 +1315,10 @@ LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
     }
 
     if (expr->kind == ExprKind::Name) {
-        auto cell = lookup_variable(expr->name);
-        if (!cell) fail("E_RUNTIME_UNDECLARED", "undeclared variable '" + expr->name + "'");
+        const std::string& name =
+            expr->resolved_name.empty() ? expr->name : expr->resolved_name;
+        auto cell = lookup_variable(name);
+        if (!cell) fail("E_RUNTIME_UNDECLARED", "undeclared variable '" + name + "'");
         LValue result;
         result.cell = cell;
         return result;
@@ -1958,7 +1960,10 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
         }
         const std::string& name = expr->lhs->name;
 
-        if (name == "print") {
+        // Only an unresolved host declaration is the host symbol. A user
+        // function with the same source name (for example namespace A's
+        // `print`) has a non-null callee and must be called as that function.
+        if (!expr->callee && name == "print") {
             if (!is_host_function("print")) {
                 fail("E_RUNTIME_HOST_UNBOUND", "print is not bound");
             }
@@ -1968,7 +1973,7 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
             return make_int(makeScalar(TypeKind::Int), 0);
         }
 
-        if (is_host_function(name)) {
+        if (!expr->callee && is_host_function(name)) {
             fail("E_RUNTIME_HOST_UNBOUND", "host function '" + name + "' is not bound");
         }
 

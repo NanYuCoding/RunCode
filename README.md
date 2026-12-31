@@ -98,13 +98,13 @@ code cache  RCC1
   M0 前端/类型检查/AST 解释器已实现并冻结；M1A class/object 前端 + 解释器已实现；M1B class 后端 parity 已实现（D17/D37/RCS1/VM/JIT/AOT）；M1C 继承/virtual 前端 + AST 解释器已实现
   RCIF1 / RCS1 后端格式库已实现（toolchain/format）
   编译器可把 M0 正例全集（101/101）降为 RCIF1 并产出 .rci；D37 后端 stage 1、RCS1 容器 stage 1、RCS1 loader/linker stage 1、完整 D37 预执行 verifier 与 D37 VM stage 2 已实现，D37 JIT stage 2C（函数值/间接调用）已完成 M0 正例全集；AOT stage 2C（D17→Windows x64，函数值/间接调用）也已完成 M0 正例全集
-  RCS1 stage 1、loader/linker、D37 verifier、D37 VM stage 2 与 D37 JIT stage 2C（M0 正例全集 115/115）已实现；AOT stage 2C（115/115 M0 run，函数值/间接调用）已实现
+  RCS1 stage 1、loader/linker、D37 verifier、D37 VM stage 2 与 D37 JIT stage 2C（M0 正例 120 run + 1 check）已实现；AOT stage 2C（120/120 M0 run，函数值/间接调用）已实现
   M0.1 语义收尾：named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、host print 函数值、AOT 地址可逃逸 local 生命周期与结构化 runtime error 已落地；固定数组越界按 M0 规范属 UB，仅提供部分诊断
   M1A/M1B：class 字段/访问块/方法/this/构造析构/const 方法已实现，并已通过 D17→D37→RCS1→verifier→VM/JIT/AOT 全链路
   M1C：单继承、基类布局/构造析构链、类指针/引用、访问控制的基类转换、virtual/override/final/纯虚/抽象类、动态派发已在前端+解释器实现；M1D-A 非虚继承后端、M1D-B1 virtual dispatch 后端、M1D-B2a heap class new/delete 已实现；class arrays/globals/by-value/copy 与完整 vtable/typeinfo 尚未实现
   D37 JIT 已支持 loader-resolved 跨模块 Func import（CALL_EXT）；完整 RCS1 RELOCS/Program 与 M1 模块系统一起做
   Builder 已实现 AOT object 生成编排/系统链接；Debugger 仍为占位
-  ctest 24/24；M0 298 回归 / 206 conformance；M1A 86 回归 / 44 conformance；M1B 656 checks；M1C 70 回归 / 37 conformance；M1D-A 492 checks；M1D-B1 901 checks；M1D-B2a 571 checks
+  ctest 24/24；M0 304 回归 / 212 conformance；M1A 86 回归 / 44 conformance；M1B 656 checks；M1C 70 回归 / 37 conformance；M1D-A 492 checks；M1D-B1 901 checks；M1D-B2a 571 checks
 
 标准库：
   ctype / stdarg 设计已定

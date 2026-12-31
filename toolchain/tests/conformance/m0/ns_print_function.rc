@@ -1,0 +1,6 @@
+// expected exit 101
+namespace A {
+    int print(int x) { return x + 100; }
+    int f() { return print(1); }
+}
+int main() { return A::f(); }

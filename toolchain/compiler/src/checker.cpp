@@ -2994,6 +2994,16 @@ TypePtr Checker::check_call(const ExprPtr& expr) {
         }
     }
 
+    // A local variable or parameter shadows a same-named namespace function.
+    // Resolve the call as an indirect call through that value instead of
+    // selecting the function declaration by name.
+    if (expr->lhs && expr->lhs->kind == ExprKind::Name) {
+        LocalInfo local;
+        if (lookup_local(expr->lhs->name, local)) {
+            return check_indirect_call(expr);
+        }
+    }
+
     const std::vector<FunctionInfo>* function_list = nullptr;
     std::string name;
     if (expr->lhs && expr->lhs->kind == ExprKind::Name) {
@@ -3714,7 +3724,12 @@ bool Checker::is_lvalue(const ExprPtr& expr) const {
     case ExprKind::Name: {
         LocalInfo local;
         if (lookup_local(expr->name, local)) return true;
-        return globals_.count(expr->name) != 0;
+        // A namespace-scoped global can be referenced by its unqualified
+        // source name; the checker records the fully qualified binding in
+        // resolved_name. Lvalue/const checks must use that binding too.
+        const std::string& name =
+            expr->resolved_name.empty() ? expr->name : expr->resolved_name;
+        return globals_.count(name) != 0;
     }
     case ExprKind::Index:
         return true;
@@ -3756,7 +3771,9 @@ bool Checker::is_const_lvalue(const ExprPtr& expr) const {
     if (expr->kind == ExprKind::Name) {
         LocalInfo local;
         if (lookup_local(expr->name, local)) return local.is_const;
-        auto global = globals_.find(expr->name);
+        const std::string& name =
+            expr->resolved_name.empty() ? expr->name : expr->resolved_name;
+        auto global = globals_.find(name);
         if (global != globals_.end()) return global->second->is_const;
         return false;
     }

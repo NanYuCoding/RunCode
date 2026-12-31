@@ -1,0 +1,12 @@
+// expected exit 9
+namespace A {
+    struct S { int v; }
+    S s = {1};
+    int[2] g = {2, 3};
+    int f() {
+        s.v = 4;
+        g[1] = 5;
+        return s.v + g[1];
+    }
+}
+int main() { return A::f(); }

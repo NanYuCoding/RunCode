@@ -208,3 +208,9 @@ RC-TYP-03	m01_struct_rvalue.rc	run	7
 RC-TYP-06	m01_nominal_array.rc	run	42
 RC-TYP-04	m01_host_value.rc	run	0
 RC-TYP-02	m01_pointer_to_array.rc	run	30
+RC-DEC-07	ns_global_lvalue.rc	run	3
+RC-DEC-07	ns_global_aggregate.rc	run	9
+RC-DEC-04.1	invalid_local_shadow_call.rc	compile-error	E_SEMA_CALL_TARGET
+RC-DEC-04.1	local_function_shadow.rc	run	11
+RC-DEC-04.1	param_function_shadow.rc	run	11
+RC-DEC-07	ns_print_function.rc	run	101

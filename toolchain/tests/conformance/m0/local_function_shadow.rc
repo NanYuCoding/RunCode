@@ -1,0 +1,7 @@
+// expected exit 11
+int outer(int x) { return x + 1; }
+int other(int x) { return x + 10; }
+int main() {
+    int(int) outer = other;
+    return outer(1);
+}

@@ -1,0 +1,11 @@
+// expected exit 3
+namespace A {
+    int g = 1;
+    int f() {
+        int* p = &g;
+        *p = 2;
+        g = 3;
+        return g;
+    }
+}
+int main() { return A::f(); }

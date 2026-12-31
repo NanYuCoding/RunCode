@@ -945,6 +945,42 @@ int main() {
          "int main() { return make().arr[0] + make().arr[1]; }",
          true, 13},
 
+        // Namespace-scoped globals used through unqualified names inside
+        // their namespace must resolve to the same lvalue as qualified names.
+        {"namespace_global_lvalue",
+         "namespace A { int g = 1; int f() { int* p = &g; *p = 2; g = 3; return g; } }\n"
+         "int main() { return A::f(); }",
+         true, 3},
+        {"namespace_global_aggregate",
+         "namespace A { struct S { int v; } S s = {1}; int[2] g = {2, 3}; "
+         "int f() { s.v = 4; g[1] = 5; return s.v + g[1]; } }\n"
+         "int main() { return A::f(); }",
+         true, 9},
+
+        // A local or parameter shadows a same-named function. A non-function
+        // local is not callable; a function-value local/parameter is called
+        // indirectly instead of selecting the outer function.
+        {"local_shadow_non_function_call",
+         "int f(int x) { return x + 1; } int main() { int f = 5; return f(1); }",
+         false, 0, "E_SEMA_CALL_TARGET"},
+        {"local_function_shadow",
+         "int outer(int x) { return x + 1; } int other(int x) { return x + 10; }\n"
+         "int main() { int(int) outer = other; return outer(1); }",
+         true, 11},
+        {"parameter_function_shadow",
+         "int outer(int x) { return x + 1; } "
+         "int apply(int(int) outer) { return outer(1); } "
+         "int other(int x) { return x + 10; }\n"
+         "int main() { return apply(other); }",
+         true, 11},
+
+        // A user function named print in a namespace is not the host symbol.
+        {"namespace_print_is_not_host",
+         "namespace A { int print(int x) { return x + 100; } "
+         "int f() { return print(1); } }\n"
+         "int main() { return A::f(); }",
+         true, 101},
+
         // Host function values in the interpreter (the lowering wrapper is
         // covered by rcif_lowering_tests). The printed values are 7 and 8;
         // both calls return 0.

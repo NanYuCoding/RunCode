@@ -1,0 +1,5 @@
+// expected exit 11
+int outer(int x) { return x + 1; }
+int apply(int(int) outer) { return outer(1); }
+int other(int x) { return x + 10; }
+int main() { return apply(other); }

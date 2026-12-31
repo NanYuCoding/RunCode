@@ -23,7 +23,7 @@ M1A 子集 EBNF：language/grammar/m1.ebnf（M0 + class/object 前端）
 
 > M1A/M1B/M1C/M1D-A/M1D-B1/M1D-B2a note：M1 接管 class/object 前端、AST 解释器、M1B 后端 parity、M1C 继承/virtual 前端/解释器、M1D-A 非虚继承后端、M1D-B1 virtual dispatch 后端与 M1D-B2a class heap new/delete（见 `M1.md`），因此退役了
 > M0 的 `class_unsupported` 负例与 `M0-SCOPE invalid_class.rc` 行/夹具。M0 现为
-> 298 回归 / 206 conformance；M0 正例与其余冻结规则不变。
+> 304 回归 / 212 conformance；M0 语义与其余冻结规则不变（新增 H1/H2/H3 回归）。
 
 ```text
 冻结后允许：
