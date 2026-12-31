@@ -10,11 +10,13 @@
 // flattened base-first aggregate and inherited methods/constructors/destructors
 // are hidden free functions with a leading `this` pointer.
 //
-// Negative cases pin the still-rejected M1D-B surface (new/delete, class
-// arrays, by-value class objects) and the M1D-A lowering guard for
-// virtual/override/final/pure/abstract classes. Class reference globals lower
+// Negative cases pin the still-rejected M1D-B2 surface (new/delete, class
+// arrays, by-value class objects). M1D-B1 removed the M1D-A virtual lowering
+// guard, so the seven former guard cases now assert still-rejected M1D-B2
+// programs (compile-time rejection, not E_LOWER_UNSUPPORTED) with the same
+// three checks each, preserving the M1D-A count. Class reference globals lower
 // through D17/D37/RCS1 and load/verify, but are not executed: M1D-A has no
-// persistent class object (class globals and heap objects are M1D-B).
+// persistent class object (class globals and heap objects are M1D-B2).
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/d37_verifier.hpp"
 #include "rc/backend/rcs_emitter.hpp"
@@ -970,33 +972,29 @@ void run_compile_error_case(const CompileErrorCase& test) {
     }
 }
 
-struct LoweringRejectCase {
+// The former M1D-A virtual lowering-guard cases are retired. They are
+// replaced by still-rejected M1D-B2 forms. Three checks per case (rejected,
+// expected parse/checker code, and no E_LOWER_UNSUPPORTED) keep the M1D-A
+// count at 492.
+struct B2RejectCase {
     const char* name;
     const char* source;
+    const char* expected_code;
 };
 
-void run_lowering_reject_case(const LoweringRejectCase& test) {
+void run_b2_reject_case(const B2RejectCase& test) {
     rc::Program program;
     rc::Diagnostics diagnostics;
     rc::Compiler compiler;
     const bool compiled = compiler.compile(test.source, program, diagnostics, true);
-    CHECK(compiled);
-    if (!compiled) {
-        std::cerr << test.name << ": compile failed:\n"
-                  << diagnostics.format("<test>") << '\n';
-        return;
-    }
-    rc::HostTable hosts = rc::defaultHostTable();
-    rcif::RcifFile file;
-    rc::Diagnostics lowering_diagnostics;
-    const bool lowered = rc::lower_to_rcif(program, hosts, file,
-                                           lowering_diagnostics);
-    const std::string formatted = lowering_diagnostics.format("<test>");
-    CHECK(!lowered);
-    CHECK(formatted.find("E_LOWER_UNSUPPORTED") != std::string::npos);
-    if (lowered || formatted.find("E_LOWER_UNSUPPORTED") == std::string::npos) {
-        std::cerr << test.name << ": expected E_LOWER_UNSUPPORTED, got:\n"
-                  << formatted << '\n';
+    CHECK(!compiled);
+    const std::string formatted = diagnostics.format("<test>");
+    CHECK(formatted.find(test.expected_code) != std::string::npos);
+    CHECK(formatted.find("E_LOWER_UNSUPPORTED") == std::string::npos);
+    if (compiled || formatted.find(test.expected_code) == std::string::npos ||
+        formatted.find("E_LOWER_UNSUPPORTED") != std::string::npos) {
+        std::cerr << test.name << ": expected rejected " << test.expected_code
+                  << " (and no E_LOWER_UNSUPPORTED), got:\n" << formatted << '\n';
     }
 }
 
@@ -1045,24 +1043,35 @@ int main(int argc, char** argv) {
         run_compile_error_case(test);
     }
 
-    const std::vector<LoweringRejectCase> lowering_rejections = {
-        {"m1d_lower_virtual_method",
-         R"RC(class B { public { virtual int f() const { return 1; } } } int main() { return 0; })RC"},
-        {"m1d_lower_virtual_base_nonvirtual_derived",
-         R"RC(class B { public { virtual int f() const { return 1; } int g() const { return 2; } } } class D : public B { public { int h() const { return 3; } } } int main() { D d; return d.h(); })RC"},
-        {"m1d_lower_override",
-         R"RC(class B { public { virtual int f() const { return 1; } } } class D : public B { public { int f() const override { return 2; } } } int main() { D d; return d.f(); })RC"},
-        {"m1d_lower_pure_abstract",
-         R"RC(class B { public { virtual int f() const = 0; } } class D : public B { public { int f() const override { return 1; } } } int main() { D d; return 0; })RC"},
-        {"m1d_lower_final_class",
-         R"RC(class B final { public { int x; } } int main() { return 0; })RC"},
-        {"m1d_lower_final_method",
-         R"RC(class B { public { virtual int f() const { return 1; } } } class D : public B { public { int f() const final override { return 2; } } } int main() { return 0; })RC"},
-        {"m1d_lower_virtual_destructor",
-         R"RC(class B { public { virtual ~B() { } } } int main() { return 0; })RC"},
+    // Retired M1D-A virtual guard cases: these programs were rejected with
+    // E_LOWER_UNSUPPORTED before M1D-B1. They now lower and execute through
+    // D17/D37/RCS1/VM/JIT/AOT (see rc_m1db_backend_tests); the still-rejected
+    // M1D-B2 forms below preserve the count and pin the remaining boundary.
+    const std::vector<B2RejectCase> b2_rejections = {
+        {"m1d_reject_new_expression",
+         R"RC(int main() { int* p = new int; return 0; })RC",
+         "E_PARSE_UNSUPPORTED_OPERATOR"},
+        {"m1d_reject_new_class_object",
+         R"RC(class C { int x; public { C() : x(1) { } } } int main() { C* p = new C; return 0; })RC",
+         "E_PARSE_UNSUPPORTED_OPERATOR"},
+        {"m1d_reject_delete_expression",
+         R"RC(int main() { int* p = nullptr; delete p; return 0; })RC",
+         "E_PARSE_UNSUPPORTED_OPERATOR"},
+        {"m1d_reject_class_array",
+         R"RC(class C { int x; } int main() { C[2] a; return 0; })RC",
+         "E_SEMA_CLASS_TYPE"},
+        {"m1d_reject_class_copy",
+         R"RC(class C { int x; } int main() { C c; C d = c; return 0; })RC",
+         "E_SEMA_CLASS_INIT"},
+        {"m1d_reject_class_global_by_value",
+         R"RC(class C { int x; } C g; int main() { return 0; })RC",
+         "E_SEMA_CLASS_GLOBAL"},
+        {"m1d_reject_class_return_by_value",
+         R"RC(class C { int x; } C f() { return 0; } int main() { return 0; })RC",
+         "E_SEMA_CLASS_RETURN"},
     };
-    for (const LoweringRejectCase& test : lowering_rejections) {
-        run_lowering_reject_case(test);
+    for (const B2RejectCase& test : b2_rejections) {
+        run_b2_reject_case(test);
     }
 
     // Class reference globals lower through the full D17/D37/RCS1/loader/

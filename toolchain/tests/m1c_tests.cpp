@@ -1,10 +1,10 @@
 // M1C inheritance/virtual front-end and AST-interpreter tests.
 //
 // Every positive case is compiled by the real compiler and executed by the
-// AST interpreter; negative cases assert the stable diagnostic code. The
-// emit-rcif boundary cases require a clean E_LOWER_UNSUPPORTED rejection for
-// the still-unsupported virtual/override/final/pure/abstract surface (M1D-A
-// lowers non-virtual inheritance and class pointers/references).
+// AST interpreter; negative cases assert the stable diagnostic code. M1D-B1
+// removed the M1D-A virtual lowering guard, so the former emit-rcif rejection
+// cases now pin still-rejected M1D-B2 forms (new/delete, class arrays and
+// by-value class globals) at the same unit count.
 
 #include "rc/compiler/compiler.hpp"
 #include "rc/compiler/rcif_lowering.hpp"
@@ -644,25 +644,20 @@ int run_unit_cases() {
          "int main() { B* p = nullptr; return p->x; }",
          true, 0, nullptr, "E_RUNTIME_NULL"},
 
-        // --- M1D-A virtual lowering boundary --------------------------------------
-        // Non-virtual inheritance and class pointers/references now lower; only
-        // the virtual/override/final/pure/abstract surface stays rejected by the
-        // lowerer. The two retired M1C cases (inheritance and class-pointer
-        // rejection) are replaced with still-rejected virtual forms so the M1C
-        // unit count stays at 70.
-        {"m1c_emit_rcif_final_class_rejected",
-         "class B final { public { int x; } } "
-         "int main() { return 0; }",
-         true, 0, nullptr, nullptr, true, false, true},
-        {"m1c_emit_rcif_pure_virtual_rejected",
-         "class B { public { virtual int f() const = 0; } } "
-         "class D : public B { public { int f() const override { return 1; } } } "
-         "int main() { D d; return 0; }",
-         true, 0, nullptr, nullptr, true, false, true},
-        {"m1c_emit_rcif_virtual_rejected",
-         "class B { public { virtual int f() const { return 1; } } } "
-         "int main() { return 0; }",
-         true, 0, nullptr, nullptr, true, false, true},
+        // --- M1D-B1 retired virtual lowering boundary ------------------------------
+        // M1D-B1 lowers virtual/override/final/pure/abstract single-inheritance
+        // classes (the seven M1D-A virtual guard cases are retired). The three
+        // obsolete M1C emit-rcif rejection cases are replaced with still-rejected
+        // M1D-B2 forms so the M1C unit count stays at 70.
+        {"m1c_new_delete_still_rejected",
+         "int main() { int* p = new int; delete p; return 0; }",
+         false, 0, "E_PARSE_UNSUPPORTED_OPERATOR"},
+        {"m1c_class_array_still_rejected",
+         "class C { int x; } int main() { C[2] a; return 0; }",
+         false, 0, "E_SEMA_CLASS_TYPE"},
+        {"m1c_class_global_by_value_still_rejected",
+         "class C { int x; } C g; int main() { return 0; }",
+         false, 0, "E_SEMA_CLASS_GLOBAL"},
     };
 
     for (const TestCase& test : cases) {
