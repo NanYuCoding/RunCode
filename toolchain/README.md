@@ -95,7 +95,7 @@ M0 范围、命令和限制见 MVP.md
   D37 后端测试（619 项断言；D17 当前全部发射 opcode 已映射）
   RCS1 发射测试（1345 项断言；D37Function/D37Module → RCSM1 模块/RCS1 容器）
   RCS1 loader/linker 测试（654 项断言；目标选择/符号/imports/init 顺序）
-  D37 verifier 测试（612 项断言；161/161 M0 正例真实链路）
+  D37 verifier 测试（641 项断言；161/161 M0 正例真实链路；含 M1D-B2a class-object 校验）
   AOT stage 2C 测试（4405 项断言；160/160 M0 run 可原生执行）
   D37 VM 测试（1615 项断言；M0 正例 160 run + 1 check 全通过）
   D37 JIT 测试（2954 项断言；x86-64 M0 正例 160/160；含函数值/间接调用与 resolved Func imports）
@@ -103,11 +103,11 @@ M0 范围、命令和限制见 MVP.md
   Builder 测试（420 项断言；COFF object、link/build、原生 exe、退出码、临时文件清理）
 
 尚未实现：
-  其余 M0 执行后端（AOT 非 M0 功能）；真实 RELOCS/跨模块代码改写
+  M1D-B2b class arrays/new[]/delete[]、class object globals/by-value/copy、完整 vtable/typeinfo
+  真实 RELOCS/跨模块代码改写、RCS1 debug/异常表
   固定数组越界按 language spec 属 UB；AOT 对静态数组类型做范围诊断，
   VM/JIT 只做 enclosing-cell 范围诊断，raw T* 无 extent 信息
-  Runner 的 AOT 非 M0 功能
-  M1D-B2b class arrays/new[]/delete[]、class object globals/by-value/copy、完整 vtable/typeinfo；M1 后续模块/异常/模板
+  M1 后续模块/异常/模板
   Debugger 的实际功能
   C ABI / #cmd / 标准库
 ```

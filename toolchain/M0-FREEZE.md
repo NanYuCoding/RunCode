@@ -36,10 +36,14 @@ M1A 子集 EBNF：language/grammar/m1.ebnf（M0 + class/object 前端）
 > nullptr 与同类型函数指针 → `E_SEMA_COMPARE_TYPE`）、M17（`auto[N]` 显式上界 →
 > `E_SEMA_AUTO_DEDUCTION`）已修复；只补诊断与回归，M0 仍为 456 回归 / 317 conformance。
 >
-> M0 audit validation note 2：M15（指针 `==`/`!=` 对对象指针 cast / 数组首元素地址按规范地址比较）、
-> M16（`0..UINT64_MAX` 范围内 unsigned long 字面量及无符号常量折叠）、M18（局部 grouped type）
-> 已修复；M4 后端已支持 never-completed struct/enum/type 的指针/引用 opaque 降级
-> （rvalue-ref return 仍拒绝，incomplete class 目标不在 M4 范围）。M0 仍为 456 回归 / 317 conformance。
+> M0 audit validation note 2：M15（指针 `==`/`!=` 对 M0 Array/Struct 聚合的对象指针 cast /
+> 数组首元素地址按规范地址比较；Class 布局未覆盖）、
+> M16（`0..UINT64_MAX` 范围内 unsigned long 字面量及无符号常量折叠，但仅直接目标；
+> 算术/一元不传播隐式无符号目标，负数大常量拒绝）、M18（局部 grouped type，
+> 需初始化器；`(int) x;` 仍为 cast）
+> 已修复到上述范围；M4 后端已支持 never-completed struct/enum/type 的指针/引用 opaque 降级
+> （rvalue-ref return 到 never-completed 目标仍拒绝，incomplete class 目标不在 M4 范围）。
+> F3/F4/F5 等剩余限制见 MVP §7 / M0-COVERAGE §3.3。M0 仍为 456 回归 / 317 conformance。
 
 ```text
 冻结后允许：
@@ -86,6 +90,12 @@ M0 明确不包含：
   语言包关键字别名
 ```
 
+> 以上是 **M0 冻结面**，不是当前工具链的全部能力。M1A-M1D-B2a 已在 M0 之外实现
+> class/object 前端与 AST 解释器、方法/构造析构/`this`、单继承、virtual dispatch、
+> class-object heap `new`/`delete` 以及 D17/D37/RCS1/VM/JIT/AOT 后端面（见 `M1.md`）；
+> 这些不改变 M0 冻结规则。M1D-B2b class arrays/class-object globals/by-value/copy、
+> `new[]`/`delete[]` 与完整 vtable/typeinfo 仍未实现。
+
 ## 3. 后端阶段的约束
 
 ```text
@@ -98,11 +108,18 @@ Runner 的装载/链接/JIT/缓存路径不得违反 ARCHITECTURE.md / RUNNER.md
 ```
 
 ```text
-当前不是完整编译器 MVP：
+冻结时的原文（历史，不是当前状态）：
   还没有 RCIF1 产物
   还没有 RCS1 容器产物
   还没有 loader/linker/verifier/JIT/AOT
-  Builder 已实现 AOT object/link/build；Debugger 仍为占位
+  Builder 已实现 AOT object/link/build；Debugger 仍为占位（原文如此）
+
+当前状态（见 MVP.md、M1.md）：
+  RCIF1/RCS1 格式与 lowering、loader/linker stage 1、D37 verifier、D37 VM/JIT、
+  AOT stage 2C 与 Builder object/link/build 均已实现；
+  M1A-M1D-B2a class/object 面已接入各后端。
+  仍未实现：M1D-B2b class value surfaces、完整 vtable/typeinfo、真实
+  RELOCS/跨模块代码改写、Debug/异常表；Debugger 仍为占位。
 ```
 
 ## 4. 解除冻结

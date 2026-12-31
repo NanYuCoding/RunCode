@@ -13,11 +13,14 @@
 > nominal array/pointer base；M0 正例 fixture 161/161 已可 emit-rcif。
 > D37 后端 stage 1（D17→D37Function，619 checks）、RCS1 容器 stage 1
 > （D37→RCSM1/RCS1，1345 checks，emit-rcs）、RCS1 loader/linker stage 1
-> （654 checks，load-rcs）、D37 VM stage 2（1615 checks，run-rcs；M0 正例 160 run）
-> 与 D37 JIT stage 2C（2954 checks，run-jit-rcs；M0 正例 160/160；resolved Func imports）、
-> D37 verifier（612 checks，verify-rcs；161/161）与 AOT stage 2C
-> （4405 checks，emit-aot-obj/emit-aot-asm/aot；160/160 M0 run 原生）与 Builder
-> AOT object/link/build 已实现；AOT 非 M0 功能尚未实现。
+> （654 checks，load-rcs）、D37 VM stage 2（1615 checks，run-rcs；M0 正例 160 run + 1 check）
+> 与 D37 JIT stage 2C（2954 checks，run-jit-rcs；M0 正例 160 run + 1 check；resolved Func imports）、
+> D37 verifier（641 checks，verify-rcs；161/161；含 M1D-B2a class-object 校验）与
+> AOT stage 2C（4405 checks，emit-aot-obj/emit-aot-asm/aot；160/160 M0 run 原生；
+> 含 M1D-B2a class surface）与 Builder AOT object/link/build 已实现。
+> M1D-B2b 的 class arrays/class-object globals/by-value/copy 与完整 vtable/typeinfo
+> 尚未实现；AOT/JIT/VM/verifier 的 M1A-M1D-B2a 后端面已实现，不再作为“非 M0 功能
+> 未实现”的整体缺口。
 > M0.1 已补齐 named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、
 > host print 函数值、AOT local 生命周期与结构化 runtime error。
 > M0 F1：非 void 函数（含引用返回）的隐式末尾 lowering 为可达 D17 UNREACHABLE，
@@ -27,7 +30,10 @@
 > RCS1 真实重定位/跨模块代码改写尚未实现。
 > 后端格式库（D37 ISA / D17 RCIF1 / D39 RCS1 的编码与校验）已实现；
 > D17 lowering、D37 后端、RCS1 容器 stage 1、loader/linker stage 1 与
-> D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2C 已串通；AOT 非 M0 功能尚未实现。M0 范围见> `MVP.md`，冻结规则见 `M0-FREEZE.md`。
+> D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2C 已串通；这些
+> 路径同时支持 M1A-M1D-B2a 的 class/object 后端面（隐藏成员函数、class-id
+> dispatch、class-object heap new/delete）。M0 范围见 `MVP.md`，冻结规则见
+> `M0-FREEZE.md`，M1 当前边界见 `M1.md`。
 
 ## 1. 职责
 

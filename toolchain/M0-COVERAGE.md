@@ -7,21 +7,24 @@ Scope: the 69 rule IDs defined by `**规则 RC-...**` headings in
 Implementation claims were checked in `toolchain/compiler/src/lexer.cpp`,
 `parser.cpp`, `checker.cpp`, and `toolchain/runner/src/interpreter.cpp`.
 
-Snapshot: the current working tree at report time, i.e. HEAD `087bc31` plus
-the current uncommitted changes (function-value/pointer implementation, the six
-defect fixes, the follow-up RC-EXP-10 constant-expression fix, and related
-doc/grammar updates). `MVP.md`, `manifest.tsv`, fixtures, and `m0_tests.cpp`
-now state **263** regression tests and **202** conformance rows. Both test
-executables pass in this tree (`263 passed, 0 failed`; `202 passed, 0 failed`).
-The audit created/modified only this report;
-no source, fixture, manifest, MVP, or design file was edited by this audit.
+Snapshot: this report was originally written against the working tree at audit
+time, HEAD `087bc31` plus the then-uncommitted changes (function-value/pointer
+implementation, the six defect fixes, the follow-up RC-EXP-10
+constant-expression fix, and related doc/grammar updates). At that baseline
+`MVP.md`, `manifest.tsv`, fixtures, and `m0_tests.cpp` stated **263**
+regression tests and **202** conformance rows, and both test executables passed
+(`263 passed, 0 failed`; `202 passed, 0 failed`). That baseline is preserved in
+§1.4; current counts are in §1.1 and §5. The audit created/modified only this
+report; no source, fixture, manifest, MVP, or design file was edited by that
+audit.
 
-M0.1 update: this audit's 263/202 baseline is historical. The current tree adds
+M0.1 update (historical): at that point the 263/202 baseline was superseded by
 M0.1 tests (299 M0 regressions, 207 conformance rows, 192 fixture files) for
 named pointee const, struct/nominal-array rvalue references, nominal-array value
 ABI, host print function values, and pointer-to-array indexing. The rule counts
 below remain the audit's original 69-rule mapping. Builder AOT object/link/build
-is now implemented; Debugger remains a placeholder.
+is now implemented; Debugger remains a placeholder. Current M1 class work is
+tracked in `M1.md` and is outside this M0 mapping.
 
 M1A update: the class/object front end and AST interpreter are now implemented
 under M1A (`toolchain/M1.md`); M1B adds D17/D37/RCS1/VM/JIT/AOT class backend
@@ -53,13 +56,19 @@ range, unsigned long→float conversion, compound-assignment narrowing), M13
 `==`/`!=` accepts only compatible object pointers, nullptr, and same-type
 function pointers → `E_SEMA_COMPARE_TYPE`), and M17 (explicit `auto[N]`
 rejected → `E_SEMA_AUTO_DEDUCTION`) are fixed. M15 (pointer equality compares
-canonical object addresses after casts/address formation), M16 (unsigned long
-literals through UINT64_MAX), M18 (local grouped-type declarations), and the M4
-backend opaque pointer/reference lowering are also fixed; rvalue-reference
-returns to a never-completed type remain a documented lowering rejection.
+canonical object addresses for M0 Array/Struct aggregates after
+casts/address formation; Class layouts are not unwrapped), M16 (unsigned long
+literals through UINT64_MAX, but only against a direct target — arithmetic and
+unary do not propagate that target, and negative large literals are rejected),
+M18 (local grouped-type declarations when an initializer follows), and the M4
+backend opaque pointer/reference lowering are also fixed. The M4
+rvalue-reference return to a never-completed target remains a lowering
+rejection. F3/F4/F5 are unchanged engine-level limitations and are recorded in
+§3.3.
 The current counts are 456 regressions / 317 conformance rows (299 fixture
-files; 161 positives: 160 run + 1 check). The rule tables below remain the
-historical audit mapping and do not include these rows.
+files; 161 positives: 160 run + 1 check; 156 negatives: 145 compile-error +
+11 runtime-error). The rule tables below remain the historical audit mapping
+and do not include these rows.
 
 Rule-ID prefixes map to files as follows: `RC-LEX-*` and `RC-PRE-*` →
 `language/spec/01-lexical.md`; `RC-TYP-*` → `02-types.md`; `RC-DEC-*` →
@@ -89,6 +98,92 @@ and are used only as supplementary evidence.
 
 ## 1. Summary
 
+### 1.1 Current summary
+
+The counts below are derived from the current working tree: the 69 rule IDs
+defined by the spec, the `manifest.tsv` mapping, the current fixtures, and
+`m0_tests.cpp`. They are not the original audit baseline; that snapshot is
+preserved in §1.4.
+
+| Metric | Count |
+|---|---:|
+| Core rules in `language/spec/*.md` | 69 |
+| Rules mapped in `manifest.tsv` | 36 |
+| Rules not mapped | 33 |
+| Manifest rule rows | 317 |
+| Manifest `M0-SCOPE` rows | 0 |
+| Manifest data rows | 317 |
+| Fixture files | 299 |
+| M0 regression cases in `m0_tests.cpp` | 456 |
+| M0 positives (`run` + `check`) | 161 (160 run + 1 check) |
+| M0 negatives (`compile-error` + `runtime-error`) | 156 (145 compile-error + 11 runtime-error) |
+| Mapped with both P and N evidence | 20 |
+| Mapped with positive-only evidence | 14 |
+| Mapped with negative-only evidence | 2 |
+
+Current findings:
+
+1. **20 of the 36 mapped rules have both positive and negative evidence**; 16
+   are one-sided (14 positive-only, 2 negative-only). The both-evidence rules
+   are `RC-DEC-01`, `RC-DEC-03`, `RC-DEC-04.1`, `RC-DEC-05`, `RC-EXP-04`,
+   `RC-EXP-09`, `RC-EXP-10`, `RC-LEX-01`, `RC-LEX-03`, `RC-LEX-06`,
+   `RC-STM-04`, `RC-STM-05`, `RC-TYP-02`, `RC-TYP-03`, `RC-TYP-04`,
+   `RC-TYP-05`, `RC-TYP-06`, `RC-TYP-08`, `RC-TYP-09`, `RC-TYP-10`. The
+   positive-only rules are `RC-DEC-02`, `RC-DEC-04`, `RC-DEC-07`,
+   `RC-EXP-01`, `RC-EXP-02`, `RC-EXP-03`, `RC-LEX-05`, `RC-LEX-07`,
+   `RC-PRG-01`, `RC-PRG-02`, `RC-STM-03`, `RC-STM-06`, `RC-TYP-01`,
+   `RC-TYP-07`; the negative-only rules are `RC-DIAG-01` and `RC-STM-02`.
+2. **All 299 fixture files are referenced by at least one manifest row**, and
+   no manifest row points to a missing fixture. All 317 rows are RC-rule rows;
+   the single original `M0-SCOPE` row was retired under M1A.
+3. **156 negative rows:** 90 fixtures carry an expected-code comment whose
+   `E_...` code matches the manifest; 66 negative fixtures carry no
+   expected-code comment. A matching comment is therefore not a property of
+   every negative row (see §5).
+4. **456 M0 regression cases:** 454 table cases plus 2 host-signature checks.
+5. **Rule-level implementation classifications are historical.** The
+   `mapped-full`/`mapped-partial`/`unmapped-partial`/`not implemented` counts
+   and the rule notes in §2 come from the original audit baseline (§1.4).
+   They were not re-audited after M0.1 or M1; M1 class/object work is tracked
+   in `M1.md` and is outside this M0 mapping.
+
+### 1.2 Exact mapped list (36)
+
+| Spec file | Mapped rule IDs |
+|---|---|
+| `language/spec/01-lexical.md` | `RC-LEX-01`, `RC-LEX-03`, `RC-LEX-05`, `RC-LEX-06`, `RC-LEX-07` |
+| `language/spec/02-types.md` | `RC-TYP-01`, `RC-TYP-02`, `RC-TYP-03`, `RC-TYP-04`, `RC-TYP-05`, `RC-TYP-06`, `RC-TYP-07`, `RC-TYP-08`, `RC-TYP-09`, `RC-TYP-10` |
+| `language/spec/03-declarations.md` | `RC-DEC-01`, `RC-DEC-02`, `RC-DEC-03`, `RC-DEC-04`, `RC-DEC-04.1`, `RC-DEC-05`, `RC-DEC-07` |
+| `language/spec/04-expressions.md` | `RC-EXP-01`, `RC-EXP-02`, `RC-EXP-03`, `RC-EXP-04`, `RC-EXP-09`, `RC-EXP-10` |
+| `language/spec/05-statements.md` | `RC-STM-02`, `RC-STM-03`, `RC-STM-04`, `RC-STM-05`, `RC-STM-06` |
+| `language/spec/06-classes.md` | none |
+| `language/spec/07-memory.md` | none |
+| `language/spec/08-program.md` | `RC-PRG-01`, `RC-DIAG-01`, `RC-PRG-02` |
+| **Total** | **36** |
+
+`manifest.tsv` historically additionally had one `M0-SCOPE` row (not a core
+rule): `M0-SCOPE` / `invalid_class.rc` / `compile-error` /
+`E_PARSE_UNSUPPORTED_CLASS`. That row and fixture were retired under M1A; the
+current M0 manifest has 317 RC-rule rows and no `M0-SCOPE` rows.
+
+### 1.3 Exact unmapped list (33)
+
+| Spec file | Not-mapped rule IDs |
+|---|---|
+| `language/spec/01-lexical.md` | `RC-LEX-02`, `RC-LEX-04`, `RC-LEX-08`, `RC-PRE-01`, `RC-PRE-02`, `RC-PRE-03` |
+| `language/spec/02-types.md` | `RC-TYP-11` |
+| `language/spec/03-declarations.md` | `RC-DEC-06`, `RC-DEC-08`, `RC-DEC-09`, `RC-DEC-09.1`, `RC-DEC-10`, `RC-DEC-11` |
+| `language/spec/04-expressions.md` | `RC-EXP-05`, `RC-EXP-06`, `RC-EXP-07`, `RC-EXP-08` |
+| `language/spec/05-statements.md` | `RC-STM-01`, `RC-STM-07` |
+| `language/spec/06-classes.md` | `RC-CLS-01`, `RC-CLS-02`, `RC-CLS-03`, `RC-CLS-04`, `RC-CLS-05`, `RC-CLS-06`, `RC-CLS-07`, `RC-CLS-08`, `RC-CLS-09` |
+| `language/spec/07-memory.md` | `RC-MEM-01`, `RC-MEM-02`, `RC-MEM-03`, `RC-MEM-04`, `RC-MEM-05` |
+| `language/spec/08-program.md` | none |
+| **Total** | **33** |
+
+### 1.4 Historical audit baseline (preserved)
+
+The original audit (HEAD `087bc31` plus the then-uncommitted changes) reported:
+
 | Metric | Count |
 |---|---:|
 | Core rules in `language/spec/*.md` | 69 |
@@ -108,68 +203,21 @@ and are used only as supplementary evidence.
 | Fixture files | 187 |
 | M0 regression cases in `m0_tests.cpp` | 263 |
 
-Key findings:
-
-1. **14 of the 36 mapped rules have both positive and negative evidence**; 22
-   are one-sided (19 positive-only, 3 negative-only). The both-evidence rules
-   are `RC-DEC-03`, `RC-DEC-04.1`, `RC-DEC-05`, `RC-EXP-04`, `RC-EXP-10`,
-   `RC-LEX-01`, `RC-LEX-03`, `RC-LEX-06`, `RC-TYP-03`, `RC-TYP-04`,
-   `RC-TYP-06`, `RC-TYP-08`, `RC-TYP-09`, `RC-TYP-10`.
-2. **No unmapped rule is fully implemented.** Eight unmapped rules have real,
-   working subsets: `RC-LEX-02`, `RC-LEX-04`, `RC-EXP-05`, `RC-STM-01`,
-   `RC-CLS-01`, `RC-CLS-08`, `RC-MEM-01`, `RC-MEM-05`. "Not mapped" must not be
-   read as "not implemented".
-3. **Three rules are newly mapped since the prior audit:** `RC-LEX-01` (now
-   fully implemented with UTF-8 validation), `RC-LEX-06` (mapped with literal
-   fixes; still partial), and `RC-TYP-04` (mapped with function types and
-   function values/pointers; still partial).
-4. **All six M0-scope defects from the prior audit are re-verified fixed, and
-   the follow-up `RC-EXP-10` constant-expression gap is also fixed** (5 new
-   rows: four compile-error fixtures and one positive control; see §3.1).
-   `RC-EXP-10` remains mapped-partial because pointer arithmetic and
-   class/struct/user-defined comparisons are still out-of-M0.
-5. **Nine of the eleven fully implemented mapped rules are still one-sided**
-   (only `RC-LEX-01` and `RC-DEC-03` have both positive and negative evidence).
-
-### 1.1 Exact mapped list (36)
-
-| Spec file | Mapped rule IDs |
-|---|---|
-| `language/spec/01-lexical.md` | `RC-LEX-01`, `RC-LEX-03`, `RC-LEX-05`, `RC-LEX-06`, `RC-LEX-07` |
-| `language/spec/02-types.md` | `RC-TYP-01`, `RC-TYP-02`, `RC-TYP-03`, `RC-TYP-04`, `RC-TYP-05`, `RC-TYP-06`, `RC-TYP-07`, `RC-TYP-08`, `RC-TYP-09`, `RC-TYP-10` |
-| `language/spec/03-declarations.md` | `RC-DEC-01`, `RC-DEC-02`, `RC-DEC-03`, `RC-DEC-04`, `RC-DEC-04.1`, `RC-DEC-05`, `RC-DEC-07` |
-| `language/spec/04-expressions.md` | `RC-EXP-01`, `RC-EXP-02`, `RC-EXP-03`, `RC-EXP-04`, `RC-EXP-09`, `RC-EXP-10` |
-| `language/spec/05-statements.md` | `RC-STM-02`, `RC-STM-03`, `RC-STM-04`, `RC-STM-05`, `RC-STM-06` |
-| `language/spec/06-classes.md` | none |
-| `language/spec/07-memory.md` | none |
-| `language/spec/08-program.md` | `RC-PRG-01`, `RC-DIAG-01`, `RC-PRG-02` |
-| **Total** | **36** |
-
-`manifest.tsv` historically additionally had one `M0-SCOPE` row (not a core
-rule): `M0-SCOPE` / `invalid_class.rc` / `compile-error` /
-`E_PARSE_UNSUPPORTED_CLASS`. That row and fixture were retired under M1A; the
-current M0 manifest has 317 RC-rule rows and no `M0-SCOPE` rows.
-
-### 1.2 Exact unmapped list (33)
-
-| Spec file | Not-mapped rule IDs |
-|---|---|
-| `language/spec/01-lexical.md` | `RC-LEX-02`, `RC-LEX-04`, `RC-LEX-08`, `RC-PRE-01`, `RC-PRE-02`, `RC-PRE-03` |
-| `language/spec/02-types.md` | `RC-TYP-11` |
-| `language/spec/03-declarations.md` | `RC-DEC-06`, `RC-DEC-08`, `RC-DEC-09`, `RC-DEC-09.1`, `RC-DEC-10`, `RC-DEC-11` |
-| `language/spec/04-expressions.md` | `RC-EXP-05`, `RC-EXP-06`, `RC-EXP-07`, `RC-EXP-08` |
-| `language/spec/05-statements.md` | `RC-STM-01`, `RC-STM-07` |
-| `language/spec/06-classes.md` | `RC-CLS-01`, `RC-CLS-02`, `RC-CLS-03`, `RC-CLS-04`, `RC-CLS-05`, `RC-CLS-06`, `RC-CLS-07`, `RC-CLS-08`, `RC-CLS-09` |
-| `language/spec/07-memory.md` | `RC-MEM-01`, `RC-MEM-02`, `RC-MEM-03`, `RC-MEM-04`, `RC-MEM-05` |
-| `language/spec/08-program.md` | none |
-| **Total** | **33** |
+This is the frame in which the 69-rule status classifications and the rule
+notes in §2 were produced. It is preserved for traceability; do not read its
+row, fixture, evidence or regression counts as current.
 
 ## 2. Rule-by-rule status
 
+> Historical audit snapshot. The P/N counts, implementation classifications and
+> missing-facet notes in §2.1-§2.3 are the original audit's (201-row baseline).
+> They are not updated for the current 317-row manifest or for M1 class/object
+> work. Current manifest evidence counts are in §1.1.
+
 ### 2.1 Mapped rules (36)
 
-Evidence counts are `P/N` manifest-row counts. "Full" is against the whole rule;
-`out-of-M0` marks facets outside MVP §3.
+The evidence counts below are the baseline audit's `P/N` manifest-row counts.
+"Full" is against the whole rule; `out-of-M0` marks facets outside MVP §3.
 
 | Rule | P/N | Impl | Missing facets / notes |
 |---|---:|---|---|
@@ -260,9 +308,10 @@ implemented facets have no manifest row.
 
 ### 3.1 Former M0-scope defects: re-verified fixed
 
-The current source and fixtures were re-checked with the existing
-`toolchain/build/RunCodeCLI.exe` and `RunCodeCompiler.exe` on scratch sources
-outside the repository. Both test executables pass (263/263 and 202/202).
+At the audit baseline the then-current source and fixtures were re-checked with
+the existing `toolchain/build/RunCodeCLI.exe` and `RunCodeCompiler.exe` on
+scratch sources outside the repository. Both test executables passed at that
+baseline (263/263 and 202/202); current counts are 456/317 (see §5).
 
 | # | Rules | Former defect | Current verification |
 |---|---|---|---|
@@ -280,17 +329,19 @@ also fixed.
 `E_SEMA_CONST_OVERFLOW`; `const_division_ok.rc` is the positive control.
 `RunCodeCompiler.exe check` probes confirm `1 / 0`, `1 % 0`, `INT_MIN / -1`,
 and `INT_MIN % -1` are all compile-time errors. The five rows are all mapped to
-`RC-EXP-10` (P/N now 2/9). No open item remains from the six prior defects or
-this follow-up.
+`RC-EXP-10` (P/N was then 2/9; that per-rule baseline count is preserved in
+§2.1). No open item remained at that baseline from the six prior defects or
+this follow-up; the remaining engine-level limitations are in §3.3.
 
 ### 3.2 Manifest / evidence gaps
 
-1. **One-sided evidence (22 rules).** 19 mapped rules have only positive
-   fixtures (`RC-DEC-01`, `RC-DEC-02`, `RC-DEC-04`, `RC-DEC-07`, `RC-EXP-01`,
-   `RC-EXP-02`, `RC-EXP-03`, `RC-EXP-09`, `RC-LEX-05`, `RC-LEX-07`,
-   `RC-PRG-01`, `RC-PRG-02`, `RC-STM-03`, `RC-STM-04`, `RC-STM-06`,
-   `RC-TYP-01`, `RC-TYP-02`, `RC-TYP-05`, `RC-TYP-07`); 3 have only negative
-   fixtures (`RC-DIAG-01`, `RC-STM-02`, `RC-STM-05`).
+1. **One-sided evidence (16 rules at the current 317-row manifest).** 14
+   mapped rules have only positive fixtures (`RC-DEC-02`, `RC-DEC-04`,
+   `RC-DEC-07`, `RC-EXP-01`, `RC-EXP-02`, `RC-EXP-03`, `RC-LEX-05`,
+   `RC-LEX-07`, `RC-PRG-01`, `RC-PRG-02`, `RC-STM-03`, `RC-STM-06`,
+   `RC-TYP-01`, `RC-TYP-07`); 2 have only negative fixtures (`RC-DIAG-01`,
+   `RC-STM-02`). (The original audit's baseline had 22 one-sided rules; see
+   §1.4.)
 2. **Rows that leave core clauses unexercised.** At least these nine mapped
    rules have fixture rows that exercise only a sliver of the rule:
 
@@ -316,7 +367,7 @@ this follow-up.
    unmapped rules in §2.2 have no manifest rows at all (e.g. whitespace in
    `RC-LEX-02`, `RC-EXP-05` conversion levels, statement forms in `RC-STM-01`,
    struct value copy in `RC-MEM-01`).
-5. **`m0_tests.cpp` is not rule-traceable.** Its 263 cases are valuable
+5. **`m0_tests.cpp` is not rule-traceable.** Its 456 cases are valuable
    supplementary evidence (e.g. new `fn_*` cases, `type_forward`,
    `main_overload`, `namespace_using`, `division_zero`) but carry no rule ID,
    so they cannot substitute for a manifest row without a manual mapping.
@@ -325,27 +376,84 @@ this follow-up.
    202 covered rules. Under M1A the single `M0-SCOPE` class row was retired, so
    the current manifest has 317 RC-rule rows and no `M0-SCOPE` row.
 
+### 3.3 Remaining M0 audit limitations (not features)
+
+These are remaining engine-level limitations found while validating M4-M18.
+They describe the current behavior accurately; none is a feature claim.
+
+1. **F3 (forward-declared function with no definition).** The M0 checker
+   accepts a call to a function that has only a forward declaration. The AST
+   interpreter then fails at run time with `E_RUNTIME_UNDEFINED_FUNCTION`
+   (`undefined function '<name>'`), while D17 lowering rejects the same program
+   with `call to '<name>' does not resolve to a function defined in this
+   Program`. The rejection is engine-specific; it is not a checker diagnostic.
+2. **F4 (null function pointer).** Calling a null function pointer makes the AST
+   interpreter fail at the null dereference with `E_RUNTIME_NULL`. The AOT
+   treats the same 0 value as an empty function value and reports
+   `E_RUNTIME_NULL_FUNCTION`; the interpreter reports that code for an
+   uninitialized function value. The diagnostic code and text are therefore
+   engine-specific for the same source program; no unified code is claimed.
+3. **F5 (AOT local-lifetime memory growth).** To match M0 shared-cell lifetime,
+   the AOT allocates each activation's addressable and aggregate locals in a
+   heap block at function entry and never frees it. Escaped pointers and
+   references stay valid, but memory grows with the number of activations until
+   the process exits. This is the deliberate M0.1 lifetime rule, not
+   reclamation or leak detection.
+4. **M4 (rvalue-reference return to a never-completed target).** Pointer and
+   lvalue-reference targets may be never-completed named types and lower as
+   opaque 8-byte addresses; an rvalue-reference return to such a target is
+   still rejected by D17 lowering because it is returned by value in the
+   backend ABI and no layout exists.
+5. **M15 (Class-layout pointer canonicalization).** The AST interpreter's
+   pointer-equality helper unwraps only M0 Array/Struct aggregate subobjects.
+   M1 Class objects compare by cell identity; a virtual Class layout carries a
+   class-id slot at offset 0, so canonicalization is not applied to that Class
+   layout. A materialized vtable is still outside the implemented surface.
+6. **M16 (unsigned long literals beyond `INT64_MAX`).** An unsuffixed literal in
+   `[2^63, 2^64-1]` is accepted only when the literal itself is checked against
+   a direct unsigned-long-compatible target. Arithmetic and unary expressions do
+   not propagate an implicit unsigned target to the literal, and a negative
+   large literal such as `-18446744073709551615` is rejected with
+   `E_SEMA_INTEGER_RANGE` rather than wrapped or accepted. The special
+   `-9223372036854775808` long-minimum spelling remains accepted.
+7. **M18 (grouped-type declaration).** A grouped-type local declaration is
+   recognized only when an initializer follows: `(int) x = 3;` declares `x`,
+   but `(int) x;` remains a cast expression, not an uninitialized
+   grouped-type declaration. The initialized array, pointer, reference and
+   function-value forms follow the same declaration-with-initializer rule.
+
 ## 4. Highest-value missing work
+
+> These are the original audit's recommendations, retained for traceability.
+> M1 has since implemented the class/object front end and M1D-B2a class heap
+> `new`/`delete`; see `M1.md`. Evidence counts below are current unless marked
+> as the baseline.
 
 ### 4.1 For M0 now
 
 1. **Close the remaining evidence gaps.** Add the missing positive or negative
-   side for the 22 one-sided mapped rules; replace the nine nominal rows above
-   with fixtures that exercise the cited clauses; add manifest rows for the
-   implemented facets of the eight partially implemented unmapped rules. Nine
-   of the eleven fully implemented mapped rules are still one-sided.
-2. **Add explicit rejection fixtures for the still-unimplemented rules.** Add
-   negative fixtures for template, lambda, `new`/`delete`, `try`/`throw`,
+   side for the 16 currently one-sided mapped rules; replace the nine nominal
+   rows above with fixtures that exercise the cited clauses; add manifest rows
+   for the implemented facets of the eight partially implemented unmapped
+   rules. (At the original baseline 22 rules were one-sided.)
+2. **Add explicit rejection fixtures for the still-unimplemented M0 rules.**
+   Add negative fixtures for template, lambda, `new`/`delete`, `try`/`throw`,
    `import`/`export`, `#cmd`/`#include`, `static`, string literals,
    `typeof`/`typecast`, `this`, inheritance, and C varargs. MVP §3 requires
    explicit errors, not silent fallback. (Function types/pointers are no longer
-   in this list.)
+   in this list; M1 class/`new`/`delete` work is separate and outside this M0
+   mapping.)
 3. **Make cross-rule evidence explicit in the manifest.** Either add rows or
    document the cross-reference for `RC-STM-04` / `RC-DIAG-01`, and for
    function-type evidence that currently sits under `RC-TYP-04` rather than
    `RC-DEC-04`.
 
 ### 4.2 For the next milestone
+
+> Historical ranking from the original audit. M1 has since delivered the
+> class/object model (methods, `this`, constructors/destructors, single
+> inheritance, virtual dispatch) but not operator overloading; the table is
+> kept as the audit's ranking.
 
 Ranked by rule coverage and dependency value, not by implementation order:
 
@@ -361,9 +469,15 @@ Ranked by rule coverage and dependency value, not by implementation order:
 Function values/pointers are no longer a next-milestone item; the base feature
 is implemented. Method values/pointers and C varargs remain.
 
-Outside the 69-rule audit but called out by MVP §5: RCIF1/RCS1/JIT/AOT,
-module loading/linking, and real Builder/Debugger functionality are still
-missing. This report measures only rule coverage, not those pipeline gaps.
+Outside the 69-rule audit, the original report called out RCIF1/RCS1/JIT/AOT,
+module loading/linking, and real Builder/Debugger functionality as missing.
+Since that baseline, RCIF1/RCS1, the loader/linker, verifier, D37 VM/JIT, AOT,
+Builder object/link/build, and the M1A-M1D-B2a class backend surface have been
+implemented (see `MVP.md` and `M1.md`). Still outside the current implemented
+surface: M1D-B2b class value surfaces, a full vtable/typeinfo surface, real
+RELOCS/cross-module rewriting, debug/exception tables, and real Debugger
+functionality. This report measures only rule coverage, not those pipeline
+gaps.
 
 ## 5. Count and document consistency
 
@@ -384,11 +498,20 @@ missing. This report measures only rule coverage, not those pipeline gaps.
   `invalid_class.rc` row was retired under M1A (classes now belong to the M1A
   surface). The 317 rows cover **36 distinct rule IDs** (299 fixture files).
 - All 299 fixture files are referenced by at least one manifest row, and no
-  manifest row points to a missing fixture. Every negative manifest row's
-  expected `E_...` code matches the expected-code comment in its fixture.
+  manifest row points to a missing fixture. A matching expected-code comment is
+  not universal: of the 156 negative manifest rows, 90 fixtures have an
+  expected `E_...` comment that matches the manifest and 66 have no such
+  comment. The `E_...` value in `manifest.tsv` is the authoritative expectation.
+- The manifest has 161 positives (160 `run` + 1 `check`) and 156 negatives
+  (145 `compile-error` + 11 `runtime-error`); all 317 rows are RC-rule rows.
 - Counts are consistent across `MVP.md`, `README.md`, the M0 manifest and
-  `m0_tests.cpp`; the M1A counts live in `M1.md`.
-- `toolchain/PENDING.md` §11 now matches `MVP.md` §5 and `toolchain/README.md`:
-  M0 frontend/type-check/interpreter are implemented, while
-  RCIF1/RCS1/JIT/AOT and real Builder/Debugger work remain pending. No stale
-  M0-status claim remains there.
+  `m0_tests.cpp`; the M1A/M1D counts live in `M1.md`.
+- Backend test counts at this revision: RCIF1 lowering 3903, D37 backend 619,
+  D37 verifier 641 (161/161 M0 positives), D37 VM 1615 (160 run + 1 check),
+  D37 JIT 2954 (160 run + 1 check), AOT 4405 (160/160), `ctest` 24/24.
+- `toolchain/PENDING.md` §11 is current: M0 frontend/type-check/interpreter,
+  RCIF1/RCS1 lowering and formats, loader/linker stage 1, D37
+  backend/verifier/VM/JIT, AOT, Builder object/link/build, and the
+  M1A-M1D-B2a class backend surface are implemented; M1D-B2b class value
+  surfaces, full vtable/typeinfo, real RELOCS/cross-module rewriting, and real
+  Debugger functionality remain pending.

@@ -26,8 +26,9 @@
 //     are function signatures and Function/Method value types and
 //     pointer/reference-to-function types are 8-byte function values; a
 //     nominal over a function pointer keeps that value type.  Recursive
-//     by-value layouts, zero-sized array values and inheritance (struct/class
-//     base types) are rejected.
+//     by-value layouts, zero-sized array values and inheritance carried in a
+//     D17 base type id are rejected; the M1D lowering flattens single
+//     inheritance into base-first fields, which the JIT accepts.
 //   * Aggregate values: struct/array locals, parameters, returns, globals and
 //     whole-value copies (LOAD_LOCAL/STORE_LOCAL/LOAD_GLOBAL/STORE_GLOBAL/
 //     LOAD_IND/STORE_IND/RET/CALL), nested struct/array values, aggregate
@@ -67,15 +68,17 @@
 //     ids and byte offsets are validated on every dereference; null, foreign,
 //     stale and out-of-range handles fail with E_D37_JIT_BAD_ADDRESS.
 //
-// Still rejected (E_D37_JIT_UNSUPPORTED): methods/virtual calls
-// (CALL_METHOD/CALL_VIRTUAL; M0 has no method values), heap and object
-// lifetime (NEW_OBJECT/NEW_ARRAY/DELETE/COPY/MOVE/DESTROY/TEMP_ADDR/
-// CHECK_NULL/SIZE_OF), static/TLS storage, exceptions, checked arithmetic,
-// unresolved host imports other than host::print and resolved cross-module
-// function imports.  LOAD_FUNC reads the current module's function table; the
-// D37 instruction/loader supplies no cross-module provider, so only functions
-// selected in the program can be named by LOAD_FUNC.  Function handles are
-// native addresses valid across the whole selected program, but resolved
+// Still rejected (E_D37_JIT_UNSUPPORTED): CALL_METHOD/CALL_VIRTUAL and
+// NEW_ARRAY/COPY/MOVE/DESTROY/TEMP_ADDR/CHECK_NULL/SIZE_OF; M1D-B2a adds
+// NEW_OBJECT/DELETE for class/struct objects, and M1D source-level methods,
+// constructors/destructors and virtual dispatch execute through hidden member
+// functions and generated class-id dispatchers.  Static/TLS storage,
+// exceptions, checked arithmetic, unresolved host imports other than
+// host::print and resolved cross-module function imports also remain rejected.
+// LOAD_FUNC reads the current module's function table; the D37 instruction/
+// loader supplies no cross-module provider, so only functions selected in the
+// program can be named by LOAD_FUNC.  Function handles are native addresses
+// valid across the whole selected program, but resolved
 // cross-module function imports are still rejected, so the current surface
 // cannot obtain a cross-module handle.  LOAD_FIELD/STORE_FIELD/LOAD_ELEM/
 // STORE_ELEM are rejected: the
@@ -109,9 +112,10 @@
 // host::print accepts one integer/bool argument.
 //
 // Rejected with a compile error (never miscompiled, never VM-fallback):
-//   * CALL_METHOD/CALL_VIRTUAL, NEW_OBJECT/NEW_ARRAY/LOAD_FIELD/STORE_FIELD/
-//     LOAD_ELEM/STORE_ELEM/TEMP_ADDR, static/TLS instructions, COPY/MOVE/
-//     DESTROY/CHECK_NULL/DELETE/SIZE_OF, and every other opcode;
+//   * CALL_METHOD/CALL_VIRTUAL, NEW_ARRAY/LOAD_FIELD/STORE_FIELD/LOAD_ELEM/
+//     STORE_ELEM/TEMP_ADDR, static/TLS instructions, COPY/MOVE/DESTROY/
+//     CHECK_NULL/SIZE_OF, and every other opcode not listed above; NEW_OBJECT/
+//     DELETE are supported for class/struct objects (M1D-B2a);
 //   * imports other than an unresolved "host::print"; resolved cross-module
 //     imports are rejected; host::print must be called with one integer/bool
 //     argument (float/double/pointer/aggregate arguments are rejected);

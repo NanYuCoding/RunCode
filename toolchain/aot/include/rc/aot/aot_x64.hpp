@@ -7,15 +7,16 @@
 #include <string>
 
 // D17 RCIF1 -> native Windows x64 AOT code generator, stage 2C plus the M0.1
-// addressable-local lifetime and structured runtime-error surfaces.
+// addressable-local lifetime and structured runtime-error surfaces, and the
+// M1D class-object surface (M1D-B2a heap new/delete; see below).
 //
 // The input is the D17 RCIF1 file produced by Compiler ->
 // lower_to_rcif (format::rcif::RcifFile), never an RCS1/D37 image.  The output
 // is standalone GNU-as (Intel syntax) assembly for Windows x64 which is meant
 // to be assembled and linked by the system w64devkit (or any Windows
 // mingw-w64) gcc driver.  The generated executable calls only libc (printf,
-// exit, write, calloc); it embeds no bytecode, no dispatch loop, no JIT and no
-// VM, and it does not call abort() for an M0 runtime error.
+// exit, write, calloc, free); it embeds no bytecode, no dispatch loop, no JIT
+// and no VM, and it does not call abort() for an M0 runtime error.
 //
 // Stage-2C coverage (on top of the stage-1 integer/scalar-float subset and the
 // stage-2A/2B aggregate, pointer/reference, enumeration and hidden-init work):
@@ -65,6 +66,17 @@
 //   * direct calls (including recursion) with arbitrary numbers of scalar,
 //     float/double, aggregate, pointer and reference arguments and with
 //     scalar/address/aggregate results;
+//   * M1D class-object surface: D17 Class/Struct aggregates with the flattened
+//     field layout produced by the current lowerer (including single
+//     inheritance lowered to base-first flattened fields plus padding), hidden
+//     member functions called as ordinary functions, generated class-id
+//     virtual dispatchers, and D17 New/Delete (D37 NEW_OBJECT/DELETE) backed by
+//     libc calloc/free and a generated live-heap registry.  Source-level
+//     methods, constructors/destructors, single inheritance and virtual
+//     dispatch are therefore covered through the lowered form; a materialized
+//     vtable/typeinfo slot and D17 Method records are still rejected.  Class
+//     arrays, class-object globals by value and class values passed/returned/
+//     copied by value remain checker rejections (M1D-B2b);
 //   * internal local/global addresses and FIELD_ADDR/ELEM_ADDR offsets
 //     (LOAD_FIELD/STORE_FIELD/LOAD_ELEM/STORE_ELEM are not emitted by the
 //     current D17 lowering and remain rejected).
@@ -162,14 +174,21 @@
 //     E_RUNTIME_FLOAT_TO_INT, E_RUNTIME_NULL, E_RUNTIME_BOUNDS,
 //     E_RUNTIME_NULL_FUNCTION, E_RUNTIME_BAD_FUNCTION, E_RUNTIME_NO_RETURN
 //     (a D17 UNREACHABLE point was reached at the implicit end of a non-void
-//     function), E_RUNTIME_INTERNAL (retained in the table for compatibility;
+//     function), E_RUNTIME_BAD_DELETE (M1D-B2a delete of a non-live-heap
+//     pointer), E_RUNTIME_INTERNAL (retained in the table for compatibility;
 //     the M0 lowering no longer routes to it) and E_RUNTIME_OUT_OF_MEMORY (the
 //     per-activation addressable-local block could not be allocated).
-//     DIV_ZERO/OVERFLOW/SHIFT/FLOAT_TO_INT/NULL/BOUNDS/NULL_FUNCTION are the
-//     M0 interpreter's codes and messages (D37 spells the null/bad-address
-//     cases E_D37_VM_BAD_ADDRESS and a null function value
-//     E_D37_VM_BAD_FUNCTION).  E_RUNTIME_BAD_FUNCTION is the AOT-only
-//     admission failure for a non-entry (data/interior) function target.
+//     DIV_ZERO/OVERFLOW/SHIFT/FLOAT_TO_INT/NULL/BOUNDS/NO_RETURN and
+//     BAD_DELETE use the interpreter/VM/JIT codes and messages (D37 spells the
+//     null/bad-address cases E_D37_VM_BAD_ADDRESS and a null function value
+//     E_D37_VM_BAD_FUNCTION).  E_RUNTIME_NULL_FUNCTION is the interpreter's
+//     code for an uninitialized function *value*, but a null function *pointer*
+//     is reported by the interpreter at its dereference as E_RUNTIME_NULL,
+//     while the AOT reports E_RUNTIME_NULL_FUNCTION for both the empty value
+//     and the null pointer (it has a single zero representation).  This
+//     engine-specific code/text difference (F4) is documented, not unified.
+//     E_RUNTIME_BAD_FUNCTION is the AOT-only admission failure for a non-entry
+//     (data/interior) function target.
 //     E_RUNTIME_NO_RETURN is the M0 F1 fallthrough trap (the AST interpreter
 //     and the D37 VM/JIT use the same code);
 //     E_RUNTIME_OUT_OF_MEMORY is the AOT-local heap-block allocation failure
@@ -194,8 +213,11 @@
 //     address the stable object).  The block is zeroed at entry like the old
 //     inline locals, and it is deliberately never freed: a frame-exit free
 //     would invalidate escaped pointers.  Retention until process exit is the
-//     documented M0.1 memory rule; recursive activations each get their own
-//     block, and M0's shared cells accumulate in the same way.
+//     documented M0.1 memory rule (MVP.md §7, F5); recursive activations each get
+//     their own block, and M0's shared cells accumulate in the same way.
+//     Consequently a program that repeatedly calls a function with addressable
+//     or aggregate locals grows memory until the process exits; there is no
+//     reclamation and no leak check (F5).
 //   * locals whose address is never taken and that are not aggregates stay
 //     inline in the native frame (the stage-2C fast path), so scalar locals
 //     and incoming references/pointers keep the old stack-slot layout.
@@ -216,13 +238,20 @@
 //     entries at run time (see above), which catches data and interior
 //     addresses without changing the 8-byte representation.
 //
-// Stage-2C rejects (E_AOT_UNSUPPORTED, whole program, no fallback):
-//   * methods/constructors/destructors/nested-type members (Method records,
-//     pointers or references reaching a Method record, CALL_METHOD) and
-//     virtual/override/final/vtable types, inheritance/base types and
-//     multiple inheritance record layouts; D17 has no CALL_VIRTUAL opcode,
-//     so virtual dispatch is never reachable and stays rejected;
-//   * heap allocation (NEW/DELETE/CONSTRUCT/DESTRUCT), exceptions
+// AOT rejects (E_AOT_UNSUPPORTED, whole program, no fallback):
+//   * D17 Method-type records and anything reaching one, and CALL_METHOD; the
+//     M1D source-level methods/constructors/destructors are lowered to hidden
+//     free functions and are covered above.  virtual/override/final/vtable type
+//     flags and inheritance carried in a D17 base type id are rejected; the
+//     current M1D lowerer flattens single inheritance instead, so source-level
+//     inheritance is covered.  Multiple-inheritance record layouts stay
+//     rejected.  D17 has no CALL_VIRTUAL opcode, and M1D virtual dispatch is
+//     lowered to generated class-id dispatchers rather than a CALL_VIRTUAL
+//     opcode;
+//   * NEW_ARRAY, CONSTRUCT/DESTRUCT and the other heap forms; D17 New/Delete
+//     are supported for class/struct objects (M1D-B2a).  M1D constructors and
+//     destructors lower to hidden ordinary calls, not to these opcodes.
+//     Exceptions
 //     (THROW/TRY_BEGIN/TRY_END/CATCH/CLEANUP), SWITCH, COPY/MOVE,
 //     MAKE_RECORD/EXTRACT/MAKE_ARRAY, BITCAST, FIELD/ELEM, LAND/LOR and every
 //     other D17 opcode not listed as covered above;
@@ -231,23 +260,27 @@
 //     aliases/target segments, non-print host imports and DEPENDS/cross-module
 //     linking; host::print remains integer-only;
 //   * multi-dimensional/zero-length arrays, arrays of arrays and arrays of
-//     references (the M0 lowering emits fixed 1D arrays only).  Arrays of
-//     function values are laid out as 8-byte elements by the D17 type table
-//     (the M0 checker rejects such source declarations, so this is only
-//     reachable through hand-built IR).
+//     references (the M0 lowering emits fixed 1D arrays only).  Class arrays,
+//     class-object globals by value, and class values passed/returned/copied by
+//     value remain checker rejections (M1D-B2b) and are not part of the AOT
+//     surface.  Arrays of function values are laid out as 8-byte elements by
+//     the D17 type table (the M0 checker rejects such source declarations, so
+//     this is only reachable through hand-built IR).
 //
 // Note on type/ABI shapes beyond today's M0 source lowering: the internal ABI
 // is by-value for any aggregate (struct, class or fixed array) parameter and
 // return, and TypeKind::Class is laid out like Struct.  The current M0
 // lowerer only emits struct values for signature positions and does not emit
 // array parameters/returns, but the AOT handles the D17 tables when a producer
-// does.  Class layout is covered by a hand-built D17 type-table test; array
-// signature shapes use the same aggregate ABI code path as structs and are not
-// reachable from the current M0 source lowering.  The M0 lowerer rejects
-// indirect calls whose return type is a nominal struct or an array, but plain
-// struct aggregate arguments/returns (and float/double, reference and
-// function-value signatures) are reachable through CALL_INDIRECT and use the
-// same aggregate ABI code path as direct calls.
+// does.  Class/struct layout now also comes from the M1D lowerer (flattened
+// single-inheritance fields) and its class tests; a hand-built D17 type-table
+// test covers Class layout independently.  Array signature shapes use the same
+// aggregate ABI code path as structs and are not reachable from the current M0
+// source lowering.  The M0 lowerer rejects indirect calls whose return type is
+// a nominal struct or an array, but plain struct aggregate arguments/returns
+// (and float/double, reference and function-value signatures) are reachable
+// through CALL_INDIRECT and use the same aggregate ABI code path as direct
+// calls.
 //
 // Robustness and diagnostics:
 //   * every supported instruction/access validates type ids, operand kinds,

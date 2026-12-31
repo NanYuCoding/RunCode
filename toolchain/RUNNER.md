@@ -8,7 +8,8 @@
 > D37 JIT stage 2C（x86-64 aggregate/指针/函数值/完整 M0 正例集）与
 > D37 pre-execution verifier；
 > D37 ISA / D17 RCIF1 / D39 RCS1 的格式编码、RCS1 发射与 loader/linker stage 1
-> 已实现，但 JIT 非 M0 功能、缓存、Worker 调度尚未实现。
+> 已实现；D37 VM/JIT 与 AOT 已支持 M1A-M1D-B2a 的 class/object 后端面（见 M1.md），
+> M1D-B2b class value surfaces、缓存与 Worker 调度尚未实现。
 > AOT 不经过 Runner；AOT stage 2C 由 Compiler 产出原生 x64。
 
 ## 1. 结构
@@ -54,8 +55,10 @@ JIT
 ```text
 当前 stage 1+2：读 RCS1 → target 选择 → 模块/CODE 解析 → 符号/imports →
 init 顺序 → LoadedProgram；随后 D37 verifier 可预校验，D37 VM stage 2 与
-D37 JIT stage 2C 均可执行完整 M0 正例集。
-未做：重定位应用、非 M0 JIT 功能、缓存、Worker。
+D37 JIT stage 2C 均可执行完整 M0 正例集，并支持 M1D-B2a 的 class/object
+后端面（隐藏成员函数、class-id dispatch、class-object heap new/delete）。
+未做：重定位应用、M1D-B2b class arrays/class-object globals/by-value/copy 与
+完整 vtable/typeinfo、缓存、Worker。
 ```
 
 ```text

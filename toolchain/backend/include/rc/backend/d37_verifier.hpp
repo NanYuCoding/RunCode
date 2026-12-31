@@ -1,7 +1,8 @@
 #ifndef RC_BACKEND_D37_VERIFIER_HPP
 #define RC_BACKEND_D37_VERIFIER_HPP
 
-// D37 pre-execution verifier for loaded M0 programs.
+// D37 pre-execution verifier for loaded M0 programs and the M1D class-object
+// surface (D17 New/Delete -> D37 NEW_OBJECT/DELETE).
 //
 // This pass consumes the result of load_and_link_rcs() and verifies the D37
 // instruction streams against the loaded type/constant/global/import metadata
@@ -50,8 +51,11 @@
 //   layout, ELEM_ADDR stride/element/array shape, DUP/SWAP/POP, PUSH_NULL and
 //   PUSH_CONST (including constant/type agreement), and LOAD_FUNC /
 //   CALL_INDIRECT / CALL / CALL_EXT signature, arity, argument and return
-//   types.  A statically known null address/function value used for a
-//   dereference, field/element address or indirect call is rejected.
+//   types.  NEW_OBJECT validates a struct/class object type and pushes its
+//   address; DELETE validates a pointer/reference with a statically known
+//   struct/class pointee (a statically null operand is a no-op).  A statically
+//   known null address/function value used for a dereference, field/element
+//   address or indirect call is rejected.
 //   UNREACHABLE (the M0 F1 additive trap) has a=b=0 and requires an empty
 //   evaluation stack; it ends its path with no successor and is a valid
 //   terminator (E_RUNTIME_NO_RETURN at run time).
@@ -62,16 +66,21 @@
 //   nothing; the module init list must match the Function-initialized
 //   globals.  A `main` entry candidate (when present) must take no parameters
 //   and return an integer.
-// * Unsupported non-M0 features are rejected with clear diagnostics rather
-//   than accepted: CALL_METHOD/CALL_VIRTUAL, NEW_OBJECT/NEW_ARRAY,
-//   LOAD_FIELD/STORE_FIELD/LOAD_ELEM/STORE_ELEM, TEMP_ADDR, all STATIC
-//   instructions, COPY/MOVE/DESTROY/CHECK_NULL/DELETE/SIZE_OF, inheritance,
-//   methods/nested type items, virtual/override/vtable/thread-local type
-//   flags, generic/group/pack type kinds, non-function imports, unbound host
-//   imports other than host::print, non-M0 constant kinds, and unknown
-//   opcodes.  Dynamic bounds checks (the runtime address-width limits of
-//   ELEM_ADDR and aggregate spans) remain the VM/JIT's responsibility; the
-//   verifier checks every statically known layout/stride/field/pointee fact.
+// * Unsupported features are rejected with clear diagnostics rather than
+//   accepted: CALL_METHOD/CALL_VIRTUAL and NEW_ARRAY (NEW_OBJECT/DELETE are
+//   supported for struct/class aggregates; DELETE accepts a statically null
+//   operand), LOAD_FIELD/STORE_FIELD/LOAD_ELEM/STORE_ELEM, TEMP_ADDR, all
+//   STATIC instructions, COPY/MOVE/DESTROY/CHECK_NULL/SIZE_OF, inheritance
+//   carried in a D17 base type id, method/nested type items inside struct/class
+//   records, virtual/override/vtable/thread-local type flags, generic/group/pack
+//   type kinds, non-function imports, unbound host imports other than
+//   host::print, non-M0 constant kinds, and unknown opcodes.  D17 Method type
+//   records may still appear as function-value signatures, but CALL_METHOD/
+//   CALL_VIRTUAL remain rejected; M1D source-level methods lower to hidden
+//   free functions and are covered.  Dynamic bounds checks (the runtime
+//   address-width limits of ELEM_ADDR and aggregate spans) remain the VM/JIT's
+//   responsibility; the verifier checks every statically known
+//   layout/stride/field/pointee fact.
 //
 // The verifier does not reuse or call the VM/JIT type analyses; it derives
 // the checks above directly from the D37 instruction stream and the loaded
