@@ -1,0 +1,13 @@
+class C {
+    int x;
+    public {
+        C() : x(1) { }
+    }
+}
+
+int main() {
+    C[2] a;
+    C[2] b;
+    b = a;
+    return 0;
+}

@@ -43,6 +43,24 @@ bool is_supported_scalar_type(const TypePtr& type) {
     }
 }
 
+// M1D-B2b: a fixed one-dimensional array of class objects. Supported only as
+// a local or module-scope object; the class-element D17 record carries the
+// physical (virtual class-id included) layout used as the array stride.
+bool is_class_object_array_type(const TypePtr& type) {
+    return type && type->kind == TypeKind::Array && type->element &&
+           type->element->kind == TypeKind::Class;
+}
+
+// Class-array storage uses the non-const class record, exactly like a single
+// class object (see collect_globals/lower_class_local). Constructors and
+// destructors always receive C*; declared constness is enforced by the checker
+// on every element/field/method use and never changes the physical storage.
+TypePtr class_object_array_storage_type(const TypePtr& type) {
+    if (!is_class_object_array_type(type)) return type;
+    TypePtr element = makeClassType(type->element->name);
+    return makeArray(std::move(element), type->array_size);
+}
+
 bool is_numeric_scalar(const TypePtr& type) {
     if (!is_supported_scalar_type(type)) return false;
     return type->kind != TypeKind::Bool;
@@ -723,6 +741,12 @@ private:
     struct DestructionEntry {
         std::uint64_t slot = 0;
         std::string class_name;
+        // M1D-B2b: a class array registers one entry for the whole array.
+        // array_count == 0 is a single class object; a positive value is the
+        // number of elements, destroyed from array_count-1 down to 0. The
+        // element address is slot + element * physical class record size,
+        // emitted as ADDR_LOCAL + constant index + ADDR_ELEM.
+        std::uint64_t array_count = 0;
     };
     bool collect_class_members();
     // M1D-B1: virtual-dispatch metadata. Every class in a single-inheritance
@@ -760,6 +784,21 @@ private:
     bool lower_delete_expression(const ExprPtr& expression);
     bool emit_pure_virtual_trap(const SourceLocation& location);
     bool lower_class_local(const VariableDeclPtr& var);
+    // M1D-B2b fixed-size local arrays of class objects.
+    bool lower_class_array_local(const VariableDeclPtr& var);
+    // Emit the default construction of one class-array element whose address
+    // is root + constant element index. Uses the declaration's checker-selected
+    // constructor when one was chosen, otherwise the implicit default/base
+    // constructor chain, mirroring lower_class_local for a single object.
+    bool emit_class_array_element_constructor(
+        const VariableDeclPtr& var, const std::string& class_name,
+        const AddressRoot& root, std::uint64_t element_index,
+        const SourceLocation& location);
+    // Store the most-derived class id into one class-array element.
+    bool emit_class_id_store_array_element(const std::string& class_name,
+                                           const AddressRoot& root,
+                                           std::uint64_t element_index,
+                                           const SourceLocation& location);
     bool lower_this_expression(const ExprPtr& expression);
     bool lower_method_call(const ExprPtr& expression);
     bool emit_bound_argument(const ExprPtr& argument, bool present,
@@ -887,6 +926,10 @@ private:
     // write its most-derived class id. Destructor-at-exit is not represented
     // by the current init-only module lifecycle.
     bool emit_runtime_class_global_initializer(const GlobalEntry& global);
+    // M1D-B2b: default-construct every element of a module-scope class array
+    // in the hidden init function, in source (index) order. There is no
+    // destructor-at-exit pass in the current module lifecycle.
+    bool emit_runtime_class_array_global_initializer(const GlobalEntry& global);
     bool lower_statement(const StmtPtr& statement);
     bool lower_local(const VariableDeclPtr& var);
     bool lower_expression(const ExprPtr& expression);
@@ -2873,13 +2916,38 @@ bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
                             describe_type(expression->rhs->type) +
                             ", which is not an integer type in this pass");
         }
+        // M1D-B2b: class-array local/global storage uses the non-const class
+        // record (constructors receive C*), while the checker-visible element
+        // type may be const-qualified. ADDR_ELEM must name the storage element
+        // type so the verifier sees base pointer(Array(non-const C)) and
+        // element type non-const C agree. Const enforcement stays with the
+        // checker; a const element address is cast back to the visible
+        // pointer(const C) type below so downstream D17 ids stay consistent.
+        TypePtr address_element_type = base_type->element;
+        if (is_class_object_array_type(base_type)) {
+            address_element_type = makeClassType(base_type->element->name);
+        }
         const std::uint64_t element_type_id =
-            value_type_id(base_type->element);
+            value_type_id(address_element_type);
         if (failed_) return false;
         const std::uint64_t pointer_type_id =
             intern_pointer_type(element_type_id);
         if (failed_) return false;
         emit(rcif::Opcode::AddrElem, pointer_type_id);
+        if (is_class_object_array_type(base_type) &&
+            base_type->element && base_type->element->is_const) {
+            // Storage is the non-const class record. Give the checker-visible
+            // const element pointer back to every consumer (member/method/
+            // address-of/load) with a no-op pointer cast so all downstream
+            // D17 type ids stay consistent with the expression type.
+            const std::uint64_t visible_element_id =
+                value_type_id(base_type->element);
+            if (failed_) return false;
+            const std::uint64_t visible_pointer_id =
+                intern_pointer_type(visible_element_id);
+            if (failed_) return false;
+            emit(rcif::Opcode::Cast, visible_pointer_id);
+        }
         return !failed_;
     }
     if (expression->kind == ExprKind::Member) {
@@ -3084,6 +3152,12 @@ bool Lowerer::collect_globals() {
             // on every use, while constructors/destructors always receive a
             // non-const C*.
             storage_type = makeClassType(decl.type->name);
+        }
+        if (!reference_global && is_class_object_array_type(decl.type)) {
+            // M1D-B2b: class arrays use the non-const class element record for
+            // the same reason as a single class object; the checker enforces
+            // element constness on every use.
+            storage_type = class_object_array_storage_type(decl.type);
         }
         if (!is_value_type(storage_type)) {
             return fail(decl.location,
@@ -4211,8 +4285,10 @@ bool Lowerer::compute_sizeof_type_impl(const TypePtr& type,
         // M1D-B1: a virtual-layout class has a hidden class-id field in its
         // D17 record, but checker-visible sizeof stays the checker class size
         // (the AST interpreter's sizeof) so virtual programs keep cross-path
-        // parity. No class arrays or by-value class copies exist yet, so the
-        // larger physical record is never exposed as an array stride.
+        // parity. M1D-B2b class arrays are laid out by the D17 array record
+        // using the physical class record (hidden id included) as their
+        // ADDR_ELEM stride; sizeof(C[N]) remains the checker-visible logical
+        // size * count and is not used as the element stride.
         if (class_has_virtual_layout(type->name)) {
             size = class_decl->size;
             align = class_decl->align;
@@ -4740,6 +4816,9 @@ bool Lowerer::build_tables() {
             if (global.decl->type &&
                 global.decl->type->kind == TypeKind::Class) {
                 global.type = makeClassType(global.decl->type->name);
+            } else if (is_class_object_array_type(global.decl->type)) {
+                global.type =
+                    class_object_array_storage_type(global.decl->type);
             } else {
                 global.type = global.decl->type;
             }
@@ -4763,6 +4842,28 @@ bool Lowerer::build_tables() {
                             "class-object global '" + global.name +
                                 "' has an initializer expression; class globals "
                                 "must use direct construction");
+            }
+            mark_runtime();
+            continue;
+        }
+        if (!global.reference &&
+            is_class_object_array_type(global.decl->type)) {
+            // M1D-B2b: every element of a module-scope class array is
+            // default-constructed by the hidden init function in source
+            // (index) order. The array is always runtime-initialized even with
+            // no initializer expression.
+            if (global.decl->init) {
+                return fail(global.decl->location,
+                            "class array global '" + global.name +
+                                "' has an initializer expression; class arrays "
+                                "support only default construction of every "
+                                "element");
+            }
+            if (global.decl->has_ctor_init) {
+                return fail(global.decl->location,
+                            "class array global '" + global.name +
+                                "' has constructor arguments; class arrays do "
+                                "not take constructor arguments");
             }
             mark_runtime();
             continue;
@@ -5379,6 +5480,10 @@ bool Lowerer::lower_dispatcher(const FunctionEntry& entry) {
 }
 
 bool Lowerer::emit_runtime_global_initializer(const GlobalEntry& global) {
+    if (!global.reference && global.decl->type &&
+        is_class_object_array_type(global.decl->type)) {
+        return emit_runtime_class_array_global_initializer(global);
+    }
     if (!global.reference && global.type &&
         global.type->kind == TypeKind::Class) {
         return emit_runtime_class_global_initializer(global);
@@ -5554,6 +5659,56 @@ bool Lowerer::emit_runtime_class_global_initializer(const GlobalEntry& global) {
     if (!emit_class_id_store_global(cls->name, global.symbol_id,
                                     global.decl->location)) {
         return false;
+    }
+    return !failed_;
+}
+
+bool Lowerer::emit_runtime_class_array_global_initializer(
+    const GlobalEntry& global) {
+    if (!is_class_object_array_type(global.decl->type)) {
+        return fail(global.decl->location,
+                    "internal lowering error: global '" + global.name +
+                        "' is not a class array");
+    }
+    const ClassDecl* cls = direct_class_decl(global.decl->type->element);
+    if (!cls) {
+        return fail(global.decl->location,
+                    "class array global '" + global.name +
+                        "' has unknown class type " +
+                        describe_type(global.decl->type->element));
+    }
+    if (global.decl->init) {
+        return fail(global.decl->location,
+                    "class array global '" + global.name +
+                        "' has an initializer expression; class arrays support "
+                        "only default construction of every element");
+    }
+    if (global.decl->has_ctor_init) {
+        return fail(global.decl->location,
+                    "class array global '" + global.name +
+                        "' has constructor arguments; class arrays do not take "
+                        "constructor arguments");
+    }
+    if (global.decl->type->array_size <= 0) {
+        return fail(global.decl->location,
+                    "class array global '" + global.name +
+                        "' has no fixed positive element count");
+    }
+    AddressRoot root;
+    root.is_global = true;
+    root.symbol_id = global.symbol_id;
+    root.type = class_object_array_storage_type(global.decl->type);
+    const std::uint64_t count =
+        static_cast<std::uint64_t>(global.decl->type->array_size);
+    for (std::uint64_t i = 0; i < count; ++i) {
+        if (!emit_class_array_element_constructor(global.decl, cls->name, root,
+                                                  i, global.decl->location)) {
+            return false;
+        }
+        if (!emit_class_id_store_array_element(cls->name, root, i,
+                                               global.decl->location)) {
+            return false;
+        }
     }
     return !failed_;
 }
@@ -6230,6 +6385,9 @@ bool Lowerer::lower_local(const VariableDeclPtr& var) {
     }
     if (var->type && var->type->kind == TypeKind::Class) {
         return lower_class_local(var);
+    }
+    if (is_class_object_array_type(var->type)) {
+        return lower_class_array_local(var);
     }
     if (var->type && var->type->kind == TypeKind::Reference) {
         if (var->type->is_rvalue) {
@@ -7228,6 +7386,184 @@ bool Lowerer::lower_class_local(const VariableDeclPtr& var) {
     return true;
 }
 
+// M1D-B2b: default-construct one element of a local class array whose storage
+// root is `root` and whose compile-time element index is `element_index`. The
+// per-element code mirrors lower_class_local: the checker-selected
+// constructor (normally the zero-argument one) wins; otherwise the implicit
+// base/default chain runs because the array storage was already zeroed.
+bool Lowerer::emit_class_array_element_constructor(
+    const VariableDeclPtr& var, const std::string& class_name,
+    const AddressRoot& root, std::uint64_t element_index,
+    const SourceLocation& location) {
+    const ClassDecl* cls = class_decl_by_name(class_name);
+    if (!cls) {
+        return fail(location,
+                    "class array element has unknown class type " + class_name);
+    }
+    AddressStep step;
+    step.kind = AddressStep::Kind::Element;
+    step.index = element_index;
+    const std::vector<AddressStep> path{step};
+    const TypePtr object_pointer = makePointer(makeClassType(class_name));
+    auto emit_receiver =
+        [&](const TypePtr& target,
+            const SourceLocation& target_location) -> bool {
+        if (!emit_path_address(root, path)) return false;
+        if (!same_value_type(object_pointer, target)) {
+            if (!convert_to(object_pointer, target, target_location)) {
+                return false;
+            }
+        }
+        return !failed_;
+    };
+
+    if (var->constructor) {
+        auto entry_found = member_entry_by_decl_.find(var->constructor.get());
+        if (entry_found == member_entry_by_decl_.end()) {
+            return fail(location,
+                        "constructor of class '" + cls->name +
+                            "' has no M1D lowering entry");
+        }
+        const FunctionEntry& entry = entries_[entry_found->second];
+        const FunctionDecl& ctor = *var->constructor;
+        if (var->ctor_args.size() > ctor.params.size()) {
+            return fail(location,
+                        "too many constructor arguments for class '" +
+                            cls->name + "'");
+        }
+        if (!emit_receiver(class_this_type(cls->name, false), location)) {
+            return false;
+        }
+        const std::string label = cls->name + "::" + cls->short_name;
+        for (std::size_t i = 0; i < ctor.params.size(); ++i) {
+            const bool present =
+                i < var->ctor_args.size() && var->ctor_args[i] != nullptr &&
+                !(i < var->ctor_arg_present.size() &&
+                  var->ctor_arg_present[i] == 0);
+            if (!emit_bound_argument(present ? var->ctor_args[i] : nullptr,
+                                     present, ctor.params[i], label, i)) {
+                return false;
+            }
+        }
+        emit(rcif::Opcode::Call, 0,
+             {rcif::Operand::symbol_id(entry.symbol_id)});
+        return !failed_;
+    }
+    if (var->has_ctor_init) {
+        return fail(location,
+                    "class array '" + var->name +
+                        "' has constructor arguments but no selected "
+                        "constructor");
+    }
+    return emit_default_constructor_call(cls->name, emit_receiver, location);
+}
+
+bool Lowerer::emit_class_id_store_array_element(
+    const std::string& class_name, const AddressRoot& root,
+    std::uint64_t element_index, const SourceLocation& location) {
+    if (!class_has_virtual_layout(class_name)) return true;
+    const std::uint64_t id = class_id_of(class_name);
+    const TypePtr long_type = makeScalar(TypeKind::Long);
+    const std::uint64_t long_type_id = intern_scalar_type(long_type);
+    if (failed_) return false;
+    const std::uint64_t pointer_type_id =
+        intern_pointer_type(long_type_id);
+    if (failed_) return false;
+    const std::uint64_t constant_id =
+        intern_i64_constant(long_type, static_cast<std::int64_t>(id));
+    if (failed_) return false;
+    emit(rcif::Opcode::Const, long_type_id,
+         {rcif::Operand::const_id(constant_id)});
+    AddressStep step;
+    step.kind = AddressStep::Kind::Element;
+    step.index = element_index;
+    if (!emit_path_address(root, {step})) return false;
+    emit(rcif::Opcode::AddrField, pointer_type_id,
+         {rcif::Operand::immediate(0)});
+    emit(rcif::Opcode::Store, 0);
+    (void)location;
+    return !failed_;
+}
+
+bool Lowerer::lower_class_array_local(const VariableDeclPtr& var) {
+    if (!is_class_object_array_type(var->type)) return false;
+    if (class_local_unsafe_context_) {
+        return fail(var->location,
+                    "class array local '" + var->name +
+                        "' is declared in an unbraced conditional/loop body or "
+                        "switch case; M1D-B2b requires class local declarations "
+                        "to be direct statements of a block, function body or "
+                        "for-init so the destructor scope is represented");
+    }
+    const ClassDecl* cls = direct_class_decl(var->type->element);
+    if (!cls) {
+        return fail(var->location,
+                    "class array local '" + var->name +
+                        "' has unknown class type " +
+                        describe_type(var->type->element));
+    }
+    if (var->init) {
+        return fail(var->location,
+                    "class array local '" + var->name +
+                        "' has an initializer expression; class arrays support "
+                        "only default construction of every element");
+    }
+    if (var->has_ctor_init) {
+        return fail(var->location,
+                    "class array local '" + var->name +
+                        "' has constructor arguments; class arrays do not take "
+                        "constructor arguments");
+    }
+    if (var->type->array_size <= 0) {
+        return fail(var->location,
+                    "class array local '" + var->name +
+                        "' has no fixed positive element count");
+    }
+
+    const TypePtr storage_type =
+        class_object_array_storage_type(var->type);
+    const std::uint64_t slot = local_count_;
+    ++local_count_;
+    AddressRoot root;
+    root.is_global = false;
+    root.slot = slot;
+    root.type = storage_type;
+    if (!emit_zero_aggregate(root, storage_type, {}, var->location)) {
+        return false;
+    }
+    const std::uint64_t count =
+        static_cast<std::uint64_t>(var->type->array_size);
+    for (std::uint64_t i = 0; i < count; ++i) {
+        if (!emit_class_array_element_constructor(var, cls->name, root, i,
+                                                  var->location)) {
+            return false;
+        }
+        if (!emit_class_id_store_array_element(cls->name, root, i,
+                                               var->location)) {
+            return false;
+        }
+    }
+
+    LocalSlot local;
+    local.type = storage_type;
+    local.slot = slot;
+    declare_local(var->name, local);
+
+    if (class_has_destructor_chain(cls->name)) {
+        if (destruction_scopes_.empty()) {
+            return fail(var->location,
+                        "internal lowering error: no active scope for class "
+                        "array local '" + var->name + "'");
+        }
+        DestructionEntry entry;
+        entry.slot = slot;
+        entry.class_name = var->type->element->name;
+        entry.array_count = count;
+        destruction_scopes_.back().push_back(std::move(entry));
+    }
+    return true;
+}
+
 bool Lowerer::class_has_destructor_chain(const std::string& class_name) const {
     std::string current = class_name;
     for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
@@ -7254,40 +7590,64 @@ bool Lowerer::emit_destructor_call(const DestructionEntry& entry,
     const std::uint64_t pointer_type_id =
         intern_pointer_type(class_type_id);
     if (failed_) return false;
-    // M1D-A destruction chain: the most-derived destructor body first, then
-    // each base destructor body (mirrors the interpreter's destructor_chain).
-    std::string current = entry.class_name;
-    for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
-        const ClassDecl* cls = class_decl_by_name(current);
-        if (!cls) {
-            return fail(location,
-                        "internal lowering error: unknown class '" + current +
-                            "' in destructor chain");
-        }
-        // A pure virtual destructor has no body and no hidden entry; only
-        // concrete destructor bodies participate in the local destruction
-        // chain (virtual destructor dispatch through delete is M1D-B2).
-        if (cls->dtor && !cls->dtor->is_pure && cls->dtor->has_body) {
-            auto entry_found = member_entry_by_decl_.find(cls->dtor.get());
-            if (entry_found == member_entry_by_decl_.end()) {
+    // M1D-B2b: a class array registers one entry for the whole array. Its
+    // elements are destroyed in reverse index order; each element runs the
+    // same static most-derived-first destruction chain as a single object.
+    const std::uint64_t count =
+        entry.array_count == 0 ? 1 : entry.array_count;
+    for (std::uint64_t ordinal = count; ordinal > 0; --ordinal) {
+        const std::uint64_t element_index = ordinal - 1;
+        // M1D-A destruction chain: the most-derived destructor body first,
+        // then each base destructor body (mirrors the interpreter's chain).
+        std::string current = entry.class_name;
+        for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
+            const ClassDecl* cls = class_decl_by_name(current);
+            if (!cls) {
                 return fail(location,
-                            "destructor of class '" + current +
-                                "' has no M1D lowering entry");
+                            "internal lowering error: unknown class '" +
+                                current + "' in destructor chain");
             }
-            const FunctionEntry& dtor_entry = entries_[entry_found->second];
-            emit(rcif::Opcode::AddrLocal, pointer_type_id,
-                 {rcif::Operand::immediate(entry.slot)});
-            const TypePtr from = makePointer(makeClassType(entry.class_name));
-            const TypePtr to = makePointer(makeClassType(current));
-            if (!same_value_type(from, to)) {
-                if (!convert_to(from, to, location)) return false;
+            // A pure virtual destructor has no body and no hidden entry; only
+            // concrete destructor bodies participate in the local destruction
+            // chain (virtual destructor dispatch through delete is M1D-B2).
+            if (cls->dtor && !cls->dtor->is_pure && cls->dtor->has_body) {
+                auto entry_found =
+                    member_entry_by_decl_.find(cls->dtor.get());
+                if (entry_found == member_entry_by_decl_.end()) {
+                    return fail(location,
+                                "destructor of class '" + current +
+                                    "' has no M1D lowering entry");
+                }
+                const FunctionEntry& dtor_entry =
+                    entries_[entry_found->second];
+                if (entry.array_count == 0) {
+                    emit(rcif::Opcode::AddrLocal, pointer_type_id,
+                         {rcif::Operand::immediate(entry.slot)});
+                } else {
+                    AddressRoot root;
+                    root.is_global = false;
+                    root.slot = entry.slot;
+                    root.type = makeArray(
+                        makeClassType(entry.class_name),
+                        static_cast<std::int64_t>(entry.array_count));
+                    AddressStep step;
+                    step.kind = AddressStep::Kind::Element;
+                    step.index = element_index;
+                    if (!emit_path_address(root, {step})) return false;
+                }
+                const TypePtr from =
+                    makePointer(makeClassType(entry.class_name));
+                const TypePtr to = makePointer(makeClassType(current));
+                if (!same_value_type(from, to)) {
+                    if (!convert_to(from, to, location)) return false;
+                }
+                emit(rcif::Opcode::Call, 0,
+                     {rcif::Operand::symbol_id(dtor_entry.symbol_id)});
+                if (failed_) return false;
             }
-            emit(rcif::Opcode::Call, 0,
-                 {rcif::Operand::symbol_id(dtor_entry.symbol_id)});
-            if (failed_) return false;
+            if (!cls->has_base) break;
+            current = cls->base_name;
         }
-        if (!cls->has_base) break;
-        current = cls->base_name;
     }
     return !failed_;
 }

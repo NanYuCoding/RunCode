@@ -1,0 +1,9 @@
+class C {
+    int x;
+}
+
+class H {
+    C[2] a;
+}
+
+int main() { return 0; }

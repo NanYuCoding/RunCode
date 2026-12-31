@@ -3,8 +3,9 @@
 // Every positive case is compiled by the real compiler and executed by the
 // AST interpreter; negative cases assert the stable diagnostic code. M1D-B1
 // removed the M1D-A virtual lowering guard, so the former emit-rcif rejection
-// cases now pin still-rejected M1D-B2 forms (new/delete, class arrays and
-// copy-initialized class globals) at the same unit count.
+// cases now pin still-rejected M1D-B2 forms (new/delete and class-array copy
+// initialization) at the same unit count. M1D-B2b separately covers class
+// arrays as local/module-scope variables.
 
 #include "rc/compiler/compiler.hpp"
 #include "rc/compiler/rcif_lowering.hpp"
@@ -652,12 +653,15 @@ int run_unit_cases() {
         {"m1c_new_array_arguments_still_rejected",
          "int main() { int* p = new int[2](1); delete p; return 0; }",
          false, 0, "E_PARSE_UNSUPPORTED_OPERATOR"},
+        // M1D-B2b now accepts class arrays as local/global variables; class
+        // array copy initialization stays rejected (there is no whole-array
+        // value/copy ABI).
         {"m1c_class_array_still_rejected",
-         "class C { int x; } int main() { C[2] a; return 0; }",
-         false, 0, "E_SEMA_CLASS_TYPE"},
+         "class C { int x; } int main() { C[2] a = { }; return 0; }",
+         false, 0, "E_SEMA_CLASS_INIT"},
         {"m1c_class_global_array_still_rejected",
-         "class C { int x; } C[2] g; int main() { return 0; }",
-         false, 0, "E_SEMA_CLASS_GLOBAL"},
+         "class C { int x; } C[2] g = { }; int main() { return 0; }",
+         false, 0, "E_SEMA_CLASS_INIT"},
     };
 
     for (const TestCase& test : cases) {

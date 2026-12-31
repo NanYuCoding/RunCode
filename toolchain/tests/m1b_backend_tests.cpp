@@ -942,9 +942,11 @@ int main(int argc, char** argv) {
         {"m1b_class_field",
          "class C { int x; } class D { C c; } int main() { return 0; }",
          "E_SEMA_CLASS_FIELD"},
+        // M1D-B2b accepts default-constructed class array globals; copy
+        // initialization of a class array remains rejected.
         {"m1b_class_global_array",
-         "class C { int x; } C[2] g; int main() { return 0; }",
-         "E_SEMA_CLASS_GLOBAL"},
+         "class C { int x; } C[2] g = { }; int main() { return 0; }",
+         "E_SEMA_CLASS_INIT"},
         {"m1b_class_copy",
          "class C { int x; } int main() { C c; C d = c; return 0; }",
          "E_SEMA_CLASS_INIT"},

@@ -27,6 +27,18 @@
 // calls. Member access and `this` use the ordinary address/load/store/call
 // instructions. No new D17/D37 opcode or runtime ABI is introduced.
 //
+// M1D-B2b adds fixed-size class-object arrays as local and module-scope
+// variables (`C[N] a` / `C a[N]`). The D17 array record names the physical
+// class record (the virtual hidden class-id field included) as its element, so
+// ADDR_ELEM uses the physical class stride. Every element is default-
+// constructed in index order (selected zero-argument constructor, otherwise
+// the implicit default/base chain), and each element gets the most-derived
+// class-id store for virtual dispatch. A local class array registers one
+// scope-destruction entry; at scope exit its elements run the existing static
+// destructor chain in reverse index order. Class arrays have no array ABI:
+// no whole-array value, copy initialization/assignment, array constructor
+// arguments, fields, parameters, returns or `new C[n]`.
+//
 // Entry point:
 //   bool lower_to_rcif(const Program&, const HostTable&, RcifFile&, Diagnostics&);
 //
@@ -491,8 +503,10 @@
 // ----------------
 // Top-level Program Variable declarations whose checked type is a supported
 // scalar, enum, nominal-scalar, pointer, function value, base-pointer nominal,
-// struct, class object or fixed one-dimensional array become globals. The
-// parser has already
+// struct, class object, fixed one-dimensional array (including a fixed array of
+// class objects) become globals. Class arrays are always runtime-initialized:
+// the hidden init function default-constructs every element in index order.
+// The parser has already
 // qualified a global name with its namespace, and namespaces are flattened into
 // the Program, so "all functions and namespaces can see a global" means the
 // checker resolved the name to that fully qualified global; name resolution
@@ -521,7 +535,9 @@
 // no initializer expression: the hidden init function zeroes the aggregate and
 // then runs the selected (or implicit default) constructor against the global
 // address in source order, storing the most-derived class id after the
-// constructor chain. Class globals have no '=' copy initialization and no
+// constructor chain. Module-scope class arrays follow the same rule with a
+// per-element construction loop (index order, compile-time count); they have no
+// destructor-at-exit pass. Class globals have no '=' copy initialization and no
 // destructor-at-exit hook (the module lifecycle has no teardown phase).
 //
 // Hidden module global-init function convention:

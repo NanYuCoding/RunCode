@@ -528,6 +528,12 @@ struct Interpreter::Impl {
     std::shared_ptr<Cell> object_cell_from_this() const;
     std::shared_ptr<Cell> construct_class_object(const VariableDeclPtr& variable,
                                                  bool register_destructor = true);
+    // M1D-B2b: one local/global class-array element, default-constructed with
+    // the constructor selected for the declaration (or the implicit default
+    // chain). Array elements never take constructor arguments.
+    std::shared_ptr<Cell> construct_class_array_element(
+        TypePtr element_type, const FunctionDeclPtr& selected_ctor,
+        bool register_destructor);
     // M1D-B2a heap new/delete.
     bool class_has_virtual_destructor(const std::string& class_name) const;
     Value eval_new(const ExprPtr& expr);
@@ -1209,6 +1215,56 @@ std::shared_ptr<Cell> Interpreter::Impl::construct_class_object(
             entry.object = object_cell;
             entry.destructors = std::move(destructors);
             entry.class_name = type->name;
+            destruction_scopes_.back().push_back(std::move(entry));
+        }
+    }
+    return object_cell;
+}
+
+std::shared_ptr<Cell> Interpreter::Impl::construct_class_array_element(
+    TypePtr element_type, const FunctionDeclPtr& selected_ctor,
+    bool register_destructor) {
+    if (!element_type || element_type->kind != TypeKind::Class) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "class array element has no class type");
+    }
+    auto class_it = classes_.find(element_type->name);
+    if (class_it == classes_.end()) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "unknown class type '" + element_type->name + "'");
+    }
+    auto object_cell = make_cell(default_value(element_type));
+    Value this_value;
+    this_value.type = makePointer(makeClassType(element_type->name));
+    this_value.kind = ValueKind::Pointer;
+    this_value.cell = object_cell;
+    auto this_cell = make_cell(this_value);
+
+    if (selected_ctor) {
+        // Class array declarations have no constructor argument list; the
+        // checker-selected constructor is the zero-argument/default one. The
+        // empty argument vectors let call_constructor_with_args validate that
+        // every parameter is actually defaulted.
+        std::vector<ExprPtr> no_args;
+        std::vector<unsigned char> no_present;
+        call_constructor_with_args(selected_ctor, no_args, no_present, this_cell);
+    } else {
+        call_default_constructor(class_it->second, this_cell,
+                                 element_type->name);
+    }
+
+    if (register_destructor) {
+        std::vector<FunctionDeclPtr> destructors =
+            destructor_chain(element_type->name);
+        if (!destructors.empty()) {
+            if (destruction_scopes_.empty()) {
+                fail("E_RUNTIME_SCOPE",
+                     "no active local scope for class array element");
+            }
+            DestructionEntry entry;
+            entry.object = object_cell;
+            entry.destructors = std::move(destructors);
+            entry.class_name = element_type->name;
             destruction_scopes_.back().push_back(std::move(entry));
         }
     }
@@ -2354,6 +2410,28 @@ void Interpreter::Impl::eval_statement(const StmtPtr& stmt) {
             declare_local(stmt->var->name, cell);
             break;
         }
+        if (stmt->var->type && stmt->var->type->kind == TypeKind::Array &&
+            stmt->var->type->element &&
+            stmt->var->type->element->kind == TypeKind::Class) {
+            if (stmt->var->init || stmt->var->has_ctor_init) {
+                fail("E_RUNTIME_INIT",
+                     "class arrays cannot be copy-initialized with '=' or "
+                     "given constructor arguments");
+            }
+            // Construct every element in declaration (index) order. Each
+            // element registers its own destructor entry, so pop_scope's
+            // reverse walk destroys the array in reverse index order.
+            Value value = default_value(stmt->var->type);
+            if (value.kind == ValueKind::Array && value.array) {
+                const TypePtr& element_type = stmt->var->type->element;
+                for (std::size_t i = 0; i < value.array->elements.size(); ++i) {
+                    value.array->elements[i] = construct_class_array_element(
+                        element_type, stmt->var->constructor, true);
+                }
+            }
+            declare_local(stmt->var->name, make_cell(std::move(value)));
+            break;
+        }
         if (stmt->var->type && stmt->var->type->kind == TypeKind::Reference) {
             if (!stmt->var->init) {
                 fail("E_RUNTIME_REFERENCE", "reference variable has no initializer");
@@ -2586,6 +2664,30 @@ void Interpreter::Impl::initialize_globals() {
     // sees every earlier global (including an earlier reference alias) in the
     // same order the D17 hidden module init function uses.
     for (const VariableDeclPtr& variable : globals_order_) {
+        if (variable->type && variable->type->kind == TypeKind::Array &&
+            variable->type->element &&
+            variable->type->element->kind == TypeKind::Class) {
+            // Module-scope class arrays: default-construct every element in
+            // index order at the declaration point. No destructor registration
+            // (the module lifecycle has no teardown hook).
+            if (variable->init || variable->has_ctor_init) {
+                fail("E_RUNTIME_INIT",
+                     "class arrays cannot be copy-initialized with '=' or "
+                     "given constructor arguments");
+            }
+            auto global_it = globals_.find(variable->name);
+            if (global_it != globals_.end() && global_it->second &&
+                global_it->second->value.kind == ValueKind::Array &&
+                global_it->second->value.array) {
+                Value& value = global_it->second->value;
+                const TypePtr& element_type = variable->type->element;
+                for (std::size_t i = 0; i < value.array->elements.size(); ++i) {
+                    value.array->elements[i] = construct_class_array_element(
+                        element_type, variable->constructor, false);
+                }
+            }
+            continue;
+        }
         if (variable->type && variable->type->kind == TypeKind::Class) {
             // No destructor registration: the current module lifecycle has no
             // exit/finalization hook (the D17 hidden init function has no

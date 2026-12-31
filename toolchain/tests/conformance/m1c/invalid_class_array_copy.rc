@@ -1,0 +1,8 @@
+class C {
+    int x;
+}
+
+int main() {
+    C[2] a = { };
+    return 0;
+}

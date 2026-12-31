@@ -69,6 +69,11 @@ private:
     TypePtr parse_type_head();
     TypePtr parse_base_type();
     TypePtr parse_type_suffix(TypePtr base);
+    // M1D-B2b: C-style array suffix on a declared name (`C a[2]`). Applied
+    // after the identifier is consumed, before an initializer or constructor
+    // argument list. Only `[...]` declarator suffixes are accepted here; the
+    // existing type suffixes (pointer/reference/function) stay prefix-only.
+    TypePtr parse_declarator_array_suffix(TypePtr base);
     TypePtr parse_new_type();
     TypePtr parse_new_type_suffix(TypePtr base);
 

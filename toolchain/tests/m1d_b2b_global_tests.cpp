@@ -11,9 +11,10 @@
 // argument constructors, constructors reading earlier globals, global
 // pointer/reference aliases to the object, field mutation identity, virtual
 // dispatch and const class globals. The object is constructed exactly once in
-// the hidden module init function in source order. Class arrays, class copies,
-// class-by-value parameters/returns/fields and class-object destructor-at-exit
-// remain outside this slice.
+// the hidden module init function in source order. Class array variables are
+// covered by rc_m1d_b2b_arrays_tests; class copies, by-value
+// parameters/returns/fields and class-object destructor-at-exit remain outside
+// this slice.
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/d37_verifier.hpp"
 #include "rc/backend/rcs_emitter.hpp"
@@ -646,8 +647,8 @@ int main(int argc, char** argv) {
          R"RC(class C { int x; } C g = { }; int main() { return 0; })RC",
          "E_SEMA_CLASS_INIT"},
         {"m1dbg_class_global_array_rejected",
-         R"RC(class C { int x; } C[2] g; int main() { return 0; })RC",
-         "E_SEMA_CLASS_GLOBAL"},
+         R"RC(class C { int x; } C[2] g = { }; int main() { return 0; })RC",
+         "E_SEMA_CLASS_INIT"},
         {"m1dbg_class_parameter_by_value_rejected",
          R"RC(class C { int x; } int f(C c) { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_PARAM"},
@@ -661,8 +662,8 @@ int main(int argc, char** argv) {
          R"RC(class C { int x; } int main() { C c; C d = c; return 0; })RC",
          "E_SEMA_CLASS_INIT"},
         {"m1dbg_class_local_array_rejected",
-         R"RC(class C { int x; } int main() { C[2] a; return 0; })RC",
-         "E_SEMA_CLASS_TYPE"},
+         R"RC(class C { int x; } int main() { C[2] a = { }; return 0; })RC",
+         "E_SEMA_CLASS_INIT"},
     };
     for (const CompileErrorCase& test : compile_errors) {
         run_compile_error_case(test);
