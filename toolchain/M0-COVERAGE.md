@@ -2,7 +2,7 @@
 
 Scope: the 69 rule IDs defined by `**规则 RC-...**` headings in
 `language/spec/*.md`, audited against `toolchain/MVP.md`,
-`toolchain/tests/conformance/m0/manifest.tsv`, the 283 fixture files in
+`toolchain/tests/conformance/m0/manifest.tsv`, the 299 fixture files in
 `toolchain/tests/conformance/m0/`, and `toolchain/tests/m0_tests.cpp`.
 Implementation claims were checked in `toolchain/compiler/src/lexer.cpp`,
 `parser.cpp`, `checker.cpp`, and `toolchain/runner/src/interpreter.cpp`.
@@ -32,11 +32,11 @@ surface. The M0 `class_unsupported` regression and the `M0-SCOPE
 invalid_class.rc` manifest row/fixture were retired. M0 F1 then restored the
 MVP §6 fallthrough runtime error: non-void functions that can reach their
 implicit end compile, and the reached implicit end raises E_RUNTIME_NO_RETURN.
-The current M0 counts are **424** regressions and **301** conformance rows
-(283 fixture files; 149 M0 positives: 148 run + 1 check). M0 semantics are
+The current M0 counts are **456** regressions and **317** conformance rows
+(299 fixture files; 161 M0 positives: 160 run + 1 check). M0 semantics are
 otherwise unchanged; the added rows are H1/H2/H3 namespace/lookup, F2
 assignment-expression, M0 F1 fallthrough, and the M0 audit validation
-M4/M5/M6/M7/M8/M9-M13/M14/M17 regression fixtures.
+M4-M18 regression fixtures.
 M1A class evidence and M1A-only exclusions live in
 `toolchain/tests/conformance/m1/`; the rule mapping below is the historical M0
 audit and does not include M1A rows.
@@ -52,9 +52,13 @@ range, unsigned long→float conversion, compound-assignment narrowing), M13
 (switch case cast/context conversion and duplicate detection), M14 (pointer
 `==`/`!=` accepts only compatible object pointers, nullptr, and same-type
 function pointers → `E_SEMA_COMPARE_TYPE`), and M17 (explicit `auto[N]`
-rejected → `E_SEMA_AUTO_DEDUCTION`) are fixed.
-The current counts are 424 regressions / 301 conformance rows (283 fixture
-files; 149 positives: 148 run + 1 check). The rule tables below remain the
+rejected → `E_SEMA_AUTO_DEDUCTION`) are fixed. M15 (pointer equality compares
+canonical object addresses after casts/address formation), M16 (unsigned long
+literals through UINT64_MAX), M18 (local grouped-type declarations), and the M4
+backend opaque pointer/reference lowering are also fixed; rvalue-reference
+returns to a never-completed type remain a documented lowering rejection.
+The current counts are 456 regressions / 317 conformance rows (299 fixture
+files; 161 positives: 160 run + 1 check). The rule tables below remain the
 historical audit mapping and do not include these rows.
 
 Rule-ID prefixes map to files as follows: `RC-LEX-*` and `RC-PRE-*` →
@@ -144,7 +148,7 @@ Key findings:
 `manifest.tsv` historically additionally had one `M0-SCOPE` row (not a core
 rule): `M0-SCOPE` / `invalid_class.rc` / `compile-error` /
 `E_PARSE_UNSUPPORTED_CLASS`. That row and fixture were retired under M1A; the
-current M0 manifest has 301 RC-rule rows and no `M0-SCOPE` rows.
+current M0 manifest has 317 RC-rule rows and no `M0-SCOPE` rows.
 
 ### 1.2 Exact unmapped list (33)
 
@@ -319,7 +323,7 @@ this follow-up.
 6. **`M0-SCOPE` is not a rule (historical).** The original manifest had 201
    RC-rule rows plus one `M0-SCOPE` row; the "202 entries" is a row count, not
    202 covered rules. Under M1A the single `M0-SCOPE` class row was retired, so
-   the current manifest has 301 RC-rule rows and no `M0-SCOPE` row.
+   the current manifest has 317 RC-rule rows and no `M0-SCOPE` row.
 
 ## 4. Highest-value missing work
 
@@ -363,23 +367,23 @@ missing. This report measures only rule coverage, not those pipeline gaps.
 
 ## 5. Count and document consistency
 
-- `toolchain/MVP.md` §5 and `toolchain/README.md` state "424 M0 regression
-  tests": `m0_tests.cpp` contains 422 table cases plus 2 host-signature checks,
-  and `toolchain/build/tests/rc_m0_tests.exe` reports `424 passed, 0 failed`
+- `toolchain/MVP.md` §5 and `toolchain/README.md` state "456 M0 regression
+  tests": `m0_tests.cpp` contains 454 table cases plus 2 host-signature checks,
+  and `toolchain/build/tests/rc_m0_tests.exe` reports `456 passed, 0 failed`
   after the M1A retirement of the `class_unsupported` negative, the added
   H1/H2/H3, F2, and M0 F1 fallthrough regression cases, and the M4/M5/M6/M7/M8/M9-M14/M17
   audit validation cases.
-- `toolchain/MVP.md` §5 and `toolchain/README.md` state "301 M0 conformance
-  entries": `manifest.tsv` contains 301 data rows, and
-  `toolchain/build/tests/rc_m0_conformance.exe` reports `301 passed, 0 failed`.
+- `toolchain/MVP.md` §5 and `toolchain/README.md` state "317 M0 conformance
+  entries": `manifest.tsv` contains 317 data rows, and
+  `toolchain/build/tests/rc_m0_conformance.exe` reports `317 passed, 0 failed`.
 - `toolchain/tests/CMakeLists.txt` registers the M0 tests
   (`rc_m0_tests`, `rc_m0_conformance`) plus the M1A/M1C tests,
   M1B backend parity, and the format/backend suites;
   `ctest --test-dir toolchain/build` reports 24/24 passed.
-- Those 301 rows are all RC-rule rows: the single original `M0-SCOPE`
+- Those 317 rows are all RC-rule rows: the single original `M0-SCOPE`
   `invalid_class.rc` row was retired under M1A (classes now belong to the M1A
-  surface). The 301 rows cover **36 distinct rule IDs** (283 fixture files).
-- All 283 fixture files are referenced by at least one manifest row, and no
+  surface). The 317 rows cover **36 distinct rule IDs** (299 fixture files).
+- All 299 fixture files are referenced by at least one manifest row, and no
   manifest row points to a missing fixture. Every negative manifest row's
   expected `E_...` code matches the expected-code comment in its fixture.
 - Counts are consistent across `MVP.md`, `README.md`, the M0 manifest and

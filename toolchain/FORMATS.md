@@ -368,23 +368,23 @@ D17 RCIF1：
   DEBUG payload 语义
   CONST payload 采用：i64/u64/f64 8B LE；string/bytes varuint+bytes；
   type_ref 单 varuint；null 无 payload
-  M0 lowering 已覆盖全部正例 fixture（149/149）：函数/局部/全局、控制流、struct/enum/
+  M0 lowering 已覆盖全部正例 fixture（161/161）：函数/局部/全局、控制流、struct/enum/
   nominal、1D 定长数组、指针、lvalue/rvalue 引用、函数值与函数指针、ternary/短接、
   compound/++--、sizeof、null、exit、host CALL_NATIVE/IMPORTS、运行时全局初始化、
   struct 按值 ABI、nominal array/pointer base、nominal-over-array 值 ABI、空 struct size=align=1；
   M0.1 已补 named pointee const、struct/nominal-array T&&、host print 函数值；
   plain array still no value ABI；数组 of nominal arrays 按多维数组边界拒绝；
   固定数组越界按语言规范是 UB，只有部分诊断（AOT 静态数组类型、VM/JIT cell/负索引）；
-  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 149/149 M0 正例；AOT stage 2C 已覆盖 148/148 M0 run，AOT 非 M0 功能尚未实现
-  D37 backend stage 1：D17→D37Function 已实现（609 checks；JMP/JZ/JNZ target 放 a、
+  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 161/161 M0 正例；AOT stage 2C 已覆盖 160/160 M0 run，AOT 非 M0 功能尚未实现
+  D37 backend stage 1：D17→D37Function 已实现（619 checks；JMP/JZ/JNZ target 放 a、
   CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6；可达 D17 UNREACHABLE 且前一条不是
   EXIT 时发射 D37 UNREACHABLE=68，前一条是 EXIT 的结构项仍丢弃）；RCS1 stage 1 已把
   D37Function/D37Module 编码为 RCSM1 模块与 RCS1 容器（1345 checks；emit-rcs）；RCS1 loader/
   linker stage 1 已实现（654 checks；load-rcs；目标选择/符号/imports/init 顺序）；
-  D37 VM stage 2 已实现（1593 checks；run-rcs；M0 正例 148 run + 1 check 全通过）；
-  D37 JIT stage 2C（2926 checks；run-jit-rcs；M0 正例 148/148 全通过；resolved Func imports）；
-  D37 verifier 已实现（612 checks；149/149 M0 正例；verify-rcs）；
-  AOT stage 2C 已实现（4211 checks；emit-aot-asm/aot；148/148 M0 run 原生）；AOT 非 M0 功能未实现
+  D37 VM stage 2 已实现（1615 checks；run-rcs；M0 正例 160 run + 1 check 全通过）；
+  D37 JIT stage 2C（2954 checks；run-jit-rcs；M0 正例 160/160 全通过；resolved Func imports）；
+  D37 verifier 已实现（612 checks；161/161 M0 正例；verify-rcs）；
+  AOT stage 2C 已实现（4405 checks；emit-aot-asm/aot；160/160 M0 run 原生）；AOT 非 M0 功能未实现
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
   UNREACHABLE，非 void 函数隐式末尾也用可达 UNREACHABLE 表示 M0 F1 陷阱；
   CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
@@ -503,6 +503,6 @@ AOT stage 2C：
 当前完整链路：format -> D17 lowerer -> D37 backend -> RCS1 emitter ->
 RCS1 loader/linker stage 1 -> D37 verifier -> D37 VM stage 2 / D37 JIT stage 2C；
 另有 D17 -> AOT stage 2C 原生 x64 exe。可产 .rci/.rcs、load/verify/run-rcs、
-run-jit-rcs 执行完整 M0 正例集；AOT 也可原生执行 148/148 M0 run。M0 默认 run
+run-jit-rcs 执行完整 M0 正例集；AOT 也可原生执行 160/160 M0 run。M0 默认 run
 仍走 AST 解释器。
 ```

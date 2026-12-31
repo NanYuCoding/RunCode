@@ -23,7 +23,7 @@ M1A 子集 EBNF：language/grammar/m1.ebnf（M0 + class/object 前端）
 
 > M1A/M1B/M1C/M1D-A/M1D-B1/M1D-B2a note：M1 接管 class/object 前端、AST 解释器、M1B 后端 parity、M1C 继承/virtual 前端/解释器、M1D-A 非虚继承后端、M1D-B1 virtual dispatch 后端与 M1D-B2a class heap new/delete（见 `M1.md`），因此退役了
 > M0 的 `class_unsupported` 负例与 `M0-SCOPE invalid_class.rc` 行/夹具。M0 现为
-> 424 回归 / 301 conformance；M0 语义与其余冻结规则不变（新增 H1/H2/H3、F2、F1 fallthrough 及 M4/M5/M6/M7/M8/M9-M14/M17 回归）。
+> 456 回归 / 317 conformance；M0 语义与其余冻结规则不变（新增 H1/H2/H3、F2、F1 fallthrough 及 M4-M18 审计回归）。
 > M0 F1 修复：非 void 函数可落到函数末尾时按 MVP §6 编译并在执行到达隐式末尾时报
 > `E_RUNTIME_NO_RETURN`；main 的隐式 0 与 void 函数不变。仍未新增语言特性，也不放宽
 > 其他 M0 语义。
@@ -34,7 +34,12 @@ M1A 子集 EBNF：language/grammar/m1.ebnf（M0 + class/object 前端）
 > `E_SEMA_ARRAY_SIZE` / `E_SEMA_ARRAY_ELEMENT`）、M9-M12（float 字面量目标范围、float→int 目标范围、
 > unsigned long→float、复合赋值收窄）、M14（指针 `==`/`!=` 只接受兼容对象指针、
 > nullptr 与同类型函数指针 → `E_SEMA_COMPARE_TYPE`）、M17（`auto[N]` 显式上界 →
-> `E_SEMA_AUTO_DEDUCTION`）已修复；只补诊断与回归，M0 仍为 424 回归 / 301 conformance。
+> `E_SEMA_AUTO_DEDUCTION`）已修复；只补诊断与回归，M0 仍为 456 回归 / 317 conformance。
+>
+> M0 audit validation note 2：M15（指针 `==`/`!=` 对对象指针 cast / 数组首元素地址按规范地址比较）、
+> M16（`0..UINT64_MAX` 范围内 unsigned long 字面量及无符号常量折叠）、M18（局部 grouped type）
+> 已修复；M4 后端已支持 never-completed struct/enum/type 的指针/引用 opaque 降级
+> （rvalue-ref return 仍拒绝，incomplete class 目标不在 M4 范围）。M0 仍为 456 回归 / 317 conformance。
 
 ```text
 冻结后允许：

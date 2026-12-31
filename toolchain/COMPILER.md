@@ -10,13 +10,13 @@
 > struct/enum/nominal、1D 定长数组、指针、lvalue/rvalue 引用、
 > ternary/&&/|| 短接、compound/++--、sizeof、标量 null、exit、host print
 > CALL_NATIVE/IMPORTS、函数值/函数指针、运行时全局初始化、struct 按值 ABI、
-> nominal array/pointer base；M0 正例 fixture 149/149 已可 emit-rcif。
-> D37 后端 stage 1（D17→D37Function，609 checks）、RCS1 容器 stage 1
+> nominal array/pointer base；M0 正例 fixture 161/161 已可 emit-rcif。
+> D37 后端 stage 1（D17→D37Function，619 checks）、RCS1 容器 stage 1
 > （D37→RCSM1/RCS1，1345 checks，emit-rcs）、RCS1 loader/linker stage 1
-> （654 checks，load-rcs）、D37 VM stage 2（1593 checks，run-rcs；M0 正例 148 run）
-> 与 D37 JIT stage 2C（2926 checks，run-jit-rcs；M0 正例 148/148；resolved Func imports）、
-> D37 verifier（612 checks，verify-rcs；149/149）与 AOT stage 2C
-> （4211 checks，emit-aot-obj/emit-aot-asm/aot；148/148 M0 run 原生）与 Builder
+> （654 checks，load-rcs）、D37 VM stage 2（1615 checks，run-rcs；M0 正例 160 run）
+> 与 D37 JIT stage 2C（2954 checks，run-jit-rcs；M0 正例 160/160；resolved Func imports）、
+> D37 verifier（612 checks，verify-rcs；161/161）与 AOT stage 2C
+> （4405 checks，emit-aot-obj/emit-aot-asm/aot；160/160 M0 run 原生）与 Builder
 > AOT object/link/build 已实现；AOT 非 M0 功能尚未实现。
 > M0.1 已补齐 named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、
 > host print 函数值、AOT local 生命周期与结构化 runtime error。
