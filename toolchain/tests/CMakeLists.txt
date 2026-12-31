@@ -44,6 +44,20 @@ add_test(
             ${CMAKE_CXX_COMPILER}
 )
 
+# M1D-A non-virtual inheritance/class-pointer/reference backend parity:
+# D17 RCIF1 -> D37 -> RCS1 -> verifier/VM/JIT and the native AOT CLI,
+# compared with the AST interpreter.
+add_executable(rc_m1d_backend_tests m1d_backend_tests.cpp)
+target_link_libraries(
+    rc_m1d_backend_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_backend_tests
+    COMMAND rc_m1d_backend_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+)
+
 add_executable(rc_isa_format_tests isa_tests.cpp)
 target_link_libraries(rc_isa_format_tests PRIVATE rc_format)
 add_test(NAME rc_isa_format_tests COMMAND rc_isa_format_tests)

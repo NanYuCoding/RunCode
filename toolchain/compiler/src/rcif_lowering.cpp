@@ -448,6 +448,11 @@ private:
         std::uint64_t type_id = 0;
         rcif::GlobalInitKind init_kind = rcif::GlobalInitKind::Zero;
         std::uint64_t init_ref = 0;
+        // M1D-A: a class reference global is stored as an 8-byte pointer to
+        // the referred class. `type` above is that pointer (the D17 global
+        // storage type); `reference_target` is the referred class.
+        bool reference = false;
+        TypePtr reference_target;
     };
 
     // One deterministic IMPORTS record for a directly called host function.
@@ -573,6 +578,11 @@ private:
 
     // ---- top-level collection -------------------------------------------
     bool collect_named_types();
+    // M1D-A: the D17 flattened field layout for every class. It is the
+    // checker's all_fields with synthetic char-array padding fields inserted
+    // where needed so the flattened D17 offsets/size match the checker layout
+    // (empty bases and base trailing padding).
+    bool build_class_layouts();
     bool collect_functions();
     bool collect_globals();
     // Host function values: scan the checked Program for checker-resolved
@@ -666,10 +676,17 @@ private:
     const ClassDecl* direct_class_decl(const TypePtr& type) const;
     const ClassDecl* class_decl_by_name(const std::string& name) const;
     // Field vector of a struct, a class or a nominal over either. M1B uses
-    // the same field/index lowering for classes as for structs.
+    // the same field/index lowering for classes as for structs. M1D-A: a
+    // class field vector is the checker's flattened base-first all_fields,
+    // and a class reference field is stored as a pointer to its target.
     const std::vector<Field>* fields_for_type(const TypePtr& type) const;
+    TypePtr field_storage_type(const TypePtr& owner_type,
+                               const TypePtr& field_type) const;
     bool find_struct_field(const TypePtr& struct_type, const std::string& name,
-                           std::uint64_t& index, TypePtr& field_type) const;
+                           std::uint64_t& index, TypePtr& field_type,
+                           bool* is_reference_field = nullptr) const;
+    bool class_derives_from(const std::string& derived,
+                            const std::string& base) const;
 
     // ---- M1B class lowering ----------------------------------------------
     // One local class object whose destructor must run when its lexical scope
@@ -692,7 +709,26 @@ private:
                                 const SourceLocation& location);
     bool emit_destructor_call(const DestructionEntry& entry,
                               const SourceLocation& location);
+    bool class_has_destructor_chain(const std::string& class_name) const;
     bool emit_constructor_member_initializers(const FunctionDecl& decl);
+    // M1D-A: default-construct `class_name` on an object whose address is
+    // emitted by `emit_receiver` (a local slot address or the current `this`
+    // converted to the constructor's this parameter type). Mirrors the
+    // interpreter's call_default_constructor: a user-declared zero-argument
+    // constructor wins, otherwise a base is default-constructed recursively
+    // and a class without constructors/base emits nothing (fields are already
+    // zero-initialized by the caller).
+    bool emit_default_constructor_call(
+        const std::string& class_name,
+        const std::function<bool(const TypePtr&, const SourceLocation&)>&
+            emit_receiver,
+        const SourceLocation& location);
+    // Emits a class-reference address: an lvalue address, then (for a class
+    // target) a CAST that records the target pointer type. Base subobjects
+    // are at offset 0, so the conversion is a no-op value cast.
+    bool emit_reference_address(const ExprPtr& expression,
+                                const TypePtr& target,
+                                const SourceLocation& location);
     TypePtr class_this_type(const std::string& class_name, bool is_const) const;
     // Mirrors Checker::is_lvalue for the expression forms this pass accepts. A
     // non-addressable struct value used as a member/index base (a struct
@@ -957,6 +993,8 @@ private:
     // names, as the parser/checker store them).
     std::vector<std::string> named_order_;
     std::unordered_map<std::string, NamedTypeEntry> named_types_;
+    // Flattened D17 field layout per class (see build_class_layouts).
+    std::unordered_map<std::string, std::vector<Field>> class_layouts_;
     std::unordered_map<std::string, std::int64_t> enum_constant_values_;
     // Recursion guard for classification through nominal pointer/array bases.
     int named_type_class_depth_ = 0;
@@ -1020,6 +1058,7 @@ bool Lowerer::run() {
 bool Lowerer::collect_named_types() {
     named_order_.clear();
     named_types_.clear();
+    class_layouts_.clear();
     enum_constant_values_.clear();
 
     std::unordered_set<std::string> ordered;
@@ -1087,6 +1126,76 @@ bool Lowerer::collect_named_types() {
         for (const EnumMember& member : entry.enum_decl->members) {
             enum_constant_values_[entry.name + "::" + member.name] = member.value;
         }
+    }
+    return build_class_layouts();
+}
+
+bool Lowerer::build_class_layouts() {
+    class_layouts_.clear();
+    for (const std::string& name : named_order_) {
+        const NamedTypeEntry& entry = named_types_.at(name);
+        if (entry.kind != NamedTypeEntry::Kind::Class || !entry.class_decl ||
+            !entry.complete) {
+            continue;
+        }
+        const ClassDecl& cls = *entry.class_decl;
+        std::vector<Field> layout;
+        const std::vector<Field>& source_fields =
+            cls.all_fields.empty() ? cls.fields : cls.all_fields;
+        std::int64_t cursor = 0;
+        std::size_t pad_index = 0;
+        for (const Field& field : source_fields) {
+            std::int64_t field_size = 0;
+            std::int64_t field_align = 1;
+            if (field.type && (field.type->kind == TypeKind::Reference ||
+                               field.type->kind == TypeKind::Function)) {
+                // Reference fields store an 8-byte address; function values
+                // are 8-byte code addresses. sizeof/align are both 8 in the
+                // existing D17 layout rules.
+                field_size = 8;
+                field_align = 8;
+            } else {
+                std::vector<std::string> stack;
+                if (!compute_sizeof_type_impl(field.type, field.location,
+                                              field_size, field_align,
+                                              stack)) {
+                    return false;
+                }
+            }
+            const std::int64_t aligned =
+                field_align <= 1
+                    ? cursor
+                    : ((cursor % field_align) == 0
+                           ? cursor
+                           : cursor + (field_align - (cursor % field_align)));
+            if (aligned > field.offset) {
+                return fail(field.location,
+                            "class '" + cls.name + "' field '" + field.name +
+                                "' offset " +
+                                std::to_string(field.offset) +
+                                " cannot be represented by the flattened D17 "
+                                "class layout (next free offset " +
+                                std::to_string(aligned) + ")");
+            }
+            const std::int64_t gap = field.offset - aligned;
+            if (gap > 0) {
+                // The checker's base subobject contribution includes empty-base
+                // size and trailing padding. The D17 class record has no base
+                // marker, so preserve those offsets with an explicit synthetic
+                // padding field (a char array). '$' cannot occur in a source
+                // identifier, so the name can never collide with a user field.
+                Field pad;
+                pad.name = "$layout_pad$" + std::to_string(pad_index++);
+                pad.type = makeArray(makeScalar(TypeKind::Char), gap);
+                pad.owner_class = cls.name;
+                pad.location = field.location;
+                layout.push_back(pad);
+                cursor += gap;
+            }
+            layout.push_back(field);
+            cursor = field.offset + field_size;
+        }
+        class_layouts_.emplace(name, std::move(layout));
     }
     return true;
 }
@@ -1187,8 +1296,17 @@ Lowerer::TypeClass Lowerer::named_type_class(const std::string& name,
     case NamedTypeEntry::Kind::Class: {
         if (!entry.complete || !entry.class_decl) break;
         result = TypeClass::Struct;
-        for (const Field& field : entry.class_decl->fields) {
-            const TypeClass field_class = classify_type(field.type);
+        const std::vector<Field>* class_fields_ptr =
+            &(entry.class_decl->all_fields.empty()
+                  ? entry.class_decl->fields
+                  : entry.class_decl->all_fields);
+        auto layout = class_layouts_.find(entry.name);
+        if (layout != class_layouts_.end()) class_fields_ptr = &layout->second;
+        const TypePtr owner_type = makeClassType(entry.name);
+        for (const Field& field : *class_fields_ptr) {
+            const TypePtr storage =
+                field_storage_type(owner_type, field.type);
+            const TypeClass field_class = classify_type(storage);
             if (field_class != TypeClass::Scalar &&
                 field_class != TypeClass::Enum &&
                 field_class != TypeClass::NominalScalar &&
@@ -1439,8 +1557,11 @@ std::unordered_set<std::string> Lowerer::by_value_cycle_names() const {
                 collect_by_value_named_edges(field.type, out);
             }
         } else if (entry.kind == NamedTypeEntry::Kind::Class && entry.class_decl) {
-            for (const Field& field : entry.class_decl->fields) {
-                collect_by_value_named_edges(field.type, out);
+            auto layout = class_layouts_.find(entry.name);
+            if (layout != class_layouts_.end()) {
+                for (const Field& field : layout->second) {
+                    collect_by_value_named_edges(field.type, out);
+                }
             }
         } else if (entry.kind == NamedTypeEntry::Kind::Nominal &&
                    entry.type_decl && entry.type_decl->underlying) {
@@ -1524,8 +1645,11 @@ bool Lowerer::prepare_named_type_strings() {
             }
         } else if (entry.kind == NamedTypeEntry::Kind::Class &&
                    entry.class_decl) {
-            for (const Field& field : entry.class_decl->fields) {
-                string_id(field.name);
+            auto layout = class_layouts_.find(entry.name);
+            if (layout != class_layouts_.end()) {
+                for (const Field& field : layout->second) {
+                    string_id(field.name);
+                }
             }
         } else if (entry.kind == NamedTypeEntry::Kind::Enum && entry.enum_decl) {
             for (const EnumMember& member : entry.enum_decl->members) {
@@ -1619,11 +1743,18 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name, bool is_const)
         record.base_type_id = 0;
         record.flags = named_flags;
         if (is_class && entry.class_decl) {
-            for (const Field& field : entry.class_decl->fields) {
+            auto layout = class_layouts_.find(entry.name);
+            if (layout == class_layouts_.end()) {
+                return 0;
+            }
+            const TypePtr owner_type = makeClassType(entry.name);
+            for (const Field& field : layout->second) {
                 rcif::TypeItem item;
                 item.role = rcif::TypeItemRole::Field;
                 item.name_ref = string_id(field.name);
-                item.type_id = value_type_id(field.type);
+                const TypePtr storage =
+                    field_storage_type(owner_type, field.type);
+                item.type_id = value_type_id(storage);
                 if (failed_) return 0;
                 record.items.push_back(item);
             }
@@ -1862,22 +1993,64 @@ const std::vector<Field>* Lowerer::fields_for_type(const TypePtr& type) const {
     }
     if (current->kind == TypeKind::Class) {
         const ClassDecl* decl = direct_class_decl(current);
-        return decl ? &decl->fields : nullptr;
+        if (!decl) return nullptr;
+        // M1D-A: the D17 class aggregate is the flattened base-first layout
+        // (with synthetic layout padding fields when needed).
+        auto layout = class_layouts_.find(decl->name);
+        if (layout != class_layouts_.end()) return &layout->second;
+        return decl->all_fields.empty() ? &decl->fields : &decl->all_fields;
     }
     return nullptr;
 }
 
+TypePtr Lowerer::field_storage_type(const TypePtr& owner_type,
+                                    const TypePtr& field_type) const {
+    if (!field_type || field_type->kind != TypeKind::Reference) return field_type;
+    TypePtr owner = nominal_underlying_type(owner_type);
+    if (!owner || owner->kind != TypeKind::Class) return field_type;
+    const TypePtr& target = field_type->element;
+    if (!target) return field_type;
+    // A class reference field is an 8-byte pointer to the referred object.
+    // Keeping the field's D17 type as Pointer(target) (rather than Reference)
+    // lets the existing aggregate field/LOAD/STORE paths carry the address
+    // without adding a reference-specific storage operation.
+    return makePointer(target);
+}
+
 bool Lowerer::find_struct_field(const TypePtr& struct_type,
                                 const std::string& name, std::uint64_t& index,
-                                TypePtr& field_type) const {
+                                TypePtr& field_type,
+                                bool* is_reference_field) const {
+    if (is_reference_field) *is_reference_field = false;
     const std::vector<Field>* fields = fields_for_type(struct_type);
     if (!fields) return false;
     for (std::size_t i = 0; i < fields->size(); ++i) {
         if ((*fields)[i].name == name) {
             index = static_cast<std::uint64_t>(i);
-            field_type = (*fields)[i].type;
+            const Field& field = (*fields)[i];
+            field_type = field.type;
+            if (field.type && field.type->kind == TypeKind::Reference) {
+                TypePtr owner = nominal_underlying_type(struct_type);
+                if (owner && owner->kind == TypeKind::Class) {
+                    field_type = field_storage_type(struct_type, field.type);
+                    if (is_reference_field) *is_reference_field = true;
+                }
+            }
             return true;
         }
+    }
+    return false;
+}
+
+bool Lowerer::class_derives_from(const std::string& derived,
+                                 const std::string& base) const {
+    if (derived == base) return true;
+    std::string current = derived;
+    for (int guard = 0; guard < 64; ++guard) {
+        const ClassDecl* decl = class_decl_by_name(current);
+        if (!decl || !decl->has_base) return false;
+        current = decl->base_name;
+        if (current == base) return true;
     }
     return false;
 }
@@ -1945,8 +2118,8 @@ bool Lowerer::emit_path_address(const AddressRoot& root,
             return fail(SourceLocation{},
                         "internal lowering error: invalid struct field path");
         }
-        const TypePtr& field_type =
-            (*fields)[static_cast<std::size_t>(step.index)].type;
+        const TypePtr field_type = field_storage_type(
+            current, (*fields)[static_cast<std::size_t>(step.index)].type);
         const std::uint64_t field_type_id = value_type_id(field_type);
         if (failed_) return false;
         const std::uint64_t pointer_type_id = intern_pointer_type(field_type_id);
@@ -1996,7 +2169,7 @@ bool Lowerer::emit_zero_aggregate(const AddressRoot& root, const TypePtr& type,
                         " is not supported by the M0 RCIF lowering subset");
     }
     for (std::size_t i = 0; i < fields->size(); ++i) {
-        const TypePtr& field_type = (*fields)[i].type;
+        const TypePtr field_type = field_storage_type(type, (*fields)[i].type);
         std::vector<AddressStep> field_path = path;
         AddressStep step;
         step.kind = AddressStep::Kind::Field;
@@ -2279,6 +2452,16 @@ bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
                             "' cannot be addressed in the M0 RCIF lowering pass");
         }
         if (const GlobalEntry* global = find_global(expression->resolved_name)) {
+            if (global->reference) {
+                // M1D-A: a class reference global stores the target address.
+                // Its lvalue address is that stored address (load the pointer
+                // global, never the address of the pointer slot).
+                const std::uint64_t type_id = value_type_id(global->type);
+                if (failed_) return false;
+                emit(rcif::Opcode::Global, type_id,
+                     {rcif::Operand::symbol_id(global->symbol_id)});
+                return !failed_;
+            }
             AddressRoot root;
             root.is_global = true;
             root.symbol_id = global->symbol_id;
@@ -2510,11 +2693,27 @@ bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
         }
         std::uint64_t field_index = 0;
         TypePtr field_type;
+        bool reference_field = false;
         if (!find_struct_field(struct_type, expression->name, field_index,
-                               field_type)) {
+                               field_type, &reference_field)) {
             return fail(expression->location,
                         "struct '" + struct_type->name + "' has no field '" +
                             expression->name + "' in the M0 RCIF lowering pass");
+        }
+        if (reference_field) {
+            // M1D-A class reference field: the aggregate slot stores a pointer
+            // to the referred object. The lvalue address of the reference is
+            // the stored target address (typing the field address as
+            // Pointer(Pointer(target)), then LOADing the pointer value).
+            const std::uint64_t storage_type_id = value_type_id(field_type);
+            if (failed_) return false;
+            const std::uint64_t pointer_to_storage_id =
+                intern_pointer_type(storage_type_id);
+            if (failed_) return false;
+            emit(rcif::Opcode::AddrField, pointer_to_storage_id,
+                 {rcif::Operand::immediate(field_index)});
+            emit(rcif::Opcode::Load, storage_type_id);
+            return !failed_;
         }
         const TypePtr& address_type =
             expression->type ? expression->type : field_type;
@@ -2600,6 +2799,9 @@ bool Lowerer::collect_globals() {
                         "lowered");
         }
         const VariableDecl& decl = *top.variable;
+        bool reference_global = false;
+        TypePtr reference_target;
+        TypePtr storage_type = decl.type;
 
         if (decl.type && decl.type->kind == TypeKind::Reference) {
             if (decl.type->is_rvalue) {
@@ -2611,13 +2813,26 @@ bool Lowerer::collect_globals() {
                                 "lowering subset (rvalue references are limited "
                                 "to function parameters and returns)");
             }
-            return fail(decl.location,
-                        "global variable '" + decl.name + "' has type " +
-                            describe_type(decl.type) +
-                            ", but references are not supported by the M0 RCIF "
-                            "lowering subset");
+            const TypePtr& target = decl.type->element;
+            if (!target || target->kind != TypeKind::Class) {
+                return fail(decl.location,
+                            "global variable '" + decl.name + "' has type " +
+                                describe_type(decl.type) +
+                                ", but references are not supported by the M0 "
+                                "RCIF lowering subset");
+            }
+            storage_type = makePointer(target);
+            if (classify_pointer_type(storage_type) != TypeClass::Pointer) {
+                return fail(decl.location,
+                            "global variable '" + decl.name + "' has type " +
+                                describe_type(decl.type) +
+                                ", whose class target is not representable in "
+                                "this pass");
+            }
+            reference_global = true;
+            reference_target = target;
         }
-        if (!is_value_type(decl.type)) {
+        if (!is_value_type(storage_type)) {
             return fail(decl.location,
                         "global variable '" + decl.name + "' has type " +
                             describe_type(decl.type) +
@@ -2636,7 +2851,9 @@ bool Lowerer::collect_globals() {
         GlobalEntry entry;
         entry.decl = top.variable;
         entry.name = decl.name;
-        entry.type = decl.type;
+        entry.type = storage_type;
+        entry.reference = reference_global;
+        entry.reference_target = reference_target;
         entry.global_id = static_cast<std::uint64_t>(globals_.size()) + 1;
         // Function symbols keep ids 1..Nf (equal to function ids); globals
         // follow in declaration order, so the ids stay unique.
@@ -3718,7 +3935,14 @@ bool Lowerer::compute_sizeof_type_impl(const TypePtr& type,
                             "supported by the M0 RCIF lowering pass");
         }
         stack.push_back(key);
-        if (class_decl->fields.empty()) {
+        const std::vector<Field>* class_fields_ptr = fields_for_type(type);
+        if (!class_fields_ptr) {
+            stack.pop_back();
+            return fail(location,
+                        "sizeof of class type " + describe_type(type) +
+                            " has no flattened M1D-A field layout");
+        }
+        if (class_fields_ptr->empty()) {
             size = 1;
             align = 1;
             stack.pop_back();
@@ -3726,10 +3950,11 @@ bool Lowerer::compute_sizeof_type_impl(const TypePtr& type,
         }
         std::int64_t offset = 0;
         std::int64_t max_align = 1;
-        for (const Field& field : class_decl->fields) {
+        for (const Field& field : *class_fields_ptr) {
+            const TypePtr storage = field_storage_type(type, field.type);
             std::int64_t field_size = 0;
             std::int64_t field_align = 1;
-            if (!compute_sizeof_type_impl(field.type, location, field_size,
+            if (!compute_sizeof_type_impl(storage, location, field_size,
                                           field_align, stack)) {
                 stack.pop_back();
                 return false;
@@ -4217,7 +4442,9 @@ bool Lowerer::build_tables() {
     global_table_ = rcif::GlobalTable{};
     global_init_func_id_ = static_cast<std::uint64_t>(entries_.size()) + 1;
     for (GlobalEntry& global : globals_) {
-        global.type = global.decl->type;
+        // A class reference global keeps its pointer storage type from
+        // collect_globals(); all other globals use their declared type.
+        if (!global.reference) global.type = global.decl->type;
         global.type_id = value_type_id(global.type);
         if (failed_) return false;
         const ExprPtr& init = global.decl->init;
@@ -4530,6 +4757,27 @@ bool Lowerer::emit_runtime_global_initializer(const GlobalEntry& global) {
     global_root.is_global = true;
     global_root.symbol_id = global.symbol_id;
     global_root.type = global.type;
+    if (global.reference) {
+        // M1D-A class reference global: bind the 8-byte pointer global to the
+        // address of the initializer lvalue (base subobjects are at offset 0,
+        // so a derived lvalue converts to the base target with a no-op CAST).
+        if (!emit_lvalue_address(init)) return false;
+        const TypePtr& target = global.reference_target;
+        if (!target) {
+            return fail(init->location,
+                        "class reference global '" + global.name +
+                            "' has no reference target type");
+        }
+        const std::uint64_t target_type_id = value_type_id(target);
+        if (failed_) return false;
+        const std::uint64_t pointer_type_id =
+            intern_pointer_type(target_type_id);
+        if (failed_) return false;
+        emit(rcif::Opcode::Cast, pointer_type_id);
+        if (!emit_root_address(global_root)) return false;
+        emit(rcif::Opcode::Store, 0);
+        return !failed_;
+    }
     const TypeClass cls = classify_type(global.type);
     if (cls == TypeClass::Array || cls == TypeClass::NominalArray ||
         cls == TypeClass::Struct || cls == TypeClass::NominalStruct) {
@@ -4786,8 +5034,13 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
             // A reference return yields the address of the returned lvalue.
             // The checker has already verified that the expression is an
             // lvalue of the target type (and const-correct); this pass only
-            // emits the address chain.
-            if (!emit_lvalue_address(statement->expr)) return false;
+            // emits the address chain. A class reference return records the
+            // target pointer type (derived-to-base/const is a no-op CAST).
+            if (!emit_reference_address(statement->expr,
+                                        return_type->element,
+                                        statement->location)) {
+                return false;
+            }
             if (!emit_scope_destructors(0, statement->location)) return false;
             emit(rcif::Opcode::Ret, current_entry_->return_type_id);
             terminated_ = true;
@@ -5301,6 +5554,12 @@ bool Lowerer::lower_local(const VariableDeclPtr& var) {
         const std::uint64_t target_pointer_id =
             intern_pointer_type(target_type_id);
         if (failed_) return false;
+        if (target && target->kind == TypeKind::Class) {
+            // M1D-A: bind derived-to-base (and const) class references by
+            // recording the target pointer type; the address is unchanged
+            // because the base subobject is at offset 0.
+            emit(rcif::Opcode::Cast, target_pointer_id);
+        }
         const std::uint64_t slot_pointer_id =
             intern_pointer_type(target_pointer_id);
         if (failed_) return false;
@@ -5487,6 +5746,68 @@ bool Lowerer::emit_this_pointer(const TypePtr& target_type,
     return !failed_;
 }
 
+bool Lowerer::emit_default_constructor_call(
+    const std::string& class_name,
+    const std::function<bool(const TypePtr&, const SourceLocation&)>&
+        emit_receiver,
+    const SourceLocation& location) {
+    const ClassDecl* cls = class_decl_by_name(class_name);
+    if (!cls) {
+        return fail(location,
+                    "default construction of unknown class '" + class_name +
+                        "' cannot be lowered");
+    }
+    if (!cls->ctors.empty()) {
+        FunctionDeclPtr zero;
+        for (const FunctionDeclPtr& ctor : cls->ctors) {
+            if (ctor && ctor->params.empty()) {
+                zero = ctor;
+                break;
+            }
+        }
+        if (!zero) {
+            return fail(location,
+                        "class '" + class_name +
+                            "' has no zero-argument constructor for default "
+                            "construction");
+        }
+        auto entry_found = member_entry_by_decl_.find(zero.get());
+        if (entry_found == member_entry_by_decl_.end()) {
+            return fail(zero->location,
+                        "constructor of class '" + class_name +
+                            "' has no M1D lowering entry");
+        }
+        const FunctionEntry& entry = entries_[entry_found->second];
+        if (!emit_receiver(class_this_type(class_name, false), location)) {
+            return false;
+        }
+        emit(rcif::Opcode::Call, 0,
+             {rcif::Operand::symbol_id(entry.symbol_id)});
+        return !failed_;
+    }
+    if (cls->has_base) {
+        return emit_default_constructor_call(cls->base_name, emit_receiver,
+                                             location);
+    }
+    return true;
+}
+
+bool Lowerer::emit_reference_address(const ExprPtr& expression,
+                                     const TypePtr& target,
+                                     const SourceLocation& location) {
+    if (!emit_lvalue_address(expression)) return false;
+    if (!target || target->kind != TypeKind::Class) return true;
+    const std::uint64_t target_type_id = value_type_id(target);
+    if (failed_) return false;
+    const std::uint64_t pointer_type_id =
+        intern_pointer_type(target_type_id);
+    if (failed_) return false;
+    // Derived-to-base and const-qualified reference bindings are no-op value
+    // casts; the base subobject is at offset 0.
+    emit(rcif::Opcode::Cast, pointer_type_id);
+    return !failed_;
+}
+
 bool Lowerer::lower_this_expression(const ExprPtr& expression) {
     if (!expression->type || expression->type->kind != TypeKind::Pointer) {
         return fail(expression->location,
@@ -5544,7 +5865,7 @@ bool Lowerer::emit_bound_argument(const ExprPtr& argument, bool present,
             if (failed_) return false;
             return true;
         }
-        return emit_lvalue_address(argument);
+        return emit_reference_address(argument, target, argument->location);
     }
     if (classify_type(argument->type) == TypeClass::Array) {
         return fail(argument->location,
@@ -5588,12 +5909,32 @@ bool Lowerer::lower_method_call(const ExprPtr& expression) {
             if (!emit_this_pointer(this_param, expression->location)) {
                 return false;
             }
+        } else if (receiver->type &&
+                   receiver->type->kind == TypeKind::Pointer) {
+            // M1D-A: p->f(), including a base method selected through a
+            // derived class pointer. The hidden function's explicit this
+            // parameter may name a base class and/or add const; the base
+            // subobject is at offset 0 so the conversion is a pointer CAST.
+            if (!receiver->type->element ||
+                receiver->type->element->kind != TypeKind::Class) {
+                return fail(expression->location,
+                            "member call receiver has type " +
+                                describe_type(receiver->type) +
+                                ", not a pointer to a class");
+            }
+            if (!lower_expression(receiver)) return false;
+            if (!same_value_type(receiver->type, this_param)) {
+                if (!convert_to(receiver->type, this_param,
+                                expression->location)) {
+                    return false;
+                }
+            }
         } else {
             if (!receiver->type || receiver->type->kind != TypeKind::Class) {
                 return fail(expression->location,
                             "member call receiver has type " +
                                 describe_type(receiver->type) +
-                                ", not a class object");
+                                ", not a class object or class pointer");
             }
             if (!emit_lvalue_address(receiver)) return false;
             // Class local storage and all its addresses use the non-const class
@@ -5728,6 +6069,34 @@ bool Lowerer::lower_class_local(const VariableDeclPtr& var) {
         emit(rcif::Opcode::Call, 0,
              {rcif::Operand::symbol_id(entry.symbol_id)});
         if (failed_) return false;
+    } else if (!var->has_ctor_init) {
+        // No user constructor was selected for this declaration. M1D-A
+        // default construction still calls a user-declared zero-argument
+        // base constructor when the implicit default-constructor chain reaches
+        // one; a class with no constructors/bases emits no code (its fields
+        // were zeroed above).
+        const TypePtr object_pointer = makePointer(class_type);
+        auto emit_receiver =
+            [&](const TypePtr& target,
+                const SourceLocation& location) -> bool {
+            const std::uint64_t object_type_id = value_type_id(class_type);
+            if (failed_) return false;
+            const std::uint64_t object_pointer_id =
+                intern_pointer_type(object_type_id);
+            if (failed_) return false;
+            emit(rcif::Opcode::AddrLocal, object_pointer_id,
+                 {rcif::Operand::immediate(slot)});
+            if (!same_value_type(object_pointer, target)) {
+                if (!convert_to(object_pointer, target, location)) {
+                    return false;
+                }
+            }
+            return !failed_;
+        };
+        if (!emit_default_constructor_call(cls->name, emit_receiver,
+                                           var->location)) {
+            return false;
+        }
     }
 
     LocalSlot local;
@@ -5738,7 +6107,7 @@ bool Lowerer::lower_class_local(const VariableDeclPtr& var) {
     local.slot = slot;
     declare_local(var->name, local);
 
-    if (cls->dtor) {
+    if (class_has_destructor_chain(cls->name)) {
         if (destruction_scopes_.empty()) {
             return fail(var->location,
                         "internal lowering error: no active scope for class "
@@ -5752,31 +6121,64 @@ bool Lowerer::lower_class_local(const VariableDeclPtr& var) {
     return true;
 }
 
+bool Lowerer::class_has_destructor_chain(const std::string& class_name) const {
+    std::string current = class_name;
+    for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
+        const ClassDecl* cls = class_decl_by_name(current);
+        if (!cls) return false;
+        if (cls->dtor) return true;
+        if (!cls->has_base) return false;
+        current = cls->base_name;
+    }
+    return false;
+}
+
 bool Lowerer::emit_destructor_call(const DestructionEntry& entry,
                                    const SourceLocation& location) {
-    const ClassDecl* cls = class_decl_by_name(entry.class_name);
-    if (!cls || !cls->dtor) {
+    const ClassDecl* declared = class_decl_by_name(entry.class_name);
+    if (!declared) {
         return fail(location,
                     "internal lowering error: class '" + entry.class_name +
                         "' has no destructor to call");
     }
-    auto entry_found = member_entry_by_decl_.find(cls->dtor.get());
-    if (entry_found == member_entry_by_decl_.end()) {
-        return fail(location,
-                    "destructor of class '" + entry.class_name +
-                        "' has no M1B lowering entry");
-    }
-    const FunctionEntry& dtor_entry = entries_[entry_found->second];
     TypePtr class_type = makeClassType(entry.class_name);
     const std::uint64_t class_type_id = value_type_id(class_type);
     if (failed_) return false;
     const std::uint64_t pointer_type_id =
         intern_pointer_type(class_type_id);
     if (failed_) return false;
-    emit(rcif::Opcode::AddrLocal, pointer_type_id,
-         {rcif::Operand::immediate(entry.slot)});
-    emit(rcif::Opcode::Call, 0,
-         {rcif::Operand::symbol_id(dtor_entry.symbol_id)});
+    // M1D-A destruction chain: the most-derived destructor body first, then
+    // each base destructor body (mirrors the interpreter's destructor_chain).
+    std::string current = entry.class_name;
+    for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
+        const ClassDecl* cls = class_decl_by_name(current);
+        if (!cls) {
+            return fail(location,
+                        "internal lowering error: unknown class '" + current +
+                            "' in destructor chain");
+        }
+        if (cls->dtor) {
+            auto entry_found = member_entry_by_decl_.find(cls->dtor.get());
+            if (entry_found == member_entry_by_decl_.end()) {
+                return fail(location,
+                            "destructor of class '" + current +
+                                "' has no M1D lowering entry");
+            }
+            const FunctionEntry& dtor_entry = entries_[entry_found->second];
+            emit(rcif::Opcode::AddrLocal, pointer_type_id,
+                 {rcif::Operand::immediate(entry.slot)});
+            const TypePtr from = makePointer(makeClassType(entry.class_name));
+            const TypePtr to = makePointer(makeClassType(current));
+            if (!same_value_type(from, to)) {
+                if (!convert_to(from, to, location)) return false;
+            }
+            emit(rcif::Opcode::Call, 0,
+                 {rcif::Operand::symbol_id(dtor_entry.symbol_id)});
+            if (failed_) return false;
+        }
+        if (!cls->has_base) break;
+        current = cls->base_name;
+    }
     return !failed_;
 }
 
@@ -5809,32 +6211,122 @@ bool Lowerer::emit_constructor_member_initializers(const FunctionDecl& decl) {
     }
     const std::uint64_t this_type_id = value_type_id(this_slot.type);
     if (failed_) return false;
+
+    // M1D-A constructor chain: a derived constructor runs the base
+    // constructor (explicit : Base(args), or default-construction recursively
+    // through the base chain) before its own field initializers and body.
+    if (cls->has_base) {
+        const MemberInit* base_init = nullptr;
+        for (const MemberInit& init : decl.member_inits) {
+            if (init.is_base) {
+                base_init = &init;
+                break;
+            }
+        }
+        if (base_init && base_init->constructor) {
+            auto entry_found =
+                member_entry_by_decl_.find(base_init->constructor.get());
+            if (entry_found == member_entry_by_decl_.end()) {
+                return fail(base_init->location,
+                            "base constructor of class '" + cls->base_name +
+                                "' has no M1D lowering entry");
+            }
+            const FunctionEntry& base_entry = entries_[entry_found->second];
+            const FunctionDecl& base_ctor = *base_init->constructor;
+            if (!emit_this_pointer(class_this_type(cls->base_name, false),
+                                   base_init->location)) {
+                return false;
+            }
+            if (base_init->args.size() > base_ctor.params.size()) {
+                return fail(base_init->location,
+                            "too many constructor arguments for base class '" +
+                                cls->base_name + "'");
+            }
+            const std::string base_label =
+                base_ctor.owner_class.empty()
+                    ? base_ctor.name
+                    : base_ctor.owner_class + "::" + base_ctor.name;
+            for (std::size_t i = 0; i < base_ctor.params.size(); ++i) {
+                const bool present =
+                    i < base_init->args.size() && base_init->args[i] != nullptr &&
+                    !(i < base_init->arg_present.size() &&
+                      base_init->arg_present[i] == 0);
+                if (!emit_bound_argument(
+                        present ? base_init->args[i] : nullptr, present,
+                        base_ctor.params[i], base_label, i)) {
+                    return false;
+                }
+            }
+            emit(rcif::Opcode::Call, 0,
+                 {rcif::Operand::symbol_id(base_entry.symbol_id)});
+            if (failed_) return false;
+        } else {
+            if (base_init && !base_init->args.empty()) {
+                return fail(base_init->location,
+                            "base constructor arguments for class '" +
+                                cls->base_name +
+                                "' have no selected constructor to lower");
+            }
+            auto emit_receiver =
+                [&](const TypePtr& target,
+                    const SourceLocation& location) -> bool {
+                return emit_this_pointer(target, location);
+            };
+            if (!emit_default_constructor_call(
+                    cls->base_name, emit_receiver,
+                    base_init ? base_init->location : decl.location)) {
+                return false;
+            }
+        }
+    }
+
+    const TypePtr owner_type = makeClassType(cls->name);
+    const std::vector<Field>* all_fields = fields_for_type(owner_type);
+    if (!all_fields) {
+        return fail(decl.location,
+                    "constructor '" + decl.name +
+                        "' has no flattened class field layout");
+    }
     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
         const Field& field = cls->fields[i];
         const MemberInit* selected = nullptr;
         for (const MemberInit& init : decl.member_inits) {
-            if (init.field == field.name) {
+            if (!init.is_base && init.field == field.name) {
                 selected = &init;
                 break;
             }
         }
         if (!selected || !selected->value) continue;
-        // M1A order: field declaration order. Evaluate the initializer value,
-        // then take this->field and store; this mirrors the interpreter's
-        // zero-then-initialize constructor prologue.
-        if (!lower_value_as(selected->value, field.type,
-                            selected->value->location)) {
+        // Absolute field index in the flattened D17 class layout. The checker's
+        // field_index counts source fields only; synthetic layout padding
+        // fields may precede them, so resolve the D17 index by name.
+        std::uint64_t field_index = static_cast<std::uint64_t>(i);
+        for (std::size_t k = 0; k < all_fields->size(); ++k) {
+            if ((*all_fields)[k].name == field.name) {
+                field_index = static_cast<std::uint64_t>(k);
+                break;
+            }
+        }
+        const TypePtr storage_type = field_storage_type(owner_type, field.type);
+        if (field.type && field.type->kind == TypeKind::Reference) {
+            // Class reference field: store the address of the referred object.
+            if (!emit_reference_address(selected->value, field.type->element,
+                                        selected->value->location)) {
+                return false;
+            }
+        } else if (!lower_value_as(selected->value, field.type,
+                                   selected->value->location)) {
             return false;
         }
         emit(rcif::Opcode::Local, this_type_id,
              {rcif::Operand::immediate(this_slot.slot)});
-        const std::uint64_t field_type_id = value_type_id(field.type);
+        const std::uint64_t field_type_id = value_type_id(storage_type);
         if (failed_) return false;
         const std::uint64_t field_pointer_id =
             intern_pointer_type(field_type_id);
         if (failed_) return false;
         emit(rcif::Opcode::AddrField, field_pointer_id,
-             {rcif::Operand::immediate(static_cast<std::uint64_t>(i))});
+             {rcif::Operand::immediate(field_index)});
         emit(rcif::Opcode::Store, 0);
         if (failed_) return false;
     }
@@ -6090,6 +6582,35 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
         }
         if (const GlobalEntry* global =
                 find_global(expression->resolved_name)) {
+            if (global->reference) {
+                // M1D-A: reading a class reference global loads the stored
+                // target address and then the referred object's value (the
+                // same shape as a local reference read). The checker never
+                // permits a class object value to be copied/returned/passed by
+                // value; member/method/address uses take the lvalue-address
+                // path above instead.
+                const TypePtr& target = global->reference_target;
+                if (!target) {
+                    return fail(expression->location,
+                                "class reference global '" + global->name +
+                                    "' has no reference target type");
+                }
+                const std::uint64_t pointer_type_id = value_type_id(global->type);
+                if (failed_) return false;
+                emit(rcif::Opcode::Global, pointer_type_id,
+                     {rcif::Operand::symbol_id(global->symbol_id)});
+                if (!is_scalar_value_type(target) &&
+                    !is_aggregate_value_type(target)) {
+                    return fail(expression->location,
+                                "class reference global '" + global->name +
+                                    "' has unsupported target type " +
+                                    describe_type(target));
+                }
+                const std::uint64_t target_type_id = value_type_id(target);
+                if (failed_) return false;
+                emit(rcif::Opcode::Load, target_type_id);
+                return !failed_;
+            }
             if (is_scalar_value_type(global->type)) {
                 const std::uint64_t type_id = value_type_id(global->type);
                 if (failed_) return false;
@@ -7483,7 +8004,10 @@ bool Lowerer::lower_host_call(const ExprPtr& expression,
                 if (failed_) return false;
                 continue;
             }
-            if (!emit_lvalue_address(expression->args[i])) return false;
+            if (!emit_reference_address(expression->args[i], target,
+                                        expression->args[i]->location)) {
+                return false;
+            }
             continue;
         }
         if (is_aggregate_value_type(expression->args[i]->type)) {
@@ -7670,7 +8194,10 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
                 if (failed_) return false;
                 continue;
             }
-            if (!emit_lvalue_address(expression->args[i])) return false;
+            if (!emit_reference_address(expression->args[i], target,
+                                        expression->args[i]->location)) {
+                return false;
+            }
             continue;
         }
         if (present) {
@@ -7839,7 +8366,10 @@ bool Lowerer::lower_indirect_call(const ExprPtr& expression) {
                 if (failed_) return false;
                 continue;
             }
-            if (!emit_lvalue_address(argument)) return false;
+            if (!emit_reference_address(argument, target,
+                                        argument->location)) {
+                return false;
+            }
             continue;
         }
         if (classify_type(param) == TypeClass::Array ||
@@ -7935,6 +8465,15 @@ bool Lowerer::pointer_implicitly_convertible(const TypePtr& from,
         // T* -> void* (and T* -> const void*, although const void is rejected
         // by the checker). A const T* drops const and is not allowed.
         return !from->element->is_const && !to->element->is_const;
+    }
+    if (from->element->kind == TypeKind::Class &&
+        to->element->kind == TypeKind::Class) {
+        // M1D-A derived-to-base class pointer conversion. The base subobject is
+        // at offset 0; const may be added but never dropped. A class path is
+        // checked in both the same-class (const add) and derived-base cases.
+        if (from->element->is_const && !to->element->is_const) return false;
+        if (from->element->name == to->element->name) return true;
+        return class_derives_from(from->element->name, to->element->name);
     }
     // T* -> const T* adds const. Dropping const or changing the pointee type
     // is not an implicit conversion.
@@ -8067,120 +8606,32 @@ bool Lowerer::convert_to(const TypePtr& from, const TypePtr& to,
 
 namespace {
 
-// M1D (D17 backend parity for inheritance/virtual dispatch) is not implemented
-// yet. Reject every program that uses the M1C class surface cleanly instead of
-// letting the M0/M1B lowerer fail on a half-lowered class form.
-bool m1c_type_uses_class_indirection(const TypePtr& type) {
-    if (!type) return false;
-    if (type->kind == TypeKind::Pointer || type->kind == TypeKind::Reference) {
-        for (TypePtr current = type->element; current;) {
-            if (current->kind == TypeKind::Class) return true;
-            if (current->kind == TypeKind::Function) {
-                if (m1c_type_uses_class_indirection(current->element)) return true;
-                for (const TypePtr& param : current->params) {
-                    if (m1c_type_uses_class_indirection(param)) return true;
-                }
-                return false;
-            }
-            if (current->kind == TypeKind::Array) {
-                current = current->element;
-                continue;
-            }
-            if (current->kind == TypeKind::Pointer || current->kind == TypeKind::Reference) {
-                current = current->element;
-                continue;
-            }
-            return false;
-        }
-        return false;
-    }
-    if (type->kind == TypeKind::Array) {
-        return m1c_type_uses_class_indirection(type->element);
-    }
-    if (type->kind == TypeKind::Function) {
-        if (m1c_type_uses_class_indirection(type->element)) return true;
-        for (const TypePtr& param : type->params) {
-            if (m1c_type_uses_class_indirection(param)) return true;
-        }
-    }
-    return false;
-}
-
-bool m1c_expr(const ExprPtr& expr) {
-    if (!expr) return false;
-    if (expr->kind != ExprKind::This && expr->type &&
-        m1c_type_uses_class_indirection(expr->type)) {
-        return true;
-    }
-    if (expr->target_type && m1c_type_uses_class_indirection(expr->target_type)) {
-        return true;
-    }
-    if (m1c_expr(expr->lhs) || m1c_expr(expr->rhs) || m1c_expr(expr->third)) return true;
-    for (const ExprPtr& arg : expr->args) {
-        if (m1c_expr(arg)) return true;
-    }
-    return false;
-}
-
-bool m1c_stmt(const StmtPtr& stmt) {
-    if (!stmt) return false;
-    if (stmt->var) {
-        if (m1c_type_uses_class_indirection(stmt->var->type)) return true;
-        if (stmt->var->init && m1c_expr(stmt->var->init)) return true;
-        for (const ExprPtr& arg : stmt->var->ctor_args) {
-            if (m1c_expr(arg)) return true;
-        }
-    }
-    if (m1c_expr(stmt->expr) || m1c_expr(stmt->cond) || m1c_expr(stmt->step)) return true;
-    if (m1c_stmt(stmt->init)) return true;
-    if (m1c_stmt(stmt->then_branch)) return true;
-    if (m1c_stmt(stmt->else_branch)) return true;
-    if (m1c_stmt(stmt->body)) return true;
-    for (const StmtPtr& child : stmt->statements) {
-        if (m1c_stmt(child)) return true;
-    }
-    for (const SwitchCase& item : stmt->cases) {
-        if (m1c_expr(item.label)) return true;
-        for (const StmtPtr& child : item.statements) {
-            if (m1c_stmt(child)) return true;
-        }
-    }
-    return false;
-}
-
+// M1D-A lowers non-virtual inheritance and class pointers/references. The
+// remaining M1C virtual surface (virtual/override/final/pure/abstract, final
+// classes, and any base class carrying that surface) is rejected cleanly with
+// E_LOWER_UNSUPPORTED before the M1D-A lowering. M1D-B will add virtual
+// dispatch and heap objects.
 bool m1c_function(const FunctionDeclPtr& function) {
     if (!function) return false;
-    if (m1c_type_uses_class_indirection(function->return_type)) return true;
-    for (const Param& param : function->params) {
-        if (m1c_type_uses_class_indirection(param.type)) return true;
-        if (m1c_expr(param.default_value)) return true;
-    }
-    if (function->is_virtual || function->is_override || function->is_final ||
-        function->is_pure) {
-        return true;
-    }
-    for (const MemberInit& init : function->member_inits) {
-        if (init.is_base) return true;
-        if (m1c_expr(init.value)) return true;
-        for (const ExprPtr& arg : init.args) {
-            if (m1c_expr(arg)) return true;
-        }
-    }
-    for (const StmtPtr& stmt : function->body) {
-        if (m1c_stmt(stmt)) return true;
-    }
-    return false;
+    // M1D-A lowers non-virtual inheritance only. Virtual dispatch, override,
+    // final, pure/abstract surface is still rejected cleanly here. Class
+    // pointers/references, base initializers and class member access are now
+    // accepted and lowered by the D17 pass below.
+    return function->is_virtual || function->is_override ||
+           function->is_final || function->is_pure;
 }
 
-bool m1c_top(const TopDecl& top) {
+bool m1c_top(const Program& program, const TopDecl& top) {
+    // Every class declaration is scanned, so a virtual/final/abstract base
+    // class is rejected when its own TopDecl is visited; M1D-B heap/class-array
+    // surfaces are rejected by the parser/checker before lowering. A program
+    // that contains any virtual class surface therefore never reaches the
+    // lowerer, including a derived program whose base is virtual.
     switch (top.kind) {
     case TopKind::Class: {
         const ClassDeclPtr& cls = top.class_decl;
         if (!cls) return false;
-        if (cls->has_base || cls->is_final || cls->is_abstract) return true;
-        for (const Field& field : cls->fields) {
-            if (m1c_type_uses_class_indirection(field.type)) return true;
-        }
+        if (cls->is_final || cls->is_abstract) return true;
         for (const FunctionDeclPtr& method : cls->methods) {
             if (m1c_function(method)) return true;
         }
@@ -8188,24 +8639,38 @@ bool m1c_top(const TopDecl& top) {
             if (m1c_function(ctor)) return true;
         }
         if (cls->dtor && m1c_function(cls->dtor)) return true;
+        // A class whose base chain has a virtual/final/abstract class is also
+        // rejected explicitly, independent of declaration order.
+        std::string current = cls->has_base ? cls->base_name : std::string();
+        for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
+            const ClassDeclPtr* base = nullptr;
+            for (const TopDecl& candidate : program.declarations) {
+                if (candidate.kind == TopKind::Class && candidate.class_decl &&
+                    candidate.class_decl->name == current) {
+                    base = &candidate.class_decl;
+                    break;
+                }
+            }
+            if (!base || !*base) break;
+            if ((*base)->is_final || (*base)->is_abstract) return true;
+            for (const FunctionDeclPtr& method : (*base)->methods) {
+                if (m1c_function(method)) return true;
+            }
+            for (const FunctionDeclPtr& ctor : (*base)->ctors) {
+                if (m1c_function(ctor)) return true;
+            }
+            if ((*base)->dtor && m1c_function((*base)->dtor)) return true;
+            current = (*base)->has_base ? (*base)->base_name : std::string();
+        }
         return false;
     }
     case TopKind::Struct:
-        if (top.struct_decl) {
-            for (const Field& field : top.struct_decl->fields) {
-                if (m1c_type_uses_class_indirection(field.type)) return true;
-            }
-        }
-        return false;
     case TopKind::Type:
-        return top.type_decl &&
-               m1c_type_uses_class_indirection(top.type_decl->underlying);
     case TopKind::Function:
-        return m1c_function(top.function);
     case TopKind::Variable:
-        return top.variable &&
-               (m1c_type_uses_class_indirection(top.variable->type) ||
-                m1c_expr(top.variable->init));
+        // M1D-A accepts the non-virtual M1C surface (class pointers/
+        // references in types, expressions, fields, globals and functions).
+        return false;
     default:
         return false;
     }
@@ -8218,10 +8683,11 @@ bool lower_to_rcif(const Program& program, const HostTable& hosts,
     out = format::rcif::RcifFile{};
 
     for (const TopDecl& top : program.declarations) {
-        if (m1c_top(top)) {
+        if (m1c_top(program, top)) {
             diagnostics.error(kLowerUnsupportedCode, top.location,
-                              "M1C class inheritance/virtual dispatch is not "
-                              "supported by the M1D lowering yet");
+                              "virtual dispatch, override/final/pure or "
+                              "abstract classes are not supported by the "
+                              "M1D-A lowering (virtual dispatch is M1D-B)");
             return false;
         }
     }
