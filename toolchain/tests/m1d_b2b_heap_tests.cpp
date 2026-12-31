@@ -13,9 +13,10 @@
 // New covers single objects (all engines use D37 NEW_OBJECT), D17 NewArray
 // covers arrays (D37 NEW_ARRAY with the element type in `a` and the runtime
 // count on the stack), and D37 DELETE releases any live heap allocation.
-// Class arrays/new C[n], class-object globals by value, class copies/by-value
+// new C[n], class-object globals by value, class copies/by-value
 // parameters/returns/fields, multiple inheritance and a full vtable remain
-// outside this slice.
+// outside this slice (fixed class-array variables are covered by
+// rc_m1d_b2b_arrays_tests).
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/d37_verifier.hpp"
 #include "rc/backend/rcs_emitter.hpp"

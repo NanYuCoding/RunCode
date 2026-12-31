@@ -12,6 +12,16 @@ namespace rc {
 
 namespace {
 
+// M1D-B2b: a fixed-size array whose elements are class objects. Such arrays
+// are supported only as local and module-scope variables; class arrays as
+// fields, parameters, returns, heap allocations and copy sources stay
+// rejected through contains_class_value and the explicit new/assignment
+// checks.
+bool is_class_object_array(const TypePtr& type) {
+    return type && type->kind == TypeKind::Array && type->element &&
+           type->element->kind == TypeKind::Class;
+}
+
 int64_t bits_for(TypePtr type) {
     if (!type) return 0;
     switch (type->kind) {
@@ -1714,6 +1724,45 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
         return;
     }
 
+    if (is_class_object_array(type)) {
+        // M1D-B2b class arrays: each element is default-constructed. There is
+        // no array constructor argument list and no copy initialization, and
+        // the whole-array value never escapes (no array ABI).
+        if (variable->has_ctor_init || !variable->ctor_args.empty()) {
+            error("E_SEMA_CLASS_INIT", variable->location,
+                  "class arrays do not take constructor arguments: " +
+                      variable->name);
+            return;
+        }
+        if (variable->init) {
+            error("E_SEMA_CLASS_INIT", variable->location,
+                  "class arrays cannot be copy-initialized with '=': " +
+                      variable->name + " (use '" + type->element->name +
+                      "[N] name;' and construct each element implicitly)");
+            return;
+        }
+        auto class_it = classes_.find(type->element->name);
+        if (class_it == classes_.end() || !class_it->second.checked) {
+            error("E_SEMA_INCOMPLETE_TYPE", variable->location,
+                  "class '" + type->element->name + "' is incomplete");
+            return;
+        }
+        if (functions_.count(variable->name) || globals_.count(variable->name) ||
+            enum_constants_.count(variable->name)) {
+            error("E_SEMA_GLOBAL_NAME_CONFLICT", variable->location,
+                  "global name conflicts with another symbol: " + variable->name);
+            return;
+        }
+        if (!check_constructor_call(class_it->second, variable,
+                                    type->element->name)) {
+            return;
+        }
+        variable->is_const =
+            type->is_const || (type->element && type->element->is_const);
+        globals_[variable->name] = variable;
+        return;
+    }
+
     if (contains_class_value(type)) {
         error("E_SEMA_CLASS_GLOBAL", variable->location,
               "class objects cannot be stored by value in this global declaration: " +
@@ -2628,6 +2677,44 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
         }
         if (!check_constructor_call(class_it->second, decl, type->name)) return;
         decl->is_const = type->is_const;
+        declare_local(decl->name, type, decl->is_const, decl->location);
+        return;
+    }
+
+    if (is_class_object_array(type)) {
+        // M1D-B2b class arrays: default-construct every element at the
+        // declaration. No array constructor arguments and no '=' copy
+        // initialization (there is no whole-array value ABI).
+        if (global) {
+            error("E_SEMA_CLASS_GLOBAL", decl->location,
+                  "class arrays are not supported as global variables in this "
+                  "declaration: " + decl->name);
+            return;
+        }
+        if (decl->has_ctor_init || !decl->ctor_args.empty()) {
+            error("E_SEMA_CLASS_INIT", decl->location,
+                  "class arrays do not take constructor arguments: " + decl->name);
+            return;
+        }
+        if (decl->init) {
+            error("E_SEMA_CLASS_INIT", decl->location,
+                  "class arrays cannot be copy-initialized with '=': " +
+                      decl->name + " (use '" + type->element->name +
+                      "[N] name;' and construct each element implicitly)");
+            return;
+        }
+        auto class_it = classes_.find(type->element->name);
+        if (class_it == classes_.end() || !class_it->second.checked) {
+            error("E_SEMA_INCOMPLETE_TYPE", decl->location,
+                  "class '" + type->element->name + "' is incomplete");
+            return;
+        }
+        if (!check_constructor_call(class_it->second, decl,
+                                    type->element->name)) {
+            return;
+        }
+        decl->is_const =
+            type->is_const || (type->element && type->element->is_const);
         declare_local(decl->name, type, decl->is_const, decl->location);
         return;
     }
@@ -4054,14 +4141,15 @@ TypePtr Checker::check_new(const ExprPtr& expr) {
         return makePointer(makeScalar(TypeKind::Int));
     }
     // Class targets keep the M1D-B2a object-construction surface. Class arrays
-    // stay outside this slice: `new C[n]` is a semantic error, not an array
-    // allocation.
+    // exist only as local/module-scope variables: `new C[n]` is still a
+    // semantic error, not an array allocation.
     if (target->kind == TypeKind::Class) {
         if (expr->is_array_new) {
             error("E_SEMA_CLASS_TYPE", location,
-                  "class arrays are not supported in M1D-B2b: new " +
+                  "class arrays are not supported for new in M1D-B2b: new " +
                       type_name(target) + "[n] (use a class pointer or "
-                      "reference, or new C for one object)");
+                      "reference, new C for one object, or a fixed class "
+                      "array variable)");
             return makePointer(makeClassType(target->name));
         }
         if (target->is_const) {

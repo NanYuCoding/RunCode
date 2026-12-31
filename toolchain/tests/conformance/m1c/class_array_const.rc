@@ -1,0 +1,16 @@
+class C {
+    int x;
+    public {
+        C() : x(6) { }
+        int get() const { return x; }
+    }
+}
+
+const C[2] g;
+
+int main() {
+    C[2] a;
+    const C[2] b;
+    const C* p = &g[1];
+    return g[0].get() + a[0].get() + b[1].get() + p->get();
+}

@@ -1,0 +1,19 @@
+int count = 0;
+int log = 0;
+
+class C {
+    int id;
+    public {
+        C() : id(count + 1) {
+            count = count + 1;
+            log = log * 10 + id;
+        }
+        int get() const { return id; }
+    }
+}
+
+C a[1];
+int middle = log;
+C b[1];
+
+int main() { return middle * 10 + log; }

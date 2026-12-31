@@ -1,0 +1,20 @@
+int log = 0;
+
+class C {
+    int id;
+    public {
+        C() : id(log + 1) { log = log + 1; }
+        ~C() { log = log * 10 + id; }
+    }
+}
+
+int main() {
+    {
+        C a[2];
+    }
+    int after = log;
+    {
+        C b[1];
+    }
+    return after;
+}

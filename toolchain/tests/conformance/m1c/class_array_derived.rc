@@ -1,0 +1,20 @@
+class B {
+    public {
+        int b;
+        B() : b(4) { }
+        int get() const { return b; }
+    }
+}
+
+class D : public B {
+    public {
+        int d;
+        D() : d(3) { }
+        int sum() const { return get() + d; }
+    }
+}
+
+int main() {
+    D[2] a;
+    return a[0].sum() + a[1].sum();
+}

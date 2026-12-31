@@ -1,0 +1,7 @@
+class C {
+    int x;
+}
+
+C[2] f() { return 0; }
+
+int main() { return 0; }

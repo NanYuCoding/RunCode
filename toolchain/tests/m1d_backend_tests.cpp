@@ -1029,9 +1029,11 @@ int main(int argc, char** argv) {
         {"m1d_new_array_arguments",
          R"RC(class C { int x; public { void f() { int* p = new int[2](1); } } } int main() { return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
+        // M1D-B2b supports default-constructed class arrays; copy
+        // initialization of a class array stays rejected.
         {"m1d_class_array",
-         R"RC(class C { int x; } int main() { C[2] a; return 0; })RC",
-         "E_SEMA_CLASS_TYPE"},
+         R"RC(class C { int x; } int main() { C[2] a = { }; return 0; })RC",
+         "E_SEMA_CLASS_INIT"},
         {"m1d_class_copy",
          R"RC(class C { int x; } int main() { C c; C d = c; return 0; })RC",
          "E_SEMA_CLASS_INIT"},
@@ -1051,8 +1053,10 @@ int main(int argc, char** argv) {
         {"m1d_reject_new_array_arguments",
          R"RC(int main() { int* p = new int[2](1); return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
-        // M1D-B2b implements non-class new and D37 NEW_ARRAY; class arrays stay
-        // rejected (E_SEMA_CLASS_TYPE) and delete[] stays a parse error.
+        // M1D-B2b implements non-class new and D37 NEW_ARRAY. Class arrays are
+        // now supported as local/global variables, but new C[n] stays rejected
+        // (E_SEMA_CLASS_TYPE) and class array copy initialization stays
+        // rejected (E_SEMA_CLASS_INIT).
         {"m1d_reject_new_class_array",
          R"RC(class C { int x; public { C() : x(1) { } } } int main() { C* p = new C[2]; return 0; })RC",
          "E_SEMA_CLASS_TYPE"},
@@ -1060,14 +1064,14 @@ int main(int argc, char** argv) {
          R"RC(int main() { int* p = nullptr; delete[] p; return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
         {"m1d_reject_class_array",
-         R"RC(class C { int x; } int main() { C[2] a; return 0; })RC",
-         "E_SEMA_CLASS_TYPE"},
+         R"RC(class C { int x; } int main() { C[2] a = { }; return 0; })RC",
+         "E_SEMA_CLASS_INIT"},
         {"m1d_reject_class_copy",
          R"RC(class C { int x; } int main() { C c; C d = c; return 0; })RC",
          "E_SEMA_CLASS_INIT"},
         {"m1d_reject_class_global_array",
-         R"RC(class C { int x; } C[2] g; int main() { return 0; })RC",
-         "E_SEMA_CLASS_GLOBAL"},
+         R"RC(class C { int x; } C[2] g = { }; int main() { return 0; })RC",
+         "E_SEMA_CLASS_INIT"},
         {"m1d_reject_class_return_by_value",
          R"RC(class C { int x; } C f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},

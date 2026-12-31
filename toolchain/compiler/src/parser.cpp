@@ -391,6 +391,10 @@ void Parser::parse_struct() {
         field.type = parse_type();
         const Token& field_name = expect(TokenKind::Identifier, "expected field name");
         field.name = field_name.text;
+        if (field.type && field.type->kind == TypeKind::Named &&
+            class_names_.count(field.type->name) != 0) {
+            field.type = parse_declarator_array_suffix(std::move(field.type));
+        }
         field.is_const = field.type->is_const;
         expect(TokenKind::Semicolon, "expected ';' after field");
         decl->fields.push_back(std::move(field));
@@ -565,6 +569,10 @@ void Parser::parse_parameter_list(const FunctionDeclPtr& function) {
             }
             const Token& param_name = expect(TokenKind::Identifier, "expected parameter name");
             param.name = param_name.text;
+            if (param.type && param.type->kind == TypeKind::Named &&
+                class_names_.count(param.type->name) != 0) {
+                param.type = parse_declarator_array_suffix(std::move(param.type));
+            }
             if (match(TokenKind::Assign)) {
                 param.default_value = parse_expression();
             }
@@ -966,6 +974,10 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
     field.location = location;
     field.type = std::move(type);
     field.name = member_name.text;
+    if (field.type && field.type->kind == TypeKind::Named &&
+        class_names_.count(field.type->name) != 0) {
+        field.type = parse_declarator_array_suffix(std::move(field.type));
+    }
     field.is_const = field.type->is_const;
     field.access = access;
     expect(TokenKind::Semicolon, "expected ';' after field");
@@ -1002,6 +1014,14 @@ VariableDeclPtr Parser::parse_variable(TypePtr type, const std::string& name,
                                        const SourceLocation& location, bool expect_semicolon,
                                        bool qualify_name_here, bool allow_direct_init) {
     auto variable = std::make_shared<VariableDecl>();
+    // M1D-B2b: `C a[2]` spells the same fixed array as `C[2] a` for a class C.
+    // The suffix is parsed after the declared name, before `=` / `(`, so a
+    // class-array declaration can never swallow an initializer or constructor
+    // argument. Scalar/struct C-style arrays stay outside this surface.
+    if (type && type->kind == TypeKind::Named &&
+        class_names_.count(type->name) != 0) {
+        type = parse_declarator_array_suffix(std::move(type));
+    }
     variable->type = std::move(type);
     variable->name = qualify_name_here ? qualify_name(name) : name;
     variable->namespace_prefix = qualify_name_here ? current_namespace() : "";
@@ -1509,6 +1529,27 @@ TypePtr Parser::parse_type_suffix(TypePtr base) {
             continue;
         }
         break;
+    }
+    return base;
+}
+
+TypePtr Parser::parse_declarator_array_suffix(TypePtr base) {
+    while (match(TokenKind::LBracket)) {
+        if (base->kind == TypeKind::Array) {
+            fail(current().location, "E_PARSE_MULTIDIM_ARRAY",
+                 "multi-dimensional arrays are not supported in M0");
+        }
+        int64_t size = -1;
+        if (!match(TokenKind::RBracket)) {
+            const Token& length = expect(TokenKind::IntLiteral,
+                                         "expected integer array length");
+            if (length.is_int64_min_magnitude || length.is_uint64_literal) {
+                fail(length.location, "E_LEX_BAD_NUMBER", "invalid integer literal");
+            }
+            size = length.int_value;
+            expect(TokenKind::RBracket, "expected ']' after array length");
+        }
+        base = makeArray(std::move(base), size);
     }
     return base;
 }
