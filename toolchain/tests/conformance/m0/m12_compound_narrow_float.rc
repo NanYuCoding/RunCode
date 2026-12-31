@@ -1,0 +1,6 @@
+// M12: float += double has a double result and narrows back to float.
+int main() {
+    float f = 1.0;
+    f += 0.5;
+    return (int)f;
+}

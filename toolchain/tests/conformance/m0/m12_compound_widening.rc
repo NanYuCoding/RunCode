@@ -1,0 +1,32 @@
+// M12: valid widening/same-width compound results still work, the lvalue is
+// evaluated once, and `a op= b` follows the common type of `a = a op b`.
+int calls = 0;
+
+int value() {
+    calls = calls + 1;
+    return 2;
+}
+
+int main() {
+    int i = 3;
+    i += 2;
+    long l = 4;
+    l += i;
+    double d = 1.5;
+    d += 2;
+    unsigned int u = 5;
+    u += 2;
+    unsigned long ul = 9223372036854775808;
+    long step = 1;
+    ul += step;
+    int x = 1;
+    x += value();
+    if (calls != 1) { return 1; }
+    if (i != 5) { return 2; }
+    if (l != 9) { return 3; }
+    if ((int)d != 3) { return 4; }
+    if (u != 7) { return 5; }
+    if ((ul >> 63) != 1) { return 6; }
+    if (x != 3) { return 7; }
+    return 12;
+}

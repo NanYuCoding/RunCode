@@ -531,12 +531,23 @@ std::uint64_t convert_scalar_bits(const SType& source, std::uint64_t bits,
         if (source.kind == SType::Kind::Float ||
             source.kind == SType::Kind::Double) {
             const double number = bits_to_double(bits);
-            if (!std::isfinite(number) ||
-                number < static_cast<double>(
-                             std::numeric_limits<std::int64_t>::min()) ||
-                number >= 9223372036854775808.0) {
+            const unsigned width = target.width == 0 ? 64u : target.width;
+            bool in_range = std::isfinite(number);
+            if (in_range && target.is_unsigned) {
+                in_range = number >= 0.0 &&
+                           number < std::ldexp(1.0, static_cast<int>(width));
+            } else if (in_range) {
+                const double bound =
+                    std::ldexp(1.0, static_cast<int>(width - 1));
+                in_range = number >= -bound && number < bound;
+            }
+            if (!in_range) {
                 if (range_error != nullptr) *range_error = true;
                 return 0;
+            }
+            if (target.is_unsigned) {
+                return canonical_bits(
+                    target, static_cast<std::uint64_t>(number));
             }
             return canonical_bits(
                 target, static_cast<std::uint64_t>(
@@ -552,7 +563,18 @@ std::uint64_t convert_scalar_bits(const SType& source, std::uint64_t bits,
         if (source.kind == SType::Kind::Bool) {
             value = bits != 0 ? 1.0 : 0.0;
         } else if (source.kind == SType::Kind::Int) {
-            value = static_cast<double>(static_cast<std::int64_t>(bits));
+            const unsigned width = source.width == 0 ? 64u : source.width;
+            if (source.is_unsigned) {
+                if (width >= 64) {
+                    value = static_cast<double>(bits);
+                } else {
+                    const std::uint64_t mask =
+                        (std::uint64_t{1} << width) - 1;
+                    value = static_cast<double>(bits & mask);
+                }
+            } else {
+                value = static_cast<double>(static_cast<std::int64_t>(bits));
+            }
         } else if (source.kind == SType::Kind::Float ||
                    source.kind == SType::Kind::Double) {
             value = bits_to_double(bits);
@@ -4332,26 +4354,84 @@ private:
                 return;
             case SType::Kind::Int:
                 if (source_float) {
+                    // M10: range-check against the target integer type, not
+                    // just int64. NaN, infinity, signed overflow, unsigned
+                    // negatives and unsigned values >= 2^width all trap.
+                    const unsigned width = target.width == 0 ? 64u : target.width;
+                    double lower = 0.0;
+                    double upper = 0.0;
+                    if (target.is_unsigned) {
+                        lower = 0.0;
+                        upper = std::ldexp(1.0, static_cast<int>(width));
+                    } else {
+                        upper = std::ldexp(1.0, static_cast<int>(width - 1));
+                        lower = -upper;
+                    }
                     a.movq_xmm_r64(XMM0, RAX);
-                    a.mov_r64_imm64(RDX, 0x43E0000000000000ull);  // 2^63
+                    a.ucomisd(XMM0, XMM0);
+                    jcc_label(0x8A, float_to_int_stub);  // jp: NaN
+                    a.mov_r64_imm64(RDX, double_to_bits(upper));
                     a.movq_xmm_r64(XMM1, RDX);
-                    a.ucomisd(XMM1, XMM0);  // 2^63 vs value
-                    jcc_label(0x86, float_to_int_stub);  // jbe: >= or NaN
-                    a.mov_r64_imm64(RDX, 0xC3E0000000000000ull);  // -2^63
-                    a.movq_xmm_r64(XMM3, RDX);
-                    a.ucomisd(XMM0, XMM3);  // value vs -2^63
-                    jcc_label(0x82, float_to_int_stub);  // jb: < or NaN
-                    a.cvttsd2si_r64(RAX, XMM0);
+                    a.ucomisd(XMM0, XMM1);  // value vs upper
+                    jcc_label(0x83, float_to_int_stub);  // jae: >= upper
+                    a.mov_r64_imm64(RDX, double_to_bits(lower));
+                    a.movq_xmm_r64(XMM1, RDX);
+                    a.ucomisd(XMM0, XMM1);  // value vs lower
+                    jcc_label(0x82, float_to_int_stub);  // jb: < lower
+                    if (target.is_unsigned && width >= 64) {
+                        // cvttsd2si cannot represent [2^63, 2^64). Split the
+                        // range at 2^63 and re-add the high bit after
+                        // converting the low half.
+                        const int high_label = new_label();
+                        const int done_label = new_label();
+                        a.mov_r64_imm64(RDX, 0x43E0000000000000ull);  // 2^63
+                        a.movq_xmm_r64(XMM1, RDX);
+                        a.ucomisd(XMM0, XMM1);
+                        jcc_label(0x83, high_label);  // jae: >= 2^63
+                        a.cvttsd2si_r64(RAX, XMM0);
+                        jmp_label(done_label);
+                        bind(high_label);
+                        a.subsd(XMM0, XMM1);
+                        a.cvttsd2si_r64(RAX, XMM0);
+                        a.mov_r64_imm64(RDX, 0x8000000000000000ull);
+                        a.add_r64_r64(RAX, RDX);
+                        bind(done_label);
+                    } else {
+                        a.cvttsd2si_r64(RAX, XMM0);
+                    }
                 }
                 a.normalize_reg(RAX, target);
                 return;
             case SType::Kind::Float:
             case SType::Kind::Double: {
-                if (source.kind == SType::Kind::Bool ||
-                    source.kind == SType::Kind::Int) {
-                    // The VM converts the stored integer bit pattern as a
-                    // signed 64-bit integer (even for unsigned source types).
+                if (source.kind == SType::Kind::Bool) {
                     a.cvtsi2sd_r64(XMM0, RAX);
+                } else if (source.kind == SType::Kind::Int) {
+                    const unsigned width =
+                        source.width == 0 ? 64u : source.width;
+                    if (source.is_unsigned && width >= 64) {
+                        // M11: unsigned long values above INT64_MAX must stay
+                        // positive. cvtsi2sd is signed, so convert the top bit
+                        // separately: (x >> 1 | x & 1) * 2 keeps round-to-
+                        // nearest semantics and fits in int64.
+                        const int high_label = new_label();
+                        const int done_label = new_label();
+                        a.test_r64_r64(RAX, RAX);
+                        jcc_label(0x88, high_label);  // js: bit 63 set
+                        a.cvtsi2sd_r64(XMM0, RAX);
+                        jmp_label(done_label);
+                        bind(high_label);
+                        a.mov_r64_r64(RDX, RAX);
+                        a.mov_r32_imm32(RCX, 1);
+                        a.shr_r64_cl(RDX);
+                        a.and_r64_imm32(RAX, 1);
+                        a.or_r64_r64(RDX, RAX);
+                        a.cvtsi2sd_r64(XMM0, RDX);
+                        a.addsd(XMM0, XMM0);
+                        bind(done_label);
+                    } else {
+                        a.cvtsi2sd_r64(XMM0, RAX);
+                    }
                 } else {
                     a.movq_xmm_r64(XMM0, RAX);
                 }

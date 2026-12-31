@@ -1,0 +1,6 @@
+// M11: unsigned long above INT64_MAX converts to float as a positive value.
+int main() {
+    unsigned long u = 9223372036854775808;
+    float f = (float)u;
+    return f == 9223372036854775808.0 ? 1 : 0;
+}

@@ -1,0 +1,6 @@
+// M9: a nonzero subnormal float result is accepted; only underflow to zero
+// and overflow to infinity are errors.
+int main() {
+    float f = 1e-40;
+    return f > 0.0 ? 1 : 0;
+}

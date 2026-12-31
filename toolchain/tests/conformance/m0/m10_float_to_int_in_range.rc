@@ -1,0 +1,20 @@
+// M10: in-range conversions keep working, including negative values that fit
+// signed targets and values above INT64_MAX that fit unsigned long.
+int main() {
+    double d = -9223372036854775808.0;
+    long l = (long)d;
+    if (l != -9223372036854775808) { return 1; }
+    double e = 9223372036854775808.0;
+    unsigned long u = (unsigned long)e;
+    if ((u >> 63) != 1) { return 2; }
+    double f = 4000000000.0;
+    unsigned int i = (unsigned int)f;
+    if (i != 4000000000) { return 3; }
+    double g = 2.9;
+    int t = (int)g;
+    if (t != 2) { return 4; }
+    double h = -2.9;
+    long s = (long)h;
+    if (s != -2) { return 5; }
+    return 7;
+}

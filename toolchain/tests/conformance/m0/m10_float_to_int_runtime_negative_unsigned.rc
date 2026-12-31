@@ -1,0 +1,6 @@
+// M10: a negative runtime float does not convert to an unsigned target.
+int main() {
+    double d = -1.5;
+    unsigned int u = (unsigned int)d;
+    return (int)u;
+}

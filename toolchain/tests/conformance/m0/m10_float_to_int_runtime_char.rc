@@ -1,0 +1,7 @@
+// M10: a runtime double-to-char conversion outside the char range is an error,
+// not a silent wrap.
+int main() {
+    double d = 300.9;
+    char c = (char)d;
+    return (int)c;
+}

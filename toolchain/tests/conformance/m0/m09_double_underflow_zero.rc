@@ -1,0 +1,6 @@
+// M9: a nonzero decimal literal that underflows double all the way to zero
+// is rejected; 1e-320 (nonzero subnormal) is not.
+int main() {
+    double d = 1e-400;
+    return (int)d;
+}

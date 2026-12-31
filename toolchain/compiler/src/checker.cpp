@@ -1,6 +1,7 @@
 #include "rc/compiler/checker.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <sstream>
@@ -26,6 +27,88 @@ int64_t bits_for(TypePtr type) {
 
 bool is_floating(TypePtr type) {
     return type && (type->kind == TypeKind::Float || type->kind == TypeKind::Double);
+}
+
+// A floating literal has no inherent width. It is accepted for a float target
+// only when the value survives the f32 conversion: overflow to infinity and a
+// nonzero value that underflows all the way to zero are compile errors.
+bool float_literal_fits_target(double value, TypePtr target) {
+    if (!target) return false;
+    if (!std::isfinite(value)) return false;
+    if (target->kind == TypeKind::Double) return true;
+    if (target->kind != TypeKind::Float) return false;
+    const double rounded = static_cast<double>(static_cast<float>(value));
+    if (!std::isfinite(rounded)) return false;
+    if (value != 0.0 && rounded == 0.0) return false;
+    return true;
+}
+
+// Explicit float-to-integer conversion: the truncated value must fit the
+// target integer type exactly (signed or unsigned, including unsigned long).
+bool float_fits_integer_target(double value, TypePtr target) {
+    if (!target || !std::isfinite(value)) return false;
+    const int64_t bits = bits_for(target);
+    if (bits <= 0) return false;
+    if (target->is_unsigned) {
+        const double upper = std::ldexp(1.0, static_cast<int>(bits));
+        return value >= 0.0 && value < upper;
+    }
+    const double bound = std::ldexp(1.0, static_cast<int>(bits - 1));
+    return value >= -bound && value < bound;
+}
+
+// Direct floating-literal operand (possibly through unary +/-). An explicit
+// cast target is a unique target for this form, so an unrepresentable literal
+// is diagnosed even when the cast itself is explicit.
+bool const_literal_float_value(const ExprPtr& expr, double& value) {
+    if (!expr) return false;
+    if (expr->kind == ExprKind::FloatLiteral) {
+        value = expr->float_value;
+        return true;
+    }
+    if (expr->kind == ExprKind::Unary &&
+        (expr->op == "+" || expr->op == "-")) {
+        double operand = 0.0;
+        if (!const_literal_float_value(expr->lhs, operand)) return false;
+        value = expr->op == "-" ? -operand : operand;
+        return true;
+    }
+    return false;
+}
+
+// Compile-time float value of the literal forms whose conversion to an integer
+// target can be diagnosed immediately. Binary/unary integer folding is not
+// needed here: only a known floating constant can be out of the integer range
+// before execution.
+bool const_float_value(const ExprPtr& expr, double& value) {
+    if (!expr) return false;
+    switch (expr->kind) {
+    case ExprKind::FloatLiteral:
+        value = expr->float_value;
+        return true;
+    case ExprKind::Unary: {
+        if (expr->op != "+" && expr->op != "-") return false;
+        double operand = 0.0;
+        if (!const_float_value(expr->lhs, operand)) return false;
+        value = expr->op == "-" ? -operand : operand;
+        return true;
+    }
+    case ExprKind::Cast: {
+        if (!expr->type ||
+            (expr->type->kind != TypeKind::Float &&
+             expr->type->kind != TypeKind::Double)) {
+            return false;
+        }
+        double operand = 0.0;
+        if (!const_float_value(expr->lhs, operand)) return false;
+        value = expr->type->kind == TypeKind::Float
+                    ? static_cast<double>(static_cast<float>(operand))
+                    : operand;
+        return true;
+    }
+    default:
+        return false;
+    }
 }
 
 // For a nominal whose base chain ends at a fixed array, returns that backing
@@ -2627,9 +2710,16 @@ TypePtr Checker::check_expr(const ExprPtr& expr, TypePtr target) {
     }
     case ExprKind::FloatLiteral:
         // Floating literals have no inherent width; a unique float/double
-        // target decides their type, otherwise they are double.
-        if (target && (target->kind == TypeKind::Float || target->kind == TypeKind::Double)) {
-            expr->type = makeScalar(target->kind);
+        // target decides their type, otherwise they are double. A float
+        // target that would overflow to infinity or underflow a nonzero value
+        // to zero is not adopted: the literal keeps its double type so the
+        // enclosing initializer/assignment/return/argument conversion rejects
+        // it with the normal context diagnostic.
+        if (target && target->kind == TypeKind::Double) {
+            expr->type = makeScalar(TypeKind::Double);
+        } else if (target && target->kind == TypeKind::Float &&
+                   float_literal_fits_target(expr->float_value, target)) {
+            expr->type = makeScalar(TypeKind::Float);
         } else {
             expr->type = makeScalar(TypeKind::Double);
         }
@@ -3679,12 +3769,30 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
                       type_name(target));
         }
     } else {
+        const bool rhs_null_zero =
+            expr->rhs && expr->rhs->kind == ExprKind::NullLiteral &&
+            expr->rhs->null_value;
+        // M12: `a op= b` is `a = a op b` with `a` evaluated once. Check the
+        // target conversion of the binary result, not just the right operand:
+        // a narrowing result (for example char += int) must be rejected
+        // exactly as the equivalent explicit assignment would reject it.
         if (!is_numeric(target)) {
             error("E_SEMA_COMPOUND_TYPE", expr->location,
                   "compound assignment requires a numeric target");
-        } else if (!can_implicit(expr->rhs, target)) {
+        } else if (!rhs_null_zero && !is_numeric(source)) {
             error("E_SEMA_COMPOUND_TYPE", expr->location,
                   "compound assignment right operand has incompatible type");
+        } else if (!rhs_null_zero) {
+            TypePtr common = common_type(target, source);
+            if (!common) {
+                error("E_SEMA_COMPOUND_TYPE", expr->location,
+                      "compound assignment right operand has incompatible type");
+            } else if (!can_implicit_numeric(common, target)) {
+                error("E_SEMA_COMPOUND_TYPE", expr->location,
+                      "compound assignment result " + type_name(common) +
+                          " narrows to " + type_name(target) +
+                          "; use an explicit conversion");
+            }
         }
     }
     return target;
@@ -3712,6 +3820,29 @@ TypePtr Checker::check_cast(const ExprPtr& expr) {
     if (!can_explicit_cast(from, to) || null_zero_to_pointer) {
         error("E_SEMA_CAST", expr->location,
               "cannot cast " + type_name(from) + " to " + type_name(to));
+    }
+    // M9: the target of an explicit cast is still the unique target of a
+    // directly written float literal, so `(float)1e100` and `(float)1e-100`
+    // are compile errors even though the cast itself is explicit.
+    if (to && to->kind == TypeKind::Float) {
+        double literal = 0.0;
+        if (const_literal_float_value(expr->lhs, literal) &&
+            !float_literal_fits_target(literal, to)) {
+            error("E_SEMA_CAST", expr->location,
+                  "floating literal is out of range for float");
+        }
+    }
+    // M10: a float-to-integer cast whose operand is a known floating constant
+    // must fit the target integer type (signed or unsigned). Out-of-range and
+    // non-finite constants are compile-time errors; the same check runs at
+    // runtime for non-constant values.
+    if (is_floating(from) && is_integer(to)) {
+        double constant = 0.0;
+        if (const_float_value(expr->lhs, constant) &&
+            !float_fits_integer_target(constant, to)) {
+            error("E_SEMA_INTEGER_RANGE", expr->location,
+                  "floating constant is out of range for " + type_name(to));
+        }
     }
     return to;
 }
@@ -4457,6 +4588,42 @@ int Checker::integer_rank(TypePtr type) const {
     }
 }
 
+bool Checker::can_implicit_numeric(TypePtr from, TypePtr to) const {
+    if (!from || !to) return false;
+    if (same_type(from, to)) return true;
+    if (is_bool(to)) return is_bool(from);
+    if (is_enum(to)) {
+        return is_enum(from) && same_type(from, to);
+    }
+    if (is_floating(to)) {
+        if (is_floating(from)) {
+            return to->kind == TypeKind::Double || from->kind == TypeKind::Float;
+        }
+        return is_integer(from);
+    }
+    if (is_integer(to)) {
+        if (is_bool(from)) return false;
+        if (is_enum(from) && !is_enum(to)) {
+            // enum values degrade to their integer representation
+            return to->kind == TypeKind::Int || to->kind == TypeKind::Long;
+        }
+        if (!is_integer(from)) return false;
+
+        const int64_t from_bits = bits_for(from);
+        const int64_t to_bits = bits_for(to);
+        if (from->is_unsigned == to->is_unsigned) {
+            return to_bits >= from_bits;
+        }
+        // signed -> unsigned is not widening; unsigned -> signed is allowed
+        // only when the signed target is strictly wider.
+        if (from->is_unsigned && !to->is_unsigned) {
+            return to_bits > from_bits;
+        }
+        return false;
+    }
+    return false;
+}
+
 bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
     if (!expr || !expr->type || !to) return false;
     TypePtr from = expr->type;
@@ -4489,42 +4656,15 @@ bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
         return true;
     }
 
-    if (is_bool(to)) return is_bool(from);
-
-    if (is_enum(to)) {
-        return is_enum(from) && same_type(from, to);
-    }
-
-    if (is_floating(to)) {
-        if (is_floating(from)) {
-            return to->kind == TypeKind::Double || from->kind == TypeKind::Float;
-        }
-        return is_integer(from);
-    }
-
-    if (is_integer(to)) {
-        if (is_bool(from)) return false;
-        if (is_enum(from) && !is_enum(to)) {
-            // enum values degrade to their integer representation
-            return to->kind == TypeKind::Int || to->kind == TypeKind::Long;
-        }
-        if (!is_integer(from)) return false;
-
-        if (is_integer_literal(expr) && fits_integer(expr->int_value, to)) {
+    if (is_bool(to) || is_enum(to) || is_floating(to) || is_integer(to)) {
+        // An integer constant is allowed when it fits the integer target even
+        // though the constant's own type would be wider (01 §1.6). Enum
+        // targets never accept integer constants.
+        if (!is_enum(to) && is_integer(to) && is_integer_literal(expr) &&
+            fits_integer(expr->int_value, to)) {
             return true;
         }
-
-        const int64_t from_bits = bits_for(from);
-        const int64_t to_bits = bits_for(to);
-        if (from->is_unsigned == to->is_unsigned) {
-            return to_bits >= from_bits;
-        }
-        // signed -> unsigned is not widening; unsigned -> signed is allowed
-        // only when the signed target is strictly wider.
-        if (from->is_unsigned && !to->is_unsigned) {
-            return to_bits > from_bits;
-        }
-        return false;
+        return can_implicit_numeric(from, to);
     }
 
     if (is_pointer(to)) {

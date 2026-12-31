@@ -1,0 +1,6 @@
+// M10: a known floating constant outside the target char range is a
+// compile-time error.
+int main() {
+    char c = (char)300.0;
+    return (int)c;
+}

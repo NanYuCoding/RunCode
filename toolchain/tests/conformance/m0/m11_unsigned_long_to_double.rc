@@ -1,0 +1,7 @@
+// M11: unsigned long above INT64_MAX converts to double as a positive value,
+// not as the signed bit pattern.
+int main() {
+    unsigned long u = 9223372036854775808;
+    double d = (double)u;
+    return d == 9223372036854775808.0 ? 1 : 0;
+}

@@ -1,0 +1,7 @@
+// M10: NaN converts to no integer type and is a runtime error.
+int main() {
+    double z = 0.0;
+    double n = z / z;
+    int i = (int)n;
+    return i;
+}

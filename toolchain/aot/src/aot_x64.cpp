@@ -894,8 +894,13 @@ bool Generator::constant_bits_for_scalar(const rcif::Constant& constant,
             } else {
                 const U64 normalized =
                     have_source ? normalize_int_bits(source, raw) : raw;
-                value = static_cast<double>(
-                    static_cast<std::int64_t>(normalized));
+                if (have_source && source.is_unsigned) {
+                    // M11: unsigned long values above INT64_MAX stay positive.
+                    value = static_cast<double>(normalized);
+                } else {
+                    value = static_cast<double>(
+                        static_cast<std::int64_t>(normalized));
+                }
             }
             out_bits = target.bits == 32 ? canonical_f32_bits(value)
                                          : bits_from_double(value);
@@ -922,16 +927,29 @@ bool Generator::constant_bits_for_scalar(const rcif::Constant& constant,
         }
         if (target.cat == Cat::Int) {
             const double number = double_from_bits(rounded);
-            if (!std::isfinite(number) ||
-                number < -9223372036854775808.0 ||
-                number >= 9223372036854775808.0) {
+            // M10: honor the target integer type's own range, including
+            // unsigned targets and unsigned long.
+            const unsigned width = target.bits == 0 ? 64u : target.bits;
+            bool in_range = std::isfinite(number);
+            if (in_range && target.is_unsigned) {
+                in_range = number >= 0.0 &&
+                           number < std::ldexp(1.0, static_cast<int>(width));
+            } else if (in_range) {
+                const double bound =
+                    std::ldexp(1.0, static_cast<int>(width - 1));
+                in_range = number >= -bound && number < bound;
+            }
+            if (!in_range) {
                 return unsupported(context + ": " + subject +
                                    " floating-point CONST cannot be converted "
                                    "to " +
                                    target.text + " (out of range)");
             }
-            out_bits = normalize_int_bits(
-                target, static_cast<U64>(static_cast<std::int64_t>(number)));
+            const U64 bits = target.is_unsigned
+                                 ? static_cast<U64>(number)
+                                 : static_cast<U64>(
+                                       static_cast<std::int64_t>(number));
+            out_bits = normalize_int_bits(target, bits);
             return true;
         }
         return unsupported(context + ": " + subject + " F64 CONST cannot target " +
@@ -3498,16 +3516,53 @@ bool Generator::emit_function(const rcif::Function& function,
                     line("movzx eax, al");
                 } else if (target.cat == Cat::Int) {
                     if (source_float) {
+                        // M10: check the target integer type's own range, not
+                        // just int64. NaN, infinity, signed overflow, unsigned
+                        // negatives and unsigned values >= 2^width trap.
+                        const unsigned width =
+                            target.bits == 0 ? 64u : target.bits;
+                        double lower = 0.0;
+                        double upper = 0.0;
+                        if (target.is_unsigned) {
+                            lower = 0.0;
+                            upper = std::ldexp(1.0, static_cast<int>(width));
+                        } else {
+                            upper = std::ldexp(1.0, static_cast<int>(width - 1));
+                            lower = -upper;
+                        }
                         line("movq xmm0, rax");
-                        line("movabs rdx, 0x43e0000000000000"); // 2^63
-                        line("movq xmm1, rdx");
-                        line("ucomisd xmm1, xmm0");
-                        line("jbe .Lrc_rt_float_to_int"); // 2^63 <= value, or NaN
-                        line("movabs rdx, 0xc3e0000000000000"); // -2^63
+                        line("ucomisd xmm0, xmm0");
+                        line("jp .Lrc_rt_float_to_int"); // NaN
+                        line("movabs rdx, 0x" + hex64(bits_from_double(upper)));
                         line("movq xmm1, rdx");
                         line("ucomisd xmm0, xmm1");
-                        line("jb .Lrc_rt_float_to_int"); // value < -2^63, or NaN
-                        line("cvttsd2si rax, xmm0");
+                        line("jae .Lrc_rt_float_to_int"); // value >= upper
+                        line("movabs rdx, 0x" + hex64(bits_from_double(lower)));
+                        line("movq xmm1, rdx");
+                        line("ucomisd xmm0, xmm1");
+                        line("jb .Lrc_rt_float_to_int"); // value < lower
+                        if (target.is_unsigned && width >= 64) {
+                            const std::string high_label =
+                                ".Lrc_f2i_" + std::to_string(fn_number) + "_" +
+                                std::to_string(trap_counter++);
+                            const std::string done_label =
+                                ".Lrc_f2i_" + std::to_string(fn_number) + "_" +
+                                std::to_string(trap_counter++);
+                            line("movabs rdx, 0x43e0000000000000"); // 2^63
+                            line("movq xmm1, rdx");
+                            line("ucomisd xmm0, xmm1");
+                            line("jae " + high_label);
+                            line("cvttsd2si rax, xmm0");
+                            line("jmp " + done_label);
+                            label(high_label);
+                            line("subsd xmm0, xmm1");
+                            line("cvttsd2si rax, xmm0");
+                            line("movabs rdx, 0x8000000000000000");
+                            line("add rax, rdx");
+                            label(done_label);
+                        } else {
+                            line("cvttsd2si rax, xmm0");
+                        }
                     }
                     emit_normalize(target);
                 } else if (target_float) {
@@ -3519,7 +3574,33 @@ bool Generator::emit_function(const rcif::Function& function,
                             line("movq rax, xmm0");
                         }
                     } else {
-                        line("cvtsi2sd xmm0, rax");
+                        if (source_info.cat == Cat::Int &&
+                            source_info.is_unsigned &&
+                            (source_info.bits == 0 || source_info.bits >= 64)) {
+                            // M11: unsigned long above INT64_MAX must convert
+                            // as a positive value. (x >> 1 | x & 1) * 2 keeps
+                            // round-to-nearest semantics within int64.
+                            const std::string high_label =
+                                ".Lrc_u2f_" + std::to_string(fn_number) + "_" +
+                                std::to_string(trap_counter++);
+                            const std::string done_label =
+                                ".Lrc_u2f_" + std::to_string(fn_number) + "_" +
+                                std::to_string(trap_counter++);
+                            line("test rax, rax");
+                            line("js " + high_label);
+                            line("cvtsi2sd xmm0, rax");
+                            line("jmp " + done_label);
+                            label(high_label);
+                            line("mov rdx, rax");
+                            line("shr rdx, 1");
+                            line("and rax, 1");
+                            line("or rdx, rax");
+                            line("cvtsi2sd xmm0, rdx");
+                            line("addsd xmm0, xmm0");
+                            label(done_label);
+                        } else {
+                            line("cvtsi2sd xmm0, rax");
+                        }
                         if (target.bits == 32) {
                             line("cvtsd2ss xmm0, xmm0");
                             line("cvtss2sd xmm0, xmm0");

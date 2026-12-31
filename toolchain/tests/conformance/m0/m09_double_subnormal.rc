@@ -1,0 +1,11 @@
+// M9: 1e-320 is a nonzero double subnormal, not an underflow-to-zero error.
+// A literal with no target type is double.
+int main() {
+    double d = 1e-320;
+    auto x = 1e-320;
+    if (!(d > 0.0)) { return 1; }
+    if (!(x > 0.0)) { return 2; }
+    if (sizeof(d) != 8) { return 3; }
+    if (sizeof(x) != 8) { return 4; }
+    return 1;
+}
