@@ -303,3 +303,6 @@ RC-EXP-09	m12_compound_narrow_char.rc	compile-error	E_SEMA_COMPOUND_TYPE
 RC-EXP-09	m12_compound_narrow_int.rc	compile-error	E_SEMA_COMPOUND_TYPE
 RC-EXP-09	m12_compound_narrow_float.rc	compile-error	E_SEMA_COMPOUND_TYPE
 RC-EXP-09	m12_compound_widening.rc	run	12
+RC-TYP-09	m15_pointer_equality_array_cast.rc	run	9
+RC-TYP-09	m15_pointer_equality_object_casts.rc	run	9
+RC-TYP-09	m15_pointer_equality_aggregate.rc	run	9

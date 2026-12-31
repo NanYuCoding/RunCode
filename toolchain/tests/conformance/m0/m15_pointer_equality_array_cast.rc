@@ -1,0 +1,16 @@
+// M15: pointer equality is representation-independent after object-pointer
+// casts and array-to-first-element address formation.
+int main() {
+    int[3] a = {1, 2, 3};
+    int* p = (int*)&a;
+    int* q = &a[0];
+    if (p != q) { return 1; }
+    if (!(p == q)) { return 2; }
+    void* v = (void*)&a;
+    if (v != (void*)&a[0]) { return 3; }
+    int[3]* pa = &a;
+    if ((void*)pa != v) { return 4; }
+    if ((int[3]*)(void*)q != pa) { return 5; }
+    if ((void*)&a[1] == v) { return 6; }
+    return 9;
+}
