@@ -1,2 +1,2 @@
 // expected: E_PARSE_UNSUPPORTED_OPERATOR
-int main() { int* p = new int; return 0; }
+int main() { int* p = new int[2](1); return 0; }

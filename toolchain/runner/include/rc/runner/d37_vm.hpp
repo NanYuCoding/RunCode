@@ -63,8 +63,10 @@
 // Stage-2 limits (rejected with E_D37_VM_UNSUPPORTED or a stable specific
 // error, never a crash):
 //   * M1D-B2a adds NEW_OBJECT/DELETE for class/struct objects (heap-owned
-//     cells); NEW_ARRAY, DESTROY, COPY, MOVE, CHECK_NULL, SIZE_OF, static
-//     locals/globals and the direct
+//     cells); M1D-B2b extends NEW_OBJECT to scalar/pointer objects and adds
+//     NEW_ARRAY (a = element type id, b = 0, count on the stack) for arrays of
+//     trivial non-class elements.  DESTROY, COPY, MOVE, CHECK_NULL, SIZE_OF,
+//     static locals/globals and the direct
 //     LOAD_FIELD/STORE_FIELD/LOAD_ELEM/STORE_ELEM/TEMP_ADDR forms are not
 //     implemented.  The M0 D17 lowering uses field/element *addresses* plus
 //     LOAD_IND/STORE_IND, which are implemented; the direct forms are not
@@ -80,7 +82,8 @@
 //     are executed.  host::print is the only bound host function.
 //   * array bounds are the root cell's layout size; there is no pointer
 //     arithmetic beyond ELEM_ADDR/field indexing.  Heap allocation exists only
-//     as the M1D-B2a NEW_OBJECT class/struct object path.
+//     as the NEW_OBJECT object path and the NEW_ARRAY array path; both share
+//     the same live-cell registry and DELETE ownership check.
 //   * address encoding limits: 32-bit cell id and 24-bit byte offset (a cell
 //     larger than 16 MiB cannot be field/element addressed); a function
 //     handle has a 24-bit module index and a 32-bit function index.

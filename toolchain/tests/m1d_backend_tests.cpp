@@ -1026,8 +1026,8 @@ int main(int argc, char** argv) {
     }
 
     const std::vector<CompileErrorCase> compile_errors = {
-        {"m1d_new_delete",
-         R"RC(class C { int x; public { void f() { int* p = new int; } } } int main() { return 0; })RC",
+        {"m1d_new_array_arguments",
+         R"RC(class C { int x; public { void f() { int* p = new int[2](1); } } } int main() { return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
         {"m1d_class_array",
          R"RC(class C { int x; } int main() { C[2] a; return 0; })RC",
@@ -1048,14 +1048,14 @@ int main(int argc, char** argv) {
     // D17/D37/RCS1/VM/JIT/AOT (see rc_m1db_backend_tests); the still-rejected
     // M1D-B2 forms below preserve the count and pin the remaining boundary.
     const std::vector<B2RejectCase> b2_rejections = {
-        {"m1d_reject_new_expression",
-         R"RC(int main() { int* p = new int; return 0; })RC",
+        {"m1d_reject_new_array_arguments",
+         R"RC(int main() { int* p = new int[2](1); return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
-        // M1D-B2a implements class-object new/delete; these two positions pin
-        // the still-rejected array forms instead (same count).
+        // M1D-B2b implements non-class new and D37 NEW_ARRAY; class arrays stay
+        // rejected (E_SEMA_CLASS_TYPE) and delete[] stays a parse error.
         {"m1d_reject_new_class_array",
          R"RC(class C { int x; public { C() : x(1) { } } } int main() { C* p = new C[2]; return 0; })RC",
-         "E_PARSE_UNSUPPORTED_OPERATOR"},
+         "E_SEMA_CLASS_TYPE"},
         {"m1d_reject_delete_array_expression",
          R"RC(int main() { int* p = nullptr; delete[] p; return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},

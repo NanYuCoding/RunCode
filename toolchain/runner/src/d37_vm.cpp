@@ -358,6 +358,9 @@ constexpr const char* kErrNoReturn = "E_RUNTIME_NO_RETURN";
 // (local/global object, stale/double delete, interior pointer). The same code
 // is produced by the AST interpreter, the JIT and the AOT runtime.
 constexpr const char* kErrBadDelete = "E_RUNTIME_BAD_DELETE";
+// M1D-B2b: NEW_ARRAY with a negative/overflowing element count or an
+// allocation beyond the VM address encoding. A runtime error, never null.
+constexpr const char* kErrOutOfMemory = "E_RUNTIME_OUT_OF_MEMORY";
 
 struct Failure {
     std::string code;
@@ -2406,17 +2409,18 @@ struct D37VM::Impl {
             return;
 
         case fmt::RCSOpcode::NEW_OBJECT: {
-            // M1D-B2a: allocate one zeroed class object as a VM-owned heap
-            // cell. The cell's aggregate Value drives the existing field,
-            // element and indirect load/store paths.
+            // M1D-B2b: allocate one zeroed object as a VM-owned heap cell. The
+            // object may be a class/struct aggregate or a scalar/pointer object;
+            // the cell's Value drives field, element and indirect load/store.
             const TypeMeta* meta =
                 find_type_meta(module_index, instruction.a);
-            if (meta == nullptr || !meta->is_struct ||
-                meta->sem.kind != SemKind::Aggregate ||
-                meta->sem.size == 0) {
+            if (meta == nullptr || meta->sem.kind == SemKind::Void ||
+                meta->sem.kind == SemKind::Unknown ||
+                meta->sem.kind == SemKind::Unsupported ||
+                meta->sem.kind == SemKind::Function) {
                 fail(kErrBadType,
                      "NEW_OBJECT type id " + std::to_string(instruction.a) +
-                         " is not a class/struct object type");
+                         " is not an allocatable object type");
             }
             if (meta->sem.size > kAddressOffsetMask) {
                 fail(kErrBadType,
@@ -2430,8 +2434,72 @@ struct D37VM::Impl {
             cell->id = static_cast<std::uint32_t>(cells_.size());
             cell->heap = true;
             cell->value.type = meta->sem;
-            cell->value.bytes.assign(
-                static_cast<std::size_t>(meta->sem.size), 0);
+            if (meta->sem.kind == SemKind::Aggregate) {
+                cell->value.bytes.assign(
+                    static_cast<std::size_t>(meta->sem.size), 0);
+            }
+            cells_.push_back(cell);
+            push_value(make_address_value(
+                encode_cell_address(cell->id, 0)));
+            return;
+        }
+
+        case fmt::RCSOpcode::NEW_ARRAY: {
+            // M1D-B2b: NEW_ARRAY pops the runtime element count and allocates a
+            // VM-owned cell holding exactly count * sizeof(T) zeroed bytes. The
+            // address names the first element; ELEM_ADDR/LOAD_IND index it with
+            // bounds checks against the cell's root size. There is no header or
+            // per-element object: these elements are trivial scalars/structs.
+            const TypeMeta* element =
+                find_type_meta(module_index, instruction.a);
+            if (element == nullptr || element->sem.kind == SemKind::Void ||
+                element->sem.kind == SemKind::Unknown ||
+                element->sem.kind == SemKind::Unsupported ||
+                element->sem.kind == SemKind::Function) {
+                fail(kErrBadType,
+                     "NEW_ARRAY element type id " +
+                         std::to_string(instruction.a) +
+                         " is not an allocatable element type");
+            }
+            const Value count_value = pop_value();
+            if (!is_integer_sem(count_value.type)) {
+                fail(kErrRuntimeType,
+                     "NEW_ARRAY element count is not an integer value");
+            }
+            std::uint64_t count = count_value.bits;
+            if (!count_value.type.is_unsigned) {
+                const std::int64_t signed_count =
+                    static_cast<std::int64_t>(count_value.bits);
+                if (signed_count < 0) {
+                    fail(kErrOutOfMemory,
+                         "NEW_ARRAY element count is negative");
+                }
+                count = static_cast<std::uint64_t>(signed_count);
+            } else if (count_value.type.width != 0 &&
+                       count_value.type.width < 64) {
+                count &= (std::uint64_t{1} << count_value.type.width) - 1;
+            }
+            const std::uint64_t element_size = element->size;
+            if (element_size != 0 &&
+                count > std::numeric_limits<std::uint64_t>::max() /
+                            element_size) {
+                fail(kErrOutOfMemory,
+                     "NEW_ARRAY allocation size overflows");
+            }
+            const std::uint64_t total = count * element_size;
+            if (total > kAddressOffsetMask) {
+                fail(kErrOutOfMemory,
+                     "NEW_ARRAY allocation is too large for the VM address "
+                     "encoding");
+            }
+            if (cells_.size() > kAddressCellIdMask) {
+                fail(kErrOutOfMemory, "heap allocation cell limit exceeded");
+            }
+            auto cell = std::make_shared<Cell>();
+            cell->id = static_cast<std::uint32_t>(cells_.size());
+            cell->heap = true;
+            cell->value.type = aggregate_type(total);
+            cell->value.bytes.assign(static_cast<std::size_t>(total), 0);
             cells_.push_back(cell);
             push_value(make_address_value(
                 encode_cell_address(cell->id, 0)));
@@ -2439,15 +2507,15 @@ struct D37VM::Impl {
         }
 
         case fmt::RCSOpcode::DELETE: {
-            // M1D-B2a: release one NEW_OBJECT cell. A null pointer is a no-op;
-            // a local/global pointer, a stale (double) delete or an interior
-            // pointer is rejected with the cross-engine E_RUNTIME_BAD_DELETE.
-            // The destructor chain has already run (D17 lowering) and the
-            // pointer is expected to name the allocation start (offset 0).
+            // M1D-B2b: release one NEW_OBJECT/NEW_ARRAY cell. A null pointer is
+            // a no-op; a local/global pointer, a stale (double) delete or an
+            // interior pointer is rejected with the cross-engine
+            // E_RUNTIME_BAD_DELETE. The destructor chain (class objects) has
+            // already run in D17 lowering.
             const Value operand = pop_value();
             if (operand.type.kind != SemKind::Address) {
                 fail(kErrBadDelete,
-                     "DELETE operand is not a class object pointer");
+                     "DELETE operand is not a heap object pointer");
             }
             if (operand.bits == 0) return;
             const std::uint8_t tag =
@@ -2471,7 +2539,6 @@ struct D37VM::Impl {
             return;
         }
 
-        case fmt::RCSOpcode::NEW_ARRAY:
         case fmt::RCSOpcode::LOAD_FIELD:
         case fmt::RCSOpcode::STORE_FIELD:
         case fmt::RCSOpcode::LOAD_ELEM:

@@ -57,6 +57,11 @@ struct Cell {
 
 struct ArrayStorage {
     std::vector<std::shared_ptr<Cell>> elements;
+    // M1D-B2b: for an array created by `new T[n]`, the heap container cell that
+    // owns this storage. Element addresses (&p[0]) carry the storage; delete
+    // uses this back-link to recognize the allocation start (index 0) while
+    // interior element addresses still fail E_RUNTIME_BAD_DELETE.
+    std::weak_ptr<Cell> heap_owner;
 };
 
 struct LValue {
@@ -1226,8 +1231,64 @@ bool Interpreter::Impl::class_has_virtual_destructor(
 }
 
 Value Interpreter::Impl::eval_new(const ExprPtr& expr) {
-    if (!expr->target_type || expr->target_type->kind != TypeKind::Class) {
-        fail("E_RUNTIME_NEW", "new requires a class type");
+    if (!expr->target_type) {
+        fail("E_RUNTIME_NEW", "new requires a target type");
+    }
+    // M1D-B2b: `new T` / `new T[n]` for non-class T. One object is a heap cell
+    // holding the default value of T (zero for scalars/pointers, zeroed fields
+    // for structs); an array is one heap cell whose value is an ArrayStorage of
+    // n default-initialized element cells. Both return the object/first-element
+    // pointer and are released by the same delete path.
+    if (expr->target_type->kind != TypeKind::Class) {
+        const TypePtr& element_type = expr->target_type;
+        if (element_type->kind == TypeKind::Void ||
+            element_type->kind == TypeKind::Reference) {
+            fail("E_RUNTIME_NEW",
+                 "new of void/reference is not supported at run time");
+        }
+        std::shared_ptr<Cell> object_cell;
+        if (expr->is_array_new) {
+            if (!expr->array_count) {
+                fail("E_RUNTIME_NEW", "new array has no element count");
+            }
+            const Value count_value = eval(expr->array_count);
+            if (!is_integer(count_value.type)) {
+                fail("E_RUNTIME_TYPE",
+                     "new[] element count is not an integer value");
+            }
+            if (count_value.integer < 0) {
+                fail("E_RUNTIME_OUT_OF_MEMORY",
+                     "new[] element count is negative");
+            }
+            const int64_t count = count_value.integer;
+            // The interpreter and the D37 engines share the 24-bit address
+            // offset limit: an allocation larger than this is an out-of-memory
+            // runtime error, never a null pointer or a host allocation failure.
+            const int64_t element_size = size_of(element_type);
+            if (element_size <= 0 ||
+                count > static_cast<int64_t>(0xFFFFFF) / element_size) {
+                fail("E_RUNTIME_OUT_OF_MEMORY",
+                     "new[] allocation exceeds the addressable heap limit");
+            }
+            Value array_value;
+            array_value.type = makeArray(element_type, count);
+            array_value.kind = ValueKind::Array;
+            array_value.array = std::make_shared<ArrayStorage>();
+            array_value.array->elements.reserve(
+                static_cast<std::size_t>(count));
+            for (int64_t i = 0; i < count; ++i) {
+                array_value.array->elements.push_back(
+                    make_cell(default_value(element_type)));
+            }
+            object_cell = make_cell(Value{});
+            array_value.array->heap_owner = object_cell;
+            object_cell->value = std::move(array_value);
+        } else {
+            object_cell = make_cell(default_value(element_type));
+        }
+        object_cell->heap = true;
+        object_cell->alive = true;
+        return make_pointer_to(makePointer(element_type), object_cell);
     }
     const TypePtr class_type = makeClassType(expr->target_type->name);
     auto class_it = classes_.find(class_type->name);
@@ -1268,30 +1329,62 @@ Value Interpreter::Impl::eval_delete(const ExprPtr& expr) {
     if (pointer.kind == ValueKind::Null) return result;
     if (pointer.kind != ValueKind::Pointer) {
         fail("E_RUNTIME_BAD_DELETE",
-             "delete operand is not a class object pointer");
+             "delete operand is not a heap object pointer");
+    }
+    // A pointer formed as an element address carries array storage instead of
+    // the allocation cell. `&p[0]` of a heap array names the allocation start
+    // and is accepted through the storage's owner back-link; any other element
+    // index (or an element of a non-heap array) is an interior pointer and is
+    // rejected.
+    if (pointer.array) {
+        std::shared_ptr<Cell> owner = pointer.array->heap_owner.lock();
+        if (!owner || pointer.index != 0 || !owner->heap || !owner->alive) {
+            fail("E_RUNTIME_BAD_DELETE",
+                 "delete operand is an interior pointer, not an allocation "
+                 "start");
+        }
+        owner->alive = false;
+        owner->heap = false;
+        owner->value = Value{};
+        return result;
     }
     if (!pointer.cell) return result;
     const std::shared_ptr<Cell>& target = pointer.cell;
-    if (!target->heap || !target->alive || !target->value.type ||
-        target->value.type->kind != TypeKind::Class) {
+    if (!target->heap || !target->alive || !target->value.type) {
         fail("E_RUNTIME_BAD_DELETE",
              "delete operand is not a live heap object pointer (it may be a "
              "local/global object, an already-deleted object, or otherwise "
              "not allocated by new)");
     }
-    std::string static_class;
-    if (pointer.type && pointer.type->kind == TypeKind::Pointer &&
-        pointer.type->element) {
-        static_class = pointer.type->element->name;
+    const TypePtr pointee_type =
+        (pointer.type && pointer.type->kind == TypeKind::Pointer)
+            ? pointer.type->element
+            : nullptr;
+    if (!pointee_type) {
+        fail("E_RUNTIME_BAD_DELETE",
+             "delete operand has no pointee type");
     }
+    if (pointee_type->kind != TypeKind::Class) {
+        // M1D-B2b: a non-class allocation has no destructor chain. Release the
+        // cell (object, array container or scalar/struct object) and leave a
+        // non-heap tombstone so a stale delete is rejected.
+        target->alive = false;
+        target->heap = false;
+        target->value = Value{};
+        return result;
+    }
+    if (target->value.type->kind != TypeKind::Class) {
+        fail("E_RUNTIME_BAD_DELETE",
+             "delete operand does not name a live class object allocation");
+    }
+    std::string static_class = pointee_type->name;
     if (static_class.empty()) {
         fail("E_RUNTIME_BAD_DELETE",
              "delete operand has no class pointee type");
     }
     // C++ virtual-destructor rule (M1C): a virtual destructor in the static
     // class dispatches to the dynamic class; a non-virtual destructor runs the
-    // static class's destruction chain. The checker rejected delete of a
-    // non-class pointer, so the static/dynamic classes are always classes.
+    // static class's destruction chain.
     std::string chain_class = static_class;
     if (class_has_virtual_destructor(static_class)) {
         chain_class = target->value.type->name;

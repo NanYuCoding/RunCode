@@ -70,8 +70,11 @@
 //     field layout produced by the current lowerer (including single
 //     inheritance lowered to base-first flattened fields plus padding), hidden
 //     member functions called as ordinary functions, generated class-id
-//     virtual dispatchers, and D17 New/Delete (D37 NEW_OBJECT/DELETE) backed by
-//     libc calloc/free and a generated live-heap registry.  Source-level
+//     virtual dispatchers, and D17 New/Delete (D37 NEW_OBJECT/DELETE) plus D17
+//     NewArray (D37 NEW_ARRAY: element type id, count on the stack) backed by
+//     libc calloc/free and a generated live-heap registry.  Non-class new for
+//     scalar/pointer/struct/nominal objects and non-class new[] arrays use the
+//     same helpers.  Source-level
 //     methods, constructors/destructors, single inheritance and virtual
 //     dispatch are therefore covered through the lowered form; a materialized
 //     vtable/typeinfo slot and D17 Method records are still rejected.  Class
@@ -174,10 +177,11 @@
 //     E_RUNTIME_FLOAT_TO_INT, E_RUNTIME_NULL, E_RUNTIME_BOUNDS,
 //     E_RUNTIME_NULL_FUNCTION, E_RUNTIME_BAD_FUNCTION, E_RUNTIME_NO_RETURN
 //     (a D17 UNREACHABLE point was reached at the implicit end of a non-void
-//     function), E_RUNTIME_BAD_DELETE (M1D-B2a delete of a non-live-heap
+//     function), E_RUNTIME_BAD_DELETE (M1D-B2a/B2b delete of a non-live-heap
 //     pointer), E_RUNTIME_INTERNAL (retained in the table for compatibility;
 //     the M0 lowering no longer routes to it) and E_RUNTIME_OUT_OF_MEMORY (the
-//     per-activation addressable-local block could not be allocated).
+//     per-activation addressable-local block or a new[] array allocation could
+//     not be allocated).
 //     DIV_ZERO/OVERFLOW/SHIFT/FLOAT_TO_INT/NULL/BOUNDS/NO_RETURN and
 //     BAD_DELETE use the interpreter/VM/JIT codes and messages (D37 spells the
 //     null/bad-address cases E_D37_VM_BAD_ADDRESS and a null function value
@@ -248,8 +252,9 @@
 //     rejected.  D17 has no CALL_VIRTUAL opcode, and M1D virtual dispatch is
 //     lowered to generated class-id dispatchers rather than a CALL_VIRTUAL
 //     opcode;
-//   * NEW_ARRAY, CONSTRUCT/DESTRUCT and the other heap forms; D17 New/Delete
-//     are supported for class/struct objects (M1D-B2a).  M1D constructors and
+//   * CONSTRUCT/DESTRUCT and the other heap forms; D17 New/Delete are supported
+//     for class/struct/scalar/pointer objects (M1D-B2a/B2b) and D17 NewArray
+//     is supported for non-class arrays (M1D-B2b).  M1D constructors and
 //     destructors lower to hidden ordinary calls, not to these opcodes.
 //     Exceptions
 //     (THROW/TRY_BEGIN/TRY_END/CATCH/CLEANUP), SWITCH, COPY/MOVE,

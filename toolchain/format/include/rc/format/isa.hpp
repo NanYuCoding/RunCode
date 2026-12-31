@@ -103,6 +103,14 @@ enum class RCSOpcode : std::uint8_t {
     CALL_INDIRECT = 41,
 
     // D37 §5.5  object / array / address  (42..52)
+    // M1D-B2b conventions: NEW_OBJECT has a = allocated object type id, b = 0,
+    // and pushes its zero-initialized address (class/struct, scalar, pointer or
+    // enum). NEW_ARRAY has a = element type id, b = 0, pops the integral
+    // runtime element count and pushes the first-element address; count is on
+    // the stack (this ISA's stack form takes precedence over the D37 §6 table's
+    // "count slot" role). Both allocations are one live-heap entry released by
+    // DELETE, which accepts any pointer to an object/array allocated by these
+    // two instructions.
     NEW_OBJECT = 42,
     NEW_ARRAY = 43,
     LOAD_FIELD = 44,

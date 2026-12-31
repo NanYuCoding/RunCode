@@ -952,8 +952,8 @@ int main(int argc, char** argv) {
          "class A { int x; } class B { int y; } class C : A, B { int z; } "
          "int main() { return 0; }",
          "E_PARSE_UNSUPPORTED_INHERITANCE"},
-        {"m1b_new_delete",
-         "class C { int x; public { void f() { int* p = new int; } } } "
+        {"m1b_new_array_arguments",
+         "class C { int x; public { void f() { int* p = new int[2](1); } } } "
          "int main() { return 0; }",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
     };

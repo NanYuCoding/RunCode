@@ -3818,11 +3818,11 @@ void test_hand_built_rejections() {
 
     // Unsupported opcodes: every explicitly unsupported instruction must be
     // rejected with E_D37_JIT_UNSUPPORTED, never executed or ignored.
-    // M1D-B2a implements NEW_OBJECT/DELETE; their two slots are replaced by
-    // the malformed-input cases below (same check count).
+    // M1D-B2a implements NEW_OBJECT/DELETE; M1D-B2b implements NEW_ARRAY. The
+    // removed slots are replaced by malformed-input cases below (same check
+    // count).
     const RCSOpcode unsupported[] = {
         RCSOpcode::CALL_METHOD,    RCSOpcode::CALL_VIRTUAL,
-        RCSOpcode::NEW_ARRAY,
         RCSOpcode::LOAD_FIELD,     RCSOpcode::STORE_FIELD,
         RCSOpcode::LOAD_ELEM,      RCSOpcode::STORE_ELEM,
         RCSOpcode::TEMP_ADDR,      RCSOpcode::LOAD_STATIC,
@@ -3863,6 +3863,19 @@ void test_hand_built_rejections() {
             int_type, 0, 0, 1, "main");
         reject_program(builder, rc::D37JIT::kErrBadType,
                        "NEW_OBJECT without an object type");
+    }
+    {
+        // NEW_ARRAY with no element type id (the count is present).
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::NEW_ARRAY, 0, 0),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        reject_program(builder, rc::D37JIT::kErrBadType,
+                       "NEW_ARRAY without an element type");
     }
     {
         // DELETE with no pointer operand.

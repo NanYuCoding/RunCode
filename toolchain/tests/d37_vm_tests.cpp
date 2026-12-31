@@ -1683,10 +1683,11 @@ void test_stage2_hand_built_indirect_calls() {
 }
 
 void test_stage2_hand_built_rejections() {
-    // M1D-B2a implements NEW_OBJECT/DELETE. These two slots pin the malformed
-    // forms of the newly supported instructions instead (same check count).
+    // M1D-B2a implements NEW_OBJECT/DELETE; M1D-B2b implements NEW_ARRAY. The
+    // removed slots pin malformed forms of the newly supported instructions
+    // instead (same check count).
     const std::vector<RCSOpcode> rejected = {
-        RCSOpcode::NEW_ARRAY,    RCSOpcode::LOAD_FIELD,  RCSOpcode::STORE_FIELD,
+        RCSOpcode::LOAD_FIELD,   RCSOpcode::STORE_FIELD,
         RCSOpcode::LOAD_ELEM,    RCSOpcode::STORE_ELEM,
         RCSOpcode::TEMP_ADDR,    RCSOpcode::LOAD_STATIC, RCSOpcode::STORE_STATIC,
         RCSOpcode::STATIC_ADDR,  RCSOpcode::STATIC_GUARD,
@@ -1710,6 +1711,15 @@ void test_stage2_hand_built_rejections() {
                              0, 1, "main");
         expect_loaded_error(builder.build_program(), "E_D37_VM_BAD_TYPE",
                             "NEW_OBJECT without an object type");
+    }
+    {
+        // NEW_ARRAY without a valid element type id.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        builder.add_function({instr(RCSOpcode::NEW_ARRAY, 0, 0)}, int_type, 0,
+                             0, 1, "main");
+        expect_loaded_error(builder.build_program(), "E_D37_VM_BAD_TYPE",
+                            "NEW_ARRAY without an element type");
     }
     {
         // DELETE without a pointer operand.

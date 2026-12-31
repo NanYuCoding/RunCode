@@ -881,7 +881,12 @@ enum class Opcode : std::uint16_t {
     TypeId = 0x3B,
     Pop = 0x3C,
     Exit = 0x3D,
-    LoadFunc = 0x3E
+    LoadFunc = 0x3E,
+    // M1D-B2b additive extension. NEW_ARRAY carries the result pointer type in
+    // type_ref and no operands; the element count is on the evaluation stack
+    // (the same stack convention as D37 NEW_ARRAY). NEW keeps allocating one
+    // object for both class and non-class targets.
+    NewArray = 0x3F
 };
 
 enum class OperandKind : std::uint8_t {

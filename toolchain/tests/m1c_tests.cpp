@@ -649,8 +649,8 @@ int run_unit_cases() {
         // classes (the seven M1D-A virtual guard cases are retired). The three
         // obsolete M1C emit-rcif rejection cases are replaced with still-rejected
         // M1D-B2 forms so the M1C unit count stays at 70.
-        {"m1c_new_delete_still_rejected",
-         "int main() { int* p = new int; delete p; return 0; }",
+        {"m1c_new_array_arguments_still_rejected",
+         "int main() { int* p = new int[2](1); delete p; return 0; }",
          false, 0, "E_PARSE_UNSUPPORTED_OPERATOR"},
         {"m1c_class_array_still_rejected",
          "class C { int x; } int main() { C[2] a; return 0; }",

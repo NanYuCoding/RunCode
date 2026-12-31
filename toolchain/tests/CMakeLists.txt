@@ -85,6 +85,20 @@ add_test(
             ${CMAKE_CXX_COMPILER}
 )
 
+# M1D-B2b non-class heap new/new[]/delete backend parity: D17 RCIF1 -> D37 ->
+# RCS1 -> verifier/VM/JIT and the native AOT CLI, compared with the AST
+# interpreter, plus runtime-error and compile-error cases.
+add_executable(rc_m1d_b2b_heap_tests m1d_b2b_heap_tests.cpp)
+target_link_libraries(
+    rc_m1d_b2b_heap_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_heap_tests
+    COMMAND rc_m1d_b2b_heap_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+)
+
 add_executable(rc_isa_format_tests isa_tests.cpp)
 target_link_libraries(rc_isa_format_tests PRIVATE rc_format)
 add_test(NAME rc_isa_format_tests COMMAND rc_isa_format_tests)
