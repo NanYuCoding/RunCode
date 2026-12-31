@@ -304,17 +304,17 @@ RCIF1/RCS1 格式库已实现；AOT object/Builder link/build 已实现；编译
   M0.1 named pointee const（checker const-lvalue + D17 const TypeRecord）
   M0.1 nominal-over-array 值 ABI（copy/赋值/参数/返回/cast/T&&；Buf[2] 多维拒绝）
   M0.1 host print 函数值 wrapper；AOT addressable local heap 生命周期与结构化 runtime error
-  M0 audit validation：M7 整结构赋值 const 字段、M8 零长/void 元素数组、M14 指针 ==/!= 类型兼容、M17 auto[N] 显式上界（E_SEMA_* 诊断；341 回归/235 conformance）
-  D17 lowering 已覆盖 M0 全部正例 fixture 126/126
+  M0 audit validation：M4 不完整类型、M5/M6 枚举比较/范围/++/复合赋值、M7 整结构赋值 const 字段、M8 零长/void 元素数组、M9-M12 float/整数转换与复合赋值、M13 switch case 转换、M14 指针 ==/!= 类型兼容、M17 auto[N] 显式上界（E_SEMA_* 诊断；424 回归/301 conformance）
+  D17 lowering 已覆盖 M0 全部正例 fixture 149/149
   M0 F1：非 void 函数隐式末尾 → 可达 D17 UNREACHABLE → D37 UNREACHABLE(68)
     → VM/JIT/AOT E_RUNTIME_NO_RETURN；main 隐式 0 与 void RET 不变
   D37 后端 stage 1：D17→D37Function（609 checks）
   RCS1 容器 stage 1：D37→RCSM1/RCS1（1345 checks；emit-rcs）
   RCS1 loader/linker stage 1：目标选择/符号/imports/init 顺序（654 checks；load-rcs）
   D37 VM stage 2：M0 正例全集（aggregate/指针/引用/函数值/全局初始化；1593 checks；run-rcs）
-  D37 JIT stage 2C：函数值/间接调用；完整 M0 正例 125/125（2878 checks；run-jit-rcs）；resolved Func imports
-  D37 verifier：完整预执行验证（612 checks；126/126 M0 正例；verify-rcs）
-  AOT stage 2C：D17→Windows x64 原生 exe（3900 checks；125/125 M0 run；函数值/间接调用；M0.1 lifetime/error）
+  D37 JIT stage 2C：函数值/间接调用；完整 M0 正例 148/148（2926 checks；run-jit-rcs）；resolved Func imports
+  D37 verifier：完整预执行验证（612 checks；149/149 M0 正例；verify-rcs）
+  AOT stage 2C：D17→Windows x64 原生 exe（4211 checks；148/148 M0 run；函数值/间接调用；M0.1 lifetime/error）
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E
 ```
 
