@@ -177,17 +177,15 @@ bool Parser::parenthesized_type_declaration_ahead() const {
         return false;
     };
     if (!skip_group(i)) return false;
-    // A local statement like (int)x; is a cast expression, not a declaration.
-    // Only treat a parenthesized type as a declaration when it is followed by
-    // a function parameter list or an array suffix (the spec's (R)(P...) form).
-    if (i >= tokens_.size()) return false;
-    if (tokens_[i].kind != TokenKind::LParen &&
-        tokens_[i].kind != TokenKind::LBracket) {
-        return false;
-    }
+    // Consume every type suffix that follows the grouped type.  The M0
+    // grammar allows { type_suffix } after "(" type ")", so pointer,
+    // reference and function/array suffixes all participate in the
+    // declaration lookahead.
+    bool parameter_or_array_suffix = false;
     while (i < tokens_.size()) {
         if (tokens_[i].kind == TokenKind::LParen) {
             if (!skip_group(i)) return false;
+            parameter_or_array_suffix = true;
         } else if (tokens_[i].kind == TokenKind::LBracket) {
             int depth = 0;
             while (i < tokens_.size()) {
@@ -205,11 +203,26 @@ bool Parser::parenthesized_type_declaration_ahead() const {
                 ++i;
             }
             if (depth != 0) return false;
+            parameter_or_array_suffix = true;
+        } else if (tokens_[i].kind == TokenKind::Star ||
+                   tokens_[i].kind == TokenKind::Amp ||
+                   tokens_[i].kind == TokenKind::AndAnd) {
+            ++i;
         } else {
             break;
         }
     }
-    return i < tokens_.size() && tokens_[i].kind == TokenKind::Identifier;
+    if (i >= tokens_.size() || tokens_[i].kind != TokenKind::Identifier) {
+        return false;
+    }
+    // A local statement like (int)x; is a cast expression, not a declaration.
+    // The existing (R)(P...) and (R)[N] declaration forms are always
+    // declarations.  A grouped type followed directly by a name is only a
+    // declaration when an initializer follows, which keeps cast precedence
+    // intact: (int) x = 3; declares x, while (int)x; stays a cast.
+    if (parameter_or_array_suffix) return true;
+    return i + 1 < tokens_.size() &&
+           tokens_[i + 1].kind == TokenKind::Assign;
 }
 
 std::string Parser::current_namespace() const {
@@ -422,7 +435,7 @@ void Parser::parse_enum() {
             bool negative = false;
             if (match(TokenKind::Minus)) negative = true;
             const Token& value = expect(TokenKind::IntLiteral, "expected integer enum value");
-            if (value.is_int64_min_magnitude) {
+            if (value.is_int64_min_magnitude || value.is_uint64_literal) {
                 fail(value.location, "E_LEX_BAD_NUMBER", "invalid integer literal");
             }
             member.value = negative ? -value.int_value : value.int_value;
@@ -1191,7 +1204,8 @@ StmtPtr Parser::parse_for() {
 
     StmtPtr init;
     if (!match(TokenKind::Semicolon)) {
-        if (is_current_type_start()) {
+        if (is_current_type_start() ||
+            (check(TokenKind::LParen) && parenthesized_type_declaration_ahead())) {
             init = parse_variable_statement();
         } else {
             auto init_stmt = std::make_shared<Stmt>();
@@ -1409,7 +1423,7 @@ TypePtr Parser::parse_type_suffix(TypePtr base) {
             if (!match(TokenKind::RBracket)) {
                 const Token& length = expect(TokenKind::IntLiteral,
                                              "expected integer array length");
-                if (length.is_int64_min_magnitude) {
+                if (length.is_int64_min_magnitude || length.is_uint64_literal) {
                     fail(length.location, "E_LEX_BAD_NUMBER", "invalid integer literal");
                 }
                 size = length.int_value;
@@ -1848,6 +1862,7 @@ ExprPtr Parser::parse_primary() {
         expr->int_value = token.int_value;
         expr->is_unsigned_literal = token.is_unsigned_literal;
         expr->is_int64_min_magnitude = token.is_int64_min_magnitude;
+        expr->is_uint64_literal = token.is_uint64_literal;
         return expr;
     }
     if (check(TokenKind::FloatLiteral)) {

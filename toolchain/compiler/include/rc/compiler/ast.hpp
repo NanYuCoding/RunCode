@@ -218,6 +218,10 @@ struct Expr {
     // only be used directly after unary '-' for the long minimum, or as a
     // positive value with an unsigned long target.
     bool is_int64_min_magnitude = false;
+    // Integer literal whose magnitude is above INT64_MAX (up to UINT64_MAX);
+    // int_value holds the unsigned bit pattern. It is only representable when
+    // the unique target is unsigned long.
+    bool is_uint64_literal = false;
     // True for a unary '-' immediately followed by an integer literal token,
     // as opposed to `-(literal)`.  Only the direct spelling may obtain the
     // target integer's minimum value.

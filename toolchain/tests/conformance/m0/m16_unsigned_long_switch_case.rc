@@ -1,0 +1,11 @@
+// M16: a case label above INT64_MAX is a converted constant of the
+// unsigned long switch type.
+int main() {
+    unsigned long x = 18446744073709551615;
+    switch (x) {
+    case 18446744073709551615:
+        return 0;
+    default:
+        return 1;
+    }
+}

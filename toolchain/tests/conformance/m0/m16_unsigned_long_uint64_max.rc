@@ -1,0 +1,15 @@
+// M16: unsigned long literals from 2^63 through UINT64_MAX keep the full
+// unsigned bit pattern in decimal, hexadecimal and binary spellings.
+int main() {
+    unsigned long x = 18446744073709551615;
+    unsigned long y = 0xFFFFFFFFFFFFFFFF;
+    unsigned long z = 0b1111111111111111111111111111111111111111111111111111111111111111;
+    if (x != y || y != z) { return 1; }
+    if (x != (unsigned long)18446744073709551615) { return 2; }
+    if ((x >> 63) != 1) { return 3; }
+    if (x + 1 != 0) { return 4; }
+    if (x / 3 != 6148914691236517205) { return 5; }
+    if (x % 10 != 5) { return 6; }
+    if (!(x > 9223372036854775807)) { return 7; }
+    return 0;
+}

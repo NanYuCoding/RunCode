@@ -137,6 +137,11 @@ struct Token {
     bool is_unsigned_literal = false;
     bool is_float_literal = false;
     bool is_int64_min_magnitude = false;
+    // Integer literal whose magnitude is in [2^63, 2^64-1].  The bits are
+    // stored in int_value; the checker interprets them as an unsigned value
+    // when the target is unsigned long.  is_int64_min_magnitude marks the
+    // exact 2^63 spelling that also forms -long-min.
+    bool is_uint64_literal = false;
     SourceLocation location;
 };
 

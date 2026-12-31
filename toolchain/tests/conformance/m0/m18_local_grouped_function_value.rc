@@ -1,0 +1,7 @@
+// M18: a grouped function type also declares a local variable.
+int add(int a, int b) { return a + b; }
+
+int main() {
+    (int(int, int)) f = add;
+    return f(2, 3) == 5 ? 0 : 1;
+}

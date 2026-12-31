@@ -2381,7 +2381,17 @@ void Checker::check_stmt(const StmtPtr& stmt) {
                 }
                 seen_default = true;
             } else {
-                TypePtr label_type = check_expr(entry.label);
+                // A case label that is itself a large unsigned literal needs
+                // the switch's contextual type as its unique target; other
+                // labels keep their existing checking path.
+                TypePtr label_target = nullptr;
+                if (valid_switch_type && condition_type->kind == TypeKind::Long &&
+                    condition_type->is_unsigned && entry.label &&
+                    entry.label->kind == ExprKind::IntLiteral &&
+                    entry.label->is_uint64_literal) {
+                    label_target = condition_type;
+                }
+                TypePtr label_type = check_expr(entry.label, label_target);
                 if (!is_integer(label_type) || is_bool(label_type)) {
                     error("E_SEMA_CASE_TYPE", entry.location,
                           "case label must be an integer constant");
@@ -2403,7 +2413,12 @@ void Checker::check_stmt(const StmtPtr& stmt) {
                                       type_name(label_type) +
                                       " cannot be converted to the switch type " +
                                       type_name(condition_type));
-                        } else if (!fits_integer(value, condition_type)) {
+                        } else if (!(condition_type->is_unsigned &&
+                                     bits_for(condition_type) >= 64) &&
+                                   !fits_integer(value, condition_type)) {
+                            // An unsigned 64-bit switch type represents
+                            // every 64-bit pattern; a large unsigned
+                            // case literal reaches here as negative bits.
                             error("E_SEMA_CASE_TYPE", entry.location,
                                   "case label value is out of range for the "
                                   "switch type " +
@@ -2743,6 +2758,22 @@ TypePtr Checker::check_expr(const ExprPtr& expr, TypePtr target) {
     case ExprKind::IntLiteral: {
         if (expr->is_int64_min_magnitude) {
             if (target && target->kind == TypeKind::Long && target->is_unsigned) {
+                expr->type = makeScalar(TypeKind::Long, true);
+                return expr->type;
+            }
+            error("E_SEMA_INTEGER_RANGE", expr->location,
+                  "integer constant is out of range");
+            expr->type = makeScalar(TypeKind::Long);
+            return expr->type;
+        }
+        if (expr->is_uint64_literal) {
+            // Values above INT64_MAX (2^63..2^64-1) are only representable
+            // by an unsigned 64-bit target.  Signed targets and narrower
+            // unsigned targets keep rejecting them with the same range
+            // diagnostic as the 2^63 spelling.
+            if (target &&
+                fits_unsigned_integer(static_cast<uint64_t>(expr->int_value),
+                                      target)) {
                 expr->type = makeScalar(TypeKind::Long, true);
                 return expr->type;
             }
@@ -4628,6 +4659,21 @@ bool Checker::fits_integer(int64_t value, TypePtr type) const {
     return value >= minimum && value <= maximum;
 }
 
+bool Checker::fits_unsigned_integer(uint64_t value, TypePtr type) const {
+    if (!type) return false;
+    const int64_t bits = bits_for(type);
+    if (bits <= 0) return false;
+    if (type->is_unsigned) {
+        if (bits >= 64) return true;
+        return value <= ((uint64_t{1} << bits) - 1);
+    }
+    if (bits >= 64) {
+        return value <=
+               static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+    }
+    return value <= ((uint64_t{1} << (bits - 1)) - 1);
+}
+
 TypePtr Checker::promote(TypePtr type) const {
     if (!type) return type;
     if (type->kind == TypeKind::Char || type->kind == TypeKind::Short ||
@@ -4752,9 +4798,13 @@ bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
         // An integer constant is allowed when it fits the integer target even
         // though the constant's own type would be wider (01 §1.6). Enum
         // targets never accept integer constants.
-        if (!is_enum(to) && is_integer(to) && is_integer_literal(expr) &&
-            fits_integer(expr->int_value, to)) {
-            return true;
+        if (!is_enum(to) && is_integer(to) && is_integer_literal(expr)) {
+            const bool literal_fits =
+                expr->kind == ExprKind::IntLiteral && expr->is_uint64_literal
+                    ? fits_unsigned_integer(
+                          static_cast<uint64_t>(expr->int_value), to)
+                    : fits_integer(expr->int_value, to);
+            if (literal_fits) return true;
         }
         return can_implicit_numeric(from, to);
     }
@@ -4941,16 +4991,24 @@ bool Checker::const_int_value(const ExprPtr& expr, int64_t& value) {
                                                    static_cast<uint64_t>(right)));
             return true;
         }
-        if (expr->op == "/") {
+        if (expr->op == "/" || expr->op == "%") {
+            // The result type is the usual arithmetic common type.  An
+            // unsigned common type uses unsigned divide/modulo, including
+            // values at or above 2^63 (the bit pattern is negative as int64).
+            const bool unsigned_result = expr->type && expr->type->is_unsigned;
+            if (unsigned_result) {
+                const uint64_t l = static_cast<uint64_t>(
+                    truncate_integer_constant(left, expr->type));
+                const uint64_t r = static_cast<uint64_t>(
+                    truncate_integer_constant(right, expr->type));
+                if (r == 0) return false;
+                value = normalize(static_cast<int64_t>(
+                    expr->op == "/" ? l / r : l % r));
+                return true;
+            }
             if (right == 0) return false;
             if (left == std::numeric_limits<int64_t>::min() && right == -1) return false;
-            value = normalize(left / right);
-            return true;
-        }
-        if (expr->op == "%") {
-            if (right == 0) return false;
-            if (left == std::numeric_limits<int64_t>::min() && right == -1) return false;
-            value = normalize(left % right);
+            value = normalize(expr->op == "/" ? left / right : left % right);
             return true;
         }
         if (expr->op == "&") { value = normalize(left & right); return true; }
@@ -4962,17 +5020,49 @@ bool Checker::const_int_value(const ExprPtr& expr, int64_t& value) {
             if (expr->op == "<<") {
                 value = normalize(static_cast<int64_t>(
                     static_cast<uint64_t>(left) << static_cast<unsigned>(right)));
+            } else if (expr->type && expr->type->is_unsigned) {
+                // Logical right shift for unsigned results (unsigned long
+                // values above INT64_MAX must stay positive).
+                const uint64_t logical = static_cast<uint64_t>(
+                    truncate_integer_constant(left, expr->type));
+                value = normalize(static_cast<int64_t>(
+                    logical >> static_cast<unsigned>(right)));
             } else {
                 value = normalize(left >> static_cast<unsigned>(right));
             }
             return true;
         }
-        if (expr->op == "==") { value = left == right ? 1 : 0; return true; }
-        if (expr->op == "!=") { value = left != right ? 1 : 0; return true; }
-        if (expr->op == "<") { value = left < right ? 1 : 0; return true; }
-        if (expr->op == "<=") { value = left <= right ? 1 : 0; return true; }
-        if (expr->op == ">") { value = left > right ? 1 : 0; return true; }
-        if (expr->op == ">=") { value = left >= right ? 1 : 0; return true; }
+        if (expr->op == "==" || expr->op == "!=" || expr->op == "<" ||
+            expr->op == "<=" || expr->op == ">" || expr->op == ">=") {
+            // Compare after the usual arithmetic conversions to the common
+            // type; an unsigned common type compares the 64-bit patterns as
+            // unsigned (C++ usual arithmetic conversions, 02 RC-TYP).
+            TypePtr compare_type =
+                expr->lhs && expr->rhs ? common_type(expr->lhs->type, expr->rhs->type)
+                                       : nullptr;
+            int64_t l = left;
+            int64_t r = right;
+            bool compare_unsigned = false;
+            if (compare_type && is_integer(compare_type)) {
+                l = truncate_integer_constant(l, compare_type);
+                r = truncate_integer_constant(r, compare_type);
+                compare_unsigned = compare_type->is_unsigned;
+            }
+            const bool equal = l == r;
+            const bool less = compare_unsigned
+                                  ? static_cast<uint64_t>(l) < static_cast<uint64_t>(r)
+                                  : l < r;
+            const bool greater = compare_unsigned
+                                     ? static_cast<uint64_t>(l) > static_cast<uint64_t>(r)
+                                     : l > r;
+            if (expr->op == "==") value = equal ? 1 : 0;
+            else if (expr->op == "!=") value = equal ? 0 : 1;
+            else if (expr->op == "<") value = less ? 1 : 0;
+            else if (expr->op == "<=") value = (less || equal) ? 1 : 0;
+            else if (expr->op == ">") value = greater ? 1 : 0;
+            else value = (greater || equal) ? 1 : 0;
+            return true;
+        }
         return false;
     }
     case ExprKind::Ternary: {

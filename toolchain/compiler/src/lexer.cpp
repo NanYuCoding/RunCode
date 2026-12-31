@@ -483,6 +483,7 @@ Token Lexer::scan_number() {
     token.text = std::string(source_.substr(start, numeric_end - start));
     token.is_unsigned_literal = false;
     token.is_float_literal = false;
+    token.is_uint64_literal = false;
 
     const bool has_dot = token.text.find('.') != std::string::npos;
     const bool has_exp = token.text.find('e') != std::string::npos ||
@@ -534,8 +535,13 @@ Token Lexer::scan_number() {
         } else if (value == int64_min_magnitude) {
             token.int_value = std::numeric_limits<int64_t>::min();
             token.is_int64_min_magnitude = true;
+            token.is_uint64_literal = true;
         } else if (value > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-            error("E_LEX_BAD_NUMBER", token.location, "invalid integer literal");
+            // Accept the whole unsigned 64-bit range here.  Whether such a
+            // literal is representable is decided by the checker from the
+            // unique target type (only unsigned long accepts it).
+            token.int_value = static_cast<int64_t>(value);
+            token.is_uint64_literal = true;
         } else {
             token.int_value = static_cast<int64_t>(value);
         }
@@ -549,8 +555,13 @@ Token Lexer::scan_number() {
         } else if (magnitude == int64_min_magnitude) {
             token.int_value = std::numeric_limits<int64_t>::min();
             token.is_int64_min_magnitude = true;
+            token.is_uint64_literal = true;
         } else if (magnitude > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-            error("E_LEX_BAD_NUMBER", token.location, "invalid integer literal");
+            // Accept the whole unsigned 64-bit range here.  Whether such a
+            // literal is representable is decided by the checker from the
+            // unique target type (only unsigned long accepts it).
+            token.int_value = static_cast<int64_t>(magnitude);
+            token.is_uint64_literal = true;
         } else {
             token.int_value = static_cast<int64_t>(magnitude);
         }

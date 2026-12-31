@@ -1,0 +1,2 @@
+// M16: a narrower unsigned target cannot represent UINT64_MAX.
+int main() { unsigned int x = 18446744073709551615; return 0; }

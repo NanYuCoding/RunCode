@@ -1,0 +1,19 @@
+// M16: switch labels are converted constants; unsigned long division and
+// right shift keep unsigned semantics when folding values above INT64_MAX.
+int main() {
+    unsigned long q = 6148914691236517205;
+    switch (q) {
+    case (unsigned long)18446744073709551615 / 3:
+        break;
+    default:
+        return 1;
+    }
+    unsigned long one = 1;
+    switch (one) {
+    case (unsigned long)18446744073709551615 >> 63:
+        break;
+    default:
+        return 2;
+    }
+    return 0;
+}

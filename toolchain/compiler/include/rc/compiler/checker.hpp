@@ -211,6 +211,9 @@ private:
     bool same_type(const TypePtr& a, const TypePtr& b) const;
     bool is_integer_literal(const ExprPtr& expr) const;
     bool fits_integer(int64_t value, TypePtr type) const;
+    // Range check for an integer literal magnitude that does not fit the
+    // signed 64-bit int64_t domain (2^63..2^64-1).
+    bool fits_unsigned_integer(uint64_t value, TypePtr type) const;
     TypePtr promote(TypePtr type) const;
     TypePtr common_type(TypePtr a, TypePtr b) const;
     int integer_rank(TypePtr type) const;

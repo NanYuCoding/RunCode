@@ -303,3 +303,14 @@ RC-EXP-09	m12_compound_narrow_char.rc	compile-error	E_SEMA_COMPOUND_TYPE
 RC-EXP-09	m12_compound_narrow_int.rc	compile-error	E_SEMA_COMPOUND_TYPE
 RC-EXP-09	m12_compound_narrow_float.rc	compile-error	E_SEMA_COMPOUND_TYPE
 RC-EXP-09	m12_compound_widening.rc	run	12
+RC-LEX-06	m16_unsigned_long_uint64_max.rc	run	0
+RC-LEX-06	m16_unsigned_long_global_folding.rc	run	0
+RC-LEX-06	m16_unsigned_long_switch_case.rc	run	0
+RC-LEX-06	m16_unsigned_long_signed_target.rc	compile-error	E_SEMA_INTEGER_RANGE
+RC-LEX-06	m16_unsigned_long_narrow_target.rc	compile-error	E_SEMA_INTEGER_RANGE
+RC-LEX-06	m16_unsigned_long_overflow.rc	compile-error	E_LEX_BAD_NUMBER
+RC-LEX-06	m16_unsigned_long_no_target.rc	compile-error	E_SEMA_INTEGER_RANGE
+RC-LEX-06	m16_unsigned_long_switch_fold_unsigned.rc	run	0
+RC-TYP-04	m18_local_grouped_types.rc	run	0
+RC-TYP-04	m18_local_grouped_function_value.rc	run	0
+RC-TYP-04	m18_local_grouped_cast_still_cast.rc	run	0

@@ -772,6 +772,88 @@ int main() {
         {"unsigned_long_int64_min_magnitude", "int main() { "
                                               "unsigned long x = 9223372036854775808; "
                                               "return (int)(x >> 63); }", true, 1},
+        // M16: unsuffixed integer literals in [2^63, 2^64-1] are accepted
+        // lexically; the checker accepts them only for an unsigned long
+        // target and constant paths keep the unsigned bit pattern.
+        {"m16_unsigned_long_uint64_max",
+         "int main() { unsigned long x = 18446744073709551615; "
+         "unsigned long y = 0xFFFFFFFFFFFFFFFF; "
+         "unsigned long z = 0b1111111111111111111111111111111111111111111111111111111111111111; "
+         "if (x != y || y != z) { return 1; } "
+         "if ((x >> 63) != 1) { return 2; } "
+         "if (x + 1 != 0) { return 3; } "
+         "if (x / 3 != 6148914691236517205) { return 4; } "
+         "if (x % 10 != 5) { return 5; } "
+         "if (!(x > 9223372036854775807)) { return 6; } "
+         "return 0; }",
+         true, 0},
+        {"m16_unsigned_long_global_folding",
+         "unsigned long g = 18446744073709551615; "
+         "unsigned long h = 0xFFFFFFFFFFFFFFFF; "
+         "int main() { return (g == h && (g >> 63) == 1) ? 0 : 1; }",
+         true, 0},
+        {"m16_unsigned_long_switch_case",
+         "int main() { unsigned long x = 18446744073709551615; "
+         "switch (x) { case 18446744073709551615: return 0; default: return 1; } }",
+         true, 0},
+        {"m16_unsigned_long_switch_fold_unsigned",
+         "int main() { unsigned long q = 6148914691236517205; "
+         "switch (q) { "
+         "case (unsigned long)18446744073709551615 / 3: break; "
+         "default: return 1; } "
+         "unsigned long one = 1; "
+         "switch (one) { "
+         "case (unsigned long)18446744073709551615 >> 63: break; "
+         "default: return 2; } "
+         "return 0; }",
+         true, 0},
+        {"m16_unsigned_long_above_min_magnitude",
+         "int main() { unsigned long a = 9223372036854775808; "
+         "unsigned long b = 9223372036854775809; "
+         "return (int)((a >> 63) + (b & 1)); }",
+         true, 2},
+        {"m16_unsigned_long_cast_target_ok",
+         "int main() { unsigned long x = (unsigned long)18446744073709551615; "
+         "return (int)(x >> 63); }",
+         true, 1},
+        {"m16_unsigned_long_signed_target_error",
+         "int main() { long x = 18446744073709551615; return 0; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+        {"m16_unsigned_long_narrow_unsigned_target_error",
+         "int main() { unsigned int x = 18446744073709551615; return 0; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+        {"m16_unsigned_long_overflow_lex_error",
+         "int main() { unsigned long x = 18446744073709551616; return 0; }",
+         false, 0, "E_LEX_BAD_NUMBER"},
+        {"m16_unsigned_long_no_target_error",
+         "int main() { return 18446744073709551615 == 0 ? 0 : 1; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+        {"m16_unsigned_long_signed_cast_error",
+         "int main() { long x = (long)18446744073709551615; return 0; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+        {"m16_unsigned_long_negative_error",
+         "int main() { unsigned long x = -18446744073709551615; return 0; }",
+         false, 0, "E_SEMA_INTEGER_RANGE"},
+
+        // M18: local grouped-type declarations parse (the grammar's
+        // grouped_type form) while "(int)x;" remains a cast expression.
+        {"m18_local_grouped_int", "int main() { (int) x = 3; return x; }",
+         true, 3},
+        {"m18_local_grouped_array",
+         "int main() { (int[2]) a = {1, 2}; return a[1]; }", true, 2},
+        {"m18_local_grouped_pointer",
+         "int main() { int x = 4; (int*) p = &x; return *p; }", true, 4},
+        {"m18_local_grouped_reference",
+         "int main() { int x = 4; (int&) r = x; r = 7; return x; }", true, 7},
+        {"m18_local_grouped_for_init",
+         "int main() { int s = 0; "
+         "for ((int) i = 0; i < 3; i = i + 1) { s = s + i; } return s; }",
+         true, 3},
+        {"m18_local_grouped_function_value",
+         "int add(int a, int b) { return a + b; } "
+         "int main() { (int(int, int)) f = add; return f(2, 3); }",
+         true, 5},
+
         {"positive_int64_min_magnitude_error", "int main() { "
                                                "long x = 9223372036854775808; return 0; }",
          false, 0, "E_SEMA_INTEGER_RANGE"},
