@@ -1,0 +1,20 @@
+struct S;
+enum E;
+type T;
+
+S* get_s(S* p);
+void put_s(S& r);
+E* get_e(E* e);
+void put_e(E& r);
+T* get_t(T* t);
+void put_t(T& r);
+
+struct Holder {
+    S* s;
+    E* e;
+    T* t;
+}
+
+int main() {
+    return 0;
+}

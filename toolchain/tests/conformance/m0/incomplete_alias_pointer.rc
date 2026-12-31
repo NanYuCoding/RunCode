@@ -1,0 +1,7 @@
+struct S;
+type P S*
+type A S*[2]
+
+int main() {
+    return (int)(sizeof(P) + sizeof(A));
+}

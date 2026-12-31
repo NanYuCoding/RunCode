@@ -1,0 +1,6 @@
+// Expected: E_SEMA_INCOMPLETE_TYPE.
+struct S;
+int main() {
+    S s;
+    return 0;
+}
