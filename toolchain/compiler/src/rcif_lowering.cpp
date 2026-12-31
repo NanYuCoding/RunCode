@@ -4903,14 +4903,8 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
             }
             emit(rcif::Opcode::Ret, 0);
             terminated_ = true;
-        } else if (return_type && return_type->kind == TypeKind::Reference) {
-            builder_ = nullptr;
-            return fail(entry.decl->location,
-                        "reference-returning function '" + entry.decl->name +
-                            "' can reach the end of its body without returning; a "
-                            "reference return has no zero value in the M0 RCIF "
-                            "lowering subset");
         } else if (entry.decl->name == "main") {
+            // M0 keeps main's implicit return 0 (MVP §2/§6).
             if (!emit_zero_constant(return_type, entry.decl->location)) {
                 builder_ = nullptr;
                 return false;
@@ -4922,12 +4916,19 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
             emit(rcif::Opcode::Ret, entry.return_type_id);
             terminated_ = true;
         } else {
-            builder_ = nullptr;
-            return fail(entry.decl->location,
-                        "non-void function '" + entry.decl->name +
-                            "' can reach the end of its body without returning; this "
-                            "fallthrough is not representable in the M0 RCIF lowering "
-                            "subset");
+            // M0 F1: a non-void (including reference-returning) function that
+            // can fall off its body compiles.  Reaching the implicit end is a
+            // runtime error (E_RUNTIME_NO_RETURN), not a compile-time
+            // rejection: run the scope destructors like the interpreter's
+            // final pop_scope(true), then close the block with a reachable
+            // D17 UNREACHABLE.  The D37/AOT consumers distinguish this trap
+            // from the structural UNREACHABLE emitted after EXIT.
+            if (!emit_scope_destructors(0, entry.decl->location)) {
+                builder_ = nullptr;
+                return false;
+            }
+            emit(rcif::Opcode::Unreachable, 0);
+            terminated_ = true;
         }
     }
 

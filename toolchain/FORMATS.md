@@ -321,9 +321,13 @@ magic suffix = 1
 
 ```text
 D37 ISA：
-  12B 指令编码/解码、0..67 连续数值注册表、基础结构验证
+  12B 指令编码/解码、0..68 连续数值注册表（0..67 = D37 §5 v1.1，
+  68 = M0 F1 附加的 UNREACHABLE 运行期陷阱）、基础结构验证
   数值表唯一来源：format/include/rc/format/isa.hpp
-  未做类型/栈/调用签名的完整验证；未做 JIT
+  UNREACHABLE 的 a=b=0、无 flags、无栈效果、无后继；VM/JIT/AOT 到该点
+  时报告 E_RUNTIME_NO_RETURN。D37 §5 原有编号与格式不变，isa_version 不变
+  （0x00010000）；旧正例的 RCS1 字节与执行语义不变。
+  未做类型/栈/调用签名的完整验证（由 D37 verifier 承担）；结构验证不做 JIT 映射
 ```
 
 ```text
@@ -371,17 +375,19 @@ D17 RCIF1：
   M0.1 已补 named pointee const、struct/nominal-array T&&、host print 函数值；
   plain array still no value ABI；数组 of nominal arrays 按多维数组边界拒绝；
   固定数组越界按语言规范是 UB，只有部分诊断（AOT 静态数组类型、VM/JIT cell/负索引）；
-  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 122/122 M0 正例；AOT stage 2C 已覆盖 121/121 M0 run，AOT 非 M0 功能尚未实现
-  D37 backend stage 1：D17→D37Function 已实现（604 checks；JMP/JZ/JNZ target 放 a、
-  CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6）；RCS1 stage 1 已把 D37Function/
-  D37Module 编码为 RCSM1 模块与 RCS1 容器（1345 checks；emit-rcs）；RCS1 loader/
+  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 123/123 M0 正例；AOT stage 2C 已覆盖 122/122 M0 run，AOT 非 M0 功能尚未实现
+  D37 backend stage 1：D17→D37Function 已实现（609 checks；JMP/JZ/JNZ target 放 a、
+  CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6；可达 D17 UNREACHABLE 且前一条不是
+  EXIT 时发射 D37 UNREACHABLE=68，前一条是 EXIT 的结构项仍丢弃）；RCS1 stage 1 已把
+  D37Function/D37Module 编码为 RCSM1 模块与 RCS1 容器（1345 checks；emit-rcs）；RCS1 loader/
   linker stage 1 已实现（654 checks；load-rcs；目标选择/符号/imports/init 顺序）；
-  D37 VM stage 2 已实现（1527 checks；run-rcs；M0 正例 121 run + 1 check 全通过）；
-  D37 JIT stage 2C（2828 checks；run-jit-rcs；M0 正例 121/121 全通过；resolved Func imports）；
-  D37 verifier 已实现（596 checks；122/122 M0 正例；verify-rcs）；
-  AOT stage 2C 已实现（3829 checks；emit-aot-asm/aot；121/121 M0 run 原生）；AOT 非 M0 功能未实现
+  D37 VM stage 2 已实现（1593 checks；run-rcs；M0 正例 122 run + 1 check 全通过）；
+  D37 JIT stage 2C（2878 checks；run-jit-rcs；M0 正例 122/122 全通过；resolved Func imports）；
+  D37 verifier 已实现（612 checks；123/123 M0 正例；verify-rcs）；
+  AOT stage 2C 已实现（3860 checks；emit-aot-asm/aot；122/122 M0 run 原生）；AOT 非 M0 功能未实现
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；EXIT 后补
-  UNREACHABLE；CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
+  UNREACHABLE，非 void 函数隐式末尾也用可达 UNREACHABLE 表示 M0 F1 陷阱；
+  CALL_INDIRECT 栈序 [func, args...] + Immediate argc；隐藏全局
   init Function symbol_id=0、函数 id=Nf+1）；CFG/stack 约定见 rcif_lowering.hpp
 ```
 
@@ -497,6 +503,6 @@ AOT stage 2C：
 当前完整链路：format -> D17 lowerer -> D37 backend -> RCS1 emitter ->
 RCS1 loader/linker stage 1 -> D37 verifier -> D37 VM stage 2 / D37 JIT stage 2C；
 另有 D17 -> AOT stage 2C 原生 x64 exe。可产 .rci/.rcs、load/verify/run-rcs、
-run-jit-rcs 执行完整 M0 正例集；AOT 也可原生执行 121/121 M0 run。M0 默认 run
+run-jit-rcs 执行完整 M0 正例集；AOT 也可原生执行 122/122 M0 run。M0 默认 run
 仍走 AST 解释器。
 ```

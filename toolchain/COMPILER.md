@@ -11,15 +11,18 @@
 > ternary/&&/|| 短接、compound/++--、sizeof、标量 null、exit、host print
 > CALL_NATIVE/IMPORTS、函数值/函数指针、运行时全局初始化、struct 按值 ABI、
 > nominal array/pointer base；M0 正例 fixture 101/101 已可 emit-rcif。
-> D37 后端 stage 1（D17→D37Function，604 checks）、RCS1 容器 stage 1
+> D37 后端 stage 1（D17→D37Function，609 checks）、RCS1 容器 stage 1
 > （D37→RCSM1/RCS1，1345 checks，emit-rcs）、RCS1 loader/linker stage 1
-> （654 checks，load-rcs）、D37 VM stage 2（1527 checks，run-rcs；M0 正例 121 run）
-> 与 D37 JIT stage 2C（2828 checks，run-jit-rcs；M0 正例 121/121；resolved Func imports）、
-> D37 verifier（596 checks，verify-rcs；122/122）与 AOT stage 2C
-> （3829 checks，emit-aot-obj/emit-aot-asm/aot；121/121 M0 run 原生）与 Builder
+> （654 checks，load-rcs）、D37 VM stage 2（1593 checks，run-rcs；M0 正例 122 run）
+> 与 D37 JIT stage 2C（2878 checks，run-jit-rcs；M0 正例 122/122；resolved Func imports）、
+> D37 verifier（612 checks，verify-rcs；123/123）与 AOT stage 2C
+> （3860 checks，emit-aot-obj/emit-aot-asm/aot；122/122 M0 run 原生）与 Builder
 > AOT object/link/build 已实现；AOT 非 M0 功能尚未实现。
 > M0.1 已补齐 named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、
 > host print 函数值、AOT local 生命周期与结构化 runtime error。
+> M0 F1：非 void 函数（含引用返回）的隐式末尾 lowering 为可达 D17 UNREACHABLE，
+> D37 通过新增的 UNREACHABLE opcode（68，附加在 D37 §5 之后）映射为
+> E_RUNTIME_NO_RETURN；main 的隐式 0 与 void 函数的 RET 保持不变。
 > 固定数组越界按语言规范是 UB，只有部分诊断；数组 of nominal arrays 按多维边界拒绝。
 > RCS1 真实重定位/跨模块代码改写尚未实现。
 > 后端格式库（D37 ISA / D17 RCIF1 / D39 RCS1 的编码与校验）已实现；

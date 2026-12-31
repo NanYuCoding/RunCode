@@ -3552,6 +3552,20 @@ void test_runtime_errors() {
     expect_source_runtime_error(
         "int main() { while (true) { } return 0; }", "E_RUNTIME_STEP_LIMIT",
         "step limit");
+    // M0 F1: fallthrough compiles; the implicit end is E_RUNTIME_NO_RETURN.
+    expect_source_runtime_error(
+        "int f() { } int main() { return f(); }", "E_RUNTIME_NO_RETURN",
+        "non-void fallthrough");
+    expect_source_runtime_error(
+        "int f(int x) { if (x > 0) { return 1; } } "
+        "int main() { return f(0); }",
+        "E_RUNTIME_NO_RETURN", "branch fallthrough");
+    expect_source_runtime_error(
+        "int& f() { } int main() { return f(); }", "E_RUNTIME_NO_RETURN",
+        "reference fallthrough");
+    expect_source_value(
+        "int f() { } int main() { return 7; }", 7, {},
+        "uncalled fallthrough");
     // The M0 interpreter exhausts the native C++ stack on the 1024-frame
     // recursion before its own guard triggers (the D37 VM tests skip it for the
     // same reason), so only the JIT and the D37 VM are compared.

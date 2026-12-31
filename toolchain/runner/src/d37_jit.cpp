@@ -3537,6 +3537,16 @@ private:
             return finish();
         }
 
+        case fmt::RCSOpcode::UNREACHABLE: {
+            // M0 F1 additive trap: no operands, no stack effect, no successor.
+            if (!stack.empty()) {
+                raise(D37JIT::kErrBadState,
+                      context + ": UNREACHABLE expects an empty evaluation "
+                                "stack");
+            }
+            return finish();
+        }
+
         case fmt::RCSOpcode::CALL: {
             const ModuleData& m = modules_[f.module];
             const backend::LoadedModule& mod = *m.module;
@@ -4140,6 +4150,7 @@ private:
         const int overflow_stub = new_label();
         const int shift_stub = new_label();
         const int float_to_int_stub = new_label();
+        const int no_return_stub = new_label();
 
         const std::string context = function_context(f);
         const int arity_trap = add_trap(
@@ -4154,6 +4165,9 @@ private:
         const int float_to_int_trap = add_trap(
             D37JIT::kErrFloatToInt,
             context + ": float-to-integer conversion is out of range");
+        const int no_return_trap = add_trap(
+            D37JIT::kErrNoReturn,
+            context + ": function ended without returning a value");
 
         const std::int32_t steps_off =
             static_cast<std::int32_t>(offsetof(JitRuntime, steps));
@@ -4851,6 +4865,11 @@ private:
                 jmp_label(bail_label);
                 break;
 
+            case fmt::RCSOpcode::UNREACHABLE:
+                // M0 F1: unconditional trap -> E_RUNTIME_NO_RETURN.
+                jmp_label(no_return_stub);
+                break;
+
             case fmt::RCSOpcode::CALL: {
                 const FuncData& callee =
                     functions_[module.function_base + ins.a];
@@ -5306,6 +5325,8 @@ private:
         emit_trap_stub(shift_trap);
         bind(float_to_int_stub);
         emit_trap_stub(float_to_int_trap);
+        bind(no_return_stub);
+        emit_trap_stub(no_return_trap);
 
         // Resolve branch fixups.
         for (const Fixup& fixup : fixups) {

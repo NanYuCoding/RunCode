@@ -284,6 +284,13 @@ const RuntimeErrorDef kRuntimeErrors[] = {
     // (a data or interior address forged through an explicit cast).
     {"bad_function", "E_RUNTIME_BAD_FUNCTION",
      "call through an invalid function value"},
+    // M0 F1: reaching D17 UNREACHABLE at the implicit end of a non-void
+    // function.  The AST interpreter, D37 VM and D37 JIT use the same code.
+    {"no_return", "E_RUNTIME_NO_RETURN",
+     "function ended without returning a value"},
+    // Retained for compatibility with older hand-built IR that still uses an
+    // UNREACHABLE as a generic "dead path" marker.  The M0 D17 lowering no
+    // longer sends fallthrough here; it uses E_RUNTIME_NO_RETURN.
     {"internal", "E_RUNTIME_INTERNAL",
      "reached an unreachable program point"},
     // AOT-only: the addressable-local heap block could not be allocated.
@@ -4124,11 +4131,13 @@ bool Generator::emit_function(const rcif::Function& function,
                 if (instruction.type_ref != 0) {
                     return malformed(context + ": UNREACHABLE has a type");
                 }
-                // D17 requires UNREACHABLE only after an EXIT path or as an
-                // unreachable terminator.  Reaching it means the generated
-                // control flow fell through a path the IR declared dead; report
-                // a stable internal runtime error instead of abort().
-                line("jmp .Lrc_rt_internal");
+                // M0 F1: a reachable D17 UNREACHABLE is the runtime trap for a
+                // non-void function that reaches its implicit end.  The
+                // structural forms (immediately after EXIT, or in a dead join)
+                // never reach this jump; if they somehow do, the same runtime
+                // error is the defined conservative result (exit(1), no
+                // abort).
+                line("jmp .Lrc_rt_no_return");
                 break;
             }
             case rcif::Opcode::New: {

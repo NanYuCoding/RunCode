@@ -33,6 +33,8 @@ const char* const kRcsOpcodeNames[] = {
     // D37 §5.7
     "COPY", "MOVE", "DESTROY", "CONVERT", "CHECK_NULL", "LOAD_IND",
     "STORE_IND", "DELETE", "SIZE_OF",
+    // M0 F1 additive trap (outside the D37 §5 v1.1 set)
+    "UNREACHABLE",
 };
 
 static_assert(sizeof(kRcsOpcodeNames) / sizeof(kRcsOpcodeNames[0]) == kRcsOpcodeCount,

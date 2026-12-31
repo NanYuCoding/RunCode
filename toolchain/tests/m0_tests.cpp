@@ -150,6 +150,34 @@ int main() {
     const TestCase cases[] = {
         {"return_42", "int main() { return 42; }", true, 42},
         {"return_implicit_zero", "int main() { }", true, 0},
+        // M0 F1: fallthrough compiles; only reaching the implicit end fails.
+        {"nonvoid_fallthrough_uncalled", "int f() { } int main() { return 7; }",
+         true, 7},
+        {"nonvoid_fallthrough_called", "int f() { } int main() { return f(); }",
+         true, 0, nullptr, "E_RUNTIME_NO_RETURN"},
+        {"nonvoid_fallthrough_branch",
+         "int f(int x) { if (x > 0) { return 1; } } "
+         "int main() { return f(0); }",
+         true, 0, nullptr, "E_RUNTIME_NO_RETURN"},
+        {"nonvoid_fallthrough_branch_return",
+         "int f(int x) { if (x > 0) { return 1; } } "
+         "int main() { return f(1); }",
+         true, 1},
+        {"nonvoid_fallthrough_nested_bypass",
+         "int f() { } "
+         "int g(bool x) { if (x) { return f(); } return 3; } "
+         "int main() { return g(false); }",
+         true, 3},
+        {"nonvoid_fallthrough_nested_reached",
+         "int f() { } "
+         "int g(bool x) { if (x) { return f(); } return 3; } "
+         "int main() { return g(true); }",
+         true, 0, nullptr, "E_RUNTIME_NO_RETURN"},
+        {"reference_fallthrough_called",
+         "int& f() { } int main() { return f(); }",
+         true, 0, nullptr, "E_RUNTIME_NO_RETURN"},
+        {"void_fallthrough_unchanged",
+         "void v() { } int main() { v(); return 5; }", true, 5},
         {"arithmetic", "int main() { return 1 + 2 * 3; }", true, 7},
         {"function_call", "int add(int a, int b) { return a + b; } "
                           "int main() { return add(2, 3); }", true, 5},

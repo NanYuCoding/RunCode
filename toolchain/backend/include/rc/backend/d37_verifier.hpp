@@ -52,6 +52,9 @@
 //   CALL_INDIRECT / CALL / CALL_EXT signature, arity, argument and return
 //   types.  A statically known null address/function value used for a
 //   dereference, field/element address or indirect call is rejected.
+//   UNREACHABLE (the M0 F1 additive trap) has a=b=0 and requires an empty
+//   evaluation stack; it ends its path with no successor and is a valid
+//   terminator (E_RUNTIME_NO_RETURN at run time).
 // * Function values carry their Function/Method signature through locals,
 //   stack values, conversions and calls.  Function-typed parameters, returns,
 //   stores and indirect calls require a matching signature.

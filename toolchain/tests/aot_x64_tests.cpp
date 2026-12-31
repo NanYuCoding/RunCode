@@ -769,6 +769,20 @@ void test_aot_stage2b_traps() {
         "}\n",
         "111", "222", "jz .Lrc_rt_null", "E_RUNTIME_NULL",
         "null pointer dereference");
+    // M0 F1: the implicit end of a non-void function is a structured runtime
+    // error, not a compile failure and never an abort.  The AOT must compile
+    // the fallthrough function and emit the E_RUNTIME_NO_RETURN path.
+    check_aot_runtime_trap(
+        "stage2b_nonvoid_fallthrough",
+        "int fallthrough() { }\n"
+        "int main() {\n"
+        "    print(111);\n"
+        "    int v = fallthrough();\n"
+        "    print(222);\n"
+        "    return v;\n"
+        "}\n",
+        "111", "222", "jmp .Lrc_rt_no_return", "E_RUNTIME_NO_RETURN",
+        "function ended without returning a value");
 }
 
 void test_aot_runtime_arithmetic_traps() {
@@ -3576,6 +3590,7 @@ void test_aot_m01_codegen_surface() {
                  ".Lrc_rt_bounds_pointer:",
                  ".Lrc_rt_null_function:",
                  ".Lrc_rt_bad_function:",
+                 ".Lrc_rt_no_return:",
                  ".Lrc_rt_internal:",
                  ".Lrc_rt_out_of_memory:",
                  "runtime error[E_RUNTIME_DIV_ZERO]: division by zero",
@@ -3590,6 +3605,8 @@ void test_aot_m01_codegen_surface() {
                  "call through an empty function value",
                  "runtime error[E_RUNTIME_BAD_FUNCTION]: "
                  "call through an invalid function value",
+                 "runtime error[E_RUNTIME_NO_RETURN]: "
+                 "function ended without returning a value",
                  "runtime error[E_RUNTIME_INTERNAL]: "
                  "reached an unreachable program point",
                  "runtime error[E_RUNTIME_OUT_OF_MEMORY]: "

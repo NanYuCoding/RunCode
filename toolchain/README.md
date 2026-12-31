@@ -83,7 +83,7 @@ M0 范围、命令和限制见 MVP.md
   RunCodeCLI check / run / load-rcs / verify-rcs / run-rcs / run-jit-rcs
   M0 类型检查与 AST 解释执行
   M1A class/object 前端与 AST 解释执行；M1B class 后端 parity；M1C 继承/virtual 前端+AST 解释器；M1D-A 非虚继承后端；M1D-B1 virtual dispatch 后端；M1D-B2a class heap new/delete
-  M0 测试（305 回归 / 213 conformance；class 拒绝负例已退役至 M1A）
+  M0 测试（313 回归 / 215 conformance；class 拒绝负例已退役至 M1A）
   M1A 测试（86 回归 / 44 conformance；见 M1.md）
   M1B class 后端 parity 测试（656 checks；interpreter/RCIF/D37/RCS1/VM/JIT/AOT）
   M1C 继承/virtual 测试（70 回归 / 37 conformance；前端+解释器）
@@ -91,15 +91,15 @@ M0 范围、命令和限制见 MVP.md
   M1D-B1 virtual dispatch 后端测试（901 checks；36 cross-path cases；class-id dispatcher）
   M1D-B2a class heap new/delete 测试（571 checks；21 cross-path cases；VM/JIT/AOT heap）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
-  RCIF1 lowering 测试（3815 项断言；M0 唯一正例 fixture 101/101 可 emit-rcif）
-  D37 后端测试（604 项断言；D17 当前全部发射 opcode 已映射）
+  RCIF1 lowering 测试（3856 项断言；M0 唯一正例 fixture 101/101 可 emit-rcif）
+  D37 后端测试（609 项断言；D17 当前全部发射 opcode 已映射）
   RCS1 发射测试（1345 项断言；D37Function/D37Module → RCSM1 模块/RCS1 容器）
   RCS1 loader/linker 测试（654 项断言；目标选择/符号/imports/init 顺序）
-  D37 verifier 测试（596 项断言；122/122 M0 正例真实链路）
-  AOT stage 2C 测试（3829 项断言；121/121 M0 run 可原生执行）
-  D37 VM 测试（1527 项断言；M0 正例 121 run + 1 check 全通过）
-  D37 JIT 测试（2828 项断言；x86-64 M0 正例 121/121；含函数值/间接调用与 resolved Func imports）
-  D37 JIT conformance（121 run + 1 check，121/121 通过；function-value 33/33）
+  D37 verifier 测试（612 项断言；123/123 M0 正例真实链路）
+  AOT stage 2C 测试（3860 项断言；122/122 M0 run 可原生执行）
+  D37 VM 测试（1593 项断言；M0 正例 122 run + 1 check 全通过）
+  D37 JIT 测试（2878 项断言；x86-64 M0 正例 122/122；含函数值/间接调用与 resolved Func imports）
+  D37 JIT conformance（122 run + 1 check，122/122 通过；function-value 33/33）
   Builder 测试（420 项断言；COFF object、link/build、原生 exe、退出码、临时文件清理）
 
 尚未实现：

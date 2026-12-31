@@ -195,7 +195,8 @@
 // Runtime failures reuse the M0/D37 VM arithmetic codes: E_RUNTIME_DIV_ZERO,
 // E_RUNTIME_OVERFLOW (signed INT_MIN / -1), E_RUNTIME_SHIFT, E_RUNTIME_TYPE,
 // E_RUNTIME_FLOAT_TO_INT, E_RUNTIME_STEP_LIMIT, E_RUNTIME_RECURSION,
-// E_RUNTIME_MAIN_RETURN and E_RUNTIME_INTERNAL.  Invalid/null/stale/out-of-
+// E_RUNTIME_MAIN_RETURN, E_RUNTIME_NO_RETURN (the D37 UNREACHABLE trap) and
+// E_RUNTIME_INTERNAL.  Invalid/null/stale/out-of-
 // bounds address handles fail with the JIT's own runtime code
 // E_D37_JIT_BAD_ADDRESS (the VM analog is E_D37_VM_BAD_ADDRESS).  A
 // CALL_INDIRECT target that is null, a data address or otherwise not a
@@ -394,6 +395,8 @@ public:
     static constexpr const char* kErrStepLimit = "E_RUNTIME_STEP_LIMIT";
     static constexpr const char* kErrRecursion = "E_RUNTIME_RECURSION";
     static constexpr const char* kErrMainReturn = "E_RUNTIME_MAIN_RETURN";
+    // M0 F1: a non-void function reached its implicit end (D37 UNREACHABLE).
+    static constexpr const char* kErrNoReturn = "E_RUNTIME_NO_RETURN";
     static constexpr const char* kErrRuntimeInternal = "E_RUNTIME_INTERNAL";
     // JIT runtime code for null/foreign/stale/out-of-bounds address handles.
     static constexpr const char* kErrBadAddress = "E_D37_JIT_BAD_ADDRESS";

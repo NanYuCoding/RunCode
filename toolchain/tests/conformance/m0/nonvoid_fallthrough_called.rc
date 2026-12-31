@@ -1,0 +1,5 @@
+// M0 F1: reaching the implicit end of a non-void function is the runtime error
+// E_RUNTIME_NO_RETURN.  The function must compile first.
+int fallthrough() { }
+
+int main() { return fallthrough(); }

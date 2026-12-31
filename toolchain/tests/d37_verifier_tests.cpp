@@ -620,6 +620,49 @@ backend::LoadedProgram constant_main(std::int64_t value,
 // Positive hand-built programs
 // ---------------------------------------------------------------------------
 
+// M0 F1: the additive UNREACHABLE trap ends a path with no successor and an
+// empty stack.  It is a valid terminator for a non-void function that can fall
+// through, so the verifier must accept the shape the D17 lowering emits.
+void test_positive_unreachable_trap() {
+    {
+        // Real chain: the D17 lowering emits the reachable UNREACHABLE for a
+        // non-void fallthrough, the D37 backend maps it to opcode 68, and the
+        // verifier accepts the resulting stream (the called path then reports
+        // E_RUNTIME_NO_RETURN from VM/JIT/AOT).
+        RealPipeline pipeline =
+            build_real("int f() { } int main() { return f(); }", true);
+        CHECK(pipeline.ok);
+        if (pipeline.ok) {
+            rc::Diagnostics diagnostics;
+            CHECK(backend::verify_loaded_program(pipeline.loaded, diagnostics));
+            CHECK(!diagnostics.has_errors());
+        }
+    }
+    {
+        Fixture f;
+        f.builder.add_function({instr(RCSOpcode::UNREACHABLE)}, f.int_type, {},
+                               0, 0, "fallthrough");
+        const std::uint32_t zero =
+            f.builder.add_const_i64(f.int_type, 0);
+        f.builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, zero, f.int_type),
+             instr(RCSOpcode::RET, f.int_type)},
+            f.int_type, {}, 0, 1, "main");
+        verify_ok(f.builder.program(), "reachable UNREACHABLE trap");
+    }
+    {
+        // The same opcode is valid in a non-void entry: main may also fall
+        // through the IR (the source-level main implicit 0 is lowered to RET,
+        // so this is a hand-built IR shape).
+        Fixture f;
+        const std::uint32_t sig =
+            f.builder.add_function_type(f.int_type, {});
+        f.builder.add_function_full({instr(RCSOpcode::UNREACHABLE)},
+                                    f.int_type, 0, 0, 0, "main", sig);
+        verify_ok(f.builder.program(), "UNREACHABLE in non-void entry");
+    }
+}
+
 void test_positive_constants() {
     verify_ok(constant_main(0), "constant main");
     verify_ok(constant_main(42), "constant main 42");
@@ -2215,6 +2258,30 @@ void test_unsupported_and_flags() {
             f.int_type, {}, 0, 0, "main");
         verify_bad(f.builder.program(), "unknown opcode byte");
     }
+    {
+        // M0 F1 UNREACHABLE trap: operands must be zero and the evaluation
+        // stack must be empty.
+        Fixture f;
+        f.builder.add_function({instr(RCSOpcode::UNREACHABLE, 1, 0)},
+                               f.int_type, {}, 0, 0, "main");
+        verify_bad(f.builder.program(), "UNREACHABLE operand a");
+    }
+    {
+        Fixture f;
+        f.builder.add_function({instr(RCSOpcode::UNREACHABLE, 0, 1)},
+                               f.int_type, {}, 0, 0, "main");
+        verify_bad(f.builder.program(), "UNREACHABLE operand b");
+    }
+    {
+        Fixture f;
+        const std::uint32_t c = f.builder.add_const_i64(f.int_type, 1);
+        f.builder.add_function(
+            {instr(RCSOpcode::PUSH_CONST, c, f.int_type),
+             instr(RCSOpcode::UNREACHABLE)},
+            f.int_type, {}, 0, 1, "main");
+        verify_bad(f.builder.program(),
+                   "UNREACHABLE with a non-empty evaluation stack");
+    }
     const std::vector<RCSOpcode> unsupported = {
         RCSOpcode::CALL_METHOD, RCSOpcode::CALL_VIRTUAL,
         RCSOpcode::NEW_OBJECT,  RCSOpcode::NEW_ARRAY,
@@ -3100,6 +3167,7 @@ int main(int argc, char** argv) {
     sweep_manifest(argv[1]);
 
     test_positive_constants();
+    test_positive_unreachable_trap();
     test_positive_direct_call();
     test_positive_indirect_call();
     test_positive_floats_and_convert();

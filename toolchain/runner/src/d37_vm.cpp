@@ -351,6 +351,9 @@ constexpr const char* kErrCompare = "E_RUNTIME_COMPARE";
 constexpr const char* kErrConvert = "E_RUNTIME_CONVERT";
 constexpr const char* kErrFloatToInt = "E_RUNTIME_FLOAT_TO_INT";
 constexpr const char* kErrMainReturn = "E_RUNTIME_MAIN_RETURN";
+// M0 F1: a non-void function reached its implicit end (the D37 UNREACHABLE
+// trap).  The same code is produced by the AST interpreter, the JIT and AOT.
+constexpr const char* kErrNoReturn = "E_RUNTIME_NO_RETURN";
 // M1D-B2a: DELETE of a pointer that is not a live NEW_OBJECT allocation
 // (local/global object, stale/double delete, interior pointer). The same code
 // is produced by the AST interpreter, the JIT and the AOT runtime.
@@ -2344,6 +2347,14 @@ struct D37VM::Impl {
                 fail(kErrRuntimeType, "exit code is not an integer");
             }
             throw ExitSignal{static_cast<int>(code_value.bits & 0xFFu)};
+        }
+
+        case fmt::RCSOpcode::UNREACHABLE: {
+            // M0 F1: the D17 lowering closes a non-void function that can fall
+            // through with this trap.  It has no operands and no stack effect;
+            // reaching it is the M0 E_RUNTIME_NO_RETURN runtime error.
+            fail(kErrNoReturn,
+                 "function ended without returning a value");
         }
 
         case fmt::RCSOpcode::CALL:

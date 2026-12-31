@@ -1013,6 +1013,25 @@ void test_runtime_errors() {
         "E_RUNTIME_RECURSION", false);
     expect_main_error(
         "int main() { while (true) { } return 0; }", "E_RUNTIME_STEP_LIMIT");
+    // M0 F1: an uncalled fallthrough function is harmless; reaching its
+    // implicit end is E_RUNTIME_NO_RETURN (compared with the interpreter).
+    expect_main_success("int f() { } int main() { return 7; }", 7);
+    expect_main_error(
+        "int f() { } int main() { return f(); }", "E_RUNTIME_NO_RETURN");
+    expect_main_error(
+        "int f(int x) { if (x > 0) { return 1; } } "
+        "int main() { return f(0); }",
+        "E_RUNTIME_NO_RETURN");
+    expect_main_success(
+        "int f(int x) { if (x > 0) { return 1; } } "
+        "int main() { return f(1); }",
+        1);
+    expect_main_error(
+        "int& f() { } int main() { return f(); }", "E_RUNTIME_NO_RETURN");
+    expect_main_success(
+        "void v() { } int f(bool x) { if (x) { return 1; } } "
+        "int main() { v(); return f(true); }",
+        1);
 }
 
 // ---------------------------------------------------------------------------

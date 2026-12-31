@@ -694,6 +694,50 @@ int main() { exit(7); return 0; }
     CHECK(main->return_type_id == find_type_id(module, rcif::TypeKind::Int));
 }
 
+// M0 F1: reachable D17 UNREACHABLE without a preceding EXIT is the fallthrough
+// trap and must map to the additive D37 UNREACHABLE, while main's implicit 0
+// and void implicit returns keep their ordinary RET forms.
+void test_nonvoid_fallthrough() {
+    {
+        rc::backend::D37Module module;
+        const bool ok = compile_to_d37(
+            "int f(bool x) { if (x) { return 1; } }\n"
+            "int main() { return 0; }\n",
+            module);
+        CHECK(ok);
+        if (!ok) return;
+        const rc::backend::D37Function* f = find_function(module, "f");
+        const rc::backend::D37Function* main_function =
+            find_function(module, "main");
+        CHECK(f != nullptr && main_function != nullptr);
+        if (f == nullptr || main_function == nullptr) return;
+        CHECK(count_opcode(*f, RCSOpcode::RET) == 1);
+        CHECK(count_opcode(*f, RCSOpcode::UNREACHABLE) == 1);
+        CHECK(count_opcode(*f, RCSOpcode::EXIT) == 0);
+        CHECK(count_opcode(*main_function, RCSOpcode::RET) == 1);
+        CHECK(count_opcode(*main_function, RCSOpcode::UNREACHABLE) == 0);
+    }
+    {
+        rc::backend::D37Module module;
+        const bool ok = compile_to_d37(
+            "void v() { }\n"
+            "int& r() { }\n"
+            "int main() { return 0; }\n",
+            module);
+        CHECK(ok);
+        if (!ok) return;
+        const rc::backend::D37Function* v = find_function(module, "v");
+        const rc::backend::D37Function* r = find_function(module, "r");
+        CHECK(v != nullptr && r != nullptr);
+        if (v == nullptr || r == nullptr) return;
+        CHECK(count_opcode(*v, RCSOpcode::RET_VOID) == 1);
+        CHECK(count_opcode(*v, RCSOpcode::UNREACHABLE) == 0);
+        CHECK(count_opcode(*r, RCSOpcode::RET) == 0);
+        CHECK(count_opcode(*r, RCSOpcode::RET_VOID) == 0);
+        CHECK(count_opcode(*r, RCSOpcode::UNREACHABLE) == 1);
+    }
+}
+
 void test_casts() {
     rc::backend::D37Module module;
     const bool ok = compile_to_d37(
@@ -1261,17 +1305,25 @@ void test_rejection_paths() {
         file.set_ir(ir);
     });
 
-    // Reachable UNREACHABLE (no preceding EXIT) is rejected.
-    expect_rejected("reachable Unreachable", main_source,
-                    [](rcif::RcifFile& file) {
-        rcif::IrModule ir = file.ir();
-        rcif::Instruction unreachable;
-        unreachable.opcode =
-            static_cast<std::uint16_t>(rcif::Opcode::Unreachable);
-        ir.functions[0].blocks[0].instructions.clear();
-        ir.functions[0].blocks[0].instructions.push_back(unreachable);
-        file.set_ir(ir);
-    });
+    // M0 F1: a reachable UNREACHABLE without a preceding EXIT is the
+    // fallthrough trap, not a rejection.  It maps to the additive D37
+    // UNREACHABLE opcode.
+    {
+        rc::backend::D37Module module;
+        CHECK(compile_to_d37("int f() { } int main() { return 0; }\n",
+                             module));
+        const rc::backend::D37Function* f = find_function(module, "f");
+        CHECK(f != nullptr);
+        if (f != nullptr) {
+            CHECK(count_opcode(*f, RCSOpcode::UNREACHABLE) == 1);
+            CHECK(count_opcode(*f, RCSOpcode::RET) == 0);
+            CHECK(f->code.size() == 1);
+            if (!f->code.empty()) {
+                CHECK(rcs_opcode(f->code.back()) ==
+                      static_cast<std::uint8_t>(RCSOpcode::UNREACHABLE));
+            }
+        }
+    }
 
     // A reachable block that ends in SWITCH is an unsupported terminator.
     expect_rejected("reachable Switch", main_source, [](rcif::RcifFile& file) {
@@ -1409,6 +1461,7 @@ int main() {
     test_globals_zero_const_and_address();
     test_runtime_global_init_function();
     test_exit_and_ordinary_returns();
+    test_nonvoid_fallthrough();
     test_casts();
     test_pointers_arrays_structs_and_aggregate_stack();
     test_function_values_indirect_calls_and_load_func();

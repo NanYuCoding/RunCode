@@ -1757,6 +1757,7 @@ void Verifier::verify_instruction_fields(const LoadedFunction& fn,
     case fmt::RCSOpcode::GE:
     case fmt::RCSOpcode::RET_VOID:
     case fmt::RCSOpcode::EXIT:
+    case fmt::RCSOpcode::UNREACHABLE:
         if (ins.a != 0 || ins.b != 0) {
             fail(prefix + ": operand a/b must be 0 (got a=" + u64(ins.a) +
                  " b=" + u64(ins.b) + ")");
@@ -2482,6 +2483,17 @@ Verifier::SimResult Verifier::simulate(ModuleState& st, const LoadedFunction& fn
         if (!is_int(code.type)) {
             fail(context + ": EXIT code must be an integer, got " +
                  describe(code.type));
+        }
+        return result;
+    }
+
+    case fmt::RCSOpcode::UNREACHABLE: {
+        // M0 F1 additive trap: no operands, no successors, no stack effect.
+        // It is only emitted at a non-void function's implicit end, where the
+        // evaluation stack is empty (the same rule AOT applies to D17
+        // terminators).
+        if (!stack.values.empty()) {
+            fail(context + ": UNREACHABLE expects an empty evaluation stack");
         }
         return result;
     }

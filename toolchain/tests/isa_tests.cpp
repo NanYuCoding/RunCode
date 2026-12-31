@@ -46,7 +46,8 @@ using rc::format::rcs_verify_stream;
 // Freeze anchors for the numeric opcode mapping (D37 §5 group/listing order).
 static_assert(sizeof(RCSInstr) == 12, "D37 I1: RCSInstr must be 12 bytes");
 static_assert(kRcsInstrSize == 12, "D37 I1: instruction size must be 12 bytes");
-static_assert(kRcsOpcodeCount == 68, "D37 §5 name set has 68 opcodes");
+static_assert(kRcsOpcodeCount == 69,
+              "D37 §5 name set has 68 opcodes plus the M0 F1 UNREACHABLE trap");
 static_assert(static_cast<std::uint8_t>(RCSOpcode::NOP) == 0, "NOP = 0");
 static_assert(static_cast<std::uint8_t>(RCSOpcode::LOAD_FUNC) == 10, "LOAD_FUNC = 10");
 static_assert(static_cast<std::uint8_t>(RCSOpcode::ADD) == 11, "ADD = 11");
@@ -61,6 +62,8 @@ static_assert(static_cast<std::uint8_t>(RCSOpcode::LOAD_STATIC) == 53, "LOAD_STA
 static_assert(static_cast<std::uint8_t>(RCSOpcode::STATIC_FAIL) == 58, "STATIC_FAIL = 58");
 static_assert(static_cast<std::uint8_t>(RCSOpcode::COPY) == 59, "COPY = 59");
 static_assert(static_cast<std::uint8_t>(RCSOpcode::SIZE_OF) == 67, "SIZE_OF = 67");
+static_assert(static_cast<std::uint8_t>(RCSOpcode::UNREACHABLE) == 68,
+              "UNREACHABLE = 68 (M0 F1 additive trap)");
 
 namespace {
 
@@ -277,6 +280,8 @@ void test_opcode_registry() {
         // D37 §5.7
         "COPY", "MOVE", "DESTROY", "CONVERT", "CHECK_NULL", "LOAD_IND",
         "STORE_IND", "DELETE", "SIZE_OF",
+        // M0 F1 additive trap
+        "UNREACHABLE",
     };
     CHECK(sizeof(expected_names) / sizeof(expected_names[0]) == kRcsOpcodeCount);
 

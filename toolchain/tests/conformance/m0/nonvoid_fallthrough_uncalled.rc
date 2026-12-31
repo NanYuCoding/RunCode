@@ -1,0 +1,5 @@
+// M0 F1: a non-void function that can fall off its body must compile even when
+// it is never called; main's implicit return 0 still applies.
+int unused() { }
+
+int main() { return 0; }

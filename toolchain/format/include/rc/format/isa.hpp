@@ -7,8 +7,14 @@
 // groups and operand roles.  §5 says the numeric assignment is frozen in
 // "rcs_isa.h"; in this C++ toolchain the frozen registry lives here
 // (rc/format/isa.hpp).  The numbering below is the implementation freeze:
-// contiguous 0..67, in D37 §5 group and listing order.  Do not renumber;
+// contiguous 0..67 in D37 §5 group and listing order, plus the additive
+// UNREACHABLE=68 described below.  Do not renumber existing entries;
 // D37 requires an ISA major-version bump for any reordering.
+//
+// M0 F1 repair: UNREACHABLE (68) is appended after the D37 §5 set.  It is an
+// unconditional runtime trap used for a non-void function that reaches its
+// implicit end (runtime error E_RUNTIME_NO_RETURN).  It is additive only: the
+// D37 §5 names keep their numbers, and no existing program changes meaning.
 
 #include "rc/format/binary.hpp"
 
@@ -127,6 +133,11 @@ enum class RCSOpcode : std::uint8_t {
     STORE_IND = 65,
     DELETE = 66,
     SIZE_OF = 67,
+
+    // M0 F1 additive extension (not in D37 §5 v1.1): unconditional trap for a
+    // non-void function reaching its implicit end; raises
+    // E_RUNTIME_NO_RETURN.  a = b = 0, no flags, no stack effect, no successor.
+    UNREACHABLE = 68,
 };
 
 #ifdef RC_FORMAT_ISA_RESTORE_DELETE
@@ -134,12 +145,13 @@ enum class RCSOpcode : std::uint8_t {
 #undef RC_FORMAT_ISA_RESTORE_DELETE
 #endif
 
-constexpr std::uint8_t kRcsOpcodeCount = 68;
+constexpr std::uint8_t kRcsOpcodeCount = 69;
 
 static_assert(static_cast<std::uint8_t>(RCSOpcode::NOP) == 0,
               "D37 opcode registry must start at 0");
-static_assert(static_cast<unsigned>(RCSOpcode::SIZE_OF) + 1u == kRcsOpcodeCount,
-              "D37 §5 opcode registry must remain contiguous through SIZE_OF");
+static_assert(static_cast<unsigned>(RCSOpcode::UNREACHABLE) + 1u ==
+                  kRcsOpcodeCount,
+              "D37 opcode registry must remain contiguous through UNREACHABLE");
 
 // D37 §3 flags.  v1 uses only bit0/bit1; bit2 (wide), bit3 (tail) and
 // bits 4..7 are reserved in v1, so verification accepts only these two bits.

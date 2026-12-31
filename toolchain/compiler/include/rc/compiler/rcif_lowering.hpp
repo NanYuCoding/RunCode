@@ -625,8 +625,13 @@
 //                0. Conditions are bool (the checker already required bool for
 //                if/while/do/for conditions, and the switch dispatch compares
 //                with EQ, which produces bool).
-//   UNREACHABLE  no operands; type_ref 0. Terminates a structurally
-//                unreachable block (see the if rules below).
+//   UNREACHABLE  no operands; type_ref 0. Two meanings: it terminates a
+//                structurally unreachable block (see the if rules below), or
+//                it is the runtime trap closing a non-void function whose body
+//                can fall through to its implicit end.  The latter is a
+//                reachable UNREACHABLE that is not immediately preceded by
+//                EXIT; D37 and AOT lower it to E_RUNTIME_NO_RETURN.  D17 has
+//                no dedicated trap opcode, so the terminator is reused.
 //
 // The pass tracks one current block plus a terminated state. Once a block has
 // a terminator, no further instruction is appended to it, and statements after
@@ -673,10 +678,12 @@
 //     void return emits RET with no value. A return inside any branch
 //     terminates that block while other paths continue.
 //   * Function end: if the current block is open, the straight-line
-//     fallthrough rules apply (void RET, int main implicit zero + RET, other
-//     non-void functions are rejected). A block that has no terminator because
-//     it was created unreachable gets UNREACHABLE. This pass never emits a
-//     block without a terminator.
+//     fallthrough rules apply (void RET; int main implicit zero + RET; other
+//     non-void functions, including reference-returning ones, emit the scope
+//     destructors and a reachable UNREACHABLE trap that raises
+//     E_RUNTIME_NO_RETURN when execution reaches it). A block that has no
+//     terminator because it was created unreachable gets UNREACHABLE. This
+//     pass never emits a block without a terminator.
 //
 // Locals are allocated slots in declaration order. Hidden temporaries count as
 // local slots and have no name entries: the switch dispatch temp, rvalue-

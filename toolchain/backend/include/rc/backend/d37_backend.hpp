@@ -181,10 +181,12 @@
 // terminators (BR/COND_BR targets; RET/UNREACHABLE end a path).  Genuinely
 // unreachable blocks are skipped entirely: their instructions (even
 // unsupported ones) are not translated.  A reachable block ending in D17
-// UNREACHABLE is rejected, EXCEPT the UNREACHABLE that the D17 lowering emits
-// immediately after EXIT to close an exit path; that structural terminator is
-// dropped because D37 EXIT already ends the path.  A reachable block with an
-// unsupported instruction or a mid-block terminator is rejected.
+// UNREACHABLE is accepted in both forms: the UNREACHABLE immediately after
+// EXIT is structural and is dropped because D37 EXIT already ends the path;
+// any other reachable UNREACHABLE is the M0 F1 fallthrough trap and maps to
+// the additive D37 UNREACHABLE opcode (runtime error E_RUNTIME_NO_RETURN).  A
+// reachable block with an unsupported instruction or a mid-block terminator is
+// rejected.
 //
 // Every reachable D17 block maps to a D37 instruction range recorded in
 // D37Function::blocks.  A branch to a block id that does not exist, or that is
@@ -209,7 +211,8 @@
 //   Call -> CALL; CallIndirect -> CALL_INDIRECT; CallNative -> CALL_EXT
 //   Ret -> RET / RET_VOID
 //   Br -> JMP; CondBr -> JZ + JMP
-//   Unreachable -> (only the EXIT-path structural form is accepted)
+//   Unreachable -> (structural form after EXIT dropped; otherwise the
+//                   additive D37 UNREACHABLE runtime trap)
 //   Pop -> POP; Exit -> EXIT; LoadFunc -> LOAD_FUNC
 //
 // Explicitly rejected when reachable (E_BACKEND_UNSUPPORTED):

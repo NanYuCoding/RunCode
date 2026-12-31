@@ -545,8 +545,11 @@ bool Lowerer::translate_function(D37Function& function) {
     }
 
     // Reachability from the first block.  Reachable terminators determine the
-    // successor edges; unsupported terminators or a reachable UNREACHABLE are
-    // rejected here.  Unreachable blocks are skipped completely.
+    // successor edges; unsupported terminators are rejected here, while
+    // UNREACHABLE is accepted in both forms: after EXIT it closes an exit path
+    // structurally, and without EXIT it is the M0 F1 runtime trap for a
+    // non-void function reaching its implicit end.  Unreachable blocks are
+    // skipped completely.
     std::vector<bool> reachable(source.blocks.size(), false);
     std::vector<std::size_t> work;
     reachable[0] = true;
@@ -604,14 +607,9 @@ bool Lowerer::translate_function(D37Function& function) {
                 return fail(context + " block " + std::to_string(block.block_id) +
                             ": UNREACHABLE must not have operands");
             }
-            const bool follows_exit =
-                block.instructions.size() >= 2 &&
-                block.instructions[block.instructions.size() - 2].opcode ==
-                    static_cast<std::uint16_t>(rcif::Opcode::Exit);
-            if (!follows_exit) {
-                return fail(context + " block " + std::to_string(block.block_id) +
-                            ": a reachable D17 block ends in UNREACHABLE");
-            }
+            // Both the structural EXIT+follower form and the reachable
+            // fallthrough trap are accepted; the instruction lowering below
+            // drops the former and maps the latter to D37 UNREACHABLE.
             break;
         }
         case rcif::Opcode::Switch:
@@ -1633,15 +1631,21 @@ bool Lowerer::translate_block(const rcif::Function& source,
         }
         case rcif::Opcode::Unreachable: {
             if (!check_operands(instruction, {}, context)) return false;
-            if (index == 0 ||
-                block.instructions[index - 1].opcode !=
-                    static_cast<std::uint16_t>(rcif::Opcode::Exit)) {
-                return fail(context + ": reachable D17 UNREACHABLE has no preceding "
-                            "EXIT");
+            const bool follows_exit =
+                index != 0 &&
+                block.instructions[index - 1].opcode ==
+                    static_cast<std::uint16_t>(rcif::Opcode::Exit);
+            if (follows_exit) {
+                // The D17 lowering closes an exit path with EXIT +
+                // UNREACHABLE.  D37 EXIT already ends the path, so the
+                // structural terminator is dropped.
+                break;
             }
-            // The D17 lowering closes an exit path with EXIT + UNREACHABLE.
-            // D37 EXIT already ends the path, so the structural terminator is
-            // dropped.
+            // M0 F1: a reachable D17 UNREACHABLE without a preceding EXIT is
+            // the runtime trap for a non-void function that reaches its
+            // implicit end.  It has no operands, no stack effect and no
+            // successor; VM/JIT/AOT raise E_RUNTIME_NO_RETURN.
+            emit(RCSOpcode::UNREACHABLE, 0, 0, 0, 0);
             break;
         }
         case rcif::Opcode::Pop: {

@@ -659,6 +659,110 @@ void test_main_fallthrough() {
     }
 }
 
+// M0 F1: a non-void function that can fall off its body must lower, ending the
+// reachable path in the D17 UNREACHABLE trap (the implicit-end runtime error).
+// The EXIT-path structural UNREACHABLE (after EXIT) is a different form.
+void test_nonvoid_fallthrough() {
+    {
+        Lowered lowered = lower_source(
+            "int f() { }\n"
+            "int main() { return 0; }\n");
+        if (!expect_lowered(lowered, "non-void fallthrough uncalled")) return;
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 2);
+        if (module.functions.size() == 2) {
+            const rcif::Function& f = module.functions[0];
+            CHECK(f.blocks.size() == 1);
+            if (f.blocks.size() == 1) {
+                const rcif::Instruction& last =
+                    f.blocks[0].instructions.back();
+                CHECK(last.opcode == op(rcif::Opcode::Unreachable));
+                CHECK(last.type_ref == 0);
+                CHECK(last.operands.empty());
+            }
+            CHECK(count_opcode(f, rcif::Opcode::Exit) == 0);
+            CHECK(count_opcode(f, rcif::Opcode::Ret) == 0);
+        }
+    }
+    {
+        // An explicit return in one branch does not hide the fallthrough path.
+        Lowered lowered = lower_source(
+            "int f(int x) { if (x > 0) { return 1; } }\n"
+            "int main() { return f(1); }\n");
+        if (!expect_lowered(lowered, "non-void branch fallthrough")) return;
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 2);
+        if (module.functions.size() == 2) {
+            const rcif::Function& f = module.functions[0];
+            CHECK(count_opcode(f, rcif::Opcode::Ret) == 1);
+            CHECK(count_opcode(f, rcif::Opcode::Unreachable) == 1);
+        }
+    }
+    {
+        // Reference-returning functions use the same implicit-end trap.
+        Lowered lowered = lower_source(
+            "int& f() { }\n"
+            "int main() { return 0; }\n");
+        if (!expect_lowered(lowered, "reference fallthrough")) return;
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 2);
+        if (module.functions.size() == 2) {
+            CHECK(count_opcode(module.functions[0], rcif::Opcode::Ret) == 0);
+            CHECK(count_opcode(module.functions[0],
+                               rcif::Opcode::Unreachable) == 1);
+        }
+    }
+    {
+        // main's implicit return 0 is unchanged: no UNREACHABLE trap.
+        Lowered lowered = lower_source("int main() { }\n");
+        if (!expect_lowered(lowered, "main implicit return after F1")) return;
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 1);
+        if (module.functions.size() == 1) {
+            const rcif::Function& main_function = module.functions[0];
+            CHECK(count_opcode(main_function, rcif::Opcode::Unreachable) == 0);
+            CHECK(count_opcode(main_function, rcif::Opcode::Ret) == 1);
+        }
+    }
+    {
+        // A void function's implicit end remains RET_VOID (RET with type 0).
+        Lowered lowered = lower_source(
+            "void v() { }\n"
+            "int main() { v(); return 0; }\n");
+        if (!expect_lowered(lowered, "void fallthrough after F1")) return;
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 2);
+        if (module.functions.size() == 2) {
+            const rcif::Function& v = module.functions[0];
+            CHECK(count_opcode(v, rcif::Opcode::Unreachable) == 0);
+            CHECK(count_opcode(v, rcif::Opcode::Ret) == 1);
+        }
+    }
+    {
+        // exit's structural UNREACHABLE (immediately after EXIT) is unchanged.
+        Lowered lowered = lower_source(
+            "void stop() { exit(3); }\n"
+            "int main() { stop(); return 0; }\n");
+        if (!expect_lowered(lowered, "exit structural unreachable")) return;
+        const rcif::IrModule module = lowered.parsed.ir();
+        CHECK(module.functions.size() == 2);
+        if (module.functions.size() == 2) {
+            const rcif::Function& stop = module.functions[0];
+            CHECK(count_opcode(stop, rcif::Opcode::Exit) == 1);
+            CHECK(count_opcode(stop, rcif::Opcode::Unreachable) == 1);
+            const rcif::Block& block = stop.blocks[0];
+            CHECK(block.instructions.size() >= 2);
+            if (block.instructions.size() >= 2) {
+                const std::size_t n = block.instructions.size();
+                CHECK(block.instructions[n - 2].opcode ==
+                      op(rcif::Opcode::Exit));
+                CHECK(block.instructions[n - 1].opcode ==
+                      op(rcif::Opcode::Unreachable));
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Arithmetic, calls, recursion, overloads and defaults
 // ---------------------------------------------------------------------------
@@ -7028,9 +7132,13 @@ void test_rejections() {
     expect_rejected(
         "call to declaration without definition",
         "int f(int x); int main() { return f(1); }");
-    expect_rejected(
-        "non-void function fallthrough",
-        "int f() { } int main() { return 0; }");
+    {
+        // M0 F1: fallthrough is lowered to the reachable UNREACHABLE trap
+        // (E_RUNTIME_NO_RETURN at run time), not rejected at compile time.
+        Lowered lowered =
+            lower_source("int f() { } int main() { return 0; }");
+        expect_lowered(lowered, "non-void function fallthrough");
+    }
 
     // The remaining M0 expression/statement forms are now lowered. They have
     // dedicated positive tests below; keep a simple smoke check here so this
@@ -10123,6 +10231,7 @@ void test_nominal_array_and_pointer_unsupported_cases() {
 int main() {
     test_return_42();
     test_main_fallthrough();
+    test_nonvoid_fallthrough();
     test_arithmetic_and_call();
     test_recursion();
     test_overloads_and_discarded_result();

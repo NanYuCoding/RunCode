@@ -2,7 +2,7 @@
 
 Scope: the 69 rule IDs defined by `**规则 RC-...**` headings in
 `language/spec/*.md`, audited against `toolchain/MVP.md`,
-`toolchain/tests/conformance/m0/manifest.tsv`, the 187 fixture files in
+`toolchain/tests/conformance/m0/manifest.tsv`, the 200 fixture files in
 `toolchain/tests/conformance/m0/`, and `toolchain/tests/m0_tests.cpp`.
 Implementation claims were checked in `toolchain/compiler/src/lexer.cpp`,
 `parser.cpp`, `checker.cpp`, and `toolchain/runner/src/interpreter.cpp`.
@@ -29,10 +29,13 @@ parity, M1C adds inheritance/virtual front end + AST interpreter, and M1D-A adds
 non-virtual inheritance/class-pointer backend parity, M1D-B1 adds virtual
 dispatch backend parity, and M1D-B2a adds class heap new/delete. Classes are superseded out of the M0 frozen
 surface. The M0 `class_unsupported` regression and the `M0-SCOPE
-invalid_class.rc` manifest row/fixture were retired, so the M0 counts are now
-**305** regressions and **213** conformance rows. M0 semantics are unchanged;
-the added rows are H1/H2/H3 namespace/lookup and F2 assignment-expression
-regression fixtures (122 M0 positives: 121 run + 1 check).
+invalid_class.rc` manifest row/fixture were retired. M0 F1 then restored the
+MVP §6 fallthrough runtime error: non-void functions that can reach their
+implicit end compile, and the reached implicit end raises E_RUNTIME_NO_RETURN.
+The current M0 counts are **313** regressions and **215** conformance rows
+(200 fixture files; 123 M0 positives: 122 run + 1 check). M0 semantics are
+otherwise unchanged; the added rows are H1/H2/H3 namespace/lookup, F2
+assignment-expression, and M0 F1 fallthrough regression fixtures.
 M1A class evidence and M1A-only exclusions live in
 `toolchain/tests/conformance/m1/`; the rule mapping below is the historical M0
 audit and does not include M1A rows.
@@ -124,7 +127,7 @@ Key findings:
 `manifest.tsv` historically additionally had one `M0-SCOPE` row (not a core
 rule): `M0-SCOPE` / `invalid_class.rc` / `compile-error` /
 `E_PARSE_UNSUPPORTED_CLASS`. That row and fixture were retired under M1A; the
-current M0 manifest has 213 RC-rule rows and no `M0-SCOPE` rows.
+current M0 manifest has 215 RC-rule rows and no `M0-SCOPE` rows.
 
 ### 1.2 Exact unmapped list (33)
 
@@ -180,7 +183,7 @@ Evidence counts are `P/N` manifest-row counts. "Full" is against the whole rule;
 | `RC-STM-02` | 0/1 | full | bool-only conditions; implicit integer-to-bool rejected; `!`, `&&`, `||`, `?:` require bool. |
 | `RC-STM-03` | 1/0 | full | while/do/for, omitted clauses, for-init scope, break/continue. Manifest covers for/while but not do-while or `for(;;)`; `m0_tests.cpp` `do_while` covers do-while. |
 | `RC-STM-04` | 1/0 | full | Integer/enum condition, constant/unique case labels, at most one default, fallthrough. Duplicate-case negative fixture exists but is mapped to `RC-DIAG-01`; `RC-STM-04` itself has no negative row. |
-| `RC-STM-05` | 0/1 | full | break/continue/return, void/non-void and reference-return rules. Constructor/destructor return clauses are vacuous in M0. |
+| `RC-STM-05` | 1/2 | full | break/continue/return, void/non-void and reference-return rules. Constructor/destructor return clauses are vacuous in M0. M0 F1 adds the uncalled-fallthrough positive row and the called-fallthrough runtime-error row (`E_RUNTIME_NO_RETURN`). |
 | `RC-STM-06` | 1/0 | full | Integer `exit(expr)`, exit code modulo 256, terminates the execution. No destructors/catch exist in M0. |
 | `RC-PRG-01` | 2/0 | partial | Top-level declarations only, one main, int main, no parameters, implicit return 0, library/no-main. No `int main((const char*) args...)` (`out-of-M0`). |
 | `RC-PRG-02` | 1/0 | partial | Global zero initialization and declaration-order dynamic initialization. No import DAG, static locals, global destructors, or init-failure rules (`out-of-M0`). `declarations.rc` only constant globals. |
@@ -299,7 +302,7 @@ this follow-up.
 6. **`M0-SCOPE` is not a rule (historical).** The original manifest had 201
    RC-rule rows plus one `M0-SCOPE` row; the "202 entries" is a row count, not
    202 covered rules. Under M1A the single `M0-SCOPE` class row was retired, so
-   the current manifest has 213 RC-rule rows and no `M0-SCOPE` row.
+   the current manifest has 215 RC-rule rows and no `M0-SCOPE` row.
 
 ## 4. Highest-value missing work
 
@@ -343,22 +346,22 @@ missing. This report measures only rule coverage, not those pipeline gaps.
 
 ## 5. Count and document consistency
 
-- `toolchain/MVP.md` §5 and `toolchain/README.md` state "305 M0 regression
-  tests": `m0_tests.cpp` contains 303 table cases plus 2 host-signature checks,
-  and `toolchain/build/tests/rc_m0_tests.exe` reports `305 passed, 0 failed`
+- `toolchain/MVP.md` §5 and `toolchain/README.md` state "313 M0 regression
+  tests": `m0_tests.cpp` contains 311 table cases plus 2 host-signature checks,
+  and `toolchain/build/tests/rc_m0_tests.exe` reports `313 passed, 0 failed`
   after the M1A retirement of the `class_unsupported` negative and the added
-  H1/H2/H3 regression cases.
-- `toolchain/MVP.md` §5 and `toolchain/README.md` state "213 M0 conformance
-  entries": `manifest.tsv` contains 213 data rows, and
-  `toolchain/build/tests/rc_m0_conformance.exe` reports `213 passed, 0 failed`.
+  H1/H2/H3, F2, and M0 F1 fallthrough regression cases.
+- `toolchain/MVP.md` §5 and `toolchain/README.md` state "215 M0 conformance
+  entries": `manifest.tsv` contains 215 data rows, and
+  `toolchain/build/tests/rc_m0_conformance.exe` reports `215 passed, 0 failed`.
 - `toolchain/tests/CMakeLists.txt` registers the M0 tests
   (`rc_m0_tests`, `rc_m0_conformance`) plus the M1A/M1C tests,
   M1B backend parity, and the format/backend suites;
   `ctest --test-dir toolchain/build` reports 24/24 passed.
-- Those 213 rows are all RC-rule rows: the single original `M0-SCOPE`
+- Those 215 rows are all RC-rule rows: the single original `M0-SCOPE`
   `invalid_class.rc` row was retired under M1A (classes now belong to the M1A
-  surface). The 213 rows cover **36 distinct rule IDs** (198 fixture files).
-- All 198 fixture files are referenced by at least one manifest row, and no
+  surface). The 215 rows cover **36 distinct rule IDs** (200 fixture files).
+- All 200 fixture files are referenced by at least one manifest row, and no
   manifest row points to a missing fixture. Every negative manifest row's
   expected `E_...` code matches the expected-code comment in its fixture.
 - Counts are consistent across `MVP.md`, `README.md`, the M0 manifest and

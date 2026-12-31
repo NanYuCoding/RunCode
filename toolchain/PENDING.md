@@ -49,6 +49,7 @@ tmp sweep 时机
 ```text
 已冻结：
   数值编号 0..67，连续编号，按 D37 §5 分组/书写顺序
+  0..67 冻结；M0 F1 在末尾附加 68 = UNREACHABLE（不重排、不改变原语义）
   注册表唯一位置：
     toolchain/format/include/rc/format/isa.hpp
   名称表：
@@ -58,7 +59,7 @@ tmp sweep 时机
 ```text
 冻结后不重排
 任何重排序 = ISA 主版本升级
-版本锁 1
+版本锁 1（M0 F1 只追加 68，不升 isa_version）
 ```
 
 ```text
@@ -279,6 +280,8 @@ RCIF1/RCS1 格式库已实现；AOT object/Builder link/build 已实现；编译
   TYPES 的 TypeRecord/TypeItem 结构化编解码（D17 公共头保留）
   SYMBOLS / IMPORTS / DEPENDS / GLOBALS 编解码与结构校验
   IR 块必须非空且以 RET/BR/COND_BR/SWITCH/UNREACHABLE/THROW 结尾
+  UNREACHABLE 既用于不可达块/EXIT 后的结构项，也用于 M0 F1 非 void 函数
+  隐式末尾的运行期陷阱（D37 映射为 68，报告 E_RUNTIME_NO_RETURN）
   TypeRef canonical（0x00 none / 0x01 nominal / 0x02 structural）
   canonical TypeId（domain/kind/semantic_flags + 各 kind payload）
   GroupItem=11 / PackItem=12；TypeItem canonical 与命名聚合排序
@@ -302,13 +305,15 @@ RCIF1/RCS1 格式库已实现；AOT object/Builder link/build 已实现；编译
   M0.1 nominal-over-array 值 ABI（copy/赋值/参数/返回/cast/T&&；Buf[2] 多维拒绝）
   M0.1 host print 函数值 wrapper；AOT addressable local heap 生命周期与结构化 runtime error
   D17 lowering 已覆盖 M0 唯一正例 fixture 101/101
-  D37 后端 stage 1：D17→D37Function（604 checks）
+  M0 F1：非 void 函数隐式末尾 → 可达 D17 UNREACHABLE → D37 UNREACHABLE(68)
+    → VM/JIT/AOT E_RUNTIME_NO_RETURN；main 隐式 0 与 void RET 不变
+  D37 后端 stage 1：D17→D37Function（609 checks）
   RCS1 容器 stage 1：D37→RCSM1/RCS1（1345 checks；emit-rcs）
   RCS1 loader/linker stage 1：目标选择/符号/imports/init 顺序（654 checks；load-rcs）
-  D37 VM stage 2：M0 正例全集（aggregate/指针/引用/函数值/全局初始化；1527 checks；run-rcs）
-  D37 JIT stage 2C：函数值/间接调用；完整 M0 正例 121/121（2828 checks；run-jit-rcs）；resolved Func imports
-  D37 verifier：完整预执行验证（596 checks；122/122 M0 正例；verify-rcs）
-  AOT stage 2C：D17→Windows x64 原生 exe（3829 checks；121/121 M0 run；函数值/间接调用；M0.1 lifetime/error）
+  D37 VM stage 2：M0 正例全集（aggregate/指针/引用/函数值/全局初始化；1593 checks；run-rcs）
+  D37 JIT stage 2C：函数值/间接调用；完整 M0 正例 122/122（2878 checks；run-jit-rcs）；resolved Func imports
+  D37 verifier：完整预执行验证（612 checks；123/123 M0 正例；verify-rcs）
+  AOT stage 2C：D17→Windows x64 原生 exe（3860 checks；122/122 M0 run；函数值/间接调用；M0.1 lifetime/error）
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E
 ```
 

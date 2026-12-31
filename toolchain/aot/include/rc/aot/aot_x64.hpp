@@ -160,16 +160,18 @@
 //     masks N to 8 bits too).
 //   * stable codes: E_RUNTIME_DIV_ZERO, E_RUNTIME_OVERFLOW, E_RUNTIME_SHIFT,
 //     E_RUNTIME_FLOAT_TO_INT, E_RUNTIME_NULL, E_RUNTIME_BOUNDS,
-//     E_RUNTIME_NULL_FUNCTION, E_RUNTIME_BAD_FUNCTION, E_RUNTIME_INTERNAL
-//     (a D17 UNREACHABLE point was reached) and E_RUNTIME_OUT_OF_MEMORY (the
+//     E_RUNTIME_NULL_FUNCTION, E_RUNTIME_BAD_FUNCTION, E_RUNTIME_NO_RETURN
+//     (a D17 UNREACHABLE point was reached at the implicit end of a non-void
+//     function), E_RUNTIME_INTERNAL (retained in the table for compatibility;
+//     the M0 lowering no longer routes to it) and E_RUNTIME_OUT_OF_MEMORY (the
 //     per-activation addressable-local block could not be allocated).
 //     DIV_ZERO/OVERFLOW/SHIFT/FLOAT_TO_INT/NULL/BOUNDS/NULL_FUNCTION are the
 //     M0 interpreter's codes and messages (D37 spells the null/bad-address
 //     cases E_D37_VM_BAD_ADDRESS and a null function value
 //     E_D37_VM_BAD_FUNCTION).  E_RUNTIME_BAD_FUNCTION is the AOT-only
 //     admission failure for a non-entry (data/interior) function target.
-//     E_RUNTIME_INTERNAL covers reaching a D17 UNREACHABLE point (M0 reserves
-//     that code for internal exceptions and never reaches UNREACHABLE);
+//     E_RUNTIME_NO_RETURN is the M0 F1 fallthrough trap (the AST interpreter
+//     and the D37 VM/JIT use the same code);
 //     E_RUNTIME_OUT_OF_MEMORY is the AOT-local heap-block allocation failure
 //     (M0's interpreter has no separate code).  M0 and D37 differ for
 //     `nullptr[0]`: M0 reports E_RUNTIME_BOUNDS ("pointer indexing out of

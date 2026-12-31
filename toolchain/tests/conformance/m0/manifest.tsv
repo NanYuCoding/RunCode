@@ -215,3 +215,5 @@ RC-DEC-04.1	local_function_shadow.rc	run	11
 RC-DEC-04.1	param_function_shadow.rc	run	11
 RC-DEC-07	ns_print_function.rc	run	101
 RC-EXP-09	assignment_expression_lvalues.rc	run	49
+RC-STM-05	nonvoid_fallthrough_uncalled.rc	run	0
+RC-STM-05	nonvoid_fallthrough_called.rc	runtime-error	E_RUNTIME_NO_RETURN
