@@ -8369,13 +8369,6 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
     }
 
     if (lvalue_requires_single_evaluation(expression->lhs)) {
-        if (value_used) {
-            return fail(expression->lhs->location,
-                        "assignment through an index, pointer dereference or "
-                        "pointer member used as an expression is not supported by "
-                        "the M0 RCIF lowering subset (the address chain would have "
-                        "to be evaluated twice); use it as an assignment statement");
-        }
         if (!expression->rhs) {
             return fail(expression->location,
                         "assignment has no right-hand expression");
@@ -8393,6 +8386,38 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
             return fail(expression->lhs->location,
                         "assignment target has unsupported type " +
                             describe_type(expression->lhs->type));
+        }
+        if (value_used) {
+            const TypePtr& target_type = expression->lhs->type;
+            const TypePtr address_type = makePointer(target_type);
+            // Assignment is an expression when its value is consumed. Preserve
+            // the RHS and the one-time lvalue address so neither the RHS nor an
+            // index/dereference/pointer-member chain is evaluated twice.
+            const std::uint64_t rhs_slot = local_count_;
+            ++local_count_;
+            if (!lower_value_as(expression->rhs, target_type,
+                                expression->rhs->location)) {
+                return false;
+            }
+            if (!emit_temp_store(rhs_slot, target_type)) return false;
+
+            const std::uint64_t address_slot = local_count_;
+            ++local_count_;
+            if (!emit_lvalue_address(expression->lhs)) return false;
+            if (!emit_temp_store(address_slot, address_type)) return false;
+
+            const std::uint64_t target_type_id = value_type_id(target_type);
+            if (failed_) return false;
+
+            if (!emit_temp_load(rhs_slot, target_type)) return false;
+            if (!emit_temp_load(address_slot, address_type)) return false;
+            emit(rcif::Opcode::Store, 0);
+            if (failed_) return false;
+
+            // The value of the assignment is the stored value of the target.
+            if (!emit_temp_load(address_slot, address_type)) return false;
+            emit(rcif::Opcode::Load, target_type_id);
+            return !failed_;
         }
         // Evaluate the RHS first, then emit the lvalue address chain once and
         // store. Any index/pointer expression is part of that chain and is

@@ -306,9 +306,9 @@ RCIF1/RCS1 格式库已实现；AOT object/Builder link/build 已实现；编译
   RCS1 容器 stage 1：D37→RCSM1/RCS1（1345 checks；emit-rcs）
   RCS1 loader/linker stage 1：目标选择/符号/imports/init 顺序（654 checks；load-rcs）
   D37 VM stage 2：M0 正例全集（aggregate/指针/引用/函数值/全局初始化；1527 checks；run-rcs）
-  D37 JIT stage 2C：函数值/间接调用；完整 M0 正例 120/120（2828 checks；run-jit-rcs）；resolved Func imports
-  D37 verifier：完整预执行验证（596 checks；121/121 M0 正例；verify-rcs）
-  AOT stage 2C：D17→Windows x64 原生 exe（3816 checks；120/120 M0 run；函数值/间接调用；M0.1 lifetime/error）
+  D37 JIT stage 2C：函数值/间接调用；完整 M0 正例 121/121（2828 checks；run-jit-rcs）；resolved Func imports
+  D37 verifier：完整预执行验证（596 checks；122/122 M0 正例；verify-rcs）
+  AOT stage 2C：D17→Windows x64 原生 exe（3829 checks；121/121 M0 run；函数值/间接调用；M0.1 lifetime/error）
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E
 ```
 

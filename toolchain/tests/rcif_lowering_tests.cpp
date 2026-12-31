@@ -5469,19 +5469,25 @@ void test_reference_call_lvalue_chains() {
 }
 
 void test_reference_value_use_assignment_edge_cases() {
-    expect_rejected(
-        "reference-returning call assignment used as a value",
-        "int& get(int& x) { return x; }\n"
-        "int main() { int a = 1; int b = (get(a) = 5); return b; }\n");
-    expect_rejected(
-        "reference-returning member assignment used as a value",
-        "struct S { int v; }\n"
-        "S& get(S& s) { return s; }\n"
-        "int main() { S s = { 1 }; int b = (get(s).v = 5); return b; }\n");
-    expect_rejected(
-        "reference-returning index assignment used as a value",
-        "int[2]& get(int[2]& a) { return a; }\n"
-        "int main() { int[2] a = { 1, 2 }; int b = (get(a)[0] = 5); return b; }\n");
+    {
+        Lowered lowered = lower_source(
+            "int& get(int& x) { return x; }\n"
+            "int main() { int a = 1; int b = (get(a) = 5); return b; }\n");
+        expect_lowered(lowered, "reference-returning call assignment used as a value");
+    }
+    {
+        Lowered lowered = lower_source(
+            "struct S { int v; }\n"
+            "S& get(S& s) { return s; }\n"
+            "int main() { S s = { 1 }; int b = (get(s).v = 5); return b; }\n");
+        expect_lowered(lowered, "reference-returning member assignment used as a value");
+    }
+    {
+        Lowered lowered = lower_source(
+            "int[2]& get(int[2]& a) { return a; }\n"
+            "int main() { int[2] a = { 1, 2 }; int b = (get(a)[0] = 5); return b; }\n");
+        expect_lowered(lowered, "reference-returning index assignment used as a value");
+    }
     {
         // An rvalue-reference return is now supported: it returns the target
         // value by value and keeps the RvalueReference signature record.
@@ -6595,16 +6601,22 @@ void test_pointer_rejections() {
         "E_SEMA_INDEX_BASE");
     expect_rejected("pointer to void array",
                     "int main() { void[2]* p = nullptr; return 0; }\n");
-    expect_rejected(
-        "pointer deref assignment used as an expression",
-        "int main() { int x = 1; int* p = &x; int y = (*p = 2); return y; }\n");
-    expect_rejected(
-        "pointer member assignment used as an expression",
-        "struct S { int x; }\n"
-        "int main() { S s; S* p = &s; int y = (p->x = 2); return y; }\n");
-    expect_rejected(
-        "pointer index assignment used as an expression",
-        "int main() { int x = 1; int* p = &x; int y = (p[0] = 2); return y; }\n");
+    {
+        Lowered lowered = lower_source(
+            "int main() { int x = 1; int* p = &x; int y = (*p = 2); return y; }\n");
+        expect_lowered(lowered, "pointer deref assignment used as an expression");
+    }
+    {
+        Lowered lowered = lower_source(
+            "struct S { int x; }\n"
+            "int main() { S s; S* p = &s; int y = (p->x = 2); return y; }\n");
+        expect_lowered(lowered, "pointer member assignment used as an expression");
+    }
+    {
+        Lowered lowered = lower_source(
+            "int main() { int x = 1; int* p = &x; int y = (p[0] = 2); return y; }\n");
+        expect_lowered(lowered, "pointer index assignment used as an expression");
+    }
 }
 
 void test_pointer_lowering_guards() {
@@ -7008,9 +7020,11 @@ void test_rejections() {
     }
     expect_rejected("array of void elements",
                     "int main() { void[2] v; return 0; }");
-    expect_rejected(
-        "array element assignment used as an expression",
-        "int main() { int[2] a; int x = (a[0] = 1); return x; }", 1);
+    {
+        Lowered lowered = lower_source(
+            "int main() { int[2] a; int x = (a[0] = 1); return x; }");
+        expect_lowered(lowered, "array element assignment used as an expression");
+    }
     expect_rejected(
         "call to declaration without definition",
         "int f(int x); int main() { return f(1); }");

@@ -981,6 +981,17 @@ int main() {
          "int main() { return A::f(); }",
          true, 101},
 
+        // Assignment is an expression and must evaluate the RHS and lvalue
+        // address chain exactly once, including index/deref/pointer-member
+        // targets and a reference-returning call.
+        {"assignment_expression_lvalues",
+         "int& at(int[3]& a) { return a[1]; } struct S { int v; }\n"
+         "int main() { int[3] a = {1, 2, 3}; S s = {4}; S* p = &s; int* q = &s.v;\n"
+         "int x = (a[0] = 7); int y = (p->v = 5); int z = (*q = 6);\n"
+         "int w = (at(a) = 9);\n"
+         "return x + y + z + w + a[0] + s.v + a[1]; }",
+         true, 49},
+
         // Host function values in the interpreter (the lowering wrapper is
         // covered by rcif_lowering_tests). The printed values are 7 and 8;
         // both calls return 0.

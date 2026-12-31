@@ -1,10 +1,10 @@
 # RunCode Compiler MVP (M0)
 
-> 状态：M0 前端与语义验证已实现并冻结；M0.1 语义收尾已落地（named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、host print 函数值、AOT local 生命周期与结构化 runtime error）。D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 121/121 M0 正例；AOT stage 2C 可原生执行 120/120 M0 run。后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（101/101）；D37 后端 stage 1、RCS1 容器 stage 1、loader/linker stage 1、D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2C 已实现；AOT 非 M0 功能尚未实现。
+> 状态：M0 前端与语义验证已实现并冻结；M0.1 语义收尾已落地（named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、host print 函数值、AOT local 生命周期与结构化 runtime error）。D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 122/122 M0 正例；AOT stage 2C 可原生执行 121/121 M0 run。后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（101/101）；D37 后端 stage 1、RCS1 容器 stage 1、loader/linker stage 1、D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2C 已实现；AOT 非 M0 功能尚未实现。
 > 本文件定义 M0 实现范围；不修改 `language/` 标准，也不定义 FFI/ABI。
 > 冻结规则见 `M0-FREEZE.md`。
 > M1A/M1B/M1C/M1D-A/M1D-B1/M1D-B2a note：class/object 前端、AST 解释器、M1B 后端 parity、M1C 继承/virtual 前端+解释器、M1D-A 非虚继承后端、M1D-B1 virtual dispatch 后端、M1D-B2a class heap new/delete 已由 M1 接管（见 `M1.md`）；M1D-B2b class arrays/globals/by-value/copy、完整 vtable/typeinfo、模块/异常/模板尚未实现。
-> M0 的 class 拒绝负例已退役，M0 回归/conformance 现为 304/212；M0 语义与冻结规则不变（新增 H1/H2/H3 回归）。
+> M0 的 class 拒绝负例已退役，M0 回归/conformance 现为 305/213；M0 语义与冻结规则不变（新增 H1/H2/H3、F2 回归）。
 
 ## 1. 工具链结构
 
@@ -139,17 +139,17 @@ ctest --test-dir toolchain/build --output-on-failure
   D37 后端 stage 1（D17→D37Function；604 项断言）
   RCS1 容器 stage 1（D37→RCSM1/RCS1；1345 项断言；emit-rcs）
   RCS1 loader/linker stage 1（654 项断言；load-rcs）
-  D37 verifier（596 项断言；121/121 M0 正例；verify-rcs）
-  AOT stage 2C（3816 项断言；120/120 M0 run；emit-aot-obj/emit-aot-asm/aot；Builder link/build）
-  D37 VM stage 2（1527 项断言；run-rcs；M0 正例 120 run + 1 check 全通过）
-  D37 JIT stage 2C（2828 项断言；run-jit-rcs；M0 正例 120/120 全通过；resolved Func imports）
+  D37 verifier（596 项断言；122/122 M0 正例；verify-rcs）
+  AOT stage 2C（3829 项断言；121/121 M0 run；emit-aot-obj/emit-aot-asm/aot；Builder link/build）
+  D37 VM stage 2（1527 项断言；run-rcs；M0 正例 121 run + 1 check 全通过）
+  D37 JIT stage 2C（2828 项断言；run-jit-rcs；M0 正例 121/121 全通过；resolved Func imports）
   Builder 测试（420 项断言；AOT COFF object、link/build、原生 exe、退出码/临时清理）
   宿主 print(int)
   M0.1：named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、
     host print 函数值、AOT 地址可逃逸 local 生命周期、结构化 runtime error
-  304 个 M0 回归测试
-  212 个 M0 conformance 条目（rule → fixture 映射）
-  3830 项 RCIF1 lowering 测试
+  305 个 M0 回归测试
+  213 个 M0 conformance 条目（rule → fixture 映射）
+  3815 项 RCIF1 lowering 测试
 
 M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 见 language/grammar/core.ebnf；M0 EBNF 只是其子集。

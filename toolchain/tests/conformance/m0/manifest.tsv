@@ -214,3 +214,4 @@ RC-DEC-04.1	invalid_local_shadow_call.rc	compile-error	E_SEMA_CALL_TARGET
 RC-DEC-04.1	local_function_shadow.rc	run	11
 RC-DEC-04.1	param_function_shadow.rc	run	11
 RC-DEC-07	ns_print_function.rc	run	101
+RC-EXP-09	assignment_expression_lvalues.rc	run	49

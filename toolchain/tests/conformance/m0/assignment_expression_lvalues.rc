@@ -1,0 +1,14 @@
+// expected exit 49
+int& at(int[3]& a) { return a[1]; }
+struct S { int v; }
+int main() {
+    int[3] a = {1, 2, 3};
+    S s = {4};
+    S* p = &s;
+    int* q = &s.v;
+    int x = (a[0] = 7);
+    int y = (p->v = 5);
+    int z = (*q = 6);
+    int w = (at(a) = 9);
+    return x + y + z + w + a[0] + s.v + a[1];
+}
