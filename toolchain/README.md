@@ -86,12 +86,14 @@ M0 范围、命令和限制见 MVP.md
   M0 测试（456 回归 / 317 conformance；class 拒绝负例已退役至 M1A）
   M1A 测试（86 回归 / 50 conformance；见 M1.md）
   M1B class 后端 parity 测试（656 checks；interpreter/RCIF/D37/RCS1/VM/JIT/AOT）
-  M1C 继承/virtual 测试（70 回归 / 37 conformance；前端+解释器）
+  M1C 继承/virtual 测试（70 回归 / 54 conformance；前端+解释器）
   M1D-A 非虚继承后端测试（492 checks；19 cross-path cases）
   M1D-B1 virtual dispatch 后端测试（901 checks；36 cross-path cases；class-id dispatcher）
   M1D-B2a class heap new/delete 测试（571 checks；21 cross-path cases；VM/JIT/AOT heap）
   M1D-B2b 非 class heap new/new T[n]/delete 测试（589 checks；interpreter/VM/JIT/AOT parity）
   M1D-B2b class-object globals by value 测试（281 checks；interpreter/VM/JIT/AOT parity）
+  M1D-B2b fixed class arrays 测试（358 checks；local/global、构造/析构、virtual）
+  M1D-B2b module teardown 测试（465 checks；global class/array destructors、exit/error 跳过）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
   RCIF1 lowering 测试（3925 项断言；M0 正例 fixture 161/161 可 emit-rcif）
   D37 后端测试（619 项断言；D17 当前全部发射 opcode 已映射）
@@ -105,7 +107,7 @@ M0 范围、命令和限制见 MVP.md
   Builder 测试（420 项断言；COFF object、link/build、原生 exe、退出码、临时文件清理）
 
 尚未实现：
-  M1D-B2b class arrays/new C[n]、class 按值参数/返回/字段/拷贝、global class destructor-at-exit、完整 vtable/typeinfo
+  M1D-B2b class-array fields/parameters/returns/new C[n]、class 按值参数/返回/字段/拷贝、完整 vtable/typeinfo
   真实 RELOCS/跨模块代码改写、RCS1 debug/异常表
   固定数组越界按 language spec 属 UB；AOT 对静态数组类型做范围诊断，
   VM/JIT 只做 enclosing-cell 范围诊断，raw T* 无 extent 信息

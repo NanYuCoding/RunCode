@@ -93,9 +93,9 @@ M0 明确不包含：
 > 以上是 **M0 冻结面**，不是当前工具链的全部能力。M1A-M1D-B2a 已在 M0 之外实现
 > class/object 前端与 AST 解释器、方法/构造析构/`this`、单继承、virtual dispatch、
 > class-object heap `new`/`delete` 以及 D17/D37/RCS1/VM/JIT/AOT 后端面（见 `M1.md`）；
-> 这些不改变 M0 冻结规则。M1D-B2b 已实现非 class `new`/`new T[n]`/统一 `delete`
-> 与 class-object globals by value；class arrays/new C[n]、class 按值/拷贝、
-> global class destructor-at-exit 与完整 vtable/typeinfo 仍未实现。
+> 这些不改变 M0 冻结规则。M1D-B2b 已实现非 class `new`/`new T[n]`/统一 `delete`、
+> class-object globals by value、fixed class arrays 与 module teardown；
+> class-array fields/parameters/returns/new C[n]、class 按值/拷贝与完整 vtable/typeinfo 仍未实现。
 
 ## 3. 后端阶段的约束
 
@@ -119,8 +119,8 @@ Runner 的装载/链接/JIT/缓存路径不得违反 ARCHITECTURE.md / RUNNER.md
   RCIF1/RCS1 格式与 lowering、loader/linker stage 1、D37 verifier、D37 VM/JIT、
   AOT stage 2C 与 Builder object/link/build 均已实现；
   M1A-M1D-B2a class/object 面已接入各后端；M1D-B2b 已接入非 class new/new T[n]/
-  统一 delete 与 class-object globals by value。
-  仍未实现：class arrays/new C[n]、class 按值/拷贝、global class destructor-at-exit、
+  统一 delete、class-object globals、fixed class arrays 与 module teardown。
+  仍未实现：class-array fields/parameters/returns/new C[n]、class 按值/拷贝、
   完整 vtable/typeinfo、真实 RELOCS/跨模块代码改写、Debug/异常表；Debugger 仍为占位。
 ```
 
