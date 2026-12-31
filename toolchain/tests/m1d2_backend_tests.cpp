@@ -13,8 +13,9 @@
 // NEW_OBJECT/DELETE, classes keep the M1D-B1 hidden class-id field, the
 // destructor chain stays in the hidden free functions, and deleting through a
 // virtual destructor uses a generated class-id dispatcher. Class arrays,
-// class-object globals by value, class copies/by-value parameters/returns/
-// fields, multiple inheritance and a full vtable remain M1D-B2b.
+// class copies/by-value parameters/returns/fields, multiple inheritance and a
+// full vtable remain M1D-B2b; class-object globals by value are covered by
+// rc_m1d_b2b_global_tests.
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/d37_verifier.hpp"
 #include "rc/backend/rcs_emitter.hpp"

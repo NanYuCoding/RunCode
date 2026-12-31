@@ -491,7 +491,8 @@
 // ----------------
 // Top-level Program Variable declarations whose checked type is a supported
 // scalar, enum, nominal-scalar, pointer, function value, base-pointer nominal,
-// struct or fixed one-dimensional array become globals. The parser has already
+// struct, class object or fixed one-dimensional array become globals. The
+// parser has already
 // qualified a global name with its namespace, and namespaces are flattened into
 // the Program, so "all functions and namespaces can see a global" means the
 // checker resolved the name to that fully qualified global; name resolution
@@ -515,6 +516,13 @@
 //     function values and function pointers, struct/array initializer lists
 //     (and struct copies), address-of globals, and nonconstant scalar
 //     expressions. The global's type still appears in TYPES and GLOBALS.
+//
+// M1D-B2b class-object globals are always GlobalInitKind::Function even with
+// no initializer expression: the hidden init function zeroes the aggregate and
+// then runs the selected (or implicit default) constructor against the global
+// address in source order, storing the most-derived class id after the
+// constructor chain. Class globals have no '=' copy initialization and no
+// destructor-at-exit hook (the module lifecycle has no teardown phase).
 //
 // Hidden module global-init function convention:
 //   * at most one hidden Function is added, and only when at least one global

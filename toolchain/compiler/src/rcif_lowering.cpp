@@ -741,6 +741,11 @@ private:
     bool emit_class_id_store_slot(const std::string& class_name,
                                   std::uint64_t slot,
                                   const SourceLocation& location);
+    // M1D-B2b: a class-object global stores its most-derived class id through
+    // the global symbol address (the global analogue of the local slot store).
+    bool emit_class_id_store_global(const std::string& class_name,
+                                    std::uint64_t symbol_id,
+                                    const SourceLocation& location);
     // M1D-B2a heap new/delete helpers.
     bool class_has_virtual_destructor(const std::string& class_name) const;
     bool emit_class_id_store_pointer(const std::string& class_name,
@@ -877,6 +882,11 @@ private:
     // initializers in source order.
     bool lower_global_init_function();
     bool emit_runtime_global_initializer(const GlobalEntry& global);
+    // M1D-B2b: construct one class-object global in the hidden module init
+    // function (selected constructor or the implicit default chain), then
+    // write its most-derived class id. Destructor-at-exit is not represented
+    // by the current init-only module lifecycle.
+    bool emit_runtime_class_global_initializer(const GlobalEntry& global);
     bool lower_statement(const StmtPtr& statement);
     bool lower_local(const VariableDeclPtr& var);
     bool lower_expression(const ExprPtr& expression);
@@ -3067,6 +3077,14 @@ bool Lowerer::collect_globals() {
             reference_global = true;
             reference_target = target;
         }
+        if (!reference_global && decl.type &&
+            decl.type->kind == TypeKind::Class) {
+            // M1D-B2b: class-object globals keep non-const storage, exactly
+            // like class locals. The checker enforces the declared constness
+            // on every use, while constructors/destructors always receive a
+            // non-const C*.
+            storage_type = makeClassType(decl.type->name);
+        }
         if (!is_value_type(storage_type)) {
             return fail(decl.location,
                         "global variable '" + decl.name + "' has type " +
@@ -4716,22 +4734,45 @@ bool Lowerer::build_tables() {
     global_init_func_id_ = static_cast<std::uint64_t>(entries_.size()) + 1;
     for (GlobalEntry& global : globals_) {
         // A class reference global keeps its pointer storage type from
-        // collect_globals(); all other globals use their declared type.
-        if (!global.reference) global.type = global.decl->type;
+        // collect_globals(); class objects keep the non-const class storage
+        // type selected there; all other globals use their declared type.
+        if (!global.reference) {
+            if (global.decl->type &&
+                global.decl->type->kind == TypeKind::Class) {
+                global.type = makeClassType(global.decl->type->name);
+            } else {
+                global.type = global.decl->type;
+            }
+        }
         global.type_id = value_type_id(global.type);
         if (failed_) return false;
-        const ExprPtr& init = global.decl->init;
-        if (!init) {
-            global.init_kind = rcif::GlobalInitKind::Zero;
-            global.init_ref = 0;
-            continue;
-        }
         const TypeClass cls = classify_type(global.type);
         const auto mark_runtime = [&]() {
             global.init_kind = rcif::GlobalInitKind::Function;
             global.init_ref = global_init_func_id_;
             global_init_needed_ = true;
         };
+        if (!global.reference && global.decl->type &&
+            global.decl->type->kind == TypeKind::Class) {
+            // M1D-B2b: a class-object global is always zero-initialized and
+            // then constructed by the hidden module init function, in source
+            // order, exactly once. Copy initialization is rejected by the
+            // checker; the lowerer never builds one.
+            if (global.decl->init) {
+                return fail(global.decl->location,
+                            "class-object global '" + global.name +
+                                "' has an initializer expression; class globals "
+                                "must use direct construction");
+            }
+            mark_runtime();
+            continue;
+        }
+        const ExprPtr& init = global.decl->init;
+        if (!init) {
+            global.init_kind = rcif::GlobalInitKind::Zero;
+            global.init_ref = 0;
+            continue;
+        }
         if (cls == TypeClass::Array || cls == TypeClass::NominalArray ||
             cls == TypeClass::Struct || cls == TypeClass::NominalStruct) {
             // An all-zero/null initializer list (or null) is the zero
@@ -5338,6 +5379,10 @@ bool Lowerer::lower_dispatcher(const FunctionEntry& entry) {
 }
 
 bool Lowerer::emit_runtime_global_initializer(const GlobalEntry& global) {
+    if (!global.reference && global.type &&
+        global.type->kind == TypeKind::Class) {
+        return emit_runtime_class_global_initializer(global);
+    }
     const ExprPtr& init = global.decl->init;
     if (!init) {
         return fail(global.decl->location,
@@ -5427,6 +5472,89 @@ bool Lowerer::emit_runtime_global_initializer(const GlobalEntry& global) {
     if (!lower_value_as(init, global.type, init->location)) return false;
     if (!emit_root_address(global_root)) return false;
     emit(rcif::Opcode::Store, 0);
+    return !failed_;
+}
+
+bool Lowerer::emit_runtime_class_global_initializer(const GlobalEntry& global) {
+    const ClassDecl* cls = direct_class_decl(global.type);
+    if (!cls) {
+        return fail(global.decl->location,
+                    "class-object global '" + global.name +
+                        "' has unknown class type " +
+                        describe_type(global.type));
+    }
+    if (global.decl->init) {
+        return fail(global.decl->location,
+                    "class-object global '" + global.name +
+                        "' has an initializer expression; direct construction "
+                        "is required");
+    }
+    if (global.decl->has_ctor_init && !global.decl->constructor) {
+        return fail(global.decl->location,
+                    "class-object global '" + global.name +
+                        "' has constructor arguments but no selected "
+                        "constructor");
+    }
+    const TypePtr class_type = makeClassType(cls->name);
+    AddressRoot root;
+    root.is_global = true;
+    root.symbol_id = global.symbol_id;
+    root.type = class_type;
+    const TypePtr object_pointer = makePointer(class_type);
+    auto emit_address =
+        [&](const TypePtr& target, const SourceLocation& location) -> bool {
+        if (!emit_root_address(root)) return false;
+        if (!same_value_type(object_pointer, target)) {
+            if (!convert_to(object_pointer, target, location)) return false;
+        }
+        return !failed_;
+    };
+    if (global.decl->constructor) {
+        auto entry_found =
+            member_entry_by_decl_.find(global.decl->constructor.get());
+        if (entry_found == member_entry_by_decl_.end()) {
+            return fail(global.decl->location,
+                        "constructor of class '" + cls->name +
+                            "' has no M1D lowering entry");
+        }
+        const FunctionEntry& entry = entries_[entry_found->second];
+        const FunctionDecl& ctor = *global.decl->constructor;
+        if (global.decl->ctor_args.size() > ctor.params.size()) {
+            return fail(global.decl->location,
+                        "too many constructor arguments for class '" +
+                            cls->name + "'");
+        }
+        if (!emit_root_address(root)) return false;
+        const std::string label = cls->name + "::" + cls->short_name;
+        for (std::size_t i = 0; i < ctor.params.size(); ++i) {
+            const bool present =
+                i < global.decl->ctor_args.size() &&
+                global.decl->ctor_args[i] != nullptr &&
+                !(i < global.decl->ctor_arg_present.size() &&
+                  global.decl->ctor_arg_present[i] == 0);
+            if (!emit_bound_argument(
+                    present ? global.decl->ctor_args[i] : nullptr, present,
+                    ctor.params[i], label, i)) {
+                return false;
+            }
+        }
+        emit(rcif::Opcode::Call, 0,
+             {rcif::Operand::symbol_id(entry.symbol_id)});
+        if (failed_) return false;
+    } else {
+        // No user-declared constructor was selected. The implicit default
+        // chain still runs a user-declared zero-argument base constructor when
+        // one is reachable; a class with no constructors/bases needs no call
+        // because the hidden init function zeroed the aggregate first.
+        if (!emit_default_constructor_call(cls->name, emit_address,
+                                           global.decl->location)) {
+            return false;
+        }
+    }
+    if (!emit_class_id_store_global(cls->name, global.symbol_id,
+                                    global.decl->location)) {
+        return false;
+    }
     return !failed_;
 }
 
@@ -6367,6 +6495,40 @@ bool Lowerer::emit_class_id_store_slot(const std::string& class_name,
     if (failed_) return false;
     emit(rcif::Opcode::AddrLocal, object_pointer_id,
          {rcif::Operand::immediate(slot)});
+    emit(rcif::Opcode::AddrField, pointer_type_id,
+         {rcif::Operand::immediate(0)});
+    emit(rcif::Opcode::Store, 0);
+    return !failed_;
+}
+
+// M1D-B2b: write the most-derived class id into a class-object global. The
+// storage type is the non-const class record (see collect_globals), so the
+// class-id field at offset 0 is reachable through the global symbol address.
+bool Lowerer::emit_class_id_store_global(const std::string& class_name,
+                                         std::uint64_t symbol_id,
+                                         const SourceLocation& location) {
+    (void)location;
+    if (!class_has_virtual_layout(class_name)) return true;
+    const std::uint64_t id = class_id_of(class_name);
+    const TypePtr long_type = makeScalar(TypeKind::Long);
+    const std::uint64_t long_type_id = intern_scalar_type(long_type);
+    if (failed_) return false;
+    const std::uint64_t pointer_type_id =
+        intern_pointer_type(long_type_id);
+    if (failed_) return false;
+    const std::uint64_t constant_id =
+        intern_i64_constant(long_type, static_cast<std::int64_t>(id));
+    if (failed_) return false;
+    emit(rcif::Opcode::Const, long_type_id,
+         {rcif::Operand::const_id(constant_id)});
+    const TypePtr object_type = makeClassType(class_name);
+    const std::uint64_t object_type_id = value_type_id(object_type);
+    if (failed_) return false;
+    const std::uint64_t object_pointer_id =
+        intern_pointer_type(object_type_id);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrGlobal, object_pointer_id,
+         {rcif::Operand::symbol_id(symbol_id)});
     emit(rcif::Opcode::AddrField, pointer_type_id,
          {rcif::Operand::immediate(0)});
     emit(rcif::Opcode::Store, 0);

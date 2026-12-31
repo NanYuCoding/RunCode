@@ -1,0 +1,14 @@
+class B {
+    public {
+        virtual int f() const { return 1; }
+    }
+}
+class D : public B {
+    public {
+        int f() const override { return 2; }
+    }
+}
+B b;
+D d;
+B* p = &d;
+int main() { return b.f() * 10 + d.f() + p->f(); }

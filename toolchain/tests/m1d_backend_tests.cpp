@@ -1035,9 +1035,9 @@ int main(int argc, char** argv) {
         {"m1d_class_copy",
          R"RC(class C { int x; } int main() { C c; C d = c; return 0; })RC",
          "E_SEMA_CLASS_INIT"},
-        {"m1d_class_global_by_value",
-         R"RC(class C { int x; } C g; int main() { return 0; })RC",
-         "E_SEMA_CLASS_GLOBAL"},
+        {"m1d_class_global_copy_init",
+         R"RC(class C { int x; } C g = { }; int main() { return 0; })RC",
+         "E_SEMA_CLASS_INIT"},
     };
     for (const CompileErrorCase& test : compile_errors) {
         run_compile_error_case(test);
@@ -1065,8 +1065,8 @@ int main(int argc, char** argv) {
         {"m1d_reject_class_copy",
          R"RC(class C { int x; } int main() { C c; C d = c; return 0; })RC",
          "E_SEMA_CLASS_INIT"},
-        {"m1d_reject_class_global_by_value",
-         R"RC(class C { int x; } C g; int main() { return 0; })RC",
+        {"m1d_reject_class_global_array",
+         R"RC(class C { int x; } C[2] g; int main() { return 0; })RC",
          "E_SEMA_CLASS_GLOBAL"},
         {"m1d_reject_class_return_by_value",
          R"RC(class C { int x; } C f() { return 0; } int main() { return 0; })RC",

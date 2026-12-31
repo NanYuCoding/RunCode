@@ -4,7 +4,7 @@
 // AST interpreter; negative cases assert the stable diagnostic code. M1D-B1
 // removed the M1D-A virtual lowering guard, so the former emit-rcif rejection
 // cases now pin still-rejected M1D-B2 forms (new/delete, class arrays and
-// by-value class globals) at the same unit count.
+// copy-initialized class globals) at the same unit count.
 
 #include "rc/compiler/compiler.hpp"
 #include "rc/compiler/rcif_lowering.hpp"
@@ -631,9 +631,9 @@ int run_unit_cases() {
         {"m1c_class_object_by_value_field",
          "class C { int x; } class D { C c; } int main() { return 0; }",
          false, 0, "E_SEMA_CLASS_FIELD"},
-        {"m1c_class_object_by_value_global",
-         "class C { int x; } C g; int main() { return 0; }",
-         false, 0, "E_SEMA_CLASS_GLOBAL"},
+        {"m1c_class_object_global_copy_init",
+         "class C { int x; } C g = { }; int main() { return 0; }",
+         false, 0, "E_SEMA_CLASS_INIT"},
         {"m1c_const_override_mismatch",
          "class B { public { virtual int f() const = 0; } } "
          "class D : public B { public { int f() { return 1; } } } "
@@ -655,8 +655,8 @@ int run_unit_cases() {
         {"m1c_class_array_still_rejected",
          "class C { int x; } int main() { C[2] a; return 0; }",
          false, 0, "E_SEMA_CLASS_TYPE"},
-        {"m1c_class_global_by_value_still_rejected",
-         "class C { int x; } C g; int main() { return 0; }",
+        {"m1c_class_global_array_still_rejected",
+         "class C { int x; } C[2] g; int main() { return 0; }",
          false, 0, "E_SEMA_CLASS_GLOBAL"},
     };
 

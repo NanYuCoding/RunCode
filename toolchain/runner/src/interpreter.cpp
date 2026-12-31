@@ -526,7 +526,8 @@ struct Interpreter::Impl {
     std::vector<FunctionDeclPtr> destructor_chain(const std::string& class_name) const;
     const std::vector<Field>& class_fields(const ClassDeclPtr& decl) const;
     std::shared_ptr<Cell> object_cell_from_this() const;
-    std::shared_ptr<Cell> construct_class_object(const VariableDeclPtr& variable);
+    std::shared_ptr<Cell> construct_class_object(const VariableDeclPtr& variable,
+                                                 bool register_destructor = true);
     // M1D-B2a heap new/delete.
     bool class_has_virtual_destructor(const std::string& class_name) const;
     Value eval_new(const ExprPtr& expr);
@@ -1175,7 +1176,7 @@ void Interpreter::Impl::run_base_constructor(const FunctionDeclPtr& decl,
 }
 
 std::shared_ptr<Cell> Interpreter::Impl::construct_class_object(
-    const VariableDeclPtr& variable) {
+    const VariableDeclPtr& variable, bool register_destructor) {
     TypePtr type = variable->type;
     auto class_it = classes_.find(type->name);
     if (class_it == classes_.end()) {
@@ -1198,16 +1199,18 @@ std::shared_ptr<Cell> Interpreter::Impl::construct_class_object(
         call_default_constructor(class_it->second, this_cell, type->name);
     }
 
-    std::vector<FunctionDeclPtr> destructors = destructor_chain(type->name);
-    if (!destructors.empty()) {
-        if (destruction_scopes_.empty()) {
-            fail("E_RUNTIME_SCOPE", "no active local scope for class object");
+    if (register_destructor) {
+        std::vector<FunctionDeclPtr> destructors = destructor_chain(type->name);
+        if (!destructors.empty()) {
+            if (destruction_scopes_.empty()) {
+                fail("E_RUNTIME_SCOPE", "no active local scope for class object");
+            }
+            DestructionEntry entry;
+            entry.object = object_cell;
+            entry.destructors = std::move(destructors);
+            entry.class_name = type->name;
+            destruction_scopes_.back().push_back(std::move(entry));
         }
-        DestructionEntry entry;
-        entry.object = object_cell;
-        entry.destructors = std::move(destructors);
-        entry.class_name = type->name;
-        destruction_scopes_.back().push_back(std::move(entry));
     }
     return object_cell;
 }
@@ -2577,20 +2580,27 @@ void Interpreter::Impl::initialize_globals() {
         Value value = default_value(variable->type);
         globals_[variable->name] = make_cell(std::move(value));
     }
-    // Ordinary globals first: a class reference global usually binds through
-    // an already-initialized global pointer.
+    // Initialize in global declaration order, after every global has its zero/
+    // default cell. Class objects are constructed at their declaration point,
+    // and reference globals alias their target cell at theirs, so a constructor
+    // sees every earlier global (including an earlier reference alias) in the
+    // same order the D17 hidden module init function uses.
     for (const VariableDeclPtr& variable : globals_order_) {
+        if (variable->type && variable->type->kind == TypeKind::Class) {
+            // No destructor registration: the current module lifecycle has no
+            // exit/finalization hook (the D17 hidden init function has no
+            // teardown counterpart), so global class destructors do not run.
+            globals_[variable->name] = construct_class_object(variable, false);
+            continue;
+        }
         if (!variable->init) continue;
-        if (variable->type && variable->type->kind == TypeKind::Reference) continue;
+        if (variable->type && variable->type->kind == TypeKind::Reference) {
+            LValue target = eval_lvalue(variable->init);
+            globals_[variable->name] = target.cell;
+            continue;
+        }
         Value value = init_value(variable->type, variable->init);
         write_cell(globals_[variable->name], convert(value, variable->type));
-    }
-    // Reference globals alias the referred cell instead of storing a value.
-    for (const VariableDeclPtr& variable : globals_order_) {
-        if (!variable->init) continue;
-        if (!variable->type || variable->type->kind != TypeKind::Reference) continue;
-        LValue target = eval_lvalue(variable->init);
-        globals_[variable->name] = target.cell;
     }
 }
 
