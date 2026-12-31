@@ -1,0 +1,10 @@
+// M1A positive: this->member writes, bare member reads.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        void set(int v) { this->x = v; }
+        int get() const { return x; }
+    }
+}
+int main() { C c(1); c.set(8); return c.get(); }

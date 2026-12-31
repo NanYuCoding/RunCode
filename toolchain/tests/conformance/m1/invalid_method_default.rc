@@ -1,0 +1,3 @@
+// expected: E_SEMA_METHOD_DEFAULT
+class C { int x; public { void f(int v = 1) { } } }
+int main() { return 0; }

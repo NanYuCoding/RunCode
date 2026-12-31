@@ -39,12 +39,18 @@ private:
     void parse_struct();
     void parse_enum();
     void parse_type_decl();
+    void parse_class();
+    void parse_class_members(ClassDeclPtr decl, Access access, bool allow_access_blocks);
+    void parse_class_member(ClassDeclPtr decl, Access access);
+    void parse_parameter_list(const FunctionDeclPtr& function);
+    void parse_member_init_list(const FunctionDeclPtr& function);
+    bool out_of_line_definition_ahead() const;
     void parse_function_or_variable();
     FunctionDeclPtr parse_function(TypePtr return_type, const std::string& name,
                                    const SourceLocation& location);
     VariableDeclPtr parse_variable(TypePtr type, const std::string& name,
                                    const SourceLocation& location, bool expect_semicolon,
-                                   bool qualify_name);
+                                   bool qualify_name, bool allow_direct_init);
     ExprPtr parse_initializer();
 
     StmtPtr parse_statement();

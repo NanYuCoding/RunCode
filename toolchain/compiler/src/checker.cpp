@@ -131,6 +131,9 @@ void Checker::check_top(const TopDecl& top) {
     case TopKind::Type:
         check_type_decl(top.type_decl);
         break;
+    case TopKind::Class:
+        check_class(top.class_decl);
+        break;
     case TopKind::Function: {
         std::string previous = current_namespace_;
         if (top.function) current_namespace_ = top.function->namespace_prefix;
@@ -152,9 +155,9 @@ void Checker::check_struct(StructDeclPtr decl) {
     if (!decl) return;
     const std::string& name = decl->name;
 
-    if (enums_.count(name) || type_decls_.count(name)) {
+    if (enums_.count(name) || type_decls_.count(name) || classes_.count(name)) {
         error("E_SEMA_TYPE_CONFLICT", decl->location,
-              "type name '" + name + "' is already an enum or type");
+              "type name '" + name + "' is already an enum, type or class");
         return;
     }
 
@@ -189,6 +192,10 @@ void Checker::check_struct(StructDeclPtr decl) {
         }
         TypePtr resolved = resolve_type(field.type, true);
         field.type = resolved;
+        if (type_mentions_class(resolved)) {
+            error("E_SEMA_CLASS_FIELD", field.location,
+                  "class-typed struct fields are not supported in M1A: " + field.name);
+        }
         if (resolved->kind == TypeKind::Reference) {
             error("E_SEMA_REFERENCE_FIELD", field.location,
                   "reference fields are not supported in M0");
@@ -211,9 +218,9 @@ void Checker::check_enum(EnumDeclPtr decl) {
     if (!decl) return;
     const std::string& name = decl->name;
 
-    if (structs_.count(name) || type_decls_.count(name)) {
+    if (structs_.count(name) || type_decls_.count(name) || classes_.count(name)) {
         error("E_SEMA_TYPE_CONFLICT", decl->location,
-              "type name '" + name + "' is already a struct or type");
+              "type name '" + name + "' is already a struct, type or class");
         return;
     }
 
@@ -261,6 +268,11 @@ void Checker::check_function(FunctionDeclPtr decl) {
     if (!return_type) {
         return;
     }
+    if (type_mentions_class(return_type)) {
+        error("E_SEMA_CLASS_RETURN", decl->location,
+              "class types are not supported as function return types in M1A: " +
+                  decl->name);
+    }
     if (return_type->kind == TypeKind::Array) {
         // The function-type path (resolve_type TypeKind::Function) already
         // reports this; a top-level declaration must not slip a plain array
@@ -285,6 +297,11 @@ void Checker::check_function(FunctionDeclPtr decl) {
         }
         TypePtr resolved = resolve_type(param.type, true);
         param.type = resolved;
+        if (type_mentions_class(resolved)) {
+            error("E_SEMA_CLASS_PARAM", param.location,
+                  "class types are not supported as function parameters in M1A: " +
+                      decl->name);
+        }
         if (resolved->kind == TypeKind::Void) {
             error("E_SEMA_PARAM_VOID", param.location,
                   "a parameter cannot have type void");
@@ -394,6 +411,549 @@ void Checker::check_function(FunctionDeclPtr decl) {
     }
 }
 
+const Checker::ClassInfo* Checker::find_class(const std::string& name) const {
+    auto it = classes_.find(name);
+    return it == classes_.end() ? nullptr : &it->second;
+}
+
+const Field* Checker::find_class_field(const ClassInfo& info,
+                                       const std::string& name) const {
+    for (const Field& field : info.decl->fields) {
+        if (field.name == name) return &field;
+    }
+    return nullptr;
+}
+
+const std::vector<Checker::MethodInfo>* Checker::find_class_methods(
+    const ClassInfo& info, const std::string& name) const {
+    auto it = info.methods.find(name);
+    if (it == info.methods.end() || it->second.empty()) return nullptr;
+    return &it->second;
+}
+
+bool Checker::class_has_method_named(const ClassInfo& info, const std::string& name) const {
+    return find_class_methods(info, name) != nullptr;
+}
+
+bool Checker::access_allowed(Access access, const std::string& owner) const {
+    return access == Access::Public || current_class_ == owner;
+}
+
+TypePtr Checker::this_type() const {
+    auto it = classes_.find(current_class_);
+    if (it == classes_.end()) return nullptr;
+    TypePtr class_type = makeClassType(current_class_);
+    class_type->is_const = current_method_is_const_;
+    return makePointer(class_type);
+}
+
+bool Checker::type_mentions_class(TypePtr type) const {
+    if (!type) return false;
+    if (type->kind == TypeKind::Class) return true;
+    if (type->element && type_mentions_class(type->element)) return true;
+    for (const TypePtr& param : type->params) {
+        if (type_mentions_class(param)) return true;
+    }
+    return false;
+}
+
+bool Checker::is_class(TypePtr type) const {
+    return type && type->kind == TypeKind::Class;
+}
+
+const Checker::MethodInfo* Checker::resolve_method_call(
+    const std::vector<MethodInfo>& list, const ExprPtr& call, bool receiver_const,
+    const std::string& label, const SourceLocation& location) {
+    if (list.empty()) {
+        error("E_SEMA_OVERLOAD_UNRESOLVED", location,
+              "no member function named '" + label + "'");
+        return nullptr;
+    }
+
+    if (list.size() == 1) {
+        const MethodInfo& method = list.front();
+        if (receiver_const && !method.is_const) {
+            error("E_SEMA_CONST_METHOD", location,
+                  "cannot call non-const member function '" + label + "' on a const object");
+            return nullptr;
+        }
+        if (call->args.size() > method.param_types.size()) {
+            error("E_SEMA_ARGUMENT_COUNT", location,
+                  "member function '" + label + "' expects at most " +
+                      std::to_string(method.param_types.size()) + " arguments, got " +
+                      std::to_string(call->args.size()));
+        }
+        for (std::size_t i = 0; i < method.param_types.size(); ++i) {
+            if (i < call->args.size() && call_argument_present(call, i)) {
+                check_single_call_argument(call->args[i], method.param_types[i], i, label);
+            } else {
+                error("E_SEMA_MISSING_ARGUMENT", location,
+                      "missing argument " + std::to_string(i + 1) + " of '" + label + "'");
+            }
+        }
+        return &method;
+    }
+
+    // Pre-check arguments with a target type when every overload agrees on the
+    // parameter type at that position.
+    for (std::size_t i = 0; i < call->args.size(); ++i) {
+        if (!call_argument_present(call, i)) continue;
+        TypePtr target;
+        bool same_target = true;
+        for (const MethodInfo& method : list) {
+            if (i >= method.param_types.size()) {
+                same_target = false;
+                break;
+            }
+            if (!target) {
+                target = method.param_types[i];
+            } else if (!same_signature_type(target, method.param_types[i])) {
+                same_target = false;
+                break;
+            }
+        }
+        if (!same_target) target.reset();
+        TypePtr argument_type = check_expr(call->args[i], target);
+        if (type_mentions_class(argument_type)) {
+            error("E_SEMA_CLASS_COPY", call->args[i]->location,
+                  "class objects cannot be copied or passed by value in M1A");
+            return nullptr;
+        }
+    }
+
+    struct Candidate {
+        std::size_t index = 0;
+        std::vector<int> ranks;
+    };
+    std::vector<Candidate> feasible;
+    bool const_blocked = false;
+
+    auto check_candidate = [&](std::size_t index, std::vector<int>& ranks) {
+        const MethodInfo& method = list[index];
+        if (call->args.size() != method.param_types.size()) return false;
+        ranks.assign(call->args.size(), 0);
+        for (std::size_t i = 0; i < call->args.size(); ++i) {
+            if (!call_argument_present(call, i)) return false;
+            const int rank = conversion_rank(call->args[i], method.param_types[i]);
+            if (rank == 0) return false;
+            ranks[i] = rank;
+        }
+        return true;
+    };
+
+    for (std::size_t index = 0; index < list.size(); ++index) {
+        std::vector<int> ranks;
+        if (!check_candidate(index, ranks)) continue;
+        if (receiver_const && !list[index].is_const) {
+            const_blocked = true;
+            continue;
+        }
+        Candidate candidate;
+        candidate.index = index;
+        candidate.ranks = std::move(ranks);
+        feasible.push_back(std::move(candidate));
+    }
+
+    if (feasible.empty()) {
+        if (receiver_const && const_blocked) {
+            error("E_SEMA_CONST_METHOD", location,
+                  "cannot call non-const member function '" + label + "' on a const object");
+        } else {
+            error("E_SEMA_OVERLOAD_UNRESOLVED", location,
+                  "no matching member function overload for '" + label + "'");
+        }
+        return nullptr;
+    }
+
+    auto better = [&](const Candidate& a, const Candidate& b) {
+        bool any_better = false;
+        for (std::size_t i = 0; i < a.ranks.size(); ++i) {
+            if (a.ranks[i] < b.ranks[i]) return false;
+            if (a.ranks[i] > b.ranks[i]) any_better = true;
+        }
+        return any_better;
+    };
+
+    std::size_t best = 0;
+    bool ambiguous = false;
+    for (std::size_t i = 1; i < feasible.size(); ++i) {
+        if (better(feasible[i], feasible[best])) {
+            best = i;
+            ambiguous = false;
+        } else if (!better(feasible[best], feasible[i])) {
+            ambiguous = true;
+        }
+    }
+    if (ambiguous) {
+        // Non-const overloads are preferred for a non-const receiver when the
+        // argument ranks are identical (C++ const-overload preference).
+        if (!receiver_const) {
+            std::size_t non_const_index = 0;
+            bool found_non_const = false;
+            for (const Candidate& candidate : feasible) {
+                if (better(feasible[best], candidate) || better(candidate, feasible[best])) {
+                    continue;
+                }
+                if (!list[candidate.index].is_const) {
+                    if (found_non_const) {
+                        found_non_const = false;
+                        break;
+                    }
+                    found_non_const = true;
+                    non_const_index = candidate.index;
+                }
+            }
+            if (found_non_const) return &list[non_const_index];
+        }
+        error("E_SEMA_AMBIGUOUS_OVERLOAD", location,
+              "ambiguous member function overload for '" + label + "'");
+        return nullptr;
+    }
+    return &list[feasible[best].index];
+}
+
+const Checker::MethodInfo* Checker::select_constructor(
+    const std::vector<MethodInfo>& list, const ExprPtr& call, const std::string& label,
+    const SourceLocation& location) {
+    return resolve_method_call(list, call, false, label, location);
+}
+
+bool Checker::check_constructor_call(ClassInfo& info, const VariableDeclPtr& variable,
+                                     const std::string& label) {
+    auto call = std::make_shared<Expr>();
+    call->location = variable->location;
+    call->args = variable->ctor_args;
+    call->arg_present = variable->ctor_arg_present;
+
+    if (info.ctors.empty()) {
+        if (variable->has_ctor_init) {
+            error("E_SEMA_OVERLOAD_UNRESOLVED", variable->location,
+                  "class '" + label +
+                      "' has no user-declared constructor; use '" + label + " name;'");
+            return false;
+        }
+        bool has_const_field = false;
+        for (const Field& field : info.decl->fields) {
+            if (field.is_const) has_const_field = true;
+        }
+        if (has_const_field) {
+            error("E_SEMA_CLASS_DEFAULT_CTOR", variable->location,
+                  "class '" + label +
+                      "' has const fields and no constructor to initialize them");
+            return false;
+        }
+        if (info.has_dtor && !access_allowed(info.dtor.access, info.decl->name)) {
+            error("E_SEMA_ACCESS", variable->location,
+                  "destructor of class '" + label + "' is not accessible here");
+            return false;
+        }
+        variable->constructor.reset();
+        return true;
+    }
+
+    const MethodInfo* selected =
+        select_constructor(info.ctors, call, label, variable->location);
+    if (!selected) return false;
+    if (!access_allowed(selected->access, info.decl->name)) {
+        error("E_SEMA_ACCESS", variable->location,
+              "constructor of class '" + label + "' is not accessible here");
+        return false;
+    }
+    variable->constructor = selected->decl;
+
+    if (info.has_dtor && !access_allowed(info.dtor.access, info.decl->name)) {
+        error("E_SEMA_ACCESS", variable->location,
+              "destructor of class '" + label + "' is not accessible here");
+        return false;
+    }
+    return true;
+}
+
+void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info,
+                                    const std::string& previous_class) {
+    if (!decl || !decl->has_body) return;
+    const std::string saved_class = previous_class;
+    const bool saved_const = current_method_is_const_;
+
+    current_class_ = info.decl->name;
+    current_method_is_const_ = decl->is_const_method;
+    scopes_.clear();
+    push_scope();
+    for (const Param& param : decl->params) {
+        TypePtr target = strip_reference(param.type);
+        declare_local(param.name, param.type, target ? target->is_const : false,
+                      param.location);
+    }
+    current_return_type_ = decl->return_type;
+    loop_depth_ = 0;
+    switch_depth_ = 0;
+
+    if (decl->is_constructor) {
+        std::unordered_set<std::string> seen;
+        for (const MemberInit& init : decl->member_inits) {
+            if (!seen.insert(init.field).second) {
+                error("E_SEMA_MEMBER_INIT_DUPLICATE", init.location,
+                      "field '" + init.field +
+                          "' is initialized more than once in the constructor");
+                continue;
+            }
+            const Field* field = find_class_field(info, init.field);
+            if (!field) {
+                error("E_SEMA_MEMBER_INIT_UNKNOWN", init.location,
+                      "class '" + info.decl->name + "' has no direct field '" +
+                          init.field + "'");
+                continue;
+            }
+            if (init.value) check_initializer(field->type, init.value);
+        }
+    }
+
+    for (const StmtPtr& stmt : decl->body) {
+        check_stmt(stmt);
+    }
+
+    pop_scope();
+    scopes_.clear();
+    current_return_type_.reset();
+    current_class_ = saved_class;
+    current_method_is_const_ = saved_const;
+}
+
+void Checker::check_class(ClassDeclPtr decl) {
+    if (!decl) return;
+    const std::string& name = decl->name;
+
+    auto existing = classes_.find(name);
+    if (existing != classes_.end() && existing->second.checked) {
+        error("E_SEMA_CLASS_REDEFINITION", decl->location,
+              "duplicate class definition: " + name);
+        return;
+    }
+    if (structs_.count(name) || enums_.count(name) || type_decls_.count(name)) {
+        error("E_SEMA_TYPE_CONFLICT", decl->location,
+              "type name '" + name + "' is already a struct, enum or type");
+        return;
+    }
+
+    ClassInfo fresh;
+    fresh.decl = decl;
+    classes_[name] = fresh;
+    ClassInfo& info = classes_[name];
+
+    // Fields and layout.
+    std::unordered_set<std::string> field_names;
+    for (Field& field : decl->fields) {
+        if (contains_auto(field.type)) {
+            error("E_SEMA_AUTO_SCOPE", field.location,
+                  "auto is not allowed in class fields");
+            return;
+        }
+        TypePtr resolved = resolve_type(field.type, true);
+        field.type = resolved;
+        if (type_mentions_class(resolved)) {
+            error("E_SEMA_CLASS_FIELD", field.location,
+                  "class-typed fields are not supported in M1A: " + field.name);
+        }
+        if (resolved->kind == TypeKind::Reference) {
+            error("E_SEMA_REFERENCE_FIELD", field.location,
+                  "reference fields are not supported in M0");
+        }
+        if (resolved->kind == TypeKind::Void) {
+            error("E_SEMA_FIELD_VOID", field.location,
+                  "a field cannot have type void");
+        }
+        if (!field_names.insert(field.name).second) {
+            error("E_SEMA_FIELD_DUPLICATE", field.location,
+                  "duplicate field '" + field.name + "'");
+        }
+        if (field.name == decl->short_name) {
+            error("E_SEMA_MEMBER_NAME_CONFLICT", field.location,
+                  "field name '" + field.name + "' conflicts with the class name");
+        }
+    }
+    {
+        int64_t offset = 0;
+        int64_t alignment = 1;
+        for (Field& field : decl->fields) {
+            const int64_t field_size = size_of(field.type);
+            const int64_t field_align = align_of(field.type);
+            offset = align_to(offset, field_align);
+            field.offset = offset;
+            offset += field_size;
+            alignment = std::max(alignment, field_align);
+        }
+        decl->align = alignment;
+        decl->size = decl->fields.empty() ? 1 : align_to(offset, alignment);
+    }
+
+    auto prepare_signature = [&](const FunctionDeclPtr& member, MethodInfo& out,
+                                 bool is_ctor, bool is_dtor) {
+        out.decl = member;
+        out.is_ctor = is_ctor;
+        out.is_dtor = is_dtor;
+        out.is_const = member->is_const_method;
+        out.access = member->access;
+
+        if (is_ctor || is_dtor) {
+            member->return_type = makeScalar(TypeKind::Void);
+            out.return_type = member->return_type;
+        } else {
+            if (contains_auto(member->return_type)) {
+                error("E_SEMA_AUTO_SCOPE", member->location,
+                      "auto is not allowed in member function return types");
+            }
+            TypePtr return_type = resolve_type(member->return_type, true);
+            member->return_type = return_type;
+            out.return_type = return_type;
+            if (type_mentions_class(return_type)) {
+                error("E_SEMA_CLASS_RETURN", member->location,
+                      "class types are not supported as member function return types "
+                      "in M1A: " + member->name);
+            }
+            if (return_type->kind == TypeKind::Array) {
+                error("E_SEMA_FUNCTION_RETURN_ARRAY", member->location,
+                      "member function '" + member->name +
+                          "' cannot return an array; return a pointer or a struct instead");
+            }
+        }
+
+        std::vector<TypePtr> param_types;
+        std::unordered_set<std::string> param_names;
+        for (Param& param : member->params) {
+            if (contains_auto(param.type)) {
+                error("E_SEMA_AUTO_SCOPE", param.location,
+                      "auto is not allowed in parameter types");
+            }
+            TypePtr resolved = resolve_type(param.type, true);
+            param.type = resolved;
+            if (type_mentions_class(resolved)) {
+                error("E_SEMA_CLASS_PARAM", param.location,
+                      "class types are not supported as member function parameters in "
+                      "M1A: " + member->name);
+            }
+            if (resolved->kind == TypeKind::Void) {
+                error("E_SEMA_PARAM_VOID", param.location,
+                      "a parameter cannot have type void");
+            }
+            if (resolved->kind == TypeKind::Array) {
+                error("E_SEMA_PARAM_ARRAY", param.location,
+                      "array parameters are not supported in M0; use a pointer");
+            }
+            if (param.default_value) {
+                error("E_SEMA_METHOD_DEFAULT", param.location,
+                      "default arguments on member functions are not supported in M1A");
+            }
+            if (!param_names.insert(param.name).second) {
+                error("E_SEMA_PARAM_DUPLICATE", param.location,
+                      "duplicate parameter '" + param.name + "'");
+            }
+            param_types.push_back(resolved);
+        }
+        out.param_types = std::move(param_types);
+    };
+
+    // Ordinary methods, including overloads.
+    for (const FunctionDeclPtr& method : decl->methods) {
+        if (!method) continue;
+        if (method->name == decl->short_name) {
+            error("E_SEMA_MEMBER_NAME_CONFLICT", method->location,
+                  "member function '" + method->name +
+                      "' conflicts with the class (constructor) name");
+        }
+        if (field_names.count(method->name)) {
+            error("E_SEMA_MEMBER_NAME_CONFLICT", method->location,
+                  "member function '" + method->name +
+                      "' conflicts with a field of the same name");
+        }
+        MethodInfo info_entry;
+        prepare_signature(method, info_entry, false, false);
+        auto& overloads = info.methods[method->name];
+        bool duplicate = false;
+        for (const MethodInfo& previous : overloads) {
+            if (previous.is_const != info_entry.is_const) continue;
+            if (!same_signature_list(previous.param_types, info_entry.param_types)) continue;
+            if (!same_type(previous.return_type, info_entry.return_type)) {
+                error("E_SEMA_OVERLOAD_RETURN", method->location,
+                      "overloads cannot differ only by return type: " + method->name);
+            } else {
+                error("E_SEMA_FUNCTION_REDEFINITION", method->location,
+                      "duplicate member function definition: " + method->name);
+            }
+            duplicate = true;
+            break;
+        }
+        if (!duplicate) overloads.push_back(std::move(info_entry));
+    }
+
+    // Constructors, including overloads.
+    {
+        std::unordered_set<std::string> ctor_signatures;
+        for (const FunctionDeclPtr& ctor : decl->ctors) {
+            if (!ctor) continue;
+            MethodInfo info_entry;
+            prepare_signature(ctor, info_entry, true, false);
+            std::string key;
+            for (const TypePtr& param : info_entry.param_types) {
+                key += type_name(param);
+                key += ";";
+            }
+            if (!ctor_signatures.insert(key).second) {
+                error("E_SEMA_FUNCTION_REDEFINITION", ctor->location,
+                      "duplicate constructor definition in class '" + name + "'");
+                continue;
+            }
+            info.ctors.push_back(std::move(info_entry));
+        }
+    }
+
+    // Destructor.
+    if (decl->dtor) {
+        MethodInfo info_entry;
+        prepare_signature(decl->dtor, info_entry, false, true);
+        info.dtor = info_entry;
+        info.has_dtor = true;
+    }
+
+    // Const fields must be initialized by every constructor.
+    for (const MethodInfo& ctor : info.ctors) {
+        for (const Field& field : decl->fields) {
+            if (!field.is_const) continue;
+            bool initialized = false;
+            for (const MemberInit& init : ctor.decl->member_inits) {
+                if (init.field == field.name) initialized = true;
+            }
+            if (!initialized) {
+                error("E_SEMA_CONST_FIELD_INIT", ctor.decl->location,
+                      "const field '" + field.name +
+                          "' must be initialized in the constructor initializer list");
+            }
+        }
+    }
+
+    decl->complete = true;
+    info.checked = true;
+
+    std::string previous_class = current_class_;
+    bool previous_const = current_method_is_const_;
+    std::string previous_namespace = current_namespace_;
+    const std::size_t separator = name.rfind("::");
+    current_namespace_ = separator == std::string::npos ? "" : name.substr(0, separator);
+    for (auto& entry : info.methods) {
+        for (MethodInfo& method : entry.second) {
+            check_member_function(method.decl, info, previous_class);
+        }
+    }
+    for (MethodInfo& ctor : info.ctors) {
+        check_member_function(ctor.decl, info, previous_class);
+    }
+    if (info.has_dtor) {
+        check_member_function(info.dtor.decl, info, previous_class);
+    }
+    current_namespace_ = previous_namespace;
+    current_class_ = previous_class;
+    current_method_is_const_ = previous_const;
+}
+
 void Checker::check_global_variable(VariableDeclPtr variable) {
     if (!variable) return;
 
@@ -424,6 +984,12 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
     variable->type = type;
     variable->is_const = type->is_const;
 
+    if (type_mentions_class(type)) {
+        error("E_SEMA_CLASS_GLOBAL", variable->location,
+              "class objects cannot be global variables in M1A: " + variable->name);
+        return;
+    }
+
     if (is_reference(type)) {
         if (is_rvalue_reference(type)) {
             error("E_SEMA_REFERENCE_RVALUE", variable->location,
@@ -452,9 +1018,9 @@ void Checker::check_type_decl(TypeDeclPtr decl) {
     if (!decl) return;
     const std::string& name = decl->name;
 
-    if (structs_.count(name) || enums_.count(name)) {
+    if (structs_.count(name) || enums_.count(name) || classes_.count(name)) {
         error("E_SEMA_TYPE_CONFLICT", decl->location,
-              "type name '" + name + "' is already a struct or enum");
+              "type name '" + name + "' is already a struct, enum or class");
         return;
     }
 
@@ -494,6 +1060,7 @@ bool Checker::valid_type_base(TypePtr type) const {
     case TypeKind::Void:
     case TypeKind::Struct:
     case TypeKind::Enum:
+    case TypeKind::Class:
     case TypeKind::Null:
     case TypeKind::Auto:
     case TypeKind::Reference:
@@ -522,6 +1089,7 @@ bool Checker::valid_array_element(TypePtr type) const {
     switch (type->kind) {
     case TypeKind::Struct:
     case TypeKind::Enum:
+    case TypeKind::Class:
     case TypeKind::Void:
     case TypeKind::Null:
     case TypeKind::Named:
@@ -708,6 +1276,17 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
             result->is_const = type->is_const;
             return result;
         }
+        auto class_it = classes_.find(type->name);
+        if (class_it != classes_.end()) {
+            if (require_complete && !class_it->second.decl->complete) {
+                error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
+                      "class '" + type->name + "' is incomplete");
+            }
+            TypePtr result = makeClassType(type->name);
+            result->is_const = type->is_const;
+            result->is_complete = class_it->second.decl->complete;
+            return result;
+        }
         error("E_SEMA_UNKNOWN_TYPE", SourceLocation{},
               "unknown type '" + type->name + "'");
         return makeScalar(TypeKind::Int);
@@ -723,6 +1302,23 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
 
     if (type->kind == TypeKind::Auto) {
         return type;
+    }
+
+    if (type->kind == TypeKind::Class) {
+        auto it = classes_.find(type->name);
+        if (it == classes_.end()) {
+            error("E_SEMA_UNKNOWN_TYPE", SourceLocation{},
+                  "unknown class '" + type->name + "'");
+            return makeScalar(TypeKind::Int);
+        }
+        if (require_complete && !it->second.decl->complete) {
+            error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
+                  "class '" + type->name + "' is incomplete");
+        }
+        TypePtr result = makeClassType(type->name);
+        result->is_const = type->is_const;
+        result->is_complete = it->second.decl->complete;
+        return result;
     }
 
     if (type->kind == TypeKind::Struct) {
@@ -790,6 +1386,15 @@ int64_t Checker::size_of(TypePtr type) {
         }
         return it->second->size;
     }
+    case TypeKind::Class: {
+        auto it = classes_.find(type->name);
+        if (it == classes_.end() || !it->second.decl->complete) {
+            error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
+                  "cannot take the size of incomplete class '" + type->name + "'");
+            return 0;
+        }
+        return it->second.decl->size;
+    }
     case TypeKind::Named:
         return 0;
     case TypeKind::Nominal:
@@ -832,6 +1437,13 @@ int64_t Checker::align_of(TypePtr type) {
         }
         return it->second->align;
     }
+    case TypeKind::Class: {
+        auto it = classes_.find(type->name);
+        if (it == classes_.end() || !it->second.decl->complete) {
+            return 1;
+        }
+        return it->second.decl->align;
+    }
     case TypeKind::Named:
         return 1;
     case TypeKind::Nominal:
@@ -849,6 +1461,10 @@ void Checker::check_function_body(FunctionDeclPtr decl) {
         declare_local(param.name, param.type, target ? target->is_const : false,
                       param.location);
     }
+    const std::string saved_class = current_class_;
+    const bool saved_const = current_method_is_const_;
+    current_class_.clear();
+    current_method_is_const_ = false;
     current_return_type_ = decl->return_type;
     loop_depth_ = 0;
     switch_depth_ = 0;
@@ -860,6 +1476,8 @@ void Checker::check_function_body(FunctionDeclPtr decl) {
     pop_scope();
     scopes_.clear();
     current_return_type_.reset();
+    current_class_ = saved_class;
+    current_method_is_const_ = saved_const;
 }
 
 void Checker::check_stmt(const StmtPtr& stmt) {
@@ -1079,6 +1697,53 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
     type = resolve_type(type, true);
     decl->type = type;
 
+    if (type->kind == TypeKind::Class) {
+        if (global) {
+            error("E_SEMA_CLASS_GLOBAL", decl->location,
+                  "class objects cannot be global variables in M1A: " + decl->name);
+            return;
+        }
+        if (decl->init) {
+            error("E_SEMA_CLASS_INIT", decl->location,
+                  "class objects cannot be initialized with '=' in M1A; use '" +
+                      type->name + " name(args);' or '" + type->name + " name;'");
+            return;
+        }
+        auto class_it = classes_.find(type->name);
+        if (class_it == classes_.end() || !class_it->second.checked) {
+            error("E_SEMA_INCOMPLETE_TYPE", decl->location,
+                  "class '" + type->name + "' is incomplete");
+            return;
+        }
+        if (!check_constructor_call(class_it->second, decl, type->name)) return;
+        decl->is_const = type->is_const;
+        declare_local(decl->name, type, decl->is_const, decl->location);
+        return;
+    }
+
+    if (type_mentions_class(type)) {
+        if (type->kind == TypeKind::Reference) {
+            error("E_SEMA_CLASS_REFERENCE", decl->location,
+                  "class references are not supported in M1A: " + decl->name);
+        } else if (type->kind == TypeKind::Pointer) {
+            error("E_SEMA_CLASS_POINTER", decl->location,
+                  "class pointers are not supported as local variables in M1A "
+                  "(only 'this' is a class pointer): " + decl->name);
+        } else {
+            error("E_SEMA_CLASS_TYPE", decl->location,
+                  "class types are not supported in this declaration in M1A: " +
+                      decl->name);
+        }
+        return;
+    }
+
+    if (decl->has_ctor_init) {
+        error("E_SEMA_INITIALIZER_TYPE", decl->location,
+              "direct initialization with parentheses is only supported for class "
+              "objects in M1A");
+        return;
+    }
+
     if (type->kind == TypeKind::Reference) {
         if (is_rvalue_reference(type)) {
             error("E_SEMA_REFERENCE_RVALUE", decl->location,
@@ -1122,6 +1787,12 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
 
 void Checker::check_initializer(TypePtr type, ExprPtr init) {
     if (!init) return;
+    if (type && type->kind == TypeKind::Class) {
+        error("E_SEMA_CLASS_INIT", init->location,
+              "class objects cannot be initialized from an expression in M1A; use the "
+              "constructor syntax");
+        return;
+    }
     if (type && type->kind == TypeKind::Reference) {
         error("E_SEMA_REFERENCE_INIT", init->location,
               "a reference cannot be initialized by value");
@@ -1257,6 +1928,35 @@ TypePtr Checker::check_expr(const ExprPtr& expr, TypePtr target) {
             expr->type = strip_reference(local.type);
             return expr->type;
         }
+        if (!current_class_.empty()) {
+            auto class_it = classes_.find(current_class_);
+            if (class_it != classes_.end()) {
+                const Field* field = find_class_field(class_it->second, expr->name);
+                if (field) {
+                    // Bare member name inside a member function is this->member.
+                    auto self = std::make_shared<Expr>();
+                    self->kind = ExprKind::This;
+                    self->location = expr->location;
+                    self->type = this_type();
+                    auto member = std::make_shared<Expr>();
+                    member->kind = ExprKind::Member;
+                    member->location = expr->location;
+                    member->lhs = self;
+                    member->name = field->name;
+                    member->arrow = true;
+                    member->type = field->type;
+                    *expr = *member;
+                    return expr->type;
+                }
+                if (class_has_method_named(class_it->second, expr->name)) {
+                    error("E_SEMA_METHOD_VALUE", expr->location,
+                          "member function '" + expr->name +
+                              "' must be called in M1A");
+                    expr->type = makeScalar(TypeKind::Int);
+                    return expr->type;
+                }
+            }
+        }
         std::vector<std::string> candidates;
         for (const std::string& prefix : namespace_prefixes()) {
             candidates.push_back(prefix.empty() ? expr->name : prefix + "::" + expr->name);
@@ -1294,6 +1994,16 @@ TypePtr Checker::check_expr(const ExprPtr& expr, TypePtr target) {
         error("E_SEMA_UNDECLARED_NAME", expr->location,
               "use of undeclared name '" + expr->name + "'");
         expr->type = makeScalar(TypeKind::Int);
+        return expr->type;
+    }
+    case ExprKind::This: {
+        if (current_class_.empty()) {
+            error("E_SEMA_THIS_OUTSIDE", expr->location,
+                  "'this' is only valid inside a class member function in M1A");
+            expr->type = makeScalar(TypeKind::Int);
+            return expr->type;
+        }
+        expr->type = this_type();
         return expr->type;
     }
     case ExprKind::Call:
@@ -1438,6 +2148,7 @@ bool Checker::same_signature_type(const TypePtr& a, const TypePtr& b) const {
                same_signature_type(a->element, b->element);
     case TypeKind::Struct:
     case TypeKind::Enum:
+    case TypeKind::Class:
     case TypeKind::Named:
     case TypeKind::Nominal:
         return a->name == b->name;
@@ -1525,6 +2236,11 @@ void Checker::check_single_call_argument(const ExprPtr& arg, TypePtr param,
                                          std::size_t index, const std::string& name) {
     if (!arg || !param) return;
     TypePtr argument_type = check_expr(arg, param);
+    if (type_mentions_class(argument_type)) {
+        error("E_SEMA_CLASS_COPY", arg->location,
+              "class objects cannot be copied or passed by value in M1A");
+        return;
+    }
     if (is_reference(param)) {
         if (is_rvalue_reference(param)) {
             if (is_lvalue(arg)) {
@@ -1555,6 +2271,74 @@ void Checker::check_single_call_argument(const ExprPtr& arg, TypePtr param,
 }
 
 TypePtr Checker::check_call(const ExprPtr& expr) {
+    // M1A: unqualified member function call inside a member function.
+    if (expr->lhs && expr->lhs->kind == ExprKind::Name && !current_class_.empty()) {
+        const std::string bare = expr->lhs->name;
+        LocalInfo local;
+        if (!lookup_local(bare, local)) {
+            auto class_it = classes_.find(current_class_);
+            if (class_it != classes_.end()) {
+                const std::vector<MethodInfo>* methods =
+                    find_class_methods(class_it->second, bare);
+                if (methods) {
+                    const MethodInfo* chosen = resolve_method_call(
+                        *methods, expr, current_method_is_const_,
+                        current_class_ + "::" + bare, expr->location);
+                    if (!chosen) return makeScalar(TypeKind::Int);
+                    expr->method_call = true;
+                    expr->implicit_this = true;
+                    expr->callee = chosen->decl;
+                    return strip_reference(chosen->return_type);
+                }
+                if (find_class_field(class_it->second, bare)) {
+                    // A class field hides namespace functions; the field may be
+                    // a function value and is called through it.
+                    return check_indirect_call(expr);
+                }
+            }
+        }
+    }
+
+    // M1A: member function call through obj.f(...) / ptr->f(...) / this->f(...).
+    if (expr->lhs && expr->lhs->kind == ExprKind::Member) {
+        const ExprPtr& member = expr->lhs;
+        TypePtr base_type = check_expr(member->lhs);
+        std::string class_name;
+        bool receiver_const = false;
+        if (member->arrow) {
+            if (is_pointer(base_type) && base_type->element &&
+                base_type->element->kind == TypeKind::Class) {
+                class_name = base_type->element->name;
+                receiver_const = base_type->element->is_const;
+            }
+        } else if (base_type && base_type->kind == TypeKind::Class) {
+            class_name = base_type->name;
+            receiver_const = base_type->is_const;
+        }
+        if (!class_name.empty()) {
+            auto class_it = classes_.find(class_name);
+            if (class_it != classes_.end()) {
+                const std::vector<MethodInfo>* methods =
+                    find_class_methods(class_it->second, member->name);
+                if (methods) {
+                    const MethodInfo* chosen = resolve_method_call(
+                        *methods, expr, receiver_const,
+                        class_it->second.decl->short_name + "::" + member->name,
+                        expr->location);
+                    if (!chosen) return makeScalar(TypeKind::Int);
+                    if (!access_allowed(chosen->access, class_name)) {
+                        error("E_SEMA_ACCESS", expr->location,
+                              "member function '" + member->name + "' of class '" +
+                                  class_name + "' is not accessible here");
+                    }
+                    expr->method_call = true;
+                    expr->callee = chosen->decl;
+                    return strip_reference(chosen->return_type);
+                }
+            }
+        }
+    }
+
     const std::vector<FunctionInfo>* function_list = nullptr;
     std::string name;
     if (expr->lhs && expr->lhs->kind == ExprKind::Name) {
@@ -1771,41 +2555,71 @@ TypePtr Checker::check_indirect_call(const ExprPtr& expr) {
 
 TypePtr Checker::check_member(const ExprPtr& expr) {
     TypePtr base = check_expr(expr->lhs);
-    TypePtr struct_type;
+    TypePtr object_type;
     if (expr->arrow) {
         if (!is_pointer(base)) {
             error("E_SEMA_MEMBER_POINTER", expr->location,
-                  "'->' requires a pointer to struct");
+                  "'->' requires a pointer to a struct or class");
             return makeScalar(TypeKind::Int);
         }
-        struct_type = base->element;
-        if (!struct_type || struct_type->kind != TypeKind::Struct) {
-            error("E_SEMA_MEMBER_POINTER", expr->location,
-                  "'->' requires a pointer to struct");
-            return makeScalar(TypeKind::Int);
-        }
+        object_type = base->element;
     } else {
-        struct_type = base;
-        if (!struct_type || struct_type->kind != TypeKind::Struct) {
-            error("E_SEMA_MEMBER_STRUCT", expr->location,
-                  "'.' requires a struct value");
-            return makeScalar(TypeKind::Int);
-        }
+        object_type = base;
     }
-
-    auto it = structs_.find(struct_type->name);
-    if (it == structs_.end() || !it->second->complete) {
-        error("E_SEMA_INCOMPLETE_TYPE", expr->location,
-              "member access on incomplete struct");
+    if (!object_type) {
+        error("E_SEMA_MEMBER_STRUCT", expr->location,
+              "member access requires a struct or class");
         return makeScalar(TypeKind::Int);
     }
-    for (const Field& field : it->second->fields) {
-        if (field.name == expr->name) {
-            return field.type;
+
+    if (object_type->kind == TypeKind::Struct) {
+        auto it = structs_.find(object_type->name);
+        if (it == structs_.end() || !it->second->complete) {
+            error("E_SEMA_INCOMPLETE_TYPE", expr->location,
+                  "member access on incomplete struct");
+            return makeScalar(TypeKind::Int);
         }
+        for (const Field& field : it->second->fields) {
+            if (field.name == expr->name) return field.type;
+        }
+        error("E_SEMA_UNKNOWN_MEMBER", expr->location,
+              "struct '" + object_type->name + "' has no member '" + expr->name + "'");
+        return makeScalar(TypeKind::Int);
     }
-    error("E_SEMA_UNKNOWN_MEMBER", expr->location,
-          "struct '" + struct_type->name + "' has no member '" + expr->name + "'");
+
+    if (object_type->kind == TypeKind::Class) {
+        auto it = classes_.find(object_type->name);
+        if (it == classes_.end() || !it->second.decl->complete) {
+            error("E_SEMA_INCOMPLETE_TYPE", expr->location,
+                  "member access on incomplete class");
+            return makeScalar(TypeKind::Int);
+        }
+        const Field* field = find_class_field(it->second, expr->name);
+        if (field) {
+            if (!access_allowed(field->access, object_type->name)) {
+                error("E_SEMA_ACCESS", expr->location,
+                      "field '" + expr->name + "' of class '" + object_type->name +
+                          "' is not accessible here");
+            }
+            return field->type;
+        }
+        if (class_has_method_named(it->second, expr->name)) {
+            error("E_SEMA_METHOD_VALUE", expr->location,
+                  "member function '" + expr->name + "' must be called in M1A");
+            return makeScalar(TypeKind::Int);
+        }
+        error("E_SEMA_UNKNOWN_MEMBER", expr->location,
+              "class '" + object_type->name + "' has no member '" + expr->name + "'");
+        return makeScalar(TypeKind::Int);
+    }
+
+    if (expr->arrow) {
+        error("E_SEMA_MEMBER_POINTER", expr->location,
+              "'->' requires a pointer to a struct or class");
+    } else {
+        error("E_SEMA_MEMBER_STRUCT", expr->location,
+              "'.' requires a struct or class value");
+    }
     return makeScalar(TypeKind::Int);
 }
 
@@ -2041,6 +2855,11 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
         error("E_SEMA_ASSIGN_CONST", expr->location,
               "cannot assign to a const object");
     }
+    if (type_mentions_class(target)) {
+        error("E_SEMA_CLASS_ASSIGN", expr->location,
+              "class objects cannot be assigned in M1A (copy/assignment is not supported)");
+        return target;
+    }
     if (target->kind == TypeKind::Array) {
         error("E_SEMA_ASSIGN_ARRAY", expr->location,
               "arrays are not assignable");
@@ -2052,6 +2871,11 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
     }
 
     TypePtr source = check_expr(expr->rhs, expr->op == "=" ? target : nullptr);
+    if (type_mentions_class(source)) {
+        error("E_SEMA_CLASS_ASSIGN", expr->location,
+              "class objects cannot be assigned in M1A (copy/assignment is not supported)");
+        return target;
+    }
     if (expr->op == "=") {
         if (!can_implicit(expr->rhs, target)) {
             error("E_SEMA_ASSIGN_TYPE", expr->location,
@@ -2214,6 +3038,14 @@ bool Checker::is_const_lvalue(const ExprPtr& expr) const {
             auto it = structs_.find(base->name);
             if (it != structs_.end()) {
                 for (const Field& field : it->second->fields) {
+                    if (field.name == expr->name && field.is_const) return true;
+                }
+            }
+        }
+        if (base && base->kind == TypeKind::Class) {
+            auto it = classes_.find(base->name);
+            if (it != classes_.end()) {
+                for (const Field& field : it->second.decl->fields) {
                     if (field.name == expr->name && field.is_const) return true;
                 }
             }
@@ -2629,6 +3461,7 @@ bool Checker::same_type(const TypePtr& a, const TypePtr& b) const {
         return a->array_size == b->array_size && same_type(a->element, b->element);
     case TypeKind::Struct:
     case TypeKind::Enum:
+    case TypeKind::Class:
     case TypeKind::Named:
     case TypeKind::Nominal:
         return a->name == b->name;
@@ -2725,6 +3558,8 @@ bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
 
     if (same_type(from, to)) return true;
 
+    if (is_class(from) || is_class(to)) return false;
+
     const bool null_zero = expr->kind == ExprKind::NullLiteral && expr->null_value;
     if (is_nominal(from) || is_nominal(to)) {
         // A nominal over a fixed array is an aggregate zero type: `null` is
@@ -2814,6 +3649,7 @@ bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
 
 bool Checker::can_explicit_cast(TypePtr from, TypePtr to) const {
     if (!from || !to) return false;
+    if (type_mentions_class(from) || type_mentions_class(to)) return false;
     if (same_type(from, to)) return true;
 
     if (is_nominal(from) || is_nominal(to)) {
@@ -2996,6 +3832,7 @@ std::string Checker::type_name(TypePtr type) const {
     }
     case TypeKind::Struct: return "struct " + type->name;
     case TypeKind::Enum: return "enum " + type->name;
+    case TypeKind::Class: return "class " + type->name;
     case TypeKind::Named: return type->name;
     case TypeKind::Nominal: return type->name;
     case TypeKind::Auto: return "auto";

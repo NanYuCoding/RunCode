@@ -13,12 +13,17 @@ M0 回归：264 passed（含 empty-struct layout 回归）
 M0 conformance：202 passed
 M0 core EBNF：language/grammar/core.ebnf（review artifact）
 M0 子集 EBNF：language/grammar/m0.ebnf
+M1A 子集 EBNF：language/grammar/m1.ebnf（M0 + class/object 前端）
 ```
 
 > M0.1 note：上述 264/202 是冻结基线计数。M0.1 只补前端/IR/执行边界与测试
 > （named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、host
-> print 函数值、AOT lifetime/runtime error），当前为 299 回归 / 207 conformance；
+> print 函数值、AOT lifetime/runtime error），M0.1 结束时为 299 回归 / 207 conformance；
 > 不改变 M0 冻结的语言规则。
+
+> M1A note：M1A 接管 class/object 前端与 AST 解释器（见 `M1.md`），因此退役了
+> M0 的 `class_unsupported` 负例与 `M0-SCOPE invalid_class.rc` 行/夹具。M0 现为
+> 298 回归 / 206 conformance；M0 正例与其余冻结规则不变。
 
 ```text
 冻结后允许：

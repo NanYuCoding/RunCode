@@ -12,6 +12,15 @@ add_test(
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m0/manifest.tsv
 )
 
+add_executable(rc_m1_tests m1_tests.cpp)
+target_link_libraries(rc_m1_tests PRIVATE rc_compiler RunCodeRunner)
+add_test(NAME rc_m1_tests COMMAND rc_m1_tests)
+add_test(
+    NAME rc_m1_conformance
+    COMMAND rc_m1_tests
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1/manifest.tsv
+)
+
 add_executable(rc_isa_format_tests isa_tests.cpp)
 target_link_libraries(rc_isa_format_tests PRIVATE rc_format)
 add_test(NAME rc_isa_format_tests COMMAND rc_isa_format_tests)

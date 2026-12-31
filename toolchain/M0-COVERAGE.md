@@ -23,6 +23,15 @@ ABI, host print function values, and pointer-to-array indexing. The rule counts
 below remain the audit's original 69-rule mapping. Builder AOT object/link/build
 is now implemented; Debugger remains a placeholder.
 
+M1A update: the class/object front end and AST interpreter are now implemented
+under M1A (`toolchain/M1.md`); classes are superseded out of the M0 frozen
+surface. The M0 `class_unsupported` regression and the `M0-SCOPE
+invalid_class.rc` manifest row/fixture were retired, so the M0 counts are now
+**298** regressions and **206** conformance rows. M0 positives are unchanged.
+M1A class evidence and M1A-only exclusions live in
+`toolchain/tests/conformance/m1/`; the rule mapping below is the historical M0
+audit and does not include M1A rows.
+
 Rule-ID prefixes map to files as follows: `RC-LEX-*` and `RC-PRE-*` →
 `language/spec/01-lexical.md`; `RC-TYP-*` → `02-types.md`; `RC-DEC-*` →
 `03-declarations.md`; `RC-EXP-*` → `04-expressions.md`; `RC-STM-*` →
@@ -107,9 +116,10 @@ Key findings:
 | `language/spec/08-program.md` | `RC-PRG-01`, `RC-DIAG-01`, `RC-PRG-02` |
 | **Total** | **36** |
 
-`manifest.tsv` additionally has one `M0-SCOPE` row (not a core rule):
-`M0-SCOPE` / `invalid_class.rc` / `compile-error` /
-`E_PARSE_UNSUPPORTED_CLASS`.
+`manifest.tsv` historically additionally had one `M0-SCOPE` row (not a core
+rule): `M0-SCOPE` / `invalid_class.rc` / `compile-error` /
+`E_PARSE_UNSUPPORTED_CLASS`. That row and fixture were retired under M1A; the
+current M0 manifest has 206 RC-rule rows and no `M0-SCOPE` rows.
 
 ### 1.2 Exact unmapped list (33)
 
@@ -281,8 +291,10 @@ this follow-up.
    supplementary evidence (e.g. new `fn_*` cases, `type_forward`,
    `main_overload`, `namespace_using`, `division_zero`) but carry no rule ID,
    so they cannot substitute for a manifest row without a manual mapping.
-6. **`M0-SCOPE` is not a rule.** The manifest has 201 RC-rule rows plus one
-   `M0-SCOPE` row; the "202 entries" is a row count, not 202 covered rules.
+6. **`M0-SCOPE` is not a rule (historical).** The original manifest had 201
+   RC-rule rows plus one `M0-SCOPE` row; the "202 entries" is a row count, not
+   202 covered rules. Under M1A the single `M0-SCOPE` class row was retired, so
+   the current manifest has 206 RC-rule rows and no `M0-SCOPE` row.
 
 ## 4. Highest-value missing work
 
@@ -326,24 +338,25 @@ missing. This report measures only rule coverage, not those pipeline gaps.
 
 ## 5. Count and document consistency
 
-- `toolchain/MVP.md` §5 says "263 M0 regression tests": `m0_tests.cpp` contains
-  exactly 263 cases, and `toolchain/build/tests/rc_m0_tests.exe` reports
-  `263 passed, 0 failed`.
-- `toolchain/MVP.md` §5 says "202 M0 conformance entries": `manifest.tsv`
-  contains exactly 202 data rows, and
-  `toolchain/build/tests/rc_m0_conformance.exe` reports `202 passed, 0 failed`.
-- `toolchain/tests/CMakeLists.txt` registers exactly two tests
-  (`rc_m0_tests`, `rc_m0_conformance`); both executable targets pass, matching
-  the reported ctest 2/2.
-- Those 202 rows are **201 RC-rule rows + 1 `M0-SCOPE` row**, and the 201 rule
-  rows cover only **36 distinct rule IDs** (187 fixture files). If "202 entries"
-  is intended to mean 202 rule-to-fixture mappings, the wording is imprecise;
-  the actual rule rows are 201.
-- All 187 fixture files are referenced by at least one manifest row, and no
+- `toolchain/MVP.md` §5 and `toolchain/README.md` state "298 M0 regression
+  tests": `m0_tests.cpp` contains 296 table cases plus 2 host-signature checks,
+  and `toolchain/build/tests/rc_m0_tests.exe` reports `298 passed, 0 failed`
+  after the M1A retirement of the `class_unsupported` negative.
+- `toolchain/MVP.md` §5 and `toolchain/README.md` state "206 M0 conformance
+  entries": `manifest.tsv` contains 206 data rows, and
+  `toolchain/build/tests/rc_m0_conformance.exe` reports `206 passed, 0 failed`.
+- `toolchain/tests/CMakeLists.txt` registers the M0 tests
+  (`rc_m0_tests`, `rc_m0_conformance`) plus the M1A tests
+  (`rc_m1_tests`, `rc_m1_conformance`) and the format/backend suites;
+  `ctest --test-dir toolchain/build` reports 18/18 passed.
+- Those 206 rows are all RC-rule rows: the single original `M0-SCOPE`
+  `invalid_class.rc` row was retired under M1A (classes now belong to the M1A
+  surface). The 206 rows cover **36 distinct rule IDs** (191 fixture files).
+- All 191 fixture files are referenced by at least one manifest row, and no
   manifest row points to a missing fixture. Every negative manifest row's
   expected `E_...` code matches the expected-code comment in its fixture.
-- No stale numeric count was found in `MVP.md` relative to the manifest or
-  `m0_tests.cpp`.
+- Counts are consistent across `MVP.md`, `README.md`, the M0 manifest and
+  `m0_tests.cpp`; the M1A counts live in `M1.md`.
 - `toolchain/PENDING.md` §11 now matches `MVP.md` §5 and `toolchain/README.md`:
   M0 frontend/type-check/interpreter are implemented, while
   RCIF1/RCS1/JIT/AOT and real Builder/Debugger work remain pending. No stale

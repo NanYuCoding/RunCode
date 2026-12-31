@@ -1,0 +1,10 @@
+// M1A positive: destructors run in reverse order at block exit.
+int log = 0;
+class Tr {
+    int id;
+    public {
+        Tr(int i) : id(i) { }
+        ~Tr() { log = log * 10 + id; }
+    }
+}
+int main() { { Tr a(1); Tr b(2); } return log; }

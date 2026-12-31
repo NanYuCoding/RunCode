@@ -22,6 +22,7 @@ enum class ValueKind {
     Reference,
     Array,
     Struct,
+    Class,
     Null,
     Function,
 };
@@ -163,6 +164,7 @@ bool same_type(TypePtr a, TypePtr b) {
         return a->array_size == b->array_size && same_type(a->element, b->element);
     case TypeKind::Struct:
     case TypeKind::Enum:
+    case TypeKind::Class:
     case TypeKind::Named:
     case TypeKind::Nominal:
         return a->name == b->name;
@@ -272,6 +274,7 @@ std::string type_name(TypePtr type) {
     }
     case TypeKind::Struct: return "struct " + type->name;
     case TypeKind::Enum: return "enum " + type->name;
+    case TypeKind::Class: return "class " + type->name;
     case TypeKind::Named: return type->name;
     case TypeKind::Nominal: return type->name;
     case TypeKind::Auto: return "auto";
@@ -291,12 +294,22 @@ struct Interpreter::Impl {
     PrintCallback print_;
 
     std::unordered_map<std::string, StructDeclPtr> structs_;
+    std::unordered_map<std::string, ClassDeclPtr> classes_;
     std::unordered_map<std::string, EnumDeclPtr> enums_;
     std::unordered_map<std::string, std::pair<EnumDeclPtr, int64_t>> enum_constants_;
     FunctionDeclPtr main_function_;
     std::vector<VariableDeclPtr> globals_order_;
     std::unordered_map<std::string, std::shared_ptr<Cell>> globals_;
     std::vector<std::unordered_map<std::string, std::shared_ptr<Cell>>> scopes_;
+
+    struct DestructionEntry {
+        std::shared_ptr<Cell> object;
+        FunctionDeclPtr destructor;
+        std::string class_name;
+    };
+    // Aligned with scopes_: class objects whose destructor must run when the
+    // scope exits normally.
+    std::vector<std::vector<DestructionEntry>> destruction_scopes_;
     // Canonical cells for function pointers so that &f compares equal to &f.
     std::unordered_map<const FunctionDecl*, std::shared_ptr<Cell>> function_pointer_cells_;
     std::unordered_map<std::string, std::shared_ptr<Cell>> host_pointer_cells_;
@@ -338,6 +351,10 @@ struct Interpreter::Impl {
         case TypeKind::Struct: {
             auto it = structs_.find(type->name);
             return it == structs_.end() ? 0 : it->second->size;
+        }
+        case TypeKind::Class: {
+            auto it = classes_.find(type->name);
+            return it == classes_.end() ? 0 : it->second->size;
         }
         case TypeKind::Reference: return 8;
         case TypeKind::Named:
@@ -430,13 +447,20 @@ struct Interpreter::Impl {
     std::shared_ptr<Cell> lookup_variable(const std::string& name) const;
     void declare_local(const std::string& name, std::shared_ptr<Cell> cell);
     void push_scope();
-    void pop_scope();
+    void pop_scope(bool run_destructors = true);
+    void run_destructor(const DestructionEntry& entry);
+    void apply_member_initializers(const FunctionDeclPtr& decl);
+    std::shared_ptr<Cell> object_cell_from_this() const;
+    std::shared_ptr<Cell> construct_class_object(const VariableDeclPtr& variable);
     std::shared_ptr<Cell> global_cell(const std::string& name) const;
     std::shared_ptr<Cell> local_cell(const std::string& name) const;
 
     Value call_function(const std::string& name, const std::vector<Value>& args);
     Value call_user_function(const FunctionDeclPtr& decl, const std::vector<Value>& args,
-                             const std::vector<std::shared_ptr<Cell>>& arg_cells);
+                             const std::vector<std::shared_ptr<Cell>>& arg_cells,
+                             const std::shared_ptr<Cell>& this_cell = nullptr);
+    Value call_member_function(const FunctionDeclPtr& decl, const ExprPtr& call,
+                               const Value& this_pointer);
     bool is_host_function(const std::string& name) const;
     void setup();
     void initialize_globals();
@@ -584,6 +608,18 @@ Value Interpreter::Impl::default_value(TypePtr type) {
         }
         return value;
     }
+    case TypeKind::Class: {
+        Value value;
+        value.type = type;
+        value.kind = ValueKind::Class;
+        auto it = classes_.find(type->name);
+        if (it != classes_.end()) {
+            for (const Field& field : it->second->fields) {
+                value.fields.push_back(make_cell(default_value(field.type)));
+            }
+        }
+        return value;
+    }
     case TypeKind::Nominal: {
         if (!type->element) {
             fail("E_RUNTIME_TYPE", "incomplete nominal type");
@@ -615,6 +651,12 @@ Value Interpreter::Impl::clone(const Value& value) {
         for (const std::shared_ptr<Cell>& field : value.fields) {
             result.fields.push_back(make_cell(clone(field->value)));
         }
+    } else if (value.kind == ValueKind::Class) {
+        result.fields.clear();
+        result.fields.reserve(value.fields.size());
+        for (const std::shared_ptr<Cell>& field : value.fields) {
+            result.fields.push_back(make_cell(clone(field->value)));
+        }
     }
     return result;
 }
@@ -623,7 +665,8 @@ Value Interpreter::Impl::convert(Value value, TypePtr to) {
     if (!to) return value;
 
     if (same_type(value.type, to)) {
-        if (value.kind == ValueKind::Array || value.kind == ValueKind::Struct) {
+        if (value.kind == ValueKind::Array || value.kind == ValueKind::Struct ||
+            value.kind == ValueKind::Class) {
             // Aggregate values are copied by value; a nominal array carries
             // array storage whose Type::kind is Nominal, so it must take this
             // path too (same-type copy/assignment/parameter/return).
@@ -737,6 +780,11 @@ Value Interpreter::Impl::convert(Value value, TypePtr to) {
         return clone(value);
     }
 
+    if (to->kind == TypeKind::Class) {
+        fail("E_RUNTIME_CONVERT", "cannot convert " + type_name(value.type) +
+                                      " to " + type_name(to));
+    }
+
     if (to->kind == TypeKind::Void) {
         Value result;
         result.type = to;
@@ -749,6 +797,10 @@ Value Interpreter::Impl::convert(Value value, TypePtr to) {
 
 Value Interpreter::Impl::init_value(TypePtr type, const ExprPtr& init) {
     if (!init) return default_value(type);
+
+    if (type && type->kind == TypeKind::Class) {
+        fail("E_RUNTIME_INIT", "class objects cannot be initialized from an expression");
+    }
 
     if (init->kind == ExprKind::InitList) {
         Value value = default_value(type);
@@ -784,10 +836,130 @@ Value Interpreter::Impl::init_value(TypePtr type, const ExprPtr& init) {
 
 void Interpreter::Impl::push_scope() {
     scopes_.emplace_back();
+    destruction_scopes_.emplace_back();
 }
 
-void Interpreter::Impl::pop_scope() {
+void Interpreter::Impl::pop_scope(bool run_destructors) {
+    std::vector<DestructionEntry> entries;
+    if (!destruction_scopes_.empty()) {
+        entries = std::move(destruction_scopes_.back());
+        destruction_scopes_.pop_back();
+    }
     if (!scopes_.empty()) scopes_.pop_back();
+    if (!run_destructors) return;
+    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+        run_destructor(*it);
+    }
+}
+
+void Interpreter::Impl::run_destructor(const DestructionEntry& entry) {
+    if (!entry.destructor || !entry.object) return;
+    Value this_value;
+    this_value.type = makePointer(makeClassType(entry.class_name));
+    this_value.kind = ValueKind::Pointer;
+    this_value.cell = entry.object;
+    auto this_cell = make_cell(this_value);
+    std::vector<Value> args;
+    std::vector<std::shared_ptr<Cell>> arg_cells;
+    call_user_function(entry.destructor, args, arg_cells, this_cell);
+}
+
+std::shared_ptr<Cell> Interpreter::Impl::object_cell_from_this() const {
+    auto cell = local_cell("this");
+    if (!cell) fail("E_RUNTIME_THIS", "'this' is not bound in this call");
+    Value pointer = read_cell(cell);
+    if (pointer.kind != ValueKind::Pointer || !pointer.cell) {
+        fail("E_RUNTIME_THIS", "'this' is not a valid object pointer");
+    }
+    return pointer.cell;
+}
+
+void Interpreter::Impl::apply_member_initializers(const FunctionDeclPtr& decl) {
+    if (!decl || !decl->is_constructor || decl->member_inits.empty()) return;
+    auto object = object_cell_from_this();
+    Value& object_value = object->value;
+    if (object_value.kind != ValueKind::Class || !object_value.type) {
+        fail("E_RUNTIME_CONSTRUCT", "constructor receiver is not a class object");
+    }
+    auto class_it = classes_.find(object_value.type->name);
+    if (class_it == classes_.end()) {
+        fail("E_RUNTIME_CONSTRUCT", "unknown class type");
+    }
+    const ClassDeclPtr& class_decl = class_it->second;
+    // C++/spec order: member initializers run in field declaration order, not
+    // in the order they are written.
+    for (std::size_t i = 0; i < class_decl->fields.size(); ++i) {
+        const Field& field = class_decl->fields[i];
+        for (const MemberInit& init : decl->member_inits) {
+            if (init.field != field.name || !init.value) continue;
+            Value value = init_value(field.type, init.value);
+            if (i >= object_value.fields.size()) {
+                fail("E_RUNTIME_CONSTRUCT", "class object has no storage for field");
+            }
+            write_cell(object_value.fields[i], convert(value, field.type));
+            break;
+        }
+    }
+}
+
+std::shared_ptr<Cell> Interpreter::Impl::construct_class_object(
+    const VariableDeclPtr& variable) {
+    TypePtr type = variable->type;
+    auto class_it = classes_.find(type->name);
+    if (class_it == classes_.end()) {
+        fail("E_RUNTIME_CONSTRUCT", "unknown class type '" + type->name + "'");
+    }
+    auto object_cell = make_cell(default_value(type));
+    if (variable->constructor) {
+        const FunctionDeclPtr& ctor = variable->constructor;
+        if (variable->ctor_args.size() > ctor->params.size()) {
+            fail("E_RUNTIME_ARGUMENTS", "too many constructor arguments for '" +
+                                            type->name + "'");
+        }
+        std::vector<Value> args(ctor->params.size());
+        std::vector<std::shared_ptr<Cell>> arg_cells(ctor->params.size());
+        for (std::size_t i = 0; i < ctor->params.size(); ++i) {
+            const TypePtr& param_type = ctor->params[i].type;
+            const bool present = i < variable->ctor_args.size() &&
+                                 (i >= variable->ctor_arg_present.size() ||
+                                  variable->ctor_arg_present[i] != 0) &&
+                                 variable->ctor_args[i] != nullptr;
+            if (!present) {
+                fail("E_RUNTIME_ARGUMENTS", "missing constructor argument for '" +
+                                                type->name + "'");
+            }
+            if (param_type && param_type->kind == TypeKind::Reference) {
+                if (param_type->is_rvalue) {
+                    args[i] = convert(eval(variable->ctor_args[i]), param_type->element);
+                    arg_cells[i] = make_cell(clone(args[i]));
+                } else {
+                    arg_cells[i] = eval_lvalue(variable->ctor_args[i]).cell;
+                }
+            } else {
+                args[i] = convert(eval(variable->ctor_args[i]), param_type);
+            }
+        }
+        Value this_value;
+        this_value.type = makePointer(makeClassType(type->name));
+        this_value.kind = ValueKind::Pointer;
+        this_value.cell = object_cell;
+        call_user_function(ctor, args, arg_cells, make_cell(this_value));
+    } else if (variable->has_ctor_init) {
+        fail("E_RUNTIME_UNDEFINED_CTOR",
+             "class '" + type->name + "' has no constructor to call");
+    }
+
+    if (class_it->second->dtor) {
+        if (destruction_scopes_.empty()) {
+            fail("E_RUNTIME_SCOPE", "no active local scope for class object");
+        }
+        DestructionEntry entry;
+        entry.object = object_cell;
+        entry.destructor = class_it->second->dtor;
+        entry.class_name = type->name;
+        destruction_scopes_.back().push_back(std::move(entry));
+    }
+    return object_cell;
 }
 
 void Interpreter::Impl::declare_local(const std::string& name, std::shared_ptr<Cell> cell) {
@@ -973,17 +1145,28 @@ LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
             // the temporary are not observable on the callee's object.
             struct_value = eval(expr->lhs);
         }
-        if (struct_value.kind != ValueKind::Struct) {
-            fail("E_RUNTIME_MEMBER", "member access requires a struct");
-        }
-        auto it = structs_.find(struct_value.type->name);
-        if (it == structs_.end()) fail("E_RUNTIME_MEMBER", "unknown struct type");
-        for (std::size_t i = 0; i < it->second->fields.size(); ++i) {
-            if (it->second->fields[i].name == expr->name) {
-                LValue result;
-                result.cell = struct_value.fields[i];
-                return result;
+        if (struct_value.kind == ValueKind::Struct) {
+            auto it = structs_.find(struct_value.type->name);
+            if (it == structs_.end()) fail("E_RUNTIME_MEMBER", "unknown struct type");
+            for (std::size_t i = 0; i < it->second->fields.size(); ++i) {
+                if (it->second->fields[i].name == expr->name) {
+                    LValue result;
+                    result.cell = struct_value.fields[i];
+                    return result;
+                }
             }
+        } else if (struct_value.kind == ValueKind::Class) {
+            auto it = classes_.find(struct_value.type->name);
+            if (it == classes_.end()) fail("E_RUNTIME_MEMBER", "unknown class type");
+            for (std::size_t i = 0; i < it->second->fields.size(); ++i) {
+                if (it->second->fields[i].name == expr->name) {
+                    LValue result;
+                    result.cell = struct_value.fields[i];
+                    return result;
+                }
+            }
+        } else {
+            fail("E_RUNTIME_MEMBER", "member access requires a struct or class");
         }
         fail("E_RUNTIME_MEMBER", "unknown member '" + expr->name + "'");
     }
@@ -1007,6 +1190,11 @@ Value Interpreter::Impl::eval(const ExprPtr& expr) {
         return make_int(expr->type ? expr->type : makeScalar(TypeKind::Char), expr->int_value);
     case ExprKind::NullLiteral:
         return make_null(expr->type ? expr->type : makeNullType());
+    case ExprKind::This: {
+        auto cell = local_cell("this");
+        if (!cell) fail("E_RUNTIME_THIS", "'this' is not bound in this call");
+        return read_cell(cell);
+    }
     case ExprKind::Name: {
         if (expr->function_ref) {
             return make_function_value(expr->type ? expr->type : makeScalar(TypeKind::Int),
@@ -1380,6 +1568,98 @@ bool Interpreter::Impl::is_host_function(const std::string& name) const {
 }
 
 Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
+    if (expr->method_call) {
+        const FunctionDeclPtr& decl = expr->callee;
+        if (!decl || !decl->has_body) {
+            fail("E_RUNTIME_UNDEFINED_FUNCTION", "undefined member function");
+        }
+
+        Value this_value;
+        std::shared_ptr<Cell> this_object;
+        if (expr->implicit_this) {
+            auto cell = local_cell("this");
+            if (!cell) fail("E_RUNTIME_THIS", "'this' is not bound in this call");
+            this_value = read_cell(cell);
+            if (this_value.kind != ValueKind::Pointer || !this_value.cell) {
+                fail("E_RUNTIME_THIS", "'this' is not a valid object pointer");
+            }
+            this_object = this_value.cell;
+        } else {
+            const ExprPtr& member = expr->lhs;
+            if (!member || member->kind != ExprKind::Member) {
+                fail("E_RUNTIME_CALL", "member call does not have a member expression");
+            }
+            bool receiver_const = decl->is_const_method;
+            if (member->arrow) {
+                Value pointer = eval(member->lhs);
+                if (pointer.kind != ValueKind::Pointer) {
+                    fail("E_RUNTIME_CALL", "member call receiver is not a pointer");
+                }
+                this_object = dereference(pointer);
+                if (pointer.type && pointer.type->kind == TypeKind::Pointer &&
+                    pointer.type->element && pointer.type->element->is_const) {
+                    receiver_const = true;
+                }
+                this_value = make_pointer_to(pointer.type, this_object);
+            } else {
+                LValue receiver = eval_lvalue(member->lhs);
+                this_object = receiver.cell;
+                if (!this_object || !this_object->value.type) {
+                    fail("E_RUNTIME_CALL", "member call receiver has no type");
+                }
+                if (this_object->value.type->is_const) {
+                    receiver_const = true;
+                }
+                TypePtr class_type = makeClassType(this_object->value.type->name);
+                class_type->is_const = receiver_const;
+                this_value = make_pointer_to(makePointer(class_type), this_object);
+            }
+            if (!this_object->value.type ||
+                this_object->value.type->kind != TypeKind::Class) {
+                fail("E_RUNTIME_CALL", "member call receiver is not a class object");
+            }
+            if (member->arrow && this_value.type && this_value.type->element) {
+                TypePtr class_type = makeClassType(this_object->value.type->name);
+                class_type->is_const = receiver_const;
+                this_value.type = makePointer(class_type);
+            }
+        }
+        if (decl->is_const_method && this_value.type &&
+            this_value.type->kind == TypeKind::Pointer && this_value.type->element) {
+            TypePtr class_type = makeClassType(this_value.type->element->name);
+            class_type->is_const = true;
+            this_value.type = makePointer(class_type);
+        }
+
+        if (expr->args.size() != decl->params.size()) {
+            fail("E_RUNTIME_ARGUMENTS", "wrong argument count for member function '" +
+                                            decl->name + "'");
+        }
+        std::vector<Value> args(decl->params.size());
+        std::vector<std::shared_ptr<Cell>> arg_cells(decl->params.size());
+        for (std::size_t i = 0; i < decl->params.size(); ++i) {
+            const TypePtr& param_type = decl->params[i].type;
+            const bool present = expr->args[i] != nullptr &&
+                                 (i >= expr->arg_present.size() ||
+                                  expr->arg_present[i] != 0);
+            if (!present) {
+                fail("E_RUNTIME_ARGUMENTS", "missing argument for member function '" +
+                                                decl->name + "'");
+            }
+            if (param_type && param_type->kind == TypeKind::Reference) {
+                if (param_type->is_rvalue) {
+                    args[i] = convert(eval(expr->args[i]), param_type->element);
+                    arg_cells[i] = make_cell(clone(args[i]));
+                } else {
+                    arg_cells[i] = eval_lvalue(expr->args[i]).cell;
+                }
+            } else {
+                args[i] = convert(eval(expr->args[i]), param_type);
+            }
+        }
+        return call_user_function(decl, args, arg_cells, make_cell(this_value));
+    }
+
     if (!expr->indirect_call) {
         if (!expr->lhs || expr->lhs->kind != ExprKind::Name) {
             fail("E_RUNTIME_CALL", "direct call does not have a function name");
@@ -1497,17 +1777,19 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
 
 Value Interpreter::Impl::call_user_function(
     const FunctionDeclPtr& decl, const std::vector<Value>& args,
-    const std::vector<std::shared_ptr<Cell>>& arg_cells) {
+    const std::vector<std::shared_ptr<Cell>>& arg_cells,
+    const std::shared_ptr<Cell>& this_cell) {
     if (call_depth_ >= kMaxCallDepth) {
         fail("E_RUNTIME_RECURSION", "call depth limit exceeded");
     }
     ++call_depth_;
     push_scope();
+    if (this_cell) declare_local("this", this_cell);
     for (std::size_t i = 0; i < decl->params.size(); ++i) {
         const TypePtr& param_type = decl->params[i].type;
         if (param_type && param_type->kind == TypeKind::Reference) {
             if (i >= arg_cells.size() || !arg_cells[i]) {
-                pop_scope();
+                pop_scope(false);
                 --call_depth_;
                 fail("E_RUNTIME_REFERENCE", "missing reference argument");
             }
@@ -1515,6 +1797,9 @@ Value Interpreter::Impl::call_user_function(
         } else {
             declare_local(decl->params[i].name, make_cell(clone(args[i])));
         }
+    }
+    if (decl->is_constructor) {
+        apply_member_initializers(decl);
     }
 
     TypePtr previous_return_type = current_return_type_;
@@ -1529,15 +1814,25 @@ Value Interpreter::Impl::call_user_function(
     } catch (const ReturnSignal& signal) {
         return_value = signal.value;
         returned = true;
+    } catch (const ExitSignal&) {
+        current_return_type_ = previous_return_type;
+        pop_scope(false);
+        --call_depth_;
+        throw;
+    } catch (const RuntimeFailure&) {
+        current_return_type_ = previous_return_type;
+        pop_scope(false);
+        --call_depth_;
+        throw;
     } catch (...) {
         current_return_type_ = previous_return_type;
-        pop_scope();
+        pop_scope(false);
         --call_depth_;
         throw;
     }
 
     current_return_type_ = previous_return_type;
-    pop_scope();
+    pop_scope(true);
     --call_depth_;
 
     if (!returned) {
@@ -1571,6 +1866,11 @@ void Interpreter::Impl::eval_statement(const StmtPtr& stmt) {
         eval_block(stmt);
         break;
     case StmtKind::VarDecl: {
+        if (stmt->var->type && stmt->var->type->kind == TypeKind::Class) {
+            auto cell = construct_class_object(stmt->var);
+            declare_local(stmt->var->name, cell);
+            break;
+        }
         if (stmt->var->type && stmt->var->type->kind == TypeKind::Reference) {
             if (!stmt->var->init) {
                 fail("E_RUNTIME_REFERENCE", "reference variable has no initializer");
@@ -1668,11 +1968,17 @@ void Interpreter::Impl::eval_block(const StmtPtr& stmt) {
         for (const StmtPtr& child : stmt->statements) {
             eval_statement(child);
         }
+    } catch (const ExitSignal&) {
+        pop_scope(false);
+        throw;
+    } catch (const RuntimeFailure&) {
+        pop_scope(false);
+        throw;
     } catch (...) {
-        pop_scope();
+        pop_scope(true);
         throw;
     }
-    pop_scope();
+    pop_scope(true);
 }
 
 void Interpreter::Impl::eval_for(const StmtPtr& stmt) {
@@ -1694,11 +2000,17 @@ void Interpreter::Impl::eval_for(const StmtPtr& stmt) {
             }
             if (stmt->step) eval(stmt->step);
         }
+    } catch (const ExitSignal&) {
+        pop_scope(false);
+        throw;
+    } catch (const RuntimeFailure&) {
+        pop_scope(false);
+        throw;
     } catch (...) {
-        pop_scope();
+        pop_scope(true);
         throw;
     }
-    pop_scope();
+    pop_scope(true);
 }
 
 void Interpreter::Impl::eval_switch(const StmtPtr& stmt) {
@@ -1729,11 +2041,19 @@ void Interpreter::Impl::eval_switch(const StmtPtr& stmt) {
         }
     } catch (const BreakSignal&) {
         // break exits the switch
+        pop_scope(true);
+        return;
+    } catch (const ExitSignal&) {
+        pop_scope(false);
+        throw;
+    } catch (const RuntimeFailure&) {
+        pop_scope(false);
+        throw;
     } catch (...) {
-        pop_scope();
+        pop_scope(true);
         throw;
     }
-    pop_scope();
+    pop_scope(true);
 }
 
 void Interpreter::Impl::setup() {
@@ -1754,6 +2074,11 @@ void Interpreter::Impl::setup() {
             }
             break;
         case TopKind::Type:
+            break;
+        case TopKind::Class:
+            if (top.class_decl && top.class_decl->complete) {
+                classes_[top.class_decl->name] = top.class_decl;
+            }
             break;
         case TopKind::Function:
             if (top.function && top.function->has_body && top.function->name == "main") {

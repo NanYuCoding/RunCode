@@ -1,0 +1,3 @@
+// expected: E_PARSE_UNSUPPORTED_STATIC
+class C { int x; public { static int y; } }
+int main() { return 0; }

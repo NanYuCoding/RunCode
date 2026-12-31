@@ -7281,6 +7281,19 @@ bool lower_to_rcif(const Program& program, const HostTable& hosts,
                    format::rcif::RcifFile& out, Diagnostics& diagnostics) {
     out = format::rcif::RcifFile{};
 
+    // M1A class support is interpreter-only. Reject class programs before the
+    // M0 RCIF1 lowering touches them, so `emit-rcif`/`emit-rcs`/AOT fail with a
+    // stable diagnostic instead of crashing or emitting a partial image.
+    for (const TopDecl& top : program.declarations) {
+        if (top.kind == TopKind::Class) {
+            diagnostics.error("E_LOWER_UNSUPPORTED", top.location,
+                              "class declarations are not supported by the RCIF1 "
+                              "lowering in M1A (backend parity is planned for M1B)");
+            out = format::rcif::RcifFile{};
+            return false;
+        }
+    }
+
     try {
         Lowerer lowerer(program, hosts, diagnostics);
         if (!lowerer.run()) return false;

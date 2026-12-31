@@ -268,11 +268,18 @@ void Parser::parse_top_level() {
         parse_type_decl();
         return;
     }
+    if (check(TokenKind::KwClass)) {
+        parse_class();
+        return;
+    }
+
+    if (out_of_line_definition_ahead()) {
+        fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
+             "out-of-class definitions are not supported in M1A; define methods, "
+             "constructors and destructors inline in the class body");
+    }
 
     switch (current().kind) {
-    case TokenKind::KwClass:
-        fail(current().location, "E_PARSE_UNSUPPORTED_CLASS",
-             "class declarations are not supported in M0");
     case TokenKind::KwTemplate:
         fail(current().location, "E_PARSE_UNSUPPORTED_TEMPLATE",
              "templates are not supported in M0");
@@ -303,6 +310,11 @@ void Parser::parse_top_level() {
     const SourceLocation location = current().location;
     TypePtr type = parse_type();
     const Token& name = expect(TokenKind::Identifier, "expected declaration name");
+    if (check(TokenKind::Scope)) {
+        fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
+             "out-of-class definitions are not supported in M1A; define methods, "
+             "constructors and destructors inline in the class body");
+    }
     if (check(TokenKind::LParen)) {
         FunctionDeclPtr function = parse_function(std::move(type), name.text, location);
         TopDecl top;
@@ -313,7 +325,8 @@ void Parser::parse_top_level() {
         return;
     }
 
-    VariableDeclPtr variable = parse_variable(std::move(type), name.text, location, true, true);
+    VariableDeclPtr variable = parse_variable(std::move(type), name.text, location, true, true,
+                                              false);
     TopDecl top;
     top.kind = TopKind::Variable;
     top.location = location;
@@ -460,14 +473,40 @@ void Parser::parse_type_decl() {
     program_.declarations.push_back(std::move(top));
 }
 
-FunctionDeclPtr Parser::parse_function(TypePtr return_type, const std::string& name,
-                                       const SourceLocation& location) {
-    auto function = std::make_shared<FunctionDecl>();
-    function->return_type = std::move(return_type);
-    function->name = qualify_name(name);
-    function->namespace_prefix = current_namespace();
-    function->location = location;
+bool Parser::out_of_line_definition_ahead() const {
+    std::size_t i = index_;
+    if (i >= tokens_.size() || tokens_[i].kind != TokenKind::Identifier) return false;
+    std::string name = tokens_[i].text;
+    ++i;
+    bool destructor = false;
+    while (i + 1 < tokens_.size() && tokens_[i].kind == TokenKind::Scope) {
+        if (tokens_[i + 1].kind == TokenKind::Tilde) {
+            destructor = true;
+            i += 2;
+            if (i < tokens_.size() && tokens_[i].kind == TokenKind::Identifier) {
+                name += "::~";
+                name += tokens_[i].text;
+                ++i;
+            }
+            break;
+        }
+        if (tokens_[i + 1].kind != TokenKind::Identifier) break;
+        name += "::";
+        name += tokens_[i + 1].text;
+        i += 2;
+    }
+    if (i < tokens_.size() && tokens_[i].kind == TokenKind::LParen) {
+        // A qualified name with a parameter list and no return type is an
+        // out-of-line constructor/destructor (or a malformed member function).
+        return destructor || name.find("::") != std::string::npos;
+    }
+    // A further scope qualifier directly after the first name means an
+    // out-of-line member definition such as `int C::f()` (detected again
+    // after the return type and first name are consumed).
+    return i < tokens_.size() && tokens_[i].kind == TokenKind::Scope;
+}
 
+void Parser::parse_parameter_list(const FunctionDeclPtr& function) {
     expect(TokenKind::LParen, "expected '(' after function name");
     if (!check(TokenKind::RParen)) {
         while (true) {
@@ -488,6 +527,312 @@ FunctionDeclPtr Parser::parse_function(TypePtr return_type, const std::string& n
         }
     }
     expect(TokenKind::RParen, "expected ')' after parameter list");
+}
+
+void Parser::parse_member_init_list(const FunctionDeclPtr& function) {
+    expect(TokenKind::Colon, "expected ':' before member initializer list");
+    do {
+        MemberInit init;
+        init.location = current().location;
+        const Token& field = expect(TokenKind::Identifier,
+                                    "expected field name in member initializer list");
+        init.field = field.text;
+        if (check(TokenKind::Scope)) {
+            fail(current().location, "E_PARSE_MEMBER_INIT_BASE",
+                 "base-class member initializers are not supported in M1A");
+        }
+        expect(TokenKind::LParen, "expected '(' after field name in member initializer list");
+        init.value = parse_expression();
+        if (check(TokenKind::Comma)) {
+            fail(current().location, "E_PARSE_MEMBER_INIT_ARITY",
+                 "a member initializer must have exactly one argument in M1A");
+        }
+        expect(TokenKind::RParen, "expected ')' after member initializer");
+        function->member_inits.push_back(std::move(init));
+    } while (match(TokenKind::Comma));
+}
+
+void Parser::parse_class() {
+    expect(TokenKind::KwClass, "expected 'class'");
+    const Token& name = expect(TokenKind::Identifier, "expected class name");
+    const std::string qualified = qualify_name(name.text);
+    auto decl = std::make_shared<ClassDecl>();
+    decl->name = qualified;
+    decl->short_name = name.text;
+    decl->location = name.location;
+    type_names_.insert(qualified);
+
+    if (check(TokenKind::Semicolon)) {
+        fail(current().location, "E_PARSE_UNSUPPORTED_CLASS_FORWARD",
+             "class forward declarations are not supported in M1A; define the class in one place");
+    }
+    if (check(TokenKind::Lt)) {
+        fail(current().location, "E_PARSE_UNSUPPORTED_TEMPLATE",
+             "class templates are not supported in M1A");
+    }
+    if (check(TokenKind::Identifier) && current().text == "final") {
+        fail(current().location, "E_PARSE_UNSUPPORTED_VIRTUAL",
+             "virtual/override/final are not supported in M1A (planned for M1C)");
+    }
+    if (check(TokenKind::Colon)) {
+        fail(current().location, "E_PARSE_UNSUPPORTED_INHERITANCE",
+             "inheritance is not supported in M1A (planned for M1B)");
+    }
+    expect(TokenKind::LBrace, "expected '{' after class name");
+    parse_class_members(decl, Access::Public, true);
+    expect(TokenKind::RBrace, "expected '}' after class body");
+    if (check(TokenKind::Semicolon)) {
+        fail(current().location, "E_PARSE_CLASS_SEMICOLON",
+             "class definitions do not take a trailing semicolon");
+    }
+
+    TopDecl top;
+    top.kind = TopKind::Class;
+    top.location = decl->location;
+    top.class_decl = std::move(decl);
+    program_.declarations.push_back(std::move(top));
+}
+
+void Parser::parse_class_members(ClassDeclPtr decl, Access access, bool allow_access_blocks) {
+    while (!check(TokenKind::RBrace) && !check(TokenKind::End)) {
+        if (check(TokenKind::KwPublic) || check(TokenKind::KwPrivate) ||
+            check(TokenKind::KwProtected)) {
+            if (!allow_access_blocks) {
+                fail(current().location, "E_PARSE_ACCESS_NESTED",
+                     "access blocks cannot be nested in M1A");
+            }
+            Access block_access = Access::Public;
+            if (check(TokenKind::KwPrivate)) block_access = Access::Private;
+            if (check(TokenKind::KwProtected)) block_access = Access::Protected;
+            consume();
+            if (check(TokenKind::Colon)) {
+                fail(current().location, "E_PARSE_ACCESS_BLOCK",
+                     "RC access control uses access blocks: public { ... }, private { ... }, protected { ... }");
+            }
+            expect(TokenKind::LBrace, "expected '{' after access specifier");
+            parse_class_members(decl, block_access, false);
+            expect(TokenKind::RBrace, "expected '}' after access block");
+            continue;
+        }
+        parse_class_member(decl, access);
+    }
+    if (check(TokenKind::End)) {
+        fail(current().location, "E_PARSE_UNTERMINATED_BLOCK",
+             "expected '}' before end of file");
+    }
+}
+
+void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
+    const SourceLocation location = current().location;
+
+    switch (current().kind) {
+    case TokenKind::KwStatic:
+        fail(location, "E_PARSE_UNSUPPORTED_STATIC",
+             "static members are not supported in M1A");
+    case TokenKind::KwTemplate:
+        fail(location, "E_PARSE_UNSUPPORTED_TEMPLATE",
+             "member templates are not supported in M1A");
+    case TokenKind::KwOperator:
+        fail(location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             "operator overloads and conversion operators are not supported in M1A");
+    case TokenKind::KwUsing:
+    case TokenKind::KwAlias:
+        fail(location, "E_PARSE_UNSUPPORTED_ALIAS",
+             "using/alias members are not supported in M1A");
+    case TokenKind::KwClass:
+    case TokenKind::KwStruct:
+    case TokenKind::KwEnum:
+    case TokenKind::KwType:
+    case TokenKind::KwNamespace:
+        fail(location, "E_PARSE_UNSUPPORTED_NESTED_TYPE",
+             "nested type declarations are not supported in M1A");
+    case TokenKind::KwExplicit:
+        fail(location, "E_PARSE_UNSUPPORTED_EXPLICIT",
+             "explicit is not supported in M1A");
+    default:
+        break;
+    }
+    if (check(TokenKind::Identifier)) {
+        const std::string& text = current().text;
+        if (text == "virtual") {
+            fail(location, "E_PARSE_UNSUPPORTED_VIRTUAL",
+                 "virtual functions are not supported in M1A (planned for M1C)");
+        }
+        if (text == "override" || text == "final" || text == "friend" ||
+            text == "typedef" || text == "mutable") {
+            fail(location, "E_PARSE_UNSUPPORTED_CLASS_MEMBER",
+                 "unsupported class member specifier '" + text + "' in M1A");
+        }
+    }
+
+    if (check(TokenKind::Tilde)) {
+        consume();
+        const Token& dtor_name = expect(TokenKind::Identifier, "expected destructor name");
+        if (dtor_name.text != decl->short_name) {
+            fail(dtor_name.location, "E_PARSE_DESTRUCTOR_NAME",
+                 "destructor name must match the class name");
+        }
+        expect(TokenKind::LParen, "expected '(' after destructor name");
+        if (!check(TokenKind::RParen)) {
+            fail(current().location, "E_PARSE_DESTRUCTOR_PARAMETERS",
+                 "a destructor has no parameters in M1A");
+        }
+        expect(TokenKind::RParen, "expected ')' after destructor parameter list");
+        if (check(TokenKind::Identifier)) {
+            const std::string& text = current().text;
+            if (text == "override" || text == "final" || text == "noexcept") {
+                fail(current().location, "E_PARSE_UNSUPPORTED_VIRTUAL",
+                     "virtual/override/final/noexcept are not supported in M1A (planned for M1C)");
+            }
+        }
+        if (check(TokenKind::Assign)) {
+            fail(current().location, "E_PARSE_DELETED_FUNCTION",
+                 "= delete / = default / = 0 member declarations are not supported in M1A");
+        }
+        if (check(TokenKind::Semicolon)) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
+                 "destructors must be defined inline in M1A");
+        }
+        if (!check(TokenKind::LBrace)) {
+            fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                 "expected destructor body");
+        }
+        StmtPtr block = parse_block();
+        auto function = std::make_shared<FunctionDecl>();
+        function->return_type = makeScalar(TypeKind::Void);
+        function->name = "~" + dtor_name.text;
+        function->namespace_prefix = current_namespace();
+        function->has_body = true;
+        function->body = std::move(block->statements);
+        function->is_method = true;
+        function->is_destructor = true;
+        function->owner_class = decl->name;
+        function->access = access;
+        function->location = location;
+        if (decl->dtor) {
+            fail(location, "E_PARSE_DUPLICATE_DESTRUCTOR",
+                 "class '" + decl->short_name + "' already has a destructor");
+        }
+        decl->dtor = std::move(function);
+        return;
+    }
+
+    if (check(TokenKind::Identifier) && current().text == decl->short_name &&
+        peek(1).kind == TokenKind::LParen) {
+        const Token& ctor_name = consume();
+        auto function = std::make_shared<FunctionDecl>();
+        function->return_type = makeScalar(TypeKind::Void);
+        function->name = ctor_name.text;
+        function->namespace_prefix = current_namespace();
+        function->is_method = true;
+        function->is_constructor = true;
+        function->owner_class = decl->name;
+        function->access = access;
+        function->location = location;
+        parse_parameter_list(function);
+        if (check(TokenKind::KwConst)) {
+            fail(current().location, "E_PARSE_CONSTRUCTOR_QUALIFIER",
+                 "a constructor cannot be declared const in M1A");
+        }
+        if (check(TokenKind::Identifier)) {
+            const std::string& text = current().text;
+            if (text == "override" || text == "final" || text == "noexcept") {
+                fail(current().location, "E_PARSE_UNSUPPORTED_VIRTUAL",
+                     "override/final/noexcept on constructors are not supported in M1A");
+            }
+        }
+        if (check(TokenKind::Colon)) parse_member_init_list(function);
+        if (check(TokenKind::Assign)) {
+            fail(current().location, "E_PARSE_DELETED_FUNCTION",
+                 "= delete / = default / = 0 member declarations are not supported in M1A");
+        }
+        if (check(TokenKind::Semicolon)) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
+                 "constructors must be defined inline in M1A");
+        }
+        if (!check(TokenKind::LBrace)) {
+            fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                 "expected constructor body");
+        }
+        StmtPtr block = parse_block();
+        function->has_body = true;
+        function->body = std::move(block->statements);
+        decl->ctors.push_back(std::move(function));
+        return;
+    }
+
+    TypePtr type = parse_type();
+    if (check(TokenKind::KwOperator)) {
+        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             "operator overloads and conversion operators are not supported in M1A");
+    }
+    const Token& member_name = expect(TokenKind::Identifier, "expected member name");
+    if (check(TokenKind::LParen)) {
+        auto function = std::make_shared<FunctionDecl>();
+        function->return_type = std::move(type);
+        function->name = member_name.text;
+        function->namespace_prefix = current_namespace();
+        function->is_method = true;
+        function->owner_class = decl->name;
+        function->access = access;
+        function->location = location;
+        parse_parameter_list(function);
+        if (match(TokenKind::KwConst)) function->is_const_method = true;
+        if (check(TokenKind::Identifier)) {
+            const std::string& text = current().text;
+            if (text == "override" || text == "final" || text == "noexcept") {
+                fail(current().location, "E_PARSE_UNSUPPORTED_VIRTUAL",
+                     "virtual/override/final/noexcept are not supported in M1A (planned for M1C)");
+            }
+        }
+        if (check(TokenKind::Assign)) {
+            fail(current().location, "E_PARSE_DELETED_FUNCTION",
+                 "= delete / = default / = 0 member declarations are not supported in M1A");
+        }
+        if (check(TokenKind::Semicolon)) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
+                 "methods must be defined inline in M1A; declaration-only members are not supported");
+        }
+        if (check(TokenKind::Colon)) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_FORWARDING",
+                 "function forwarding is not supported in M1A");
+        }
+        if (!check(TokenKind::LBrace)) {
+            fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                 "expected method body");
+        }
+        StmtPtr block = parse_block();
+        function->has_body = true;
+        function->body = std::move(block->statements);
+        decl->methods.push_back(std::move(function));
+        return;
+    }
+
+    if (check(TokenKind::Assign)) {
+        fail(current().location, "E_PARSE_FIELD_INITIALIZER",
+             "field initializers are not supported in M1A; initialize fields in a "
+             "constructor initializer list");
+    }
+
+    Field field;
+    field.location = location;
+    field.type = std::move(type);
+    field.name = member_name.text;
+    field.is_const = field.type->is_const;
+    field.access = access;
+    expect(TokenKind::Semicolon, "expected ';' after field");
+    decl->fields.push_back(std::move(field));
+}
+
+FunctionDeclPtr Parser::parse_function(TypePtr return_type, const std::string& name,
+                                       const SourceLocation& location) {
+    auto function = std::make_shared<FunctionDecl>();
+    function->return_type = std::move(return_type);
+    function->name = qualify_name(name);
+    function->namespace_prefix = current_namespace();
+    function->location = location;
+
+    parse_parameter_list(function);
 
     if (match(TokenKind::Semicolon)) {
         function->has_body = false;
@@ -507,7 +852,7 @@ FunctionDeclPtr Parser::parse_function(TypePtr return_type, const std::string& n
 
 VariableDeclPtr Parser::parse_variable(TypePtr type, const std::string& name,
                                        const SourceLocation& location, bool expect_semicolon,
-                                       bool qualify_name_here) {
+                                       bool qualify_name_here, bool allow_direct_init) {
     auto variable = std::make_shared<VariableDecl>();
     variable->type = std::move(type);
     variable->name = qualify_name_here ? qualify_name(name) : name;
@@ -517,6 +862,32 @@ VariableDeclPtr Parser::parse_variable(TypePtr type, const std::string& name,
 
     if (match(TokenKind::Assign)) {
         variable->init = parse_initializer();
+    } else if (allow_direct_init && match(TokenKind::LParen)) {
+        // M1A direct initialization for class-object locals: Counter c(1, 2);
+        variable->has_ctor_init = true;
+        if (!check(TokenKind::RParen)) {
+            while (true) {
+                if (check(TokenKind::Comma) || check(TokenKind::RParen)) {
+                    variable->ctor_args.push_back(nullptr);
+                    variable->ctor_arg_present.push_back(0);
+                } else {
+                    variable->ctor_args.push_back(parse_expression());
+                    variable->ctor_arg_present.push_back(1);
+                }
+                if (!match(TokenKind::Comma)) break;
+                if (check(TokenKind::RParen)) {
+                    variable->ctor_args.push_back(nullptr);
+                    variable->ctor_arg_present.push_back(0);
+                    break;
+                }
+            }
+        }
+        expect(TokenKind::RParen, "expected ')' after constructor arguments");
+        if (variable->ctor_args.empty()) {
+            fail(location, "E_PARSE_CONSTRUCTOR_EMPTY",
+                 "empty constructor argument lists are not supported in M1A; use "
+                 "'Type name;' for default construction");
+        }
     }
 
     if (expect_semicolon) {
@@ -779,7 +1150,8 @@ StmtPtr Parser::parse_variable_statement() {
     const SourceLocation location = current().location;
     TypePtr type = parse_type();
     const Token& name = expect(TokenKind::Identifier, "expected variable name");
-    VariableDeclPtr variable = parse_variable(std::move(type), name.text, location, true, false);
+    VariableDeclPtr variable = parse_variable(std::move(type), name.text, location, true, false,
+                                              true);
     auto stmt = std::make_shared<Stmt>();
     stmt->kind = StmtKind::VarDecl;
     stmt->location = location;
@@ -1343,9 +1715,11 @@ ExprPtr Parser::parse_primary() {
         fail(current().location, "E_PARSE_UNSUPPORTED_STRING",
              "string literals are not supported in M0");
     }
-    if (check(TokenKind::KwThis)) {
-        fail(current().location, "E_PARSE_UNSUPPORTED_THIS",
-             "this is not supported in M0");
+    if (match(TokenKind::KwThis)) {
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::This;
+        expr->location = tokens_[index_ - 1].location;
+        return expr;
     }
     fail(current().location, "E_PARSE_EXPECTED_EXPRESSION", "expected an expression");
 }

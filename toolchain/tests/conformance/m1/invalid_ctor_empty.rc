@@ -1,0 +1,3 @@
+// expected: E_PARSE_CONSTRUCTOR_EMPTY
+class C { int x; }
+int main() { C c(); return 0; }

@@ -1,0 +1,3 @@
+// expected: E_PARSE_UNSUPPORTED_VIRTUAL
+class C { int x; public { virtual void f() { } } }
+int main() { return 0; }

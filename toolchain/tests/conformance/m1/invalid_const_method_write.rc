@@ -1,0 +1,3 @@
+// expected: E_SEMA_ASSIGN_CONST
+class C { int x; public { C(int v) : x(v) { } void bad() const { x = 1; } } }
+int main() { C c(1); return 0; }

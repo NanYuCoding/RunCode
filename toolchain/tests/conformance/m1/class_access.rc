@@ -1,0 +1,13 @@
+// M1A positive: access blocks and default-public fields.
+class Counter {
+    int a;
+    private {
+        int b;
+        int hidden() const { return b; }
+    }
+    public {
+        Counter(int x, int y) : a(x), b(y) { }
+        int sum() const { return a + hidden(); }
+    }
+}
+int main() { Counter c(3, 4); return c.sum(); }

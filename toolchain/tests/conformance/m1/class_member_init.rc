@@ -1,0 +1,10 @@
+// M1A positive: direct-field member initializer list, const field init.
+class C {
+    const int x;
+    int y;
+    public {
+        C(int a) : y(a * 2), x(a) { }
+        int sum() const { return x + y; }
+    }
+}
+int main() { C c(3); return c.sum(); }

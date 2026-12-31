@@ -26,6 +26,7 @@ enum class TypeKind {
     Array,
     Struct,
     Enum,
+    Class,
     Null,
     Named,
     Nominal,
@@ -106,6 +107,14 @@ inline TypePtr makeEnumType(const std::string& name) {
     return type;
 }
 
+inline TypePtr makeClassType(const std::string& name) {
+    auto type = std::make_shared<Type>();
+    type->kind = TypeKind::Class;
+    type->name = name;
+    type->is_complete = true;
+    return type;
+}
+
 inline TypePtr makeNullType() {
     auto type = std::make_shared<Type>();
     type->kind = TypeKind::Null;
@@ -181,6 +190,7 @@ enum class ExprKind {
     Cast,
     Sizeof,
     IncDec,
+    This,
     InitList,
 };
 
@@ -225,6 +235,10 @@ struct Expr {
     // Call expression that invokes a function value/pointer expression instead
     // of a directly named function.
     bool indirect_call = false;
+    // M1A class support: a call of a member function. The receiver is the base
+    // of the Member lhs, or the implicit `this` when implicit_this is set.
+    bool method_call = false;
+    bool implicit_this = false;
 };
 
 using ExprPtr = std::shared_ptr<Expr>;
@@ -236,6 +250,16 @@ struct VariableDecl {
     bool is_const = false;
     std::string namespace_prefix;
     SourceLocation location;
+    // M1A class-object local declarations:
+    //   Counter c(1, 2);  -> has_ctor_init = true, ctor_args = {1, 2}
+    //   Counter c;        -> has_ctor_init = false, ctor_args empty
+    // The checker selects the constructor and stores it in constructor
+    // (null means the implicit default constructor of a class without
+    // user-declared constructors).
+    std::vector<ExprPtr> ctor_args;
+    std::vector<unsigned char> ctor_arg_present;
+    bool has_ctor_init = false;
+    FunctionDeclPtr constructor;
 };
 
 using VariableDeclPtr = std::shared_ptr<VariableDecl>;
@@ -289,6 +313,19 @@ struct Param {
     SourceLocation location;
 };
 
+enum class Access {
+    Public,
+    Protected,
+    Private,
+};
+
+// Constructor member initializer `field(expr)` (M1A: direct fields only).
+struct MemberInit {
+    std::string field;
+    ExprPtr value;
+    SourceLocation location;
+};
+
 struct FunctionDecl {
     TypePtr return_type;
     std::string name;
@@ -298,6 +335,15 @@ struct FunctionDecl {
     bool has_body = false;
     bool is_host = false;
     SourceLocation location;
+
+    // M1A class members. `owner_class` is the qualified class name.
+    bool is_method = false;
+    bool is_const_method = false;
+    bool is_constructor = false;
+    bool is_destructor = false;
+    Access access = Access::Public;
+    std::string owner_class;
+    std::vector<MemberInit> member_inits;
 };
 
 struct Field {
@@ -305,6 +351,7 @@ struct Field {
     std::string name;
     int64_t offset = 0;
     bool is_const = false;
+    Access access = Access::Public;
     SourceLocation location;
 };
 
@@ -318,6 +365,22 @@ struct StructDecl {
 };
 
 using StructDeclPtr = std::shared_ptr<StructDecl>;
+
+// M1A class declaration (no inheritance, no virtuals, no static members).
+struct ClassDecl {
+    std::string name;        // qualified name
+    std::string short_name;  // unqualified name (constructor/destructor spelling)
+    std::vector<Field> fields;
+    std::vector<FunctionDeclPtr> methods;  // ordinary methods only
+    std::vector<FunctionDeclPtr> ctors;
+    FunctionDeclPtr dtor;
+    bool complete = false;
+    int64_t size = 0;
+    int64_t align = 1;
+    SourceLocation location;
+};
+
+using ClassDeclPtr = std::shared_ptr<ClassDecl>;
 
 struct EnumMember {
     std::string name;
@@ -347,6 +410,7 @@ enum class TopKind {
     Struct,
     Enum,
     Type,
+    Class,
     Function,
     Variable,
 };
@@ -357,6 +421,7 @@ struct TopDecl {
     StructDeclPtr struct_decl;
     EnumDeclPtr enum_decl;
     TypeDeclPtr type_decl;
+    ClassDeclPtr class_decl;
     FunctionDeclPtr function;
     VariableDeclPtr variable;
 };

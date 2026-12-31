@@ -1,0 +1,11 @@
+// M1A positive: overloaded constructors and constructor selection.
+class C {
+    int x;
+    public {
+        C() : x(1) { }
+        C(int v) : x(v) { }
+        C(int a, int b) : x(a + b) { }
+        int get() const { return x; }
+    }
+}
+int main() { C a; C b(7); C c(2, 5); return a.get() + b.get() + c.get(); }

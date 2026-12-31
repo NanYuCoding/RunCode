@@ -1,0 +1,3 @@
+// expected: E_SEMA_ACCESS
+class C { private { int hidden() const { return 1; } } public { C(int v) { } } }
+int main() { C c(1); return c.hidden(); }

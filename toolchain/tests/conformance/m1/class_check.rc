@@ -1,0 +1,9 @@
+// M1A positive: check mode (no execution) accepts class declarations.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+    }
+}
+int main() { C c(1); return c.get(); }

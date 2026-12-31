@@ -1,0 +1,2 @@
+// expected: E_SEMA_THIS_OUTSIDE
+int main() { return this; }

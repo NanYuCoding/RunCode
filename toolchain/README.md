@@ -59,7 +59,7 @@ toolchain/
   builder/      RunCodeBuilder：AOT object/link/build 编排（系统 gcc 链接；无 JIT/VM）
   debugger/     RunCodeDebugger 占位库
   cli/          RunCodeCLI check/run/load-rcs/verify-rcs/run-rcs/run-jit-rcs
-  tests/        M0 回归、一致性用例、格式库测试
+  tests/        M0/M1A 回归、一致性用例、格式库测试
 ```
 
 ```text
@@ -82,7 +82,9 @@ M0 范围、命令和限制见 MVP.md
   RunCodeCLI run-jit-rcs（RCS1 loader + D37 JIT stage 2C；完整 M0 正例集可执行）
   RunCodeCLI check / run / load-rcs / verify-rcs / run-rcs / run-jit-rcs
   M0 类型检查与 AST 解释执行
-  M0 测试（299 回归 / 207 conformance）
+  M1A class/object 前端与 AST 解释执行（后端未支持，emit-rcif 报 E_LOWER_UNSUPPORTED）
+  M0 测试（298 回归 / 206 conformance；class 拒绝负例已退役至 M1A）
+  M1A 测试（86 回归 / 44 conformance；见 M1.md）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
   RCIF1 lowering 测试（3830 项断言；M0 唯一正例 fixture 101/101 可 emit-rcif）
   D37 后端测试（604 项断言；D17 当前全部发射 opcode 已映射）

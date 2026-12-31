@@ -107,7 +107,6 @@ RC-PRG-01	basic.rc	run	7
 RC-PRG-01	no_main_lib.rc	check	ok
 RC-PRG-02	declarations.rc	run	6
 RC-DIAG-01	invalid_switch_case.rc	compile-error	E_SEMA_CASE_DUPLICATE
-M0-SCOPE	invalid_class.rc	compile-error	E_PARSE_UNSUPPORTED_CLASS
 RC-TYP-04	fn_value.rc	run	5
 RC-TYP-04	fn_pointer.rc	run	9
 RC-TYP-04	fn_param_pointer.rc	run	7

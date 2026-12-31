@@ -1,0 +1,339 @@
+(*
+  RunCode M1A grammar (normative parser-surface subset of the core language).
+
+  M1A = M0 parser surface plus the class/object front end used by the
+  M1A AST interpreter. It is a strict subset of core.ebnf. Unsupported
+  core features are not productions in this grammar (see "M1A exclusions"
+  below); the checker also rejects a few syntactically accepted forms.
+
+  M1A additions over M0:
+    - top-level/namespace class declarations
+    - braced public/private/protected access blocks (not nested; omitted
+      access means public)
+    - fields, inline methods with optional trailing const, inline
+      constructors (overloaded) with a direct-field member initializer
+      list, and inline destructors
+    - `this` as a primary expression (C* or const C*)
+    - local class-object declarations with direct initialization:
+      `Counter c(1);` and `Counter c;`
+
+  M1A exclusions (rejected by the parser or checker, not productions here):
+    inheritance, virtual/override/final, operators/conversion operators,
+    templates, static members, explicit, = delete/default/0, local or
+    nested types, out-of-line definitions, nested access blocks,
+    class-typed fields/parameters/returns/globals, class copy/assignment,
+    class pointers other than the implicit `this`, member default
+    arguments, new/delete, exceptions, modules/import/export, using/alias,
+    and C FFI. Access requires braces (`public { ... }`); C++-style
+    `public:` labels are not M1A syntax.
+
+  namespace blocks may nest and reopen. Qualified names use ::.
+  Reference suffixes & and && are parsed, including reference folding.
+  T& in local variables, parameters, and reference returns and T&& in
+  parameters and reference returns are retained from M0. Rvalue reference
+  variables, reference fields, and global reference variables are rejected
+  semantically.
+
+  Parameters may have a default expression in any position. Default
+  arguments are a free-function feature in M1A; member functions and
+  constructors reject them. Default arguments must be compile-time
+  constants, and reference parameters cannot have defaults.
+
+  Function types R(P...) and function pointers R(P...)* are supported,
+  including function values, &function, fv(args), (*fp)(args), and
+  target-type overload selection. Methods are not values/pointers in M1A.
+
+  auto is parsed here only for local variable declarations. It is not valid
+  in function signatures, fields, type declarations, globals, casts, or
+  sizeof.
+
+  Lexical rules not expressible in EBNF:
+    - comments: // and //! to end of line
+    - identifiers: ASCII [A-Za-z_][A-Za-z0-9_]*
+    - canonical keywords only; language-pack aliases are not M1A
+    - integer, float, character, bool and null literals use M1 token forms
+  *)
+
+translation_unit = { top_level_declaration } ;
+
+top_level_declaration =
+      namespace_declaration
+    | struct_declaration
+    | enum_declaration
+    | type_declaration
+    | class_declaration
+    | function_declaration
+    | variable_declaration
+    ;
+
+namespace_declaration =
+    "namespace" IDENT "{" { top_level_declaration } "}"
+    ;
+
+type_declaration =
+    "type" IDENT ( ";" | type )
+    ;
+
+struct_declaration =
+    "struct" IDENT ( ";" | "{" { field_declaration } "}" )
+    ;
+
+field_declaration = type IDENT ";" ;
+
+(* --- M1A class declarations -------------------------------------------- *)
+(* The constructor IDENT and destructor IDENT must match the class name.
+   Access blocks use braces and may not nest; omitted access is public.
+   Methods, constructors and destructors are inline-only in M1A. *)
+
+class_declaration =
+    "class" IDENT "{" { class_member } "}"
+    ;
+
+class_member = access_block | class_member_item ;
+
+access_block = access_specifier "{" { class_member_item } "}" ;
+
+access_specifier = "public" | "private" | "protected" ;
+
+class_member_item =
+      field_declaration
+    | class_constructor
+    | class_destructor
+    | class_method_declaration
+    ;
+
+class_constructor =
+    IDENT "(" [ parameter_list ] ")"
+      [ ":" member_initializer_list ] block
+    ;
+
+class_destructor =
+    "~" IDENT "(" ")" block
+    ;
+
+class_method_declaration =
+    type IDENT "(" [ parameter_list ] ")" [ "const" ] block
+    ;
+
+member_initializer_list =
+    member_initializer { "," member_initializer }
+    ;
+
+(* M1A direct-field member initializers take exactly one expression. *)
+member_initializer = IDENT "(" expression ")" ;
+
+enum_declaration =
+    "enum" IDENT
+      ( ";"
+      | "{" [ enum_member { "," enum_member } [ "," ] ] "}"
+      )
+    ;
+
+enum_member = IDENT [ "=" [ "-" ] INTEGER ] ;
+
+function_declaration =
+    type IDENT "(" [ parameter_list ] ")" ( ";" | block )
+    ;
+
+parameter_list = parameter { "," parameter } ;
+parameter = type IDENT [ "=" expression ] ;
+
+variable_declaration = type IDENT [ "=" initializer ] ";" ;
+
+(* M1A local declarations additionally accept direct initialization for
+   class objects: `Counter c(1);`. An empty argument list `C c()` is not
+   accepted (use `C c;`); non-class types reject direct initialization. *)
+local_variable_declaration =
+    type IDENT ( ";" | "=" initializer ";" | "(" argument_list ")" ";" )
+    ;
+
+initializer =
+      expression
+    | "{" [ initializer { "," initializer } [ "," ] ] "}"
+    ;
+
+(* M1A permits at most one array dimension, but pointers may surround it. *)
+(* Function values use R(P...); function pointers add *. A leading
+   parenthesized return type disambiguates function-returning types,
+   e.g. (int(int)*)(int). Calling conventions and C-style variadics are
+   not part of M1A. *)
+type = grouped_type | simple_type ;
+grouped_type = "(" type ")" { type_suffix } ;
+simple_type = [ "const" ] base_type { type_suffix } ;
+type_suffix = "*" | "&" | "&&" | array_suffix | function_suffix ;
+function_suffix = "(" [ type_list ] ")" ;
+type_list = type { "," type } ;
+array_suffix = "[" [ INTEGER ] "]" ;
+
+base_type =
+      "void"
+    | "bool"
+    | "char"
+    | "short"
+    | "int"
+    | "long"
+    | "float"
+    | "double"
+    | "auto"
+    | ( "unsigned" | "signed" )
+      [ "char" | "short" | "int" | "long" ]
+    | qualified_identifier
+    ;
+
+block = "{" { statement } "}" ;
+
+statement =
+      block
+    | local_variable_declaration
+    | expression_statement
+    | if_statement
+    | while_statement
+    | do_while_statement
+    | for_statement
+    | switch_statement
+    | "break" ";"
+    | "continue" ";"
+    | return_statement
+    | exit_statement
+    | ";"
+    ;
+
+expression_statement = expression ";" ;
+
+if_statement =
+    "if" "(" expression ")" block
+    [ "else" block ]
+    ;
+
+while_statement =
+    "while" "(" expression ")" block
+    ;
+
+do_while_statement =
+    "do" block "while" "(" expression ")" ";"
+    ;
+
+for_statement =
+    "for" "(" for_initializer [ expression ] ";" [ expression ] ")" block
+    ;
+
+for_initializer =
+      ";"
+    | local_variable_declaration
+    | expression ";"
+    ;
+
+switch_statement =
+    "switch" "(" expression ")" "{"
+        { switch_section }
+    "}"
+    ;
+
+switch_section =
+    switch_label { statement }
+    ;
+
+switch_label =
+      "case" expression ":"
+    | "default" ":"
+    ;
+
+return_statement = "return" [ expression ] ";" ;
+exit_statement = "exit" "(" expression ")" ";" ;
+
+(* Expressions, lowest precedence first. *)
+expression = assignment_expression ;
+
+assignment_expression =
+    conditional_expression
+    [ assignment_operator assignment_expression ]
+    ;
+
+assignment_operator =
+      "=" | "+=" | "-=" | "*=" | "/=" | "%="
+    | "&=" | "|=" | "^=" | "<<=" | ">>="
+    ;
+
+conditional_expression =
+    logical_or_expression
+    [ "?" assignment_expression ":" assignment_expression ]
+    ;
+
+logical_or_expression =
+    logical_and_expression { "||" logical_and_expression } ;
+
+logical_and_expression =
+    bitwise_or_expression { "&&" bitwise_or_expression } ;
+
+bitwise_or_expression =
+    bitwise_xor_expression { "|" bitwise_xor_expression } ;
+
+bitwise_xor_expression =
+    bitwise_and_expression { "^" bitwise_and_expression } ;
+
+bitwise_and_expression =
+    equality_expression { "&" equality_expression } ;
+
+equality_expression =
+    relational_expression { ( "==" | "!=" ) relational_expression } ;
+
+relational_expression =
+    shift_expression
+    { ( "<" | "<=" | ">" | ">=" ) shift_expression }
+    ;
+
+shift_expression =
+    additive_expression { ( "<<" | ">>" ) additive_expression } ;
+
+additive_expression =
+    multiplicative_expression
+    { ( "+" | "-" ) multiplicative_expression }
+    ;
+
+multiplicative_expression =
+    unary_expression
+    { ( "*" | "/" | "%" ) unary_expression }
+    ;
+
+unary_expression =
+      ( "+" | "-" | "!" | "~" | "&" | "*" ) unary_expression
+    | ( "++" | "--" ) unary_expression
+    | "sizeof" unary_expression
+    | "sizeof" "(" type ")"
+    | "sizeof" "(" expression ")"
+    | "(" type ")" unary_expression
+    | postfix_expression
+    ;
+
+postfix_expression =
+    primary_expression
+    { "(" [ argument_list ] ")"
+    | "[" expression "]"
+    | "." IDENT
+    | "->" IDENT
+    | "++"
+    | "--"
+    }
+    ;
+
+argument_list = argument_slot { "," argument_slot } ;
+argument_slot = [ expression ] ;
+
+primary_expression =
+      integer_literal
+    | float_literal
+    | character_literal
+    | "true"
+    | "false"
+    | "null"
+    | "nullptr"
+    | "this"
+    | qualified_identifier
+    | "(" expression ")"
+    ;
+
+qualified_identifier = IDENT { "::" IDENT } ;
+
+(* Terminals not shown above:
+     INTEGER, integer_literal, float_literal, character_literal, IDENT
+   are lexical tokens. No string literal production exists in M1A. *)

@@ -194,8 +194,6 @@ int main() {
         {"undeclared", "int main() { return x; }", false, 0, "E_SEMA_UNDECLARED_NAME"},
         {"return_missing", "int main() { return; }", false, 0,
          "E_SEMA_RETURN_VALUE_MISSING"},
-        {"class_unsupported", "class C { int x; } int main() { return 0; }", false, 0,
-         "E_PARSE_UNSUPPORTED_CLASS"},
         {"block_comment", "/* nope */ int main() { return 0; }", false, 0,
          "E_LEX_BLOCK_COMMENT"},
         {"array_assign", "int main() { int[2] a = {1, 2}; int[2] b = {3, 4}; a = b; return 0; }",

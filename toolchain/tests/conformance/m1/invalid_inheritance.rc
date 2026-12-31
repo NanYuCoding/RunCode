@@ -1,0 +1,4 @@
+// expected: E_PARSE_UNSUPPORTED_INHERITANCE
+class A { int x; }
+class B : A { int y; }
+int main() { return 0; }

@@ -36,12 +36,53 @@ private:
         bool complete = false;
     };
 
+    struct MethodInfo {
+        FunctionDeclPtr decl;
+        bool is_const = false;
+        bool is_ctor = false;
+        bool is_dtor = false;
+        Access access = Access::Public;
+        TypePtr return_type;
+        std::vector<TypePtr> param_types;
+    };
+
+    struct ClassInfo {
+        ClassDeclPtr decl;
+        std::unordered_map<std::string, std::vector<MethodInfo>> methods;
+        std::vector<MethodInfo> ctors;
+        bool has_dtor = false;
+        MethodInfo dtor;
+        bool checked = false;
+    };
+
     void check_top(const TopDecl& top);
     void check_struct(StructDeclPtr decl);
     void check_enum(EnumDeclPtr decl);
     void check_type_decl(TypeDeclPtr decl);
+    void check_class(ClassDeclPtr decl);
+    void check_member_function(const FunctionDeclPtr& decl, ClassInfo& info,
+                               const std::string& previous_class);
     void check_function(FunctionDeclPtr decl);
     void check_global_variable(VariableDeclPtr variable);
+
+    const ClassInfo* find_class(const std::string& name) const;
+    const Field* find_class_field(const ClassInfo& info, const std::string& name) const;
+    const std::vector<MethodInfo>* find_class_methods(const ClassInfo& info,
+                                                      const std::string& name) const;
+    bool class_has_method_named(const ClassInfo& info, const std::string& name) const;
+    bool access_allowed(Access access, const std::string& owner) const;
+    TypePtr this_type() const;
+    bool type_mentions_class(TypePtr type) const;
+    bool is_class(TypePtr type) const;
+    const MethodInfo* resolve_method_call(const std::vector<MethodInfo>& list,
+                                          const ExprPtr& call, bool receiver_const,
+                                          const std::string& label,
+                                          const SourceLocation& location);
+    bool check_constructor_call(ClassInfo& info, const VariableDeclPtr& variable,
+                                const std::string& label);
+    const MethodInfo* select_constructor(const std::vector<MethodInfo>& list,
+                                         const ExprPtr& call, const std::string& label,
+                                         const SourceLocation& location);
 
     TypePtr resolve_type(TypePtr type, bool require_complete);
     TypePtr resolve_struct(const StructDeclPtr& decl, bool complete);
@@ -144,6 +185,7 @@ private:
     bool require_main_ = false;
 
     std::unordered_map<std::string, StructDeclPtr> structs_;
+    std::unordered_map<std::string, ClassInfo> classes_;
     std::unordered_map<std::string, EnumInfo> enums_;
     std::unordered_map<std::string, TypeDeclPtr> type_decls_;
     std::unordered_map<std::string, std::pair<EnumDeclPtr, int64_t>> enum_constants_;
@@ -153,6 +195,8 @@ private:
 
     TypePtr current_return_type_;
     std::string current_namespace_;
+    std::string current_class_;
+    bool current_method_is_const_ = false;
     int loop_depth_ = 0;
     int switch_depth_ = 0;
 };

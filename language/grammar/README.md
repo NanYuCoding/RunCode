@@ -4,7 +4,8 @@
 
 ```text
 core.ebnf   Full v1 core surface EBNF.
-m0.ebnf     M0 subset grammar used by the current M0 compiler MVP.
+m0.ebnf     M0 subset grammar used by the M0 compiler MVP.
+m1.ebnf     M1A subset grammar (M0 surface plus the class/object front end).
 ```
 
 `core.ebnf` is derived from `language/SPEC.md` and
@@ -12,10 +13,19 @@ m0.ebnf     M0 subset grammar used by the current M0 compiler MVP.
 syntax reference for v1; the "full core EBNF" is no longer missing. It is a
 review artifact, not parser-generator input, and no generation step is required.
 
-`m0.ebnf` is still the normative grammar for the implemented M0 parser surface.
-It is a subset of the language described by `core.ebnf`; M0 features used by the
-current compiler are retained, including the M0-only unparenthesized `sizeof`
-operand and integer enumerator initializer forms.
+`m1.ebnf` is the normative grammar for the current M1A parser surface. M1A
+supersedes M0's class rejection: it adds top-level/namespace class
+declarations, braced `public`/`private`/`protected` access blocks, fields,
+inline methods (optional trailing `const`), inline overloaded constructors with
+a direct-field member initializer list, inline destructors, `this`, and local
+class-object declarations (`Counter c(1);`, `Counter c;`). It remains a subset of
+`core.ebnf`; inheritance, virtual/override/final, operators, templates, static
+members, new/delete, exceptions, out-of-line definitions and the other M1B/M1C/
+M1D features listed in `toolchain/M1.md` are not productions here.
+
+`m0.ebnf` is retained as the historical M0 parser surface. Its class rejection
+has been retired from the test suite because M1A now accepts classes; M0
+positives and the rest of the M0 surface are unchanged.
 
 ```text
 M0 subset (m0.ebnf):
@@ -26,16 +36,25 @@ M0 subset (m0.ebnf):
   no import / export / using / alias / #module / #define
   no C FFI / calling conventions / C varargs / stdarg
 
+M1A subset (m1.ebnf):
+  M0 plus classes: fields, braced access blocks, inline methods with const,
+  inline overloaded constructors with direct-field member initializers,
+  inline destructors, this, local class objects
+  still no inheritance / virtual / operators / templates / static members
+  still no new/delete / exceptions / modules / out-of-line definitions
+  no class copy/assignment, class-typed fields/params/returns/globals
+
 Full core (core.ebnf):
-  all of the above plus classes, templates, lambdas, new/delete, exceptions,
-  import/export, using/alias, typed packs/folds, #define/conditional preprocessing
-  and the other core syntax derived from specs 01-08
+  all of the above plus inheritance, virtual/override/final, member operators,
+  templates, lambdas, new/delete, exceptions, out-of-line class definitions,
+  import/export, using/alias, typed packs/folds, #define/conditional
+  preprocessing and the other core syntax derived from specs 01-08
 ```
 
 `object`, `function`, and `method` are not v1 keywords; the class construct is
 spelled `class`, and functions/methods are declared by their return type and
-name. Do not look for legacy `object`/`function`/`method` syntax in either
-grammar.
+name. Do not look for legacy `object`/`function`/`method` syntax in any of
+these grammars.
 
 ## What `core.ebnf` covers
 
@@ -118,4 +137,6 @@ types, access control, value conditions, layout, initialization order, etc.) are
 not expressible in EBNF; the producing rule comments state where they apply.
 
 M0 conformance fixtures and rule mapping live in
-`toolchain/tests/conformance/m0/`.
+`toolchain/tests/conformance/m0/`. M1A class/object fixtures, the M1A exclusion
+rows, and the M1A rule mapping live in `toolchain/tests/conformance/m1/`; the
+M1A status and acceptance record is `toolchain/M1.md`.

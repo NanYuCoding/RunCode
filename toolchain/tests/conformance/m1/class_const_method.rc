@@ -1,0 +1,11 @@
+// M1A positive: const method on a const object and const overload selection.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+        int pick() { return 1; }
+        int pick() const { return 2; }
+    }
+}
+int main() { const C a(6); C b(1); return a.get() + b.pick() * 10 + a.pick(); }

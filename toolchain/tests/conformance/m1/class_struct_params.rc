@@ -1,0 +1,11 @@
+// M1A positive: member functions use struct parameters and struct returns.
+struct Pair { int a; int b; }
+class M {
+    int base;
+    public {
+        M(int b) : base(b) { }
+        Pair make(int x) const { Pair p = { base + x, base * x }; return p; }
+        int sum(Pair p) const { return p.a + p.b; }
+    }
+}
+int main() { M m(3); Pair p = m.make(4); return m.sum(p); }

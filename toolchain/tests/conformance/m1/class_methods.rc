@@ -1,0 +1,12 @@
+// M1A positive: member function overloads and a method calling another method.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+        int twice() const { return get() * 2; }
+        int add(int a) const { return x + a; }
+        int add(int a, int b) const { return x + a + b; }
+    }
+}
+int main() { C c(4); return c.twice() + c.add(1) + c.add(1, 2) - 8; }

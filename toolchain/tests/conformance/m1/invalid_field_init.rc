@@ -1,0 +1,3 @@
+// expected: E_PARSE_FIELD_INITIALIZER
+class C { int x = 1; }
+int main() { return 0; }

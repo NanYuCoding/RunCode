@@ -1,0 +1,8 @@
+// M1A positive: implicit default constructor zero-initializes fields.
+class C {
+    int x;
+    public {
+        int get() const { return x; }
+    }
+}
+int main() { C c; return c.get(); }

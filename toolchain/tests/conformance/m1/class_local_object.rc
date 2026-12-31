@@ -1,0 +1,15 @@
+// M1A positive: class objects are local, nested scopes destroy inner first.
+int log = 0;
+class Tr {
+    int id;
+    public {
+        Tr(int i) : id(i) { }
+        ~Tr() { log = log * 10 + id; }
+    }
+}
+class Host {
+    public {
+        int run() { Tr a(1); { Tr b(2); } Tr c(3); return 0; }
+    }
+}
+int main() { Host h; h.run(); return log; }

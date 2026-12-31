@@ -1,0 +1,3 @@
+// expected: E_SEMA_ACCESS
+class C { int x; private { ~C() { } } public { C(int v) : x(v) { } } }
+int main() { C c(1); return 0; }

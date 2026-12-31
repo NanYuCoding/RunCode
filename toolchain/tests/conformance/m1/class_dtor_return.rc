@@ -1,0 +1,11 @@
+// M1A positive: destructors run on return; the value is already computed.
+int log = 0;
+class Tr {
+    int id;
+    public {
+        Tr(int i) : id(i) { }
+        ~Tr() { log = log * 10 + id; }
+    }
+}
+int helper() { Tr a(1); Tr b(2); return 7; }
+int main() { int r = helper(); if (r == 7 && log == 21) { return 5; } return 0; }

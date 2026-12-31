@@ -1,0 +1,10 @@
+// M1A positive: a member function primitive reference return.
+class M {
+    int x;
+    public {
+        M() : x(1) { }
+        int& cell() { return x; }
+        int get() const { return x; }
+    }
+}
+int main() { M m; m.cell() = 9; return m.get(); }
