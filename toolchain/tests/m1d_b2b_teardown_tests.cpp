@@ -581,6 +581,20 @@ C g(5);
 int main() { print(1); return 0; }
 )RC",
          0, {1}},
+        {"m1db2btd_global_class_array_reverse_destruction",
+         R"RC(int next_id = 0;
+class C {
+    int id;
+    public {
+        C() { next_id = next_id + 1; id = next_id; }
+        ~C() { print(id); }
+    }
+}
+C a[2];
+C b;
+int main() { print(9); return 0; }
+)RC",
+         0, {9, 3, 2, 1}},
     };
     return cases;
 }

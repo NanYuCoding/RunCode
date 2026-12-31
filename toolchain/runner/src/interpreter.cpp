@@ -2686,8 +2686,8 @@ void Interpreter::Impl::initialize_globals() {
             variable->type->element &&
             variable->type->element->kind == TypeKind::Class) {
             // Module-scope class arrays: default-construct every element in
-            // index order at the declaration point. No destructor registration
-            // (the module lifecycle has no teardown hook).
+            // index order at the declaration point and register each element
+            // with the module teardown list in construction order.
             if (variable->init || variable->has_ctor_init) {
                 fail("E_RUNTIME_INIT",
                      "class arrays cannot be copy-initialized with '=' or "
@@ -2699,9 +2699,28 @@ void Interpreter::Impl::initialize_globals() {
                 global_it->second->value.array) {
                 Value& value = global_it->second->value;
                 const TypePtr& element_type = variable->type->element;
+                std::vector<FunctionDeclPtr> destructors =
+                    destructor_chain(element_type->name);
+                bool destroyable = false;
+                for (const FunctionDeclPtr& destructor : destructors) {
+                    if (destructor && !destructor->is_pure &&
+                        destructor->has_body) {
+                        destroyable = true;
+                        break;
+                    }
+                }
                 for (std::size_t i = 0; i < value.array->elements.size(); ++i) {
-                    value.array->elements[i] = construct_class_array_element(
-                        element_type, variable->constructor, false);
+                    std::shared_ptr<Cell> element =
+                        construct_class_array_element(
+                            element_type, variable->constructor, false);
+                    value.array->elements[i] = element;
+                    if (destroyable) {
+                        DestructionEntry entry;
+                        entry.object = element;
+                        entry.destructors = destructors;
+                        entry.class_name = element_type->name;
+                        global_destruction_entries_.push_back(std::move(entry));
+                    }
                 }
             }
             continue;

@@ -4987,10 +4987,18 @@ bool Lowerer::build_tables() {
     global_teardown_func_id_ = 0;
     for (const GlobalEntry& global : globals_) {
         if (global.reference) continue;
-        if (!global.decl->type || global.decl->type->kind != TypeKind::Class) {
+        if (!global.decl->type) continue;
+        std::string destructible_class;
+        if (global.decl->type->kind == TypeKind::Class) {
+            destructible_class = global.decl->type->name;
+        } else if (global.decl->type->kind == TypeKind::Array &&
+                   global.decl->type->element &&
+                   global.decl->type->element->kind == TypeKind::Class) {
+            destructible_class = global.decl->type->element->name;
+        } else {
             continue;
         }
-        if (!class_has_destructor_chain(global.decl->type->name)) continue;
+        if (!class_has_destructor_chain(destructible_class)) continue;
         global_teardown_needed_ = true;
         global_teardown_func_id_ =
             static_cast<std::uint64_t>(entries_.size()) + 1 +
@@ -5842,14 +5850,22 @@ bool Lowerer::lower_global_teardown_function() {
     for (auto it = globals_.rbegin(); it != globals_.rend(); ++it) {
         const GlobalEntry& global = *it;
         if (global.reference) continue;
-        if (!global.decl->type || global.decl->type->kind != TypeKind::Class) {
-            continue;
-        }
-        if (!class_has_destructor_chain(global.decl->type->name)) continue;
+        if (!global.decl->type) continue;
         DestructionEntry entry;
-        entry.class_name = global.decl->type->name;
         entry.is_global = true;
         entry.global_symbol_id = global.symbol_id;
+        if (global.decl->type->kind == TypeKind::Class) {
+            entry.class_name = global.decl->type->name;
+        } else if (global.decl->type->kind == TypeKind::Array &&
+                   global.decl->type->element &&
+                   global.decl->type->element->kind == TypeKind::Class) {
+            entry.class_name = global.decl->type->element->name;
+            entry.array_count =
+                static_cast<std::uint64_t>(global.decl->type->array_size);
+        } else {
+            continue;
+        }
+        if (!class_has_destructor_chain(entry.class_name)) continue;
         if (!emit_destructor_call(entry, global.decl->location)) {
             builder_ = nullptr;
             return false;
