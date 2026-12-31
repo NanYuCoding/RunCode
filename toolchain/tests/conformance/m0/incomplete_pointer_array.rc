@@ -1,0 +1,9 @@
+struct S;
+
+S*[2] g;
+struct S { int v; }
+
+int main() {
+    S*[2] local = { nullptr, nullptr };
+    return 0;
+}

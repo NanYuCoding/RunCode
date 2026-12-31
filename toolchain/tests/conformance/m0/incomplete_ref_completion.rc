@@ -1,0 +1,12 @@
+struct S;
+void touch(S& r);
+S* get(S& r);
+struct S { int v; }
+void touch(S& r) { r.v = r.v + 1; }
+S* get(S& r) { return &r; }
+int main() {
+    S s = { 4 };
+    touch(s);
+    S* p = get(s);
+    return p->v;
+}

@@ -1144,6 +1144,108 @@ int main() {
         {"m17_auto_array_inference_ok",
          "int main() { auto[] a = {2, 4, 6}; return a[0] + a[2]; }",
          true, 8},
+
+        // M4: forward-declared struct/enum/type names may be pointer targets or
+        // reference targets. Resolving a reference target must not require the
+        // target layout; only by-value/array use does.
+        {"m4_incomplete_pointer_targets_ok",
+         "struct S; enum E; type T;\n"
+         "S* get_s(S* p);\n"
+         "E* get_e(E* e);\n"
+         "T* get_t(T* t);\n"
+         "struct Holder { S* s; E* e; T* t; }\n"
+         "int main() { S* s = nullptr; E* e = nullptr; T* t = nullptr; return 0; }",
+         true, 0},
+        {"m4_incomplete_pointer_globals_ok",
+         "struct S; enum E; type T;\n"
+         "S* gs; E* ge; T* gt;\n"
+         "int main() { return 0; }",
+         true, 0},
+        {"m4_incomplete_reference_targets_ok",
+         "struct S; enum E; type T;\n"
+         "void put_s(S& r); S& get_s(S& r);\n"
+         "void put_e(E& r); E& get_e(E& r);\n"
+         "void put_t(T& r); T& get_t(T& r);\n"
+         "int main() { return 0; }",
+         true, 0},
+        {"m4_incomplete_ref_forward_completion_ok",
+         "struct S;\n"
+         "void touch(S& r);\n"
+         "S* get(S& r);\n"
+         "struct S { int v; }\n"
+         "void touch(S& r) { r.v = r.v + 1; }\n"
+         "S* get(S& r) { return &r; }\n"
+         "int main() { S s = {4}; touch(s); S* p = get(s); return p->v; }",
+         true, 5},
+        {"m4_incomplete_pointer_array_ok",
+         "struct S;\n"
+         "S*[2] g;\n"
+         "int main() { S*[2] local = { nullptr, nullptr }; return 0; }",
+         true, 0},
+        {"m4_incomplete_alias_pointer_ok",
+         "struct S;\n"
+         "type P S*\n"
+         "type A S*[2]\n"
+         "int main() { return (int)(sizeof(P) + sizeof(A)); }",
+         true, 24},
+
+        // M4: an array element must be complete, including when the array is
+        // only used as a pointer target (S[2]*), and a type Base must be
+        // complete when it names the incomplete type itself.
+        {"m4_incomplete_array_global",
+         "struct S; S[2] a; int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_array_local",
+         "struct S; int main() { S[2] a; return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_array_field",
+         "struct S; struct H { S[2] a; } int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_array_pointer",
+         "struct S; S[2]* p; int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_array_alias",
+         "struct S; type A S[2] int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_array_alias_pointer",
+         "struct S; type A S[2]* int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_nominal_array",
+         "type T; T[2] a; int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_enum_array",
+         "enum E; E[2] a; int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+
+        // M4: by-value objects need the layout, whether global, local, field,
+        // parameter, or return value.
+        {"m4_incomplete_by_value_global",
+         "struct S; S g; int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_by_value_local",
+         "struct S; int main() { S s; return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_by_value_field",
+         "struct S; struct H { S s; } int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_by_value_param",
+         "struct S; void f(S s); int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_by_value_return",
+         "struct S; S f(); int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_enum_by_value",
+         "enum E; E e; int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_nominal_by_value",
+         "type T; T t; int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_alias_base",
+         "struct S; type A S int main() { return 0; }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
+        {"m4_incomplete_sizeof",
+         "struct S; int main() { return (int)sizeof(S); }",
+         false, 0, "E_SEMA_INCOMPLETE_TYPE"},
     };
 
     for (const TestCase& test : cases) {

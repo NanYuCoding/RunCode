@@ -1864,7 +1864,10 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
         return result;
     }
     if (type->kind == TypeKind::Reference) {
-        TypePtr target = resolve_type(type->element, true);
+        // A reference target is not required to be complete. Like a pointer,
+        // a reference does not need the target layout; only by-value or array
+        // use does. Resolving the target must not impose completeness.
+        TypePtr target = resolve_type(type->element, false);
         if (target && target->kind == TypeKind::Void) {
             error("E_SEMA_REFERENCE_TO_VOID", SourceLocation{},
                   "a reference cannot refer to void");
@@ -1915,7 +1918,10 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
             type->element &&
             (type->element->kind == TypeKind::Named ||
              type->element->kind == TypeKind::Array);
-        TypePtr element = resolve_type(type->element, require_complete);
+        // Every array type needs its element layout, even when the array
+        // itself only appears behind a pointer (S[3]*). Pointers to the
+        // element (S*[3]) remain valid because the pointer type is complete.
+        TypePtr element = resolve_type(type->element, true);
         // M8: void has no object representation, so it cannot be an array
         // element. `void*` elements are pointers and remain valid.
         if (element && element->kind == TypeKind::Void) {

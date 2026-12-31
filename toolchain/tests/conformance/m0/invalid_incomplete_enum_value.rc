@@ -1,0 +1,6 @@
+// Expected: E_SEMA_INCOMPLETE_TYPE.
+enum E;
+E e;
+int main() {
+    return 0;
+}
