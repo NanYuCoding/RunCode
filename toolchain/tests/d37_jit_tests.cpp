@@ -16,7 +16,7 @@
 // executable for `run-jit-rcs`.
 //
 // M0 run-fixture acceptance measured by the rc_d37_jit_conformance target:
-// 110 of 110 manifest `run` rows are accepted by the JIT and match the D37 VM
+// 160 of 160 manifest `run` rows are accepted by the JIT and match the D37 VM
 // and M0 interpreter (the 32 stage-2C rejects measured at stage 2B are now
 // accepted; the 33 function-value run rows all pass).
 

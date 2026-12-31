@@ -16,6 +16,9 @@ struct TestCase {
     const char* expected_compile_code = nullptr;
     const char* expected_runtime_code = nullptr;
     bool require_main = true;
+    // Optional expected host print stream, one decimal value per line. A
+    // nullptr value means the case does not assert printed output.
+    const char* expected_stdout = nullptr;
 };
 
 int failures = 0;
@@ -23,6 +26,20 @@ int passed = 0;
 
 bool contains(const std::string& text, const char* needle) {
     return needle == nullptr || text.find(needle) != std::string::npos;
+}
+
+std::string escape_for_message(const std::string& text) {
+    std::string escaped;
+    for (const char ch : text) {
+        switch (ch) {
+        case '\n': escaped += "\\n"; break;
+        case '\r': escaped += "\\r"; break;
+        case '\t': escaped += "\\t"; break;
+        case '\\': escaped += "\\\\"; break;
+        default: escaped.push_back(ch); break;
+        }
+    }
+    return escaped;
 }
 
 void run_case(const TestCase& test) {
@@ -87,6 +104,22 @@ void run_case(const TestCase& test) {
         std::cerr << "[FAIL] " << test.name << ": exit expected " << test.expected_exit
                   << ", got " << result.exit_code << '\n';
         return;
+    }
+
+    if (test.expected_stdout != nullptr) {
+        std::string actual_stdout;
+        for (const int64_t value : printed) {
+            actual_stdout += std::to_string(value);
+            actual_stdout.push_back('\n');
+        }
+        if (actual_stdout != test.expected_stdout) {
+            ++failures;
+            std::cerr << "[FAIL] " << test.name << ": stdout expected \""
+                      << escape_for_message(test.expected_stdout)
+                      << "\", got \"" << escape_for_message(actual_stdout)
+                      << "\"\n";
+            return;
+        }
     }
     ++passed;
 }
@@ -211,7 +244,8 @@ int main() {
                  "int main() { Color c = Color::Green; if (c == Color::Green) { return 7; } return 0; }",
          true, 7},
         {"sizeof", "int main() { return (int)(sizeof(int) + sizeof(char)); }", true, 5},
-        {"print", "int main() { print(123); return 0; }", true, 0},
+        {"print", "int main() { print(123); return 0; }", true, 0, nullptr, nullptr,
+         true, "123\n"},
         {"forward_decl", "int later(int x); int main() { return later(9); } "
                          "int later(int x) { return x + 1; }", true, 10},
         {"no_main", "int helper() { return 1; }", false, 0, "E_SEMA_NO_MAIN"},
@@ -1108,7 +1142,7 @@ int main() {
         {"host_value_print",
          "int main() { int(int) f = print; int(int)* p = &print; "
          "return f(7) + (*p)(8); }",
-         true, 0},
+         true, 0, nullptr, nullptr, true, "7\n8\n"},
 
         // M7: a whole-struct assignment writes every field, so a struct with a
         // const field is not assignable. Copying *from* it remains valid.
