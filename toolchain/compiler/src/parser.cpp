@@ -1672,11 +1672,81 @@ ExprPtr Parser::parse_unary() {
         return expr;
     }
 
-    if (check(TokenKind::KwNew) || check(TokenKind::KwDelete) ||
-        check(TokenKind::KwCountof) || check(TokenKind::KwTypeof) ||
+    if (match(TokenKind::KwNew)) {
+        const SourceLocation location = tokens_[index_ - 1].location;
+        // M1D-B2a: class-object new only. A fundamental type after `new` keeps
+        // the historical parser-level rejection (there is no M0/M1 fundamental
+        // allocation surface), and new[]/pointer/const forms are rejected here
+        // as well: only `new Class` / `new Class(args)` reaches the checker.
+        if (!check(TokenKind::Identifier)) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "new of a fundamental type is not supported; new requires a "
+                 "class type");
+            return nullptr;
+        }
+        // Parse only the base class name: `new C(1, 2)` must not let the
+        // type parser treat `(1, 2)` as a function-type suffix.
+        TypePtr target = parse_base_type();
+        if (check(TokenKind::LBracket) || check(TokenKind::Star) ||
+            check(TokenKind::Amp) || check(TokenKind::AndAnd)) {
+            fail(location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "new only supports a class object type; new[] and pointer/"
+                 "reference forms are not supported");
+            return nullptr;
+        }
+        if (!target || target->kind != TypeKind::Named) {
+            fail(location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "new only supports a class object type; new[] and pointer "
+                 "forms are not supported");
+            return nullptr;
+        }
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::New;
+        expr->location = location;
+        expr->target_type = std::move(target);
+        if (match(TokenKind::LParen)) {
+            if (!check(TokenKind::RParen)) {
+                while (true) {
+                    if (check(TokenKind::Comma) || check(TokenKind::RParen)) {
+                        expr->args.push_back(nullptr);
+                        expr->arg_present.push_back(0);
+                    } else {
+                        expr->args.push_back(parse_expression());
+                        expr->arg_present.push_back(1);
+                    }
+                    if (!match(TokenKind::Comma)) break;
+                    if (check(TokenKind::RParen)) {
+                        expr->args.push_back(nullptr);
+                        expr->arg_present.push_back(0);
+                        break;
+                    }
+                }
+            }
+            expect(TokenKind::RParen, "expected ')' after new arguments");
+        }
+        return expr;
+    }
+
+    if (match(TokenKind::KwDelete)) {
+        const SourceLocation location = tokens_[index_ - 1].location;
+        if (check(TokenKind::LBracket)) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "delete[] is not supported; delete deallocates one class "
+                 "object pointer");
+            return nullptr;
+        }
+        ExprPtr operand = parse_unary();
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::Delete;
+        expr->location = location;
+        expr->lhs = std::move(operand);
+        return expr;
+    }
+
+    if (check(TokenKind::KwCountof) || check(TokenKind::KwTypeof) ||
         check(TokenKind::KwTypecast) || check(TokenKind::KwAlignof)) {
         fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
-             "new/delete/typeof/typecast/alignof/countof are not supported in M0");
+             "typeof/typecast/alignof/countof are not supported in M0");
     }
 
     return parse_postfix();

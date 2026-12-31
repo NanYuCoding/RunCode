@@ -192,6 +192,13 @@ enum class ExprKind {
     IncDec,
     This,
     InitList,
+    // M1D-B2a: heap object allocation `new Class(args)` / `new Class` and
+    // `delete pointer`. A new expression reuses target_type (the class),
+    // args/arg_present (constructor arguments) and callee (the checker-selected
+    // constructor; null for the implicit default-construction path). A delete
+    // expression stores its pointer operand in lhs and has type void.
+    New,
+    Delete,
 };
 
 struct Expr {

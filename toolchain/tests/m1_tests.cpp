@@ -504,7 +504,7 @@ int run_unit_cases() {
         {"class_delete_rejected",
          "class C { int x; public { void f(int* p) { delete p; } } } "
          "int main() { return 0; }",
-         false, 0, "E_PARSE_UNSUPPORTED_OPERATOR"},
+         false, 0, "E_SEMA_DELETE_TYPE"},
         {"class_nested_type_rejected",
          "class C { struct Inner { int x; } } int main() { return 0; }", false, 0,
          "E_PARSE_UNSUPPORTED_NESTED_TYPE"},

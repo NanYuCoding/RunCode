@@ -1699,10 +1699,9 @@ void Verifier::verify_instruction_fields(const LoadedFunction& fn,
     case fmt::RCSOpcode::CALL_METHOD:
     case fmt::RCSOpcode::CALL_VIRTUAL:
         fail(prefix + ": method/virtual calls are not part of M0");
-    case fmt::RCSOpcode::NEW_OBJECT:
     case fmt::RCSOpcode::NEW_ARRAY:
-        fail(prefix + ": heap allocation (NEW_OBJECT/NEW_ARRAY) is not part "
-             "of M0");
+        fail(prefix + ": NEW_ARRAY is not part of the M1D class-object "
+             "surface (only NEW_OBJECT is supported)");
     case fmt::RCSOpcode::LOAD_FIELD:
     case fmt::RCSOpcode::STORE_FIELD:
     case fmt::RCSOpcode::LOAD_ELEM:
@@ -1723,7 +1722,6 @@ void Verifier::verify_instruction_fields(const LoadedFunction& fn,
     case fmt::RCSOpcode::MOVE:
     case fmt::RCSOpcode::DESTROY:
     case fmt::RCSOpcode::CHECK_NULL:
-    case fmt::RCSOpcode::DELETE:
     case fmt::RCSOpcode::SIZE_OF:
         fail(prefix + ": this lifetime/value instruction is not part of M0");
     default:
@@ -1770,6 +1768,17 @@ void Verifier::verify_instruction_fields(const LoadedFunction& fn,
     case fmt::RCSOpcode::STORE_IND:
         if (ins.a != 0) {
             fail(prefix + ": operand a must be 0 (got " + u64(ins.a) + ")");
+        }
+        break;
+    case fmt::RCSOpcode::NEW_OBJECT:
+        if (ins.b != 0) {
+            fail(prefix + ": operand b must be 0 (got " + u64(ins.b) + ")");
+        }
+        break;
+    case fmt::RCSOpcode::DELETE:
+        if (ins.a != 0 || ins.b != 0) {
+            fail(prefix + ": operand a/b must be 0 (got a=" + u64(ins.a) +
+                 " b=" + u64(ins.b) + ")");
         }
         break;
     case fmt::RCSOpcode::JMP:
@@ -1877,6 +1886,46 @@ Verifier::SimResult Verifier::simulate(ModuleState& st, const LoadedFunction& fn
             fail(context + ": PUSH_NULL has void type id " + u64(ins.b));
         }
         push(stack, type, true, fn.max_stack, context);
+        next();
+        return result;
+    }
+
+    case fmt::RCSOpcode::NEW_OBJECT: {
+        if (ins.a == 0) {
+            fail(context + ": NEW_OBJECT has no object type id");
+        }
+        const TypeInfo& object = resolve_type(st, ins.a, "NEW_OBJECT type");
+        if (!object.is_struct || object.type.kind != VKind::Aggregate) {
+            fail(context + ": NEW_OBJECT type id " + u64(ins.a) +
+                 " is not a class/struct object type");
+        }
+        VType address = make_address(st.index);
+        address.has_pointee = true;
+        address.pointee_module = st.index;
+        address.pointee_type_id = ins.a;
+        push(stack, address, false, fn.max_stack, context);
+        next();
+        return result;
+    }
+
+    case fmt::RCSOpcode::DELETE: {
+        const StackValue operand = pop(stack, context);
+        if (operand.type.kind != VKind::Address) {
+            fail(context + ": DELETE operand is " + describe(operand.type) +
+                 ", not a class object pointer");
+        }
+        if (!operand.type.has_pointee) {
+            fail(context + ": DELETE operand has no statically known pointee "
+                 "type");
+        }
+        ModuleState& pointee_module = state(operand.type.pointee_module);
+        const TypeInfo& pointee = resolve_type(
+            pointee_module, operand.type.pointee_type_id, "DELETE pointee");
+        if (!pointee.is_struct) {
+            fail(context + ": DELETE operand points at " +
+                 describe(pointee.type) + ", not a class/struct object");
+        }
+        // A statically null DELETE is a valid no-op, so no null rejection.
         next();
         return result;
     }

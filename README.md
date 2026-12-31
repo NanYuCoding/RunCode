@@ -1,6 +1,6 @@
 # RunCode
 
-> 状态：语言规范设计已冻结；工具链 M0 全链路已实现，M1A/M1C 前端+解释器、M1B class 后端 parity、M1D-A 非虚继承后端、M1D-B1 virtual dispatch 后端已实现。
+> 状态：语言规范设计已冻结；工具链 M0 全链路已实现，M1A/M1C 前端+解释器、M1B class 后端 parity、M1D-A 非虚继承后端、M1D-B1 virtual dispatch 后端、M1D-B2a heap 类对象 new/delete 已实现。
 > 三条线：语言原生规范 / 标准库设计及实现 / 工具链。
 > 版本均为 1。历史设计已归档到 `archive/`，不具规范效力。
 
@@ -101,10 +101,10 @@ code cache  RCC1
   RCS1 stage 1、loader/linker、D37 verifier、D37 VM stage 2 与 D37 JIT stage 2C（M0 正例全集 115/115）已实现；AOT stage 2C（115/115 M0 run，函数值/间接调用）已实现
   M0.1 语义收尾：named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、host print 函数值、AOT 地址可逃逸 local 生命周期与结构化 runtime error 已落地；固定数组越界按 M0 规范属 UB，仅提供部分诊断
   M1A/M1B：class 字段/访问块/方法/this/构造析构/const 方法已实现，并已通过 D17→D37→RCS1→verifier→VM/JIT/AOT 全链路
-  M1C：单继承、基类布局/构造析构链、类指针/引用、访问控制的基类转换、virtual/override/final/纯虚/抽象类、动态派发已在前端+解释器实现；M1D-A 非虚继承后端、M1D-B1 virtual dispatch 后端已实现；M1D-B2 heap/new/delete 尚未实现
+  M1C：单继承、基类布局/构造析构链、类指针/引用、访问控制的基类转换、virtual/override/final/纯虚/抽象类、动态派发已在前端+解释器实现；M1D-A 非虚继承后端、M1D-B1 virtual dispatch 后端、M1D-B2a heap class new/delete 已实现；class arrays/globals/by-value/copy 与完整 vtable/typeinfo 尚未实现
   D37 JIT 已支持 loader-resolved 跨模块 Func import（CALL_EXT）；完整 RCS1 RELOCS/Program 与 M1 模块系统一起做
   Builder 已实现 AOT object 生成编排/系统链接；Debugger 仍为占位
-  ctest 23/23；M0 298 回归 / 206 conformance；M1A 86 回归 / 44 conformance；M1B 656 checks；M1C 70 回归 / 37 conformance；M1D-A 492 checks；M1D-B1 901 checks
+  ctest 24/24；M0 298 回归 / 206 conformance；M1A 86 回归 / 44 conformance；M1B 656 checks；M1C 70 回归 / 37 conformance；M1D-A 492 checks；M1D-B1 901 checks；M1D-B2a 571 checks
 
 标准库：
   ctype / stdarg 设计已定

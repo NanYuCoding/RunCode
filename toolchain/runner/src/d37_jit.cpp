@@ -47,6 +47,8 @@ constexpr std::size_t kMaxFunctions = 1u << 16;
 constexpr std::size_t kMaxGlobals = 1u << 20;
 constexpr std::size_t kMaxInstructions = 1u << 20;
 constexpr std::uint64_t kNativeStackBudget = 256u * 1024u;
+// M1D-B2a: delete of a pointer that is not a live NEW_OBJECT allocation.
+constexpr const char* kErrBadDelete = "E_RUNTIME_BAD_DELETE";
 
 // ---------------------------------------------------------------------------
 // Runtime shared with generated code
@@ -68,6 +70,9 @@ struct RuntimeContext {
     int depth_trap = -1;
     int stack_trap = -1;
     int address_trap = -1;
+    // M1D-B2a heap new/delete traps.
+    int oom_trap = -1;
+    int bad_delete_trap = -1;
     std::string dynamic_code;
     std::string dynamic_message;
 };
@@ -1312,6 +1317,8 @@ struct CompiledProgram {
     int depth_trap = -1;
     int stack_trap = -1;
     int address_trap = -1;
+    int oom_trap = -1;
+    int bad_delete_trap = -1;
     std::vector<std::uint8_t> code;
     std::vector<FunctionRelocation> relocations;
     std::vector<std::uint64_t> function_addresses;
@@ -1351,6 +1358,11 @@ std::uint64_t encode_cell_address(std::uint32_t cell_id,
 struct JitCell {
     std::uint32_t id = 0;
     std::vector<std::uint8_t> bytes;
+    // M1D-B2a heap lifetime: NEW_OBJECT cells are heap-owned; DELETE releases
+    // them and leaves a tombstone so stale/double deletes fail with the
+    // cross-engine E_RUNTIME_BAD_DELETE instead of double-freeing.
+    bool heap = false;
+    bool released = false;
 };
 
 // The first field is the local cell data-pointer array read by generated code.
@@ -1464,7 +1476,7 @@ bool resolve_address(JitRuntime* rt, std::uint64_t handle, ResolvedAddress& out)
                                      : nullptr;
     if (store == nullptr) return false;
     JitCell* cell = store->cell_by_id(cell_id);
-    if (cell == nullptr) return false;
+    if (cell == nullptr || cell->released) return false;
     out.cell = cell;
     out.cell_id = cell_id;
     out.offset = static_cast<std::uint32_t>(handle & kJitAddressOffsetMask);
@@ -1603,6 +1615,60 @@ extern "C" std::uint64_t rc_d37jit_global_address(JitRuntime* rt,
     return encode_cell_address(id, 0);
 }
 
+// M1D-B2a heap allocation. Allocates one zeroed VM-style cell of `size` bytes
+// and returns its address handle; 0 means the allocation failed and the OOM
+// trap was recorded. Heap cells live in the same run-scoped CellStore as
+// promoted locals/globals, so NEW_OBJECT addresses are ordinary handles.
+extern "C" std::uint64_t rc_d37jit_new_object(JitRuntime* rt,
+                                              std::uint64_t size) {
+    if (rt == nullptr || rt->stop != 0) return 0;
+    CellStore* store = static_cast<CellStore*>(rt->cells);
+    if (store == nullptr) {
+        set_stop_trap(rt, rt->context != nullptr ? rt->context->oom_trap : -1);
+        return 0;
+    }
+    if (size == 0) size = 1;
+    if (size > kJitAddressOffsetMask) {
+        set_stop_trap(rt, rt->context != nullptr ? rt->context->oom_trap : -1);
+        return 0;
+    }
+    JitCell* cell = store->add_cell(static_cast<std::size_t>(size));
+    if (cell == nullptr) {
+        set_stop_trap(rt, rt->context != nullptr ? rt->context->oom_trap : -1);
+        return 0;
+    }
+    cell->heap = true;
+    cell->released = false;
+    return encode_cell_address(cell->id, 0);
+}
+
+// M1D-B2a DELETE. A null pointer is a no-op (returns 1). A live heap cell at
+// offset 0 is released (returns 1); a local/global address, stale (double)
+// delete, interior pointer or unknown handle is rejected with the
+// cross-engine E_RUNTIME_BAD_DELETE trap (returns 0).
+extern "C" std::uint64_t rc_d37jit_delete(JitRuntime* rt,
+                                          std::uint64_t handle) {
+    if (rt == nullptr || rt->stop != 0) return 0;
+    if (handle == 0) return 1;
+    ResolvedAddress address;
+    if (!resolve_address(rt, handle, address)) {
+        set_stop_trap(rt,
+                      rt->context != nullptr ? rt->context->bad_delete_trap : -1);
+        return 0;
+    }
+    JitCell* cell = address.cell;
+    if (!cell->heap || cell->released || address.offset != 0) {
+        set_stop_trap(rt,
+                      rt->context != nullptr ? rt->context->bad_delete_trap : -1);
+        return 0;
+    }
+    cell->released = true;
+    cell->heap = false;
+    cell->bytes.clear();
+    cell->bytes.shrink_to_fit();
+    return 1;
+}
+
 extern "C" void* rc_d37jit_enter(JitRuntime* rt, std::uint64_t function,
                                  const std::uint64_t* argv,
                                  std::uint64_t argc) {
@@ -1729,6 +1795,12 @@ public:
             out_.address_trap = add_trap(
                 D37JIT::kErrBadAddress,
                 "invalid, null, stale or out-of-bounds address");
+            out_.oom_trap = add_trap(
+                D37JIT::kErrStackOverflow,
+                "heap object allocation failed or exceeded a runtime limit");
+            out_.bad_delete_trap = add_trap(
+                kErrBadDelete,
+                "delete operand is not a live heap object pointer");
             build_globals();
             build_functions();
             build_links();
@@ -3823,9 +3895,42 @@ private:
                       "and is not supported by the stage-2B JIT");
         }
 
+        case fmt::RCSOpcode::NEW_OBJECT: {
+            const TypeMeta* meta = find_type_meta(f.module, ins.a);
+            if (meta == nullptr || !meta->is_struct) {
+                const Resolved resolved = resolve_type(f.module, ins.a);
+                if (resolved.kind == Resolved::Kind::Unsupported) {
+                    raise(D37JIT::kErrUnsupported,
+                          context + ": NEW_OBJECT type " +
+                              std::to_string(ins.a) + ": " + resolved.reason);
+                }
+                raise(D37JIT::kErrBadType,
+                      context + ": NEW_OBJECT type id " +
+                          std::to_string(ins.a) +
+                          " is not a class/struct object type");
+            }
+            SType object =
+                value_type(f.module, ins.a, context + " NEW_OBJECT object");
+            push_value(stack, SType::make_address(object));
+            next_successor();
+            return finish();
+        }
+
+        case fmt::RCSOpcode::DELETE: {
+            require(1);
+            const SType operand = pop_value(stack, context + " DELETE");
+            if (!operand.is_handle()) {
+                raise(D37JIT::kErrBadType,
+                      context + ": DELETE operand is " +
+                          describe_type(operand) +
+                          ", not a class object pointer");
+            }
+            next_successor();
+            return finish();
+        }
+
         case fmt::RCSOpcode::CALL_METHOD:
         case fmt::RCSOpcode::CALL_VIRTUAL:
-        case fmt::RCSOpcode::NEW_OBJECT:
         case fmt::RCSOpcode::NEW_ARRAY:
         case fmt::RCSOpcode::TEMP_ADDR:
         case fmt::RCSOpcode::LOAD_STATIC:
@@ -3838,7 +3943,6 @@ private:
         case fmt::RCSOpcode::MOVE:
         case fmt::RCSOpcode::DESTROY:
         case fmt::RCSOpcode::CHECK_NULL:
-        case fmt::RCSOpcode::DELETE:
         case fmt::RCSOpcode::SIZE_OF: {
             const char* name = fmt::rcs_opcode_name(opcode);
             raise(D37JIT::kErrUnsupported,
@@ -4996,6 +5100,39 @@ private:
                 break;
             }
 
+            case fmt::RCSOpcode::NEW_OBJECT: {
+                const TypeMeta* meta = find_type_meta(f.module, ins.a);
+                if (meta == nullptr || !meta->is_struct) {
+                    raise(D37JIT::kErrInternal,
+                          context + " instruction " + std::to_string(idx) +
+                              ": NEW_OBJECT layout was not validated");
+                }
+                a.mov_r64_r64(kAbiArg1, RBX);
+                a.mov_r64_imm64(kAbiArg2, meta->size);
+                a.mov_r64_imm64(
+                    RAX, static_cast<std::uint64_t>(
+                             reinterpret_cast<std::uintptr_t>(
+                                 &rc_d37jit_new_object)));
+                a.call_r64(RAX);
+                a.test_r64_r64(RAX, RAX);
+                jcc_label(0x84, bail_label);  // je: allocation failed
+                store_slot(depth);
+                break;
+            }
+
+            case fmt::RCSOpcode::DELETE: {
+                load_slot_reg(kAbiArg2, depth - 1);
+                a.mov_r64_r64(kAbiArg1, RBX);
+                a.mov_r64_imm64(
+                    RAX, static_cast<std::uint64_t>(
+                             reinterpret_cast<std::uintptr_t>(
+                                 &rc_d37jit_delete)));
+                a.call_r64(RAX);
+                a.test_r64_r64(RAX, RAX);
+                jcc_label(0x84, bail_label);  // je: not a live heap object
+                break;
+            }
+
             case fmt::RCSOpcode::FIELD_ADDR: {
                 const TypeMeta* owner = find_type_meta(f.module, ins.b);
                 if (owner == nullptr || !owner->is_struct ||
@@ -5242,6 +5379,8 @@ struct D37JIT::Impl {
         context.depth_trap = program.depth_trap;
         context.stack_trap = program.stack_trap;
         context.address_trap = program.address_trap;
+        context.oom_trap = program.oom_trap;
+        context.bad_delete_trap = program.bad_delete_trap;
         runtime.cells = &cell_store;
         runtime.functions = program.functions.data();
         runtime.function_count = program.functions.size();

@@ -351,6 +351,10 @@ constexpr const char* kErrCompare = "E_RUNTIME_COMPARE";
 constexpr const char* kErrConvert = "E_RUNTIME_CONVERT";
 constexpr const char* kErrFloatToInt = "E_RUNTIME_FLOAT_TO_INT";
 constexpr const char* kErrMainReturn = "E_RUNTIME_MAIN_RETURN";
+// M1D-B2a: DELETE of a pointer that is not a live NEW_OBJECT allocation
+// (local/global object, stale/double delete, interior pointer). The same code
+// is produced by the AST interpreter, the JIT and the AOT runtime.
+constexpr const char* kErrBadDelete = "E_RUNTIME_BAD_DELETE";
 
 struct Failure {
     std::string code;
@@ -411,6 +415,11 @@ Value make_address_value(std::uint64_t bits) noexcept {
 struct Cell {
     std::uint32_t id = 0;
     Value value;
+    // M1D-B2a heap lifetime: NEW_OBJECT cells are heap-owned; DELETE releases
+    // them and leaves a tombstone so a stale/double delete is rejected rather
+    // than silently freeing twice. Local/global cells are never heap cells.
+    bool heap = false;
+    bool released = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -1443,6 +1452,11 @@ struct D37VM::Impl {
             fail(kErrBadAddress,
                  "address names unknown cell " + std::to_string(cell_id));
         }
+        if (cells_[cell_id]->released) {
+            fail(kErrBadAddress,
+                 "address names a released heap object (cell " +
+                     std::to_string(cell_id) + ")");
+        }
         ResolvedAddress resolved;
         resolved.cell_id = cell_id;
         resolved.offset = static_cast<std::uint32_t>(address.bits & kAddressOffsetMask);
@@ -2349,7 +2363,72 @@ struct D37VM::Impl {
             do_call_indirect(instruction.a, instruction.b);
             return;
 
-        case fmt::RCSOpcode::NEW_OBJECT:
+        case fmt::RCSOpcode::NEW_OBJECT: {
+            // M1D-B2a: allocate one zeroed class object as a VM-owned heap
+            // cell. The cell's aggregate Value drives the existing field,
+            // element and indirect load/store paths.
+            const TypeMeta* meta =
+                find_type_meta(module_index, instruction.a);
+            if (meta == nullptr || !meta->is_struct ||
+                meta->sem.kind != SemKind::Aggregate ||
+                meta->sem.size == 0) {
+                fail(kErrBadType,
+                     "NEW_OBJECT type id " + std::to_string(instruction.a) +
+                         " is not a class/struct object type");
+            }
+            if (meta->sem.size > kAddressOffsetMask) {
+                fail(kErrBadType,
+                     "NEW_OBJECT object type is too large for the VM address "
+                     "encoding");
+            }
+            if (cells_.size() > kAddressCellIdMask) {
+                fail(kErrStackOverflow, "heap object cell limit exceeded");
+            }
+            auto cell = std::make_shared<Cell>();
+            cell->id = static_cast<std::uint32_t>(cells_.size());
+            cell->heap = true;
+            cell->value.type = meta->sem;
+            cell->value.bytes.assign(
+                static_cast<std::size_t>(meta->sem.size), 0);
+            cells_.push_back(cell);
+            push_value(make_address_value(
+                encode_cell_address(cell->id, 0)));
+            return;
+        }
+
+        case fmt::RCSOpcode::DELETE: {
+            // M1D-B2a: release one NEW_OBJECT cell. A null pointer is a no-op;
+            // a local/global pointer, a stale (double) delete or an interior
+            // pointer is rejected with the cross-engine E_RUNTIME_BAD_DELETE.
+            // The destructor chain has already run (D17 lowering) and the
+            // pointer is expected to name the allocation start (offset 0).
+            const Value operand = pop_value();
+            if (operand.type.kind != SemKind::Address) {
+                fail(kErrBadDelete,
+                     "DELETE operand is not a class object pointer");
+            }
+            if (operand.bits == 0) return;
+            const std::uint8_t tag =
+                static_cast<std::uint8_t>(operand.bits >> kAddressTagShift);
+            const std::uint32_t cell_id = static_cast<std::uint32_t>(
+                (operand.bits >> kAddressCellIdShift) & kAddressCellIdMask);
+            const std::uint32_t offset = static_cast<std::uint32_t>(
+                operand.bits & kAddressOffsetMask);
+            if (tag != kAddressTagCell || cell_id == 0 ||
+                cell_id >= cells_.size() || !cells_[cell_id] ||
+                !cells_[cell_id]->heap || cells_[cell_id]->released ||
+                offset != 0) {
+                fail(kErrBadDelete,
+                     "DELETE operand is not a live heap object pointer (it may "
+                     "be a local/global object, an already-deleted object, an "
+                     "interior pointer, or otherwise not allocated by new)");
+            }
+            cells_[cell_id]->released = true;
+            cells_[cell_id]->heap = false;
+            cells_[cell_id]->value = Value{};
+            return;
+        }
+
         case fmt::RCSOpcode::NEW_ARRAY:
         case fmt::RCSOpcode::LOAD_FIELD:
         case fmt::RCSOpcode::STORE_FIELD:
@@ -2357,8 +2436,8 @@ struct D37VM::Impl {
         case fmt::RCSOpcode::STORE_ELEM:
         case fmt::RCSOpcode::TEMP_ADDR:
             fail(kErrUnsupported,
-                 "heap/field/element/temp instructions are not part of the M0 "
-                 "subset");
+                 "heap array/field/element/temp instructions are not part of "
+                 "the M0 subset");
 
         case fmt::RCSOpcode::LOAD_STATIC:
         case fmt::RCSOpcode::STORE_STATIC:
@@ -2373,10 +2452,9 @@ struct D37VM::Impl {
         case fmt::RCSOpcode::MOVE:
         case fmt::RCSOpcode::DESTROY:
         case fmt::RCSOpcode::CHECK_NULL:
-        case fmt::RCSOpcode::DELETE:
         case fmt::RCSOpcode::SIZE_OF:
             fail(kErrUnsupported,
-                 "copy/move/destroy/check-null/delete/sizeof instructions are "
+                 "copy/move/destroy/check-null/sizeof instructions are "
                  "stage 2");
 
         case fmt::RCSOpcode::LOCAL_ADDR: {

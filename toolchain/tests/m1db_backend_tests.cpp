@@ -1301,11 +1301,13 @@ int main() { return 0; }
         {"m1db_new_expression_rejected",
          R"RC(int main() { int* p = new int; return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
-        {"m1db_new_class_object_rejected",
-         R"RC(class C { int x; public { C() : x(1) { } } } int main() { C* p = new C; return 0; })RC",
+        // M1D-B2a implements class-object new/delete; these two positions pin
+        // the still-rejected array forms instead (same count).
+        {"m1db_new_class_array_rejected",
+         R"RC(class C { int x; public { C() : x(1) { } } } int main() { C* p = new C[2]; return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
-        {"m1db_delete_expression_rejected",
-         R"RC(int main() { int* p = nullptr; delete p; return 0; })RC",
+        {"m1db_delete_array_expression_rejected",
+         R"RC(int main() { int* p = nullptr; delete[] p; return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
         {"m1db_class_array_rejected",
          R"RC(class C { int x; } int main() { C[2] a; return 0; })RC",

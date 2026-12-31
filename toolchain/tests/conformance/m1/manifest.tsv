@@ -21,7 +21,7 @@ M1A-SCOPE	invalid_static.rc	compile-error	E_PARSE_UNSUPPORTED_STATIC
 M1A-SCOPE	invalid_operator.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
 M1A-SCOPE	invalid_template.rc	compile-error	E_PARSE_UNSUPPORTED_TEMPLATE
 M1A-SCOPE	invalid_new.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
-M1A-SCOPE	invalid_delete.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
+M1A-SCOPE	invalid_delete.rc	compile-error	E_SEMA_DELETE_TYPE
 M1A-SCOPE	invalid_class_param.rc	compile-error	E_SEMA_CLASS_PARAM
 M1A-SCOPE	invalid_class_return.rc	compile-error	E_SEMA_CLASS_RETURN
 M1A-SCOPE	invalid_class_global.rc	compile-error	E_SEMA_CLASS_GLOBAL

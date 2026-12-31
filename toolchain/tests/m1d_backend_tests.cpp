@@ -1051,11 +1051,13 @@ int main(int argc, char** argv) {
         {"m1d_reject_new_expression",
          R"RC(int main() { int* p = new int; return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
-        {"m1d_reject_new_class_object",
-         R"RC(class C { int x; public { C() : x(1) { } } } int main() { C* p = new C; return 0; })RC",
+        // M1D-B2a implements class-object new/delete; these two positions pin
+        // the still-rejected array forms instead (same count).
+        {"m1d_reject_new_class_array",
+         R"RC(class C { int x; public { C() : x(1) { } } } int main() { C* p = new C[2]; return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
-        {"m1d_reject_delete_expression",
-         R"RC(int main() { int* p = nullptr; delete p; return 0; })RC",
+        {"m1d_reject_delete_array_expression",
+         R"RC(int main() { int* p = nullptr; delete[] p; return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
         {"m1d_reject_class_array",
          R"RC(class C { int x; } int main() { C[2] a; return 0; })RC",

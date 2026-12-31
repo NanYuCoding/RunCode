@@ -446,6 +446,15 @@ private:
         // (dynamic class id, hidden final-overrider declaration) pairs.
         std::vector<std::pair<std::uint64_t, const FunctionDecl*>>
             dispatch_cases;
+        // M1D-B2a: a synthesized "deleting destructor" dispatcher for a class
+        // whose destructor is virtual. Its cases call the complete static
+        // destruction chain of each dynamic class (derived body first, then
+        // bases) because destructor bodies do not call their base destructors
+        // themselves.
+        bool is_destructor_dispatcher = false;
+        std::string destructor_dispatch_class;
+        std::vector<std::pair<std::uint64_t, std::string>>
+            destructor_dispatch_cases;
     };
 
     struct GlobalEntry {
@@ -723,6 +732,18 @@ private:
     bool emit_class_id_store_slot(const std::string& class_name,
                                   std::uint64_t slot,
                                   const SourceLocation& location);
+    // M1D-B2a heap new/delete helpers.
+    bool class_has_virtual_destructor(const std::string& class_name) const;
+    bool emit_class_id_store_pointer(const std::string& class_name,
+                                     std::uint64_t slot,
+                                     const TypePtr& pointer_type,
+                                     const SourceLocation& location);
+    bool emit_destructor_chain_via_pointer(const std::string& class_name,
+                                           std::uint64_t slot,
+                                           const TypePtr& pointer_type,
+                                           const SourceLocation& location);
+    bool lower_new_expression(const ExprPtr& expression);
+    bool lower_delete_expression(const ExprPtr& expression);
     bool emit_pure_virtual_trap(const SourceLocation& location);
     bool lower_class_local(const VariableDeclPtr& var);
     bool lower_this_expression(const ExprPtr& expression);
@@ -1046,6 +1067,8 @@ private:
     std::unordered_map<const FunctionDecl*, std::size_t> member_entry_by_decl_;
     // Original virtual declaration -> its generated dispatcher entry.
     std::unordered_map<const FunctionDecl*, std::size_t> dispatch_entry_by_decl_;
+    // M1D-B2a: static class name -> its deleting-destructor dispatcher entry.
+    std::unordered_map<std::string, std::size_t> dtor_dispatch_entry_by_class_;
 
     // Function-local lowering state.
     const FunctionEntry* current_entry_ = nullptr;
@@ -1242,6 +1265,21 @@ bool Lowerer::assign_virtual_layout_classes() {
 
 bool Lowerer::class_has_virtual_layout(const std::string& name) const {
     return virtual_layout_classes_.find(name) != virtual_layout_classes_.end();
+}
+
+bool Lowerer::class_has_virtual_destructor(const std::string& name) const {
+    std::string current = name;
+    for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
+        const ClassDecl* cls = class_decl_by_name(current);
+        if (!cls) break;
+        // The checker sets is_virtual on a destructor that overrides a virtual
+        // base destructor or declares itself virtual. A class without its own
+        // destructor inherits the property through the base chain, so walk it.
+        if (cls->dtor && cls->dtor->is_virtual) return true;
+        if (!cls->has_base) break;
+        current = cls->base_name;
+    }
+    return false;
 }
 
 std::uint64_t Lowerer::class_id_of(const std::string& name) const {
@@ -5032,21 +5070,26 @@ bool Lowerer::lower_dispatcher(const FunctionEntry& entry) {
         return false;
     }
 
+    const std::size_t case_count =
+        entry.is_destructor_dispatcher ? entry.destructor_dispatch_cases.size()
+                                       : entry.dispatch_cases.size();
     std::vector<std::uint64_t> case_blocks;
-    for (std::size_t i = 0; i < entry.dispatch_cases.size(); ++i) {
+    for (std::size_t i = 0; i < case_count; ++i) {
         case_blocks.push_back(allocate_block());
     }
     const std::uint64_t fail_block = allocate_block();
-    if (entry.dispatch_cases.empty()) {
+    if (case_count == 0) {
         // No concrete final overrider exists (a pure virtual declaration in an
         // abstract-only hierarchy): branch straight to the trap/fallback block.
         emit_br(fail_block);
     }
-    for (std::size_t i = 0; i < entry.dispatch_cases.size(); ++i) {
+    for (std::size_t i = 0; i < case_count; ++i) {
         const std::uint64_t next_test =
-            (i + 1 < entry.dispatch_cases.size()) ? allocate_block()
-                                                  : fail_block;
-        const std::uint64_t class_id = entry.dispatch_cases[i].first;
+            (i + 1 < case_count) ? allocate_block() : fail_block;
+        const std::uint64_t class_id =
+            entry.is_destructor_dispatcher
+                ? entry.destructor_dispatch_cases[i].first
+                : entry.dispatch_cases[i].first;
         const std::uint64_t constant_id =
             intern_i64_constant(long_type, static_cast<std::int64_t>(class_id));
         if (failed_) {
@@ -5122,7 +5165,51 @@ bool Lowerer::lower_dispatcher(const FunctionEntry& entry) {
         return !failed_;
     };
 
-    if (entry.dispatch_method && !entry.dispatch_method->is_pure) {
+    // M1D-B2a deleting-destructor dispatcher case: run the complete destruction
+    // chain of the dynamic class selected by the class-id test. Destructor
+    // bodies do not call their base destructors, so the chain is emitted here.
+    auto emit_destructor_chain = [&](const std::string& chain_class) -> bool {
+        std::string current = chain_class;
+        for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
+            const ClassDecl* cls = class_decl_by_name(current);
+            if (!cls) {
+                return fail(entry.decl->location,
+                            "internal lowering error: unknown class '" + current +
+                                "' in a deleting-destructor dispatcher");
+            }
+            if (cls->dtor && !cls->dtor->is_pure && cls->dtor->has_body) {
+                auto found = member_entry_by_decl_.find(cls->dtor.get());
+                if (found == member_entry_by_decl_.end()) {
+                    return fail(entry.decl->location,
+                                "internal lowering error: destructor of class '" +
+                                    current + "' has no hidden lowerer entry");
+                }
+                const FunctionEntry& dtor_entry = entries_[found->second];
+                emit(rcif::Opcode::Local, entry.param_type_ids[0],
+                     {rcif::Operand::immediate(0)});
+                const TypePtr& impl_this = dtor_entry.decl->params[0].type;
+                if (!same_value_type(entry.param_types[0], impl_this)) {
+                    const std::uint64_t target_type_id =
+                        value_type_id(impl_this);
+                    if (failed_) return false;
+                    emit(rcif::Opcode::Cast, target_type_id);
+                }
+                emit(rcif::Opcode::Call, 0,
+                     {rcif::Operand::symbol_id(dtor_entry.symbol_id)});
+                if (failed_) return false;
+            }
+            if (!cls->has_base) break;
+            current = cls->base_name;
+        }
+        return !failed_;
+    };
+
+    if (entry.is_destructor_dispatcher) {
+        if (!emit_pure_virtual_trap(entry.decl->location)) {
+            builder_ = nullptr;
+            return false;
+        }
+    } else if (entry.dispatch_method && !entry.dispatch_method->is_pure) {
         if (!emit_impl_call(entry.dispatch_method)) {
             builder_ = nullptr;
             return false;
@@ -5134,9 +5221,17 @@ bool Lowerer::lower_dispatcher(const FunctionEntry& entry) {
         }
     }
 
-    for (std::size_t i = 0; i < entry.dispatch_cases.size(); ++i) {
+    for (std::size_t i = 0; i < case_count; ++i) {
         begin_block(case_blocks[i]);
-        if (!emit_impl_call(entry.dispatch_cases[i].second)) {
+        if (entry.is_destructor_dispatcher) {
+            if (!emit_destructor_chain(
+                    entry.destructor_dispatch_cases[i].second)) {
+                builder_ = nullptr;
+                return false;
+            }
+            emit(rcif::Opcode::Ret, 0);
+            terminated_ = true;
+        } else if (!emit_impl_call(entry.dispatch_cases[i].second)) {
             builder_ = nullptr;
             return false;
         }
@@ -6187,6 +6282,246 @@ bool Lowerer::emit_class_id_store_slot(const std::string& class_name,
     return !failed_;
 }
 
+// M1D-B2a: write the most-derived class id through a pointer temp slot (heap
+// construction uses a pointer, not an object local, as its storage).
+bool Lowerer::emit_class_id_store_pointer(const std::string& class_name,
+                                          std::uint64_t slot,
+                                          const TypePtr& pointer_type,
+                                          const SourceLocation& location) {
+    (void)location;
+    if (!class_has_virtual_layout(class_name)) return true;
+    const std::uint64_t id = class_id_of(class_name);
+    const TypePtr long_type = makeScalar(TypeKind::Long);
+    const std::uint64_t long_type_id = intern_scalar_type(long_type);
+    if (failed_) return false;
+    const std::uint64_t pointer_long_id =
+        intern_pointer_type(long_type_id);
+    if (failed_) return false;
+    const std::uint64_t constant_id =
+        intern_i64_constant(long_type, static_cast<std::int64_t>(id));
+    if (failed_) return false;
+    emit(rcif::Opcode::Const, long_type_id,
+         {rcif::Operand::const_id(constant_id)});
+    if (!emit_temp_load(slot, pointer_type)) return false;
+    emit(rcif::Opcode::AddrField, pointer_long_id,
+         {rcif::Operand::immediate(0)});
+    emit(rcif::Opcode::Store, 0);
+    return !failed_;
+}
+
+// M1D-B2a: emit the static destruction chain (most-derived body first, then
+// each base body) for an object whose address is held in a pointer temp slot.
+bool Lowerer::emit_destructor_chain_via_pointer(
+    const std::string& class_name, std::uint64_t slot,
+    const TypePtr& pointer_type, const SourceLocation& location) {
+    std::string current = class_name;
+    for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
+        const ClassDecl* cls = class_decl_by_name(current);
+        if (!cls) {
+            return fail(location,
+                        "internal lowering error: unknown class '" + current +
+                            "' in destructor chain");
+        }
+        if (cls->dtor && !cls->dtor->is_pure && cls->dtor->has_body) {
+            auto entry_found = member_entry_by_decl_.find(cls->dtor.get());
+            if (entry_found == member_entry_by_decl_.end()) {
+                return fail(location,
+                            "destructor of class '" + current +
+                                "' has no M1D lowering entry");
+            }
+            const FunctionEntry& dtor_entry = entries_[entry_found->second];
+            if (!emit_temp_load(slot, pointer_type)) return false;
+            const TypePtr& target_this = dtor_entry.decl->params[0].type;
+            if (!same_value_type(pointer_type, target_this)) {
+                const std::uint64_t target_type_id = value_type_id(target_this);
+                if (failed_) return false;
+                emit(rcif::Opcode::Cast, target_type_id);
+                if (failed_) return false;
+            }
+            emit(rcif::Opcode::Call, 0,
+                 {rcif::Operand::symbol_id(dtor_entry.symbol_id)});
+            if (failed_) return false;
+        }
+        if (!cls->has_base) break;
+        current = cls->base_name;
+    }
+    return !failed_;
+}
+
+// M1D-B2a: `new Class(args)` / `new Class`. D17 New allocates a zeroed object
+// of the class type and yields its pointer (D37 NEW_OBJECT); the hidden
+// constructor chain runs against that pointer and the most-derived class id is
+// written before the pointer is returned as the expression value.
+bool Lowerer::lower_new_expression(const ExprPtr& expression) {
+    if (!expression->target_type ||
+        expression->target_type->kind != TypeKind::Class) {
+        return fail(expression->location,
+                    "new expression has no class target type in the M1D-B2a "
+                    "lowering pass");
+    }
+    const ClassDecl* cls = direct_class_decl(expression->target_type);
+    if (!cls) {
+        return fail(expression->location,
+                    "new expression names unknown class '" +
+                        expression->target_type->name + "'");
+    }
+    const TypePtr class_type = makeClassType(cls->name);
+    const TypePtr pointer_type = makePointer(class_type);
+    const std::uint64_t pointer_type_id = value_type_id(pointer_type);
+    if (failed_) return false;
+
+    emit(rcif::Opcode::New, pointer_type_id);
+    const std::uint64_t slot = local_count_;
+    ++local_count_;
+    if (!emit_temp_store(slot, pointer_type)) return false;
+
+    if (expression->callee) {
+        auto entry_found =
+            member_entry_by_decl_.find(expression->callee.get());
+        if (entry_found == member_entry_by_decl_.end()) {
+            return fail(expression->location,
+                        "constructor of class '" + cls->name +
+                            "' has no M1D lowering entry");
+        }
+        const FunctionEntry& ctor_entry = entries_[entry_found->second];
+        const FunctionDecl& ctor = *expression->callee;
+        if (expression->args.size() > ctor.params.size()) {
+            return fail(expression->location,
+                        "too many constructor arguments for class '" +
+                            cls->name + "'");
+        }
+        if (!emit_temp_load(slot, pointer_type)) return false;
+        const TypePtr& target_this = ctor_entry.decl->params[0].type;
+        if (!same_value_type(pointer_type, target_this)) {
+            if (!convert_to(pointer_type, target_this, expression->location)) {
+                return false;
+            }
+        }
+        const std::string label = cls->name + "::" + cls->short_name;
+        for (std::size_t i = 0; i < ctor.params.size(); ++i) {
+            const bool present =
+                i < expression->args.size() &&
+                expression->args[i] != nullptr &&
+                !(i < expression->arg_present.size() &&
+                  expression->arg_present[i] == 0);
+            if (!emit_bound_argument(
+                    present ? expression->args[i] : nullptr, present,
+                    ctor.params[i], label, i)) {
+                return false;
+            }
+        }
+        emit(rcif::Opcode::Call, 0,
+             {rcif::Operand::symbol_id(ctor_entry.symbol_id)});
+        if (failed_) return false;
+    } else {
+        auto emit_receiver =
+            [&](const TypePtr& target,
+                const SourceLocation& location) -> bool {
+            if (!emit_temp_load(slot, pointer_type)) return false;
+            if (!same_value_type(pointer_type, target)) {
+                if (!convert_to(pointer_type, target, location)) return false;
+            }
+            return !failed_;
+        };
+        if (!emit_default_constructor_call(cls->name, emit_receiver,
+                                           expression->location)) {
+            return false;
+        }
+    }
+
+    if (!emit_class_id_store_pointer(cls->name, slot, pointer_type,
+                                     expression->location)) {
+        return false;
+    }
+    return emit_temp_load(slot, pointer_type);
+}
+
+// M1D-B2a: `delete pointer`. The operand is evaluated once into a pointer
+// temp. Null deletes are no-ops (the destructor dispatch is guarded and D37
+// DELETE itself ignores a null pointer). A virtual destructor dispatches
+// through the generated deleting-destructor dispatcher; otherwise the static
+// class's destruction chain runs. D17 Delete then releases the allocation.
+bool Lowerer::lower_delete_expression(const ExprPtr& expression) {
+    if (!expression->lhs) {
+        return fail(expression->location,
+                    "delete expression has no pointer operand");
+    }
+    // `delete nullptr` is a statically null delete and needs no code.
+    if (expression->lhs->kind == ExprKind::NullLiteral) return true;
+    const TypePtr& pointer_type = expression->lhs->type;
+    if (!pointer_type || pointer_type->kind != TypeKind::Pointer ||
+        !pointer_type->element ||
+        pointer_type->element->kind != TypeKind::Class) {
+        return fail(expression->location,
+                    "delete requires a class pointer in the M1D-B2a lowering "
+                    "pass");
+    }
+    const std::string static_class = pointer_type->element->name;
+    const ClassDecl* cls = class_decl_by_name(static_class);
+    if (!cls) {
+        return fail(expression->location,
+                    "delete of unknown class '" + static_class + "'");
+    }
+    if (!lower_expression(expression->lhs)) return false;
+    const std::uint64_t slot = local_count_;
+    ++local_count_;
+    if (!emit_temp_store(slot, pointer_type)) return false;
+
+    const TypePtr bool_type = makeScalar(TypeKind::Bool);
+    const std::uint64_t bool_type_id = intern_scalar_type(bool_type);
+    if (failed_) return false;
+    const std::uint64_t destroy_block = allocate_block();
+    const std::uint64_t skip_block = allocate_block();
+    const std::uint64_t end_block = allocate_block();
+
+    if (!emit_temp_load(slot, pointer_type)) return false;
+    if (!emit_null_pointer_constant(pointer_type, expression->location)) {
+        return false;
+    }
+    emit(rcif::Opcode::Eq, bool_type_id);
+    emit_cond_br(skip_block, destroy_block);
+
+    begin_block(destroy_block);
+    if (class_has_virtual_destructor(static_class)) {
+        auto found = dtor_dispatch_entry_by_class_.find(static_class);
+        if (found == dtor_dispatch_entry_by_class_.end()) {
+            return fail(expression->location,
+                        "virtual destructor of class '" + static_class +
+                            "' has no deleting-destructor dispatcher");
+        }
+        const FunctionEntry& dispatcher = entries_[found->second];
+        if (!emit_temp_load(slot, pointer_type)) return false;
+        const TypePtr& dispatcher_this = dispatcher.decl->params[0].type;
+        if (!same_value_type(pointer_type, dispatcher_this)) {
+            const std::uint64_t target_type_id =
+                value_type_id(dispatcher_this);
+            if (failed_) return false;
+            emit(rcif::Opcode::Cast, target_type_id);
+            if (failed_) return false;
+        }
+        emit(rcif::Opcode::Call, 0,
+             {rcif::Operand::symbol_id(dispatcher.symbol_id)});
+        if (failed_) return false;
+        // The dispatcher returns void.
+    } else {
+        if (!emit_destructor_chain_via_pointer(static_class, slot, pointer_type,
+                                              expression->location)) {
+            return false;
+        }
+    }
+    emit_br(end_block);
+
+    begin_block(skip_block);
+    emit_br(end_block);
+
+    begin_block(end_block);
+    if (!emit_temp_load(slot, pointer_type)) return false;
+    const std::uint64_t pointer_type_id = value_type_id(pointer_type);
+    if (failed_) return false;
+    emit(rcif::Opcode::Delete, pointer_type_id);
+    return !failed_;
+}
+
 bool Lowerer::emit_this_pointer(const TypePtr& target_type,
                                 const SourceLocation& location) {
     LocalSlot slot;
@@ -6969,6 +7304,65 @@ bool Lowerer::collect_virtual_dispatchers() {
             entries_.push_back(std::move(entry));
         }
     }
+
+    // M1D-B2a: one deleting-destructor dispatcher for every class whose
+    // effective destructor is virtual. `delete p` through such a class calls
+    // this function; it selects the dynamic class by the hidden class-id field
+    // and runs that class's complete destruction chain. The dispatcher itself
+    // only calls existing hidden destructor bodies, so it adds no opcode.
+    for (const std::string& name : named_order_) {
+        const NamedTypeEntry& class_entry = named_types_.at(name);
+        if (class_entry.kind != NamedTypeEntry::Kind::Class ||
+            !class_entry.class_decl || !class_entry.complete) {
+            continue;
+        }
+        if (!class_has_virtual_destructor(name)) continue;
+        if (dtor_dispatch_entry_by_class_.find(name) !=
+            dtor_dispatch_entry_by_class_.end()) {
+            continue;
+        }
+        auto hidden = std::make_shared<FunctionDecl>();
+        hidden->return_type = makeScalar(TypeKind::Void);
+        hidden->name = "$dtordispatch$" + name + "$" +
+                       std::to_string(entries_.size());
+        hidden->has_body = true;
+        hidden->location = class_entry.class_decl->location;
+        Param this_param;
+        this_param.name = "this";
+        this_param.type = class_this_type(name, false);
+        this_param.location = hidden->location;
+        hidden->params.push_back(this_param);
+        if (!validate_signature(*hidden)) return false;
+        const std::string key = function_key(*hidden);
+        if (entry_index_by_key_.find(key) != entry_index_by_key_.end()) {
+            return fail(hidden->location,
+                        "duplicate deleting-destructor dispatcher for '" +
+                            name + "'");
+        }
+        FunctionEntry entry;
+        entry.decl = hidden;
+        entry.key = key;
+        entry.func_id = static_cast<std::uint64_t>(entries_.size()) + 1;
+        entry.symbol_id = entry.func_id;
+        entry.is_dispatcher = true;
+        entry.is_destructor_dispatcher = true;
+        entry.destructor_dispatch_class = name;
+        for (const std::string& candidate_name : named_order_) {
+            const NamedTypeEntry& candidate =
+                named_types_.at(candidate_name);
+            if (candidate.kind != NamedTypeEntry::Kind::Class ||
+                !candidate.class_decl || !candidate.complete) {
+                continue;
+            }
+            if (!class_has_virtual_layout(candidate_name)) continue;
+            if (!class_derives_from(candidate_name, name)) continue;
+            entry.destructor_dispatch_cases.emplace_back(
+                class_id_of(candidate_name), candidate_name);
+        }
+        dtor_dispatch_entry_by_class_[name] = entries_.size();
+        entry_index_by_key_[key] = entries_.size();
+        entries_.push_back(std::move(entry));
+    }
     return true;
 }
 
@@ -7569,6 +7963,10 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
         return lower_sizeof(expression);
     case ExprKind::IncDec:
         return lower_incdec(expression, true);
+    case ExprKind::New:
+        return lower_new_expression(expression);
+    case ExprKind::Delete:
+        return lower_delete_expression(expression);
     case ExprKind::InitList:
         return fail(expression->location,
                     "initializer lists are not supported by the M0 RCIF lowering "

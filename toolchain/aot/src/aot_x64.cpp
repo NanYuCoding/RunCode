@@ -26,6 +26,9 @@ using U64 = std::uint64_t;
 // on hand-built IR.
 constexpr U64 kMaxSlots = U64{1} << 20;
 constexpr U64 kMaxFrameBytes = U64{1} << 30;
+// M1D-B2a: fixed-capacity live-heap-object registry (16-byte nodes). It only
+// bounds simultaneously live NEW_OBJECT allocations; deleted slots are reused.
+constexpr U64 kHeapRegistryCapacity = 65536;
 
 enum class Cat {
     Void,
@@ -286,6 +289,10 @@ const RuntimeErrorDef kRuntimeErrors[] = {
     // AOT-only: the addressable-local heap block could not be allocated.
     {"out_of_memory", "E_RUNTIME_OUT_OF_MEMORY",
      "cannot allocate local storage"},
+    // M1D-B2a: delete of a pointer that is not a live NEW_OBJECT allocation
+    // (local/global object, stale/double delete, interior pointer).
+    {"bad_delete", "E_RUNTIME_BAD_DELETE",
+     "delete operand is not a live heap object pointer"},
 };
 
 std::string runtime_stub_label(const char* suffix) {
@@ -500,6 +507,10 @@ private:
 
     U64 init_func_id_ = 0;
     U64 main_func_id_ = 0;
+    // M1D-B2a: at least one NEW_OBJECT/DELETE instruction was emitted. The
+    // heap-object registry helpers and their .bss storage are emitted only for
+    // such programs; programs without heap objects keep the exact old text.
+    bool heap_used_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -2230,6 +2241,25 @@ bool Generator::compute_stack(const rcif::Function& function,
             case rcif::Opcode::Pop:
             case rcif::Opcode::Exit:
                 if (!need(1)) return false;
+                --depth;
+                break;
+            case rcif::Opcode::New:
+                if (!instruction.operands.empty()) {
+                    return malformed(context + ": NEW has operands");
+                }
+                if (instruction.type_ref == 0) {
+                    return malformed(context +
+                                     ": NEW has no result pointer type");
+                }
+                heap_used_ = true;
+                ++depth;
+                break;
+            case rcif::Opcode::Delete:
+                if (!instruction.operands.empty()) {
+                    return malformed(context + ": DELETE has operands");
+                }
+                if (!need(1)) return false;
+                heap_used_ = true;
                 --depth;
                 break;
             case rcif::Opcode::Unreachable:
@@ -4101,6 +4131,70 @@ bool Generator::emit_function(const rcif::Function& function,
                 line("jmp .Lrc_rt_internal");
                 break;
             }
+            case rcif::Opcode::New: {
+                if (!instruction.operands.empty()) {
+                    return malformed(context + ": NEW has operands");
+                }
+                if (instruction.type_ref == 0) {
+                    return malformed(context +
+                                     ": NEW has no result pointer type");
+                }
+                TypeInfo pointer;
+                if (!value_type(instruction.type_ref, pointer, context,
+                                "NEW result", false)) {
+                    return false;
+                }
+                if (pointer.cat != Cat::Pointer) {
+                    return malformed(context +
+                                     ": NEW result type is not a pointer");
+                }
+                TypeInfo object;
+                if (!value_type(pointer.pointee, object, context, "NEW object",
+                                false)) {
+                    return false;
+                }
+                if (object.cat != Cat::Aggregate || !object.is_struct) {
+                    return unsupported(
+                        context + ": NEW object type is not a class/struct "
+                                  "object");
+                }
+                StackValue v = allocate(8, pointer);
+                v.type_id = instruction.type_ref;
+                v.bytes = 8;
+                // One zeroed heap object; libc calloc is the only AOT import
+                // used for class-object allocation. The runtime registry makes
+                // DELETE reject non-heap/stale pointers.
+                line("mov ecx, 1");
+                line("mov edx, " + std::to_string(object.size));
+                line("call calloc");
+                line("test rax, rax");
+                line("jz .Lrc_rt_out_of_memory");
+                line("mov rcx, rax");
+                line("call .Lrc_heap_register");
+                line("test rax, rax");
+                line("jz .Lrc_rt_out_of_memory");
+                line("mov qword ptr " + mem_of_disp(v.disp) + ", rax");
+                stack.push_back(v);
+                heap_used_ = true;
+                break;
+            }
+            case rcif::Opcode::Delete: {
+                if (!instruction.operands.empty()) {
+                    return malformed(context + ": DELETE has operands");
+                }
+                StackValue pointer;
+                if (!pop_value(pointer)) return false;
+                if (pointer.info.cat != Cat::Pointer) {
+                    return malformed(
+                        context + ": DELETE operand is not a class pointer");
+                }
+                line("mov rcx, qword ptr " + mem_of_disp(pointer.disp));
+                line("call .Lrc_heap_delete");
+                line("test eax, eax");
+                line("jz .Lrc_rt_bad_delete");
+                heap_used_ = true;
+                break;
+            }
             case rcif::Opcode::Field:
             case rcif::Opcode::Elem:
             case rcif::Opcode::Bitcast:
@@ -4114,8 +4208,6 @@ bool Generator::emit_function(const rcif::Function& function,
             case rcif::Opcode::Catch:
             case rcif::Opcode::Cleanup:
             case rcif::Opcode::TypeId:
-            case rcif::Opcode::New:
-            case rcif::Opcode::Delete:
             case rcif::Opcode::Construct:
             case rcif::Opcode::Destruct:
             case rcif::Opcode::Copy:
@@ -4215,7 +4307,7 @@ bool Generator::emit_program(std::string& out) {
                     << std::setw(static_cast<int>(digits)) << value;
         return digits_text.str();
     };
-    if (have_bss) {
+    if (have_bss || heap_used_) {
         text << ".section .bss\n";
         for (const rcif::Global& global : globals_.globals) {
             if (global.init_kind == rcif::GlobalInitKind::Const) continue;
@@ -4223,6 +4315,16 @@ bool Generator::emit_program(std::string& out) {
             text << ".balign " << plan.align << "\n";
             text << global_label(global.global_id) << ":\n";
             text << "    .zero " << plan.size << "\n";
+        }
+        if (heap_used_) {
+            // M1D-B2a live-heap registry (only emitted for programs that use
+            // NEW_OBJECT/DELETE).
+            text << ".balign 8\n";
+            text << ".Lrc_heap_head:\n    .zero 8\n";
+            text << ".Lrc_heap_free:\n    .zero 8\n";
+            text << ".Lrc_heap_used:\n    .zero 8\n";
+            text << ".Lrc_heap_nodes:\n    .zero "
+                 << (kHeapRegistryCapacity * 16) << "\n";
         }
     }
     if (have_data) {
@@ -4347,6 +4449,92 @@ bool Generator::emit_program(std::string& out) {
     text << ".Lrc_validate_fn_ok:\n";
     text << "    mov eax, 1\n";
     text << "    ret\n";
+
+    if (heap_used_) {
+        // M1D-B2a live-heap-object registry. A singly linked list of 16-byte
+        // nodes (.Lrc_heap_nodes) with a free list; ids are index+1 and 0 is
+        // null. .Lrc_heap_register(rcx=ptr) returns ptr (rax) or 0 when the
+        // registry is full. .Lrc_heap_delete(rcx=ptr) returns 1 for a null
+        // pointer or a live registered object (and calls libc free), 0 for a
+        // pointer that is not a live heap object. The registry is only emitted
+        // for programs that use NEW_OBJECT/DELETE.
+        text << ".Lrc_heap_register:\n";
+        text << "    mov r8, rcx\n";
+        text << "    mov rax, qword ptr [rip + .Lrc_heap_free]\n";
+        text << "    test rax, rax\n";
+        text << "    jnz .Lrc_heap_register_free\n";
+        text << "    mov rax, qword ptr [rip + .Lrc_heap_used]\n";
+        text << "    cmp rax, " << kHeapRegistryCapacity << "\n";
+        text << "    jae .Lrc_heap_register_fail\n";
+        text << "    lea r9, [rax + 1]\n";
+        text << "    mov qword ptr [rip + .Lrc_heap_used], r9\n";
+        text << "    jmp .Lrc_heap_register_store\n";
+        text << ".Lrc_heap_register_free:\n";
+        text << "    mov r9, rax\n";
+        text << "    lea r10, [rax - 1]\n";
+        text << "    shl r10, 4\n";
+        text << "    lea r11, [rip + .Lrc_heap_nodes]\n";
+        text << "    mov rdx, qword ptr [r11 + r10 + 8]\n";
+        text << "    mov qword ptr [rip + .Lrc_heap_free], rdx\n";
+        text << "    mov rax, r9\n";
+        text << "    dec rax\n";
+        text << ".Lrc_heap_register_store:\n";
+        text << "    mov r10, rax\n";
+        text << "    shl r10, 4\n";
+        text << "    lea r11, [rip + .Lrc_heap_nodes]\n";
+        text << "    mov qword ptr [r11 + r10], r8\n";
+        text << "    mov rdx, qword ptr [rip + .Lrc_heap_head]\n";
+        text << "    mov qword ptr [r11 + r10 + 8], rdx\n";
+        text << "    mov qword ptr [rip + .Lrc_heap_head], r9\n";
+        text << "    mov rax, r8\n";
+        text << "    ret\n";
+        text << ".Lrc_heap_register_fail:\n";
+        text << "    xor eax, eax\n";
+        text << "    ret\n";
+        text << ".Lrc_heap_delete:\n";
+        text << "    mov r8, rcx\n";
+        text << "    test rcx, rcx\n";
+        text << "    jz .Lrc_heap_delete_ok\n";
+        text << "    xor r10d, r10d\n";
+        text << "    mov rax, qword ptr [rip + .Lrc_heap_head]\n";
+        text << ".Lrc_heap_delete_loop:\n";
+        text << "    test rax, rax\n";
+        text << "    jz .Lrc_heap_delete_fail\n";
+        text << "    lea r9, [rax - 1]\n";
+        text << "    shl r9, 4\n";
+        text << "    lea r11, [rip + .Lrc_heap_nodes]\n";
+        text << "    cmp qword ptr [r11 + r9], r8\n";
+        text << "    je .Lrc_heap_delete_found\n";
+        text << "    mov r10, rax\n";
+        text << "    mov rax, qword ptr [r11 + r9 + 8]\n";
+        text << "    jmp .Lrc_heap_delete_loop\n";
+        text << ".Lrc_heap_delete_found:\n";
+        text << "    mov rdx, qword ptr [r11 + r9 + 8]\n";
+        text << "    test r10, r10\n";
+        text << "    jnz .Lrc_heap_delete_prev\n";
+        text << "    mov qword ptr [rip + .Lrc_heap_head], rdx\n";
+        text << "    jmp .Lrc_heap_delete_removed\n";
+        text << ".Lrc_heap_delete_prev:\n";
+        text << "    lea rcx, [r10 - 1]\n";
+        text << "    shl rcx, 4\n";
+        text << "    mov qword ptr [r11 + rcx + 8], rdx\n";
+        text << ".Lrc_heap_delete_removed:\n";
+        text << "    mov rdx, qword ptr [rip + .Lrc_heap_free]\n";
+        text << "    mov qword ptr [r11 + r9 + 8], rdx\n";
+        text << "    mov qword ptr [rip + .Lrc_heap_free], rax\n";
+        text << "    sub rsp, 40\n";
+        text << "    mov rcx, r8\n";
+        text << "    call free\n";
+        text << "    add rsp, 40\n";
+        text << "    mov eax, 1\n";
+        text << "    ret\n";
+        text << ".Lrc_heap_delete_fail:\n";
+        text << "    xor eax, eax\n";
+        text << "    ret\n";
+        text << ".Lrc_heap_delete_ok:\n";
+        text << "    mov eax, 1\n";
+        text << "    ret\n";
+    }
 
     out = text.str();
     return true;

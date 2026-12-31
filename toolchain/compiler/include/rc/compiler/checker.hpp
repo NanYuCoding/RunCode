@@ -106,6 +106,15 @@ private:
                                           const SourceLocation& location);
     bool check_constructor_call(ClassInfo& info, const VariableDeclPtr& variable,
                                 const std::string& label);
+    // M1D-B2a: shared constructor selection/access/abstract/destructor checks
+    // for local class construction and `new Class(args)`. On success
+    // `selected_out` receives the selected user constructor (null for the
+    // implicit default-construction path).
+    bool check_class_construction(ClassInfo& info, const SourceLocation& location,
+                                  const std::vector<ExprPtr>& args,
+                                  const std::vector<unsigned char>& arg_present,
+                                  const std::string& label, bool has_ctor_init,
+                                  FunctionDeclPtr* selected_out);
     const MethodInfo* select_constructor(const std::vector<MethodInfo>& list,
                                          const ExprPtr& call, const std::string& label,
                                          const SourceLocation& location);
@@ -145,6 +154,8 @@ private:
     TypePtr check_cast(const ExprPtr& expr);
     TypePtr check_sizeof(const ExprPtr& expr);
     TypePtr check_incdec(const ExprPtr& expr);
+    TypePtr check_new(const ExprPtr& expr);
+    TypePtr check_delete(const ExprPtr& expr);
 
     bool is_lvalue(const ExprPtr& expr) const;
     bool is_const_lvalue(const ExprPtr& expr) const;

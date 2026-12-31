@@ -1664,14 +1664,16 @@ void test_stage2_hand_built_indirect_calls() {
 }
 
 void test_stage2_hand_built_rejections() {
+    // M1D-B2a implements NEW_OBJECT/DELETE. These two slots pin the malformed
+    // forms of the newly supported instructions instead (same check count).
     const std::vector<RCSOpcode> rejected = {
-        RCSOpcode::NEW_OBJECT,   RCSOpcode::NEW_ARRAY,   RCSOpcode::LOAD_FIELD,
-        RCSOpcode::STORE_FIELD,  RCSOpcode::LOAD_ELEM,   RCSOpcode::STORE_ELEM,
+        RCSOpcode::NEW_ARRAY,    RCSOpcode::LOAD_FIELD,  RCSOpcode::STORE_FIELD,
+        RCSOpcode::LOAD_ELEM,    RCSOpcode::STORE_ELEM,
         RCSOpcode::TEMP_ADDR,    RCSOpcode::LOAD_STATIC, RCSOpcode::STORE_STATIC,
         RCSOpcode::STATIC_ADDR,  RCSOpcode::STATIC_GUARD,
         RCSOpcode::STATIC_DONE,  RCSOpcode::STATIC_FAIL, RCSOpcode::COPY,
         RCSOpcode::MOVE,         RCSOpcode::DESTROY,     RCSOpcode::CHECK_NULL,
-        RCSOpcode::DELETE,       RCSOpcode::SIZE_OF,     RCSOpcode::CALL_METHOD,
+        RCSOpcode::SIZE_OF,      RCSOpcode::CALL_METHOD,
         RCSOpcode::CALL_VIRTUAL,
     };
     for (RCSOpcode opcode : rejected) {
@@ -1680,6 +1682,25 @@ void test_stage2_hand_built_rejections() {
         builder.add_function({instr(opcode)}, int_type, 0, 0, 0, "main");
         expect_loaded_error(builder.build_program(), "E_D37_VM_UNSUPPORTED",
                             "non-M0 D37 instruction");
+    }
+    {
+        // NEW_OBJECT without a valid class/struct object type id.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        builder.add_function({instr(RCSOpcode::NEW_OBJECT, 0, 0)}, int_type, 0,
+                             0, 1, "main");
+        expect_loaded_error(builder.build_program(), "E_D37_VM_BAD_TYPE",
+                            "NEW_OBJECT without an object type");
+    }
+    {
+        // DELETE without a pointer operand.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        builder.add_function({instr(RCSOpcode::DELETE)}, int_type, 0, 0, 0,
+                             "main");
+        expect_loaded_error(builder.build_program(),
+                            "E_D37_VM_STACK_UNDERFLOW",
+                            "DELETE without a pointer operand");
     }
     for (const fmt::RcsImportKind kind :
          {fmt::RcsImportKind::Type, fmt::RcsImportKind::Const}) {

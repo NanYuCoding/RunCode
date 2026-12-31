@@ -47,6 +47,12 @@ struct Value {
 
 struct Cell {
     Value value;
+    // M1D-B2a heap lifetime. A heap object cell is created by `new`, owns its
+    // field cells, and is released by `delete`; `heap` distinguishes it from a
+    // local/global cell (which must not be deleted), and `alive` detects a
+    // double delete. Ordinary cells leave both flags at their defaults.
+    bool heap = false;
+    bool alive = true;
 };
 
 struct ArrayStorage {
@@ -474,6 +480,10 @@ struct Interpreter::Impl {
     const std::vector<Field>& class_fields(const ClassDeclPtr& decl) const;
     std::shared_ptr<Cell> object_cell_from_this() const;
     std::shared_ptr<Cell> construct_class_object(const VariableDeclPtr& variable);
+    // M1D-B2a heap new/delete.
+    bool class_has_virtual_destructor(const std::string& class_name) const;
+    Value eval_new(const ExprPtr& expr);
+    Value eval_delete(const ExprPtr& expr);
     std::shared_ptr<Cell> global_cell(const std::string& name) const;
     std::shared_ptr<Cell> local_cell(const std::string& name) const;
 
@@ -1124,6 +1134,108 @@ std::shared_ptr<Cell> Interpreter::Impl::construct_class_object(
     return object_cell;
 }
 
+bool Interpreter::Impl::class_has_virtual_destructor(
+    const std::string& class_name) const {
+    std::string current = class_name;
+    for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
+        auto it = classes_.find(current);
+        if (it == classes_.end() || !it->second) break;
+        const ClassDeclPtr& cls = it->second;
+        // The checker marks an overriding destructor virtual (and a
+        // destructor that inherits a virtual base destructor only through the
+        // base edge), so walking the chain covers a derived class without its
+        // own destructor.
+        if (cls->dtor && cls->dtor->is_virtual) return true;
+        if (!cls->has_base) break;
+        current = cls->base_name;
+    }
+    return false;
+}
+
+Value Interpreter::Impl::eval_new(const ExprPtr& expr) {
+    if (!expr->target_type || expr->target_type->kind != TypeKind::Class) {
+        fail("E_RUNTIME_NEW", "new requires a class type");
+    }
+    const TypePtr class_type = makeClassType(expr->target_type->name);
+    auto class_it = classes_.find(class_type->name);
+    if (class_it == classes_.end() || !class_it->second) {
+        fail("E_RUNTIME_NEW", "unknown class type '" + class_type->name + "'");
+    }
+    auto object_cell = make_cell(default_value(class_type));
+    object_cell->heap = true;
+    object_cell->alive = true;
+    Value this_value;
+    this_value.type = makePointer(class_type);
+    this_value.kind = ValueKind::Pointer;
+    this_value.cell = object_cell;
+    auto this_cell = make_cell(this_value);
+
+    if (expr->callee) {
+        call_constructor_with_args(expr->callee, expr->args, expr->arg_present,
+                                   this_cell);
+    } else {
+        // No user constructor was selected: the checker verified that the
+        // implicit default-construction chain is usable.
+        call_default_constructor(class_it->second, this_cell, class_type->name);
+    }
+    const TypePtr pointer_type =
+        expr->type ? expr->type : makePointer(class_type);
+    return make_pointer_to(pointer_type, object_cell);
+}
+
+Value Interpreter::Impl::eval_delete(const ExprPtr& expr) {
+    Value pointer = eval(expr->lhs);
+    Value result;
+    result.type = expr->type ? expr->type : makeScalar(TypeKind::Void);
+    result.kind = ValueKind::Void;
+
+    // delete of a null pointer (including a statically null `nullptr`) is a
+    // no-op. `delete nullptr` has ValueKind::Null; a typed null pointer has
+    // ValueKind::Pointer with no cell.
+    if (pointer.kind == ValueKind::Null) return result;
+    if (pointer.kind != ValueKind::Pointer) {
+        fail("E_RUNTIME_BAD_DELETE",
+             "delete operand is not a class object pointer");
+    }
+    if (!pointer.cell) return result;
+    const std::shared_ptr<Cell>& target = pointer.cell;
+    if (!target->heap || !target->alive || !target->value.type ||
+        target->value.type->kind != TypeKind::Class) {
+        fail("E_RUNTIME_BAD_DELETE",
+             "delete operand is not a live heap object pointer (it may be a "
+             "local/global object, an already-deleted object, or otherwise "
+             "not allocated by new)");
+    }
+    std::string static_class;
+    if (pointer.type && pointer.type->kind == TypeKind::Pointer &&
+        pointer.type->element) {
+        static_class = pointer.type->element->name;
+    }
+    if (static_class.empty()) {
+        fail("E_RUNTIME_BAD_DELETE",
+             "delete operand has no class pointee type");
+    }
+    // C++ virtual-destructor rule (M1C): a virtual destructor in the static
+    // class dispatches to the dynamic class; a non-virtual destructor runs the
+    // static class's destruction chain. The checker rejected delete of a
+    // non-class pointer, so the static/dynamic classes are always classes.
+    std::string chain_class = static_class;
+    if (class_has_virtual_destructor(static_class)) {
+        chain_class = target->value.type->name;
+    }
+    DestructionEntry entry;
+    entry.object = target;
+    entry.destructors = destructor_chain(chain_class);
+    entry.class_name = chain_class;
+    run_destructor(entry);
+    // Release the object: its fields are dropped and the cell becomes a
+    // non-heap tombstone so a second delete fails instead of double-freeing.
+    target->alive = false;
+    target->heap = false;
+    target->value = Value{};
+    return result;
+}
+
 void Interpreter::Impl::declare_local(const std::string& name, std::shared_ptr<Cell> cell) {
     if (scopes_.empty()) fail("E_RUNTIME_SCOPE", "no active local scope");
     scopes_.back()[name] = std::move(cell);
@@ -1399,6 +1511,10 @@ Value Interpreter::Impl::eval(const ExprPtr& expr) {
         return eval_sizeof(expr);
     case ExprKind::IncDec:
         return eval_incdec(expr);
+    case ExprKind::New:
+        return eval_new(expr);
+    case ExprKind::Delete:
+        return eval_delete(expr);
     case ExprKind::InitList:
         fail("E_RUNTIME_INIT", "initializer list is not an expression");
     }

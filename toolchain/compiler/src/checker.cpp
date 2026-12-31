@@ -858,13 +858,29 @@ const Checker::MethodInfo* Checker::select_constructor(
 
 bool Checker::check_constructor_call(ClassInfo& info, const VariableDeclPtr& variable,
                                      const std::string& label) {
+    FunctionDeclPtr selected;
+    if (!check_class_construction(info, variable->location, variable->ctor_args,
+                                  variable->ctor_arg_present, label,
+                                  variable->has_ctor_init, &selected)) {
+        return false;
+    }
+    variable->constructor = selected;
+    return true;
+}
+
+bool Checker::check_class_construction(ClassInfo& info,
+                                       const SourceLocation& location,
+                                       const std::vector<ExprPtr>& args,
+                                       const std::vector<unsigned char>& arg_present,
+                                       const std::string& label, bool has_ctor_init,
+                                       FunctionDeclPtr* selected_out) {
     auto call = std::make_shared<Expr>();
-    call->location = variable->location;
-    call->args = variable->ctor_args;
-    call->arg_present = variable->ctor_arg_present;
+    call->location = location;
+    call->args = args;
+    call->arg_present = arg_present;
 
     if (info.decl && info.decl->is_abstract) {
-        error("E_SEMA_ABSTRACT_CLASS", variable->location,
+        error("E_SEMA_ABSTRACT_CLASS", location,
               "cannot instantiate abstract class '" + label + "'");
         return false;
     }
@@ -872,21 +888,21 @@ bool Checker::check_constructor_call(ClassInfo& info, const VariableDeclPtr& var
     auto destructor_ok = [&]() -> bool {
         if (info.decl && info.decl->has_base) {
             if (!base_destructors_accessible_from_derived(info)) {
-                error("E_SEMA_ACCESS", variable->location,
+                error("E_SEMA_ACCESS", location,
                       "a base destructor of class '" + label +
                           "' is not accessible from the derived class");
                 return false;
             }
             if (info.decl->dtor &&
                 !access_allowed(info.decl->dtor->access, info.decl->name)) {
-                error("E_SEMA_ACCESS", variable->location,
+                error("E_SEMA_ACCESS", location,
                       "destructor of class '" + label + "' is not accessible here");
                 return false;
             }
             return true;
         }
         if (info.has_dtor && !access_allowed(info.dtor.access, info.decl->name)) {
-            error("E_SEMA_ACCESS", variable->location,
+            error("E_SEMA_ACCESS", location,
                   "destructor of class '" + label + "' is not accessible here");
             return false;
         }
@@ -899,7 +915,7 @@ bool Checker::check_constructor_call(ClassInfo& info, const VariableDeclPtr& var
         if (!base || !base->decl) return true;
         if (base->ctors.empty()) {
             if (!class_default_constructible(*base)) {
-                error("E_SEMA_CLASS_DEFAULT_CTOR", variable->location,
+                error("E_SEMA_CLASS_DEFAULT_CTOR", location,
                       "base class '" + base->decl->short_name +
                           "' has no usable default constructor");
                 return false;
@@ -907,12 +923,12 @@ bool Checker::check_constructor_call(ClassInfo& info, const VariableDeclPtr& var
             return true;
         }
         auto base_call = std::make_shared<Expr>();
-        base_call->location = variable->location;
+        base_call->location = location;
         const MethodInfo* selected = select_constructor(
-            base->ctors, base_call, base->decl->short_name, variable->location);
+            base->ctors, base_call, base->decl->short_name, location);
         if (!selected) return false;
         if (selected->access == Access::Private) {
-            error("E_SEMA_ACCESS", variable->location,
+            error("E_SEMA_ACCESS", location,
                   "default constructor of base class '" +
                       base->decl->short_name + "' is not accessible");
             return false;
@@ -921,8 +937,8 @@ bool Checker::check_constructor_call(ClassInfo& info, const VariableDeclPtr& var
     };
 
     if (info.ctors.empty()) {
-        if (variable->has_ctor_init) {
-            error("E_SEMA_OVERLOAD_UNRESOLVED", variable->location,
+        if (has_ctor_init) {
+            error("E_SEMA_OVERLOAD_UNRESOLVED", location,
                   "class '" + label +
                       "' has no user-declared constructor; use '" + label + " name;'");
             return false;
@@ -934,7 +950,7 @@ bool Checker::check_constructor_call(ClassInfo& info, const VariableDeclPtr& var
             }
         }
         if (has_const_field) {
-            error("E_SEMA_CLASS_DEFAULT_CTOR", variable->location,
+            error("E_SEMA_CLASS_DEFAULT_CTOR", location,
                   "class '" + label +
                       "' has const or reference fields and no constructor to "
                       "initialize them");
@@ -942,20 +958,19 @@ bool Checker::check_constructor_call(ClassInfo& info, const VariableDeclPtr& var
         }
         if (!base_default_ok()) return false;
         if (!destructor_ok()) return false;
-        variable->constructor.reset();
+        if (selected_out) selected_out->reset();
         return true;
     }
 
     const MethodInfo* selected =
-        select_constructor(info.ctors, call, label, variable->location);
+        select_constructor(info.ctors, call, label, location);
     if (!selected) return false;
     if (!access_allowed(selected->access, info.decl->name)) {
-        error("E_SEMA_ACCESS", variable->location,
+        error("E_SEMA_ACCESS", location,
               "constructor of class '" + label + "' is not accessible here");
         return false;
     }
-    variable->constructor = selected->decl;
-
+    if (selected_out) *selected_out = selected->decl;
     if (!destructor_ok()) return false;
     return true;
 }
@@ -2679,6 +2694,12 @@ TypePtr Checker::check_expr(const ExprPtr& expr, TypePtr target) {
     case ExprKind::IncDec:
         expr->type = check_incdec(expr);
         return expr->type;
+    case ExprKind::New:
+        expr->type = check_new(expr);
+        return expr->type;
+    case ExprKind::Delete:
+        expr->type = check_delete(expr);
+        return expr->type;
     case ExprKind::InitList:
         error("E_SEMA_INIT_LIST_EXPR", expr->location,
               "initializer list is only valid in a declaration");
@@ -3605,6 +3626,86 @@ TypePtr Checker::check_incdec(const ExprPtr& expr) {
               "increment/decrement requires a numeric operand");
     }
     return type;
+}
+
+TypePtr Checker::check_new(const ExprPtr& expr) {
+    const SourceLocation& location = expr->location;
+    TypePtr target = resolve_type(expr->target_type, true);
+    expr->target_type = target;
+    if (!target || target->kind != TypeKind::Class) {
+        error("E_SEMA_NEW_TYPE", location,
+              "new requires a class type, got " + type_name(target));
+        return makePointer(makeClassType("<invalid>"));
+    }
+    if (target->is_const) {
+        error("E_SEMA_NEW_TYPE", location,
+              "new of a const class type is not supported; new returns a "
+              "non-const class pointer");
+        return makePointer(makeClassType(target->name));
+    }
+    auto class_it = classes_.find(target->name);
+    if (class_it == classes_.end() || !class_it->second.checked) {
+        error("E_SEMA_INCOMPLETE_TYPE", location,
+              "class '" + target->name + "' is incomplete");
+        return makePointer(makeClassType(target->name));
+    }
+    FunctionDeclPtr selected;
+    // `new C()` and `new C` both request default construction; only arguments
+    // written between the parentheses count as explicit constructor arguments.
+    const bool has_ctor_init = !expr->args.empty();
+    if (!check_class_construction(class_it->second, location, expr->args,
+                                  expr->arg_present, target->name, has_ctor_init,
+                                  &selected)) {
+        return makePointer(makeClassType(target->name));
+    }
+    expr->callee = selected;
+    return makePointer(makeClassType(target->name));
+}
+
+TypePtr Checker::check_delete(const ExprPtr& expr) {
+    const SourceLocation& location = expr->location;
+    if (!expr->lhs) {
+        error("E_SEMA_DELETE_TYPE", location, "delete requires a pointer operand");
+        return makeScalar(TypeKind::Void);
+    }
+    if (expr->lhs->kind == ExprKind::NullLiteral && !expr->lhs->null_value) {
+        // `delete nullptr` is a statically null delete; lowering turns it into
+        // a no-op. Checking the operand keeps the expression's type explicit.
+        expr->lhs->type = makeNullType();
+        return makeScalar(TypeKind::Void);
+    }
+    TypePtr operand = check_expr(expr->lhs);
+    if (!is_pointer(operand) || !operand->element ||
+        operand->element->kind != TypeKind::Class) {
+        error("E_SEMA_DELETE_TYPE", location,
+              "delete requires a pointer to a class type, got " +
+                  type_name(operand));
+        return makeScalar(TypeKind::Void);
+    }
+    auto class_it = classes_.find(operand->element->name);
+    if (class_it == classes_.end() || !class_it->second.checked) {
+        error("E_SEMA_INCOMPLETE_TYPE", location,
+              "class '" + operand->element->name + "' is incomplete");
+        return makeScalar(TypeKind::Void);
+    }
+    const ClassInfo& info = class_it->second;
+    if (info.decl && info.decl->has_base &&
+        !base_destructors_accessible_from_derived(info)) {
+        error("E_SEMA_ACCESS", location,
+              "a base destructor of class '" + operand->element->name +
+                  "' is not accessible from the derived class");
+        return makeScalar(TypeKind::Void);
+    }
+    // Deleting through a pointer requires an accessible destructor. A derived
+    // class without its own destructor reports the inherited destructor's
+    // access/owner here, which is the C++ rule for the implicit destructor.
+    if (info.has_dtor && info.dtor.decl &&
+        !access_allowed(info.dtor.access, info.dtor.owner_class)) {
+        error("E_SEMA_ACCESS", location,
+              "destructor of class '" + operand->element->name +
+                  "' is not accessible here");
+    }
+    return makeScalar(TypeKind::Void);
 }
 
 bool Checker::is_lvalue(const ExprPtr& expr) const {

@@ -82,13 +82,14 @@ M0 范围、命令和限制见 MVP.md
   RunCodeCLI run-jit-rcs（RCS1 loader + D37 JIT stage 2C；完整 M0 正例集可执行）
   RunCodeCLI check / run / load-rcs / verify-rcs / run-rcs / run-jit-rcs
   M0 类型检查与 AST 解释执行
-  M1A class/object 前端与 AST 解释执行；M1B class 后端 parity；M1C 继承/virtual 前端+AST 解释器；M1D-A 非虚继承后端；M1D-B1 virtual dispatch 后端
+  M1A class/object 前端与 AST 解释执行；M1B class 后端 parity；M1C 继承/virtual 前端+AST 解释器；M1D-A 非虚继承后端；M1D-B1 virtual dispatch 后端；M1D-B2a class heap new/delete
   M0 测试（298 回归 / 206 conformance；class 拒绝负例已退役至 M1A）
   M1A 测试（86 回归 / 44 conformance；见 M1.md）
   M1B class 后端 parity 测试（656 checks；interpreter/RCIF/D37/RCS1/VM/JIT/AOT）
   M1C 继承/virtual 测试（70 回归 / 37 conformance；前端+解释器）
   M1D-A 非虚继承后端测试（492 checks；19 cross-path cases）
   M1D-B1 virtual dispatch 后端测试（901 checks；36 cross-path cases；class-id dispatcher）
+  M1D-B2a class heap new/delete 测试（571 checks；21 cross-path cases；VM/JIT/AOT heap）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
   RCIF1 lowering 测试（3830 项断言；M0 唯一正例 fixture 101/101 可 emit-rcif）
   D37 后端测试（604 项断言；D17 当前全部发射 opcode 已映射）
@@ -106,7 +107,7 @@ M0 范围、命令和限制见 MVP.md
   固定数组越界按 language spec 属 UB；AOT 对静态数组类型做范围诊断，
   VM/JIT 只做 enclosing-cell 范围诊断，raw T* 无 extent 信息
   Runner 的 AOT 非 M0 功能
-  M1D-B2 new/delete、class arrays、class object globals/by-value、持久 class object；M1 后续模块/异常/模板
+  M1D-B2b class arrays/new[]/delete[]、class object globals/by-value/copy、完整 vtable/typeinfo；M1 后续模块/异常/模板
   Debugger 的实际功能
   C ABI / #cmd / 标准库
 ```
@@ -120,7 +121,7 @@ M0 范围、命令和限制见 MVP.md
 | `COMPILER.md` | 编译管线、前端、后端、AOT |
 | `RUNNER.md` | Supervisor/Worker、链接、JIT、缓存 |
 | `MVP.md` | M0 实现范围、命令、界限 |
-| `M1.md` | M1A/M1B/M1C/M1D-A/M1D-B1 class 前端、解释器与后端 parity |
+| `M1.md` | M1A/M1B/M1C/M1D-A/M1D-B1/M1D-B2a class 前端、解释器与后端 parity |
 | `M0-FREEZE.md` | M0 语言/验证面冻结与解冻规则 |
 | `M0-COVERAGE.md` | M0 规则覆盖审计 |
 | `PENDING.md` | 工具链未定项 |

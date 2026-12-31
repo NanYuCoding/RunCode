@@ -1683,6 +1683,66 @@ bool Lowerer::translate_block(const rcif::Function& source,
             if (!push_value(stack, instruction.type_ref, context)) return false;
             break;
         }
+        case rcif::Opcode::New: {
+            // M1D-B2a: D17 New carries the result pointer type in type_ref.
+            // D37 NEW_OBJECT takes the object type id in `a` and pushes its
+            // pointer; the object is a class/struct record.
+            if (!check_operands(instruction, {}, context)) return false;
+            if (instruction.type_ref == 0) {
+                return fail(context + ": NEW has no result pointer type id");
+            }
+            std::uint64_t pointee = 0;
+            if (!pointer_pointee(instruction.type_ref, pointee, context)) {
+                return false;
+            }
+            const rcif::TypeRecord* object = find_type(pointee);
+            if (object == nullptr ||
+                (object->kind != rcif::TypeKind::Class &&
+                 object->kind != rcif::TypeKind::Struct)) {
+                return fail(context + ": NEW object type id " +
+                            std::to_string(pointee) +
+                            " is not a class/struct type");
+            }
+            std::uint32_t a = 0;
+            if (!to_u32(pointee, "NEW object type id", a)) return false;
+            Layout layout;
+            if (!layout_of(pointee, layout)) return false;
+            emit(RCSOpcode::NEW_OBJECT, 0, 0, a, 0);
+            if (!push_value(stack, instruction.type_ref, context)) return false;
+            break;
+        }
+        case rcif::Opcode::Delete: {
+            // M1D-B2a: DELETE frees one object of the pointer's static class.
+            // The destructor chain was already emitted by the D17 lowering;
+            // null is a runtime no-op and a non-heap/stale pointer is rejected
+            // by each engine's allocation registry.
+            if (!check_operands(instruction, {}, context)) return false;
+            if (instruction.type_ref != 0) {
+                std::uint64_t pointee = 0;
+                if (!pointer_pointee(instruction.type_ref, pointee, context)) {
+                    return false;
+                }
+                const rcif::TypeRecord* object = find_type(pointee);
+                if (object == nullptr ||
+                    (object->kind != rcif::TypeKind::Class &&
+                     object->kind != rcif::TypeKind::Struct)) {
+                    return fail(context + ": DELETE pointee type id " +
+                                std::to_string(pointee) +
+                                " is not a class/struct type");
+                }
+            }
+            StackEntry value;
+            if (!pop_value(stack, value, context)) return false;
+            if (instruction.type_ref != 0 &&
+                value.type_id != instruction.type_ref) {
+                return fail(context + ": DELETE type_ref " +
+                            std::to_string(instruction.type_ref) +
+                            " disagrees with the operand type id " +
+                            std::to_string(value.type_id));
+            }
+            emit(RCSOpcode::DELETE, 0, 0, 0, 0);
+            break;
+        }
         default:
             return fail(context + ": D17 instruction " +
                         d17_opcode_name(instruction.opcode) +

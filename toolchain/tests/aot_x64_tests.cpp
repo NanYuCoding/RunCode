@@ -2568,8 +2568,10 @@ void test_unsupported_opcodes() {
         static_cast<std::uint16_t>(rcif::Opcode::CallMethod),
         static_cast<std::uint16_t>(rcif::Opcode::Land),
         static_cast<std::uint16_t>(rcif::Opcode::Lor),
-        static_cast<std::uint16_t>(rcif::Opcode::New),
-        static_cast<std::uint16_t>(rcif::Opcode::Delete),
+        // M1D-B2a implements NEW/DELETE; these two slots pin unknown D17
+        // opcodes still rejected as unsupported (same check count).
+        static_cast<std::uint16_t>(0x3F),
+        static_cast<std::uint16_t>(0x40),
         static_cast<std::uint16_t>(rcif::Opcode::Construct),
         static_cast<std::uint16_t>(rcif::Opcode::Destruct),
         static_cast<std::uint16_t>(rcif::Opcode::Copy),

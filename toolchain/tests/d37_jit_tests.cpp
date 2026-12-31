@@ -3789,9 +3789,11 @@ void test_hand_built_rejections() {
 
     // Unsupported opcodes: every explicitly unsupported instruction must be
     // rejected with E_D37_JIT_UNSUPPORTED, never executed or ignored.
+    // M1D-B2a implements NEW_OBJECT/DELETE; their two slots are replaced by
+    // the malformed-input cases below (same check count).
     const RCSOpcode unsupported[] = {
         RCSOpcode::CALL_METHOD,    RCSOpcode::CALL_VIRTUAL,
-        RCSOpcode::NEW_OBJECT,     RCSOpcode::NEW_ARRAY,
+        RCSOpcode::NEW_ARRAY,
         RCSOpcode::LOAD_FIELD,     RCSOpcode::STORE_FIELD,
         RCSOpcode::LOAD_ELEM,      RCSOpcode::STORE_ELEM,
         RCSOpcode::TEMP_ADDR,      RCSOpcode::LOAD_STATIC,
@@ -3799,8 +3801,7 @@ void test_hand_built_rejections() {
         RCSOpcode::STATIC_GUARD,   RCSOpcode::STATIC_DONE,
         RCSOpcode::STATIC_FAIL,    RCSOpcode::COPY,
         RCSOpcode::MOVE,           RCSOpcode::DESTROY,
-        RCSOpcode::CHECK_NULL,     RCSOpcode::DELETE,
-        RCSOpcode::SIZE_OF,
+        RCSOpcode::CHECK_NULL,     RCSOpcode::SIZE_OF,
     };
     for (RCSOpcode opcode : unsupported) {
         ModuleBuilder builder(0);
@@ -3820,6 +3821,32 @@ void test_hand_built_rejections() {
                       << ": got " << jit.result.error_code << ": "
                       << jit.result.error_message << '\n';
         }
+    }
+    {
+        // NEW_OBJECT with no class/struct object type id.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        builder.add_function(
+            {instr(RCSOpcode::NEW_OBJECT, 0, 0),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        reject_program(builder, rc::D37JIT::kErrBadType,
+                       "NEW_OBJECT without an object type");
+    }
+    {
+        // DELETE with no pointer operand.
+        ModuleBuilder builder(0);
+        const std::uint32_t int_type = builder.add_int_type();
+        builder.add_function(
+            {instr(RCSOpcode::DELETE),
+             instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
+                   int_type),
+             instr(RCSOpcode::RET, int_type, 0)},
+            int_type, 0, 0, 1, "main");
+        reject_program(builder, rc::D37JIT::kErrBadState,
+                       "DELETE without a pointer operand");
     }
 
     {

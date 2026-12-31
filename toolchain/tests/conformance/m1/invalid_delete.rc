@@ -1,2 +1,2 @@
-// expected: E_PARSE_UNSUPPORTED_OPERATOR
+// expected: E_SEMA_DELETE_TYPE
 int main() { int* p = nullptr; delete p; return 0; }
