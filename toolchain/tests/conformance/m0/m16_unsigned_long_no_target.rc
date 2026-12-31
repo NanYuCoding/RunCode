@@ -1,0 +1,3 @@
+// M16: without an unsigned long target the literal has no representable
+// signed type and must still be rejected.
+int main() { return 18446744073709551615 == 0 ? 0 : 1; }

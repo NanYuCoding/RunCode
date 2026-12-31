@@ -1,0 +1,7 @@
+// M16: a global initializer folds the full unsigned 64-bit bit pattern.
+unsigned long g = 18446744073709551615;
+unsigned long h = 0xFFFFFFFFFFFFFFFF;
+
+int main() {
+    return (g == h && (g >> 63) == 1) ? 0 : 1;
+}

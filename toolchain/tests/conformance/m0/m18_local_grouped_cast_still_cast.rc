@@ -1,0 +1,7 @@
+// M18: without an initializer, a parenthesized type followed by a name
+// stays a cast expression statement.
+int main() {
+    int x = 3;
+    (int)x;
+    return x == 3 ? 0 : 1;
+}
