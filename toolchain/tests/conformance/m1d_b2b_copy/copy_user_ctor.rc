@@ -1,0 +1,25 @@
+// expected: run
+int copy_calls;
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        C(const C& other) : x(other.x + 100) {
+            copy_calls = copy_calls + 1;
+        }
+        int get() const { return x; }
+    }
+}
+int main() {
+    C a(5);
+    C b = a;
+    C c(a);
+    if (b.get() != 105) { return 1; }
+    if (c.get() != 105) { return 2; }
+    if (copy_calls != 2) { return 3; }
+    C d(0);
+    d = a;
+    if (d.get() != 5) { return 4; }
+    if (copy_calls != 2) { return 5; }
+    return 0;
+}

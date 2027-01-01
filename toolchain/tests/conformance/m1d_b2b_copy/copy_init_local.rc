@@ -1,0 +1,21 @@
+// expected: run
+class C {
+    int x;
+    int y;
+    public {
+        C() : x(1), y(2) { }
+        int getx() const { return x; }
+        int gety() const { return y; }
+        void setx(int v) { x = v; }
+    }
+}
+int main() {
+    C a;
+    C b = a;
+    a.setx(9);
+    if (b.getx() != 1) { return 1; }
+    if (b.gety() != 2) { return 2; }
+    b.setx(7);
+    if (a.getx() != 9) { return 3; }
+    return 0;
+}

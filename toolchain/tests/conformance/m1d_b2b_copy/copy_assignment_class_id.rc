@@ -1,0 +1,29 @@
+// expected: run
+class B {
+    int x;
+    public {
+        B() : x(1) { }
+        virtual int f() const { return 1; }
+        int getx() const { return x; }
+        void setx(int v) { x = v; }
+    }
+}
+class D : public B {
+    int y;
+    public {
+        D() : y(2) { }
+        int f() const override { return 2; }
+        int gety() const { return y; }
+    }
+}
+int main() {
+    D d;
+    B other;
+    other.setx(7);
+    B& r = d;
+    r = other;
+    if (r.f() != 2) { return 1; }
+    if (d.gety() != 2) { return 2; }
+    if (r.getx() != 7) { return 3; }
+    return 0;
+}

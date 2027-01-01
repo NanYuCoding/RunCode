@@ -545,20 +545,24 @@ int run_unit_cases() {
         {"class_reference_init_rejected",
          "class C { int x; } int main() { C& r = 1; return 0; }", false, 0,
          "E_SEMA_REFERENCE_BIND"},
-        {"class_copy_init_rejected",
-         "class C { int x; } int main() { C c; C d = c; return 0; }", false, 0,
+        // M1D-B2b accepts same-type local class copy initialization and
+        // assignment. These three cases now pin the still-rejected neighbors:
+        // whole class-array copy initialization, different-type/slicing copy
+        // initialization and whole class-array assignment.
+        {"class_array_copy_init_rejected",
+         "class C { int x; } int main() { C[2] a = { }; return 0; }", false, 0,
          "E_SEMA_CLASS_INIT"},
-        {"class_copy_ctor_rejected",
-         "class C { int x; public { C(int v) : x(v) { } } } "
-         "int main() { C c(1); C d(c); return 0; }",
-         false, 0, "E_SEMA_CLASS_COPY"},
+        {"class_slicing_copy_init_rejected",
+         "class B { int x; } class D : public B { int y; } "
+         "int main() { D d; B b = d; return 0; }",
+         false, 0, "E_SEMA_CLASS_INIT"},
         {"class_copy_argument_rejected",
          "class C { int x; public { C(int v) : x(v) { } } } class D { public { "
          "void f(int x) { } } } int main() { C c(1); D d; d.f(c); return 0; }",
          false, 0, "E_SEMA_CLASS_COPY"},
-        {"class_assignment_rejected",
-         "class C { int x; } int main() { C c; C d; d = c; return 0; }", false, 0,
-         "E_SEMA_CLASS_ASSIGN"},
+        {"class_array_assignment_rejected",
+         "class C { int x; } int main() { C[2] a; C[2] b; b = a; return 0; }",
+         false, 0, "E_SEMA_CLASS_ASSIGN"},
         {"class_pointer_bad_init_rejected",
          "class C { int x; } int main() { C c; C* p = c; return 0; }", false, 0,
          "E_SEMA_INITIALIZER_TYPE"},
