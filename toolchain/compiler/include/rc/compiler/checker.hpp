@@ -126,6 +126,36 @@ private:
     bool check_class_array_field_initializer(const Field& field,
                                              const ExprPtr& value,
                                              const SourceLocation& location);
+    // M1D-B3 aggregate designators. Resolve one initializer list's `[index]`
+    // designators against an array of `element_count` elements (negative means
+    // "infer the bound"), filling every designator's target_index and the
+    // per-element supplied flags. Positional elements are accepted only before
+    // the first designated element.
+    bool resolve_array_initializer_designators(
+        const ExprPtr& init, int64_t element_count, const std::string& label,
+        std::vector<bool>* supplied, int64_t* required_size);
+    // The inferred bound of an unknown-size array initializer (the largest
+    // selected element index plus one, including positional progression).
+    bool initializer_array_bound(const ExprPtr& init, int64_t& bound);
+    // Resolve `.field` designators against a struct's field vector. Positional
+    // elements are accepted only before the first designated element; `.base`
+    // and chained/invalid designators are diagnosed here.
+    bool resolve_struct_initializer_designators(
+        const TypePtr& struct_type, const ExprPtr& init,
+        const std::vector<Field>& fields);
+    // M1D-B2b/M1D-B3: validate a direct class-array variable's aggregate
+    // initializer (same-type class values copy/move-construct, omitted
+    // elements default-construct; global supplied sources must already be
+    // constructed in module order).
+    bool check_class_array_variable_initializer(
+        const TypePtr& type, const ExprPtr& init, const std::string& label,
+        bool global, ClassInfo& info);
+    // Abstract-class and accessible-destructor preconditions for constructing
+    // any object of a class (used when no default constructor is required, for
+    // example a class array whose every element is supplied by copy/move).
+    bool check_class_construction_preconditions(
+        const ClassInfo& info, const SourceLocation& location,
+        const std::string& label);
     // Validate implicit copy/move construction and assignment of a struct (or
     // a nested struct/array field) whose class fields may declare user copy,
     // move and assignment operators.

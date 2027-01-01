@@ -1,0 +1,15 @@
+class C {
+    int id;
+    public {
+        C() : id(0) { }
+        C(int v) : id(v) { }
+        C(const C& o) : id(o.id + 10) { }
+        ~C() { print(100 + id); }
+    }
+}
+C g1(1);
+C g2(2);
+C[3] ga = { [2] = g2, [0] = g1 };
+int main() {
+    return 0;
+}

@@ -1,0 +1,3 @@
+class C { int x; public { C() : x(1) { } } }
+struct S { C a[2]; }
+int main() { C c; S s = { .a = { [0] = { 1 } } }; return 0; }

@@ -3,6 +3,6 @@ class C {
 }
 
 int main() {
-    C[2] a = { };
+    C[2] a = { {} };
     return 0;
 }

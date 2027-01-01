@@ -801,7 +801,7 @@ int main(int argc, char** argv) {
          "E_SEMA_ASSIGN_CONST"},
         // Whole class-array copy initialization/assignment stays rejected.
         {"m1dbc_class_array_init_rejected",
-         R"RC(class C { int x; } int main() { C[2] a = { }; return 0; })RC",
+         R"RC(class C { int x; } int main() { C[2] a = { {} }; return 0; })RC",
          "E_SEMA_CLASS_INIT"},
         {"m1dbc_class_array_assign_rejected",
          R"RC(class C { int x; public { C() : x(1) { } } } int main() { C[2] a; C[2] b; b = a; return 0; })RC",

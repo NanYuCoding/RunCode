@@ -1,0 +1,26 @@
+int copies;
+class C {
+    int x;
+    public {
+        C() : x(1) { }
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 10) { copies = copies + 1; }
+        C(C&& o) : x(o.x + 100) { o.x = -1; }
+        int get() const { return x; }
+    }
+}
+struct S { C a; int y; C[2] arr; }
+S makeS() {
+    C c(3);
+    S s = { .arr = { [1] = c }, .y = 5, .a = c };
+    return s;
+}
+int takeS(S s) {
+    return s.a.get() + s.arr[1].get() + s.y;
+}
+int main() {
+    S s = makeS();
+    if (s.a.get() < 13 || s.arr[1].get() < 13 || s.y != 5) { return 1; }
+    if (takeS(s) < 31) { return 2; }
+    return 0;
+}

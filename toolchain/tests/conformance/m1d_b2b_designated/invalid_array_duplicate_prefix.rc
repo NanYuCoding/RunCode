@@ -1,0 +1,1 @@
+int main() { int[3] a = { 1, [0] = 2 }; return 0; }

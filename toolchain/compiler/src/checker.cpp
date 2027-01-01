@@ -1047,10 +1047,11 @@ bool Checker::check_class_array_field_initializer(
                   "values");
         return false;
     }
-    if (static_cast<int64_t>(value->args.size()) > field.type->array_size) {
-        error("E_SEMA_INIT_TOO_MANY", value->location,
-              "too many elements in initializer for class array field '" +
-                  field.name + "'");
+    std::vector<bool> supplied;
+    int64_t required = 0;
+    if (!resolve_array_initializer_designators(
+            value, field.type->array_size,
+            "class array field '" + field.name + "'", &supplied, &required)) {
         return false;
     }
     for (std::size_t i = 0; i < value->args.size(); ++i) {
@@ -1145,11 +1146,301 @@ bool Checker::check_class_array_field_initializer(
         item->value_copy_source_const = source_const;
         item->value_copy_source_rvalue = source_rvalue;
     }
-    if (static_cast<int64_t>(value->args.size()) <
-        field.type->array_size) {
-        check_default_construction(
-            element, value->location,
-            "omitted element of class array field '" + field.name + "'");
+    for (int64_t k = 0; k < field.type->array_size; ++k) {
+        if (k < static_cast<int64_t>(supplied.size()) && supplied[k]) continue;
+        if (!check_default_construction(
+                element, value->location,
+                "omitted element of class array field '" + field.name + "'")) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Checker::resolve_array_initializer_designators(
+    const ExprPtr& init, int64_t element_count, const std::string& label,
+    std::vector<bool>* supplied, int64_t* required_size) {
+    if (required_size) *required_size = 0;
+    if (!init || init->kind != ExprKind::InitList) return false;
+    while (init->designators.size() < init->args.size()) {
+        init->designators.push_back(InitDesignator{});
+    }
+    if (init->designators.size() > init->args.size()) {
+        init->designators.resize(init->args.size());
+    }
+    std::vector<bool> selected;
+    int64_t next_positional = 0;
+    int64_t max_target = -1;
+    bool seen_designator = false;
+    for (std::size_t i = 0; i < init->args.size(); ++i) {
+        InitDesignator& designator = init->designators[i];
+        int64_t target = -1;
+        switch (designator.kind) {
+        case InitDesignator::Kind::Positional:
+            if (seen_designator) {
+                error("E_SEMA_DESIGNATOR_MIX", designator.location,
+                      "positional initializer elements cannot follow a "
+                      "designated element in " + label);
+                return false;
+            }
+            target = next_positional++;
+            break;
+        case InitDesignator::Kind::Field:
+            error("E_SEMA_DESIGNATOR_TARGET", designator.location,
+                  "field designator '." + designator.field +
+                      "' cannot initialize an array element in " + label);
+            return false;
+        case InitDesignator::Kind::Index: {
+            seen_designator = true;
+            if (!designator.index_resolved) {
+                TypePtr index_type = check_expr(designator.index);
+                if (!index_type || !is_integer(index_type) ||
+                    is_bool(index_type)) {
+                    error("E_SEMA_DESIGNATOR_INDEX", designator.location,
+                          "array designator index must be an integer "
+                          "constant expression in " + label);
+                    return false;
+                }
+                int64_t value = 0;
+                if (!const_int_value(designator.index, value)) {
+                    error("E_SEMA_DESIGNATOR_INDEX", designator.location,
+                          "array designator index is not a compile-time "
+                          "constant expression in " + label);
+                    return false;
+                }
+                designator.index_value = value;
+                designator.index_resolved = true;
+            }
+            target = designator.index_value;
+            if (target < 0) {
+                error("E_SEMA_DESIGNATOR_RANGE", designator.location,
+                      "negative array designator index " +
+                          std::to_string(target) + " in " + label);
+                return false;
+            }
+            break;
+        }
+        }
+        if (target < 0) {
+            error("E_SEMA_DESIGNATOR_RANGE", designator.location,
+                  "invalid array designator in " + label);
+            return false;
+        }
+        if (element_count >= 0 && target >= element_count) {
+            if (designator.kind == InitDesignator::Kind::Positional) {
+                error("E_SEMA_INIT_TOO_MANY", init->location,
+                      "too many elements in " + label);
+            } else {
+                error("E_SEMA_DESIGNATOR_RANGE", designator.location,
+                      "array designator index " + std::to_string(target) +
+                          " is out of range for " + label);
+            }
+            return false;
+        }
+        if (static_cast<int64_t>(selected.size()) <= target) {
+            selected.resize(static_cast<std::size_t>(target) + 1, false);
+        }
+        if (selected[static_cast<std::size_t>(target)]) {
+            error("E_SEMA_DESIGNATOR_DUPLICATE", designator.location,
+                  "duplicate array designator index " +
+                      std::to_string(target) + " in " + label);
+            return false;
+        }
+        selected[static_cast<std::size_t>(target)] = true;
+        designator.target_index = target;
+        if (target > max_target) max_target = target;
+    }
+    if (element_count >= 0) {
+        selected.resize(static_cast<std::size_t>(element_count), false);
+    }
+    if (supplied) *supplied = selected;
+    if (required_size) *required_size = max_target + 1;
+    return true;
+}
+
+bool Checker::initializer_array_bound(const ExprPtr& init, int64_t& bound) {
+    bool ok = resolve_array_initializer_designators(
+        init, -1, "array initializer", nullptr, &bound);
+    return ok;
+}
+
+bool Checker::resolve_struct_initializer_designators(
+    const TypePtr& struct_type, const ExprPtr& init,
+    const std::vector<Field>& fields) {
+    if (!init || init->kind != ExprKind::InitList) return false;
+    const std::string label =
+        "struct '" + (struct_type ? struct_type->name : std::string("?")) + "'";
+    while (init->designators.size() < init->args.size()) {
+        init->designators.push_back(InitDesignator{});
+    }
+    if (init->designators.size() > init->args.size()) {
+        init->designators.resize(init->args.size());
+    }
+    std::vector<bool> selected(fields.size(), false);
+    int64_t next_positional = 0;
+    bool seen_designator = false;
+    for (std::size_t i = 0; i < init->args.size(); ++i) {
+        InitDesignator& designator = init->designators[i];
+        int64_t target = -1;
+        switch (designator.kind) {
+        case InitDesignator::Kind::Positional:
+            if (seen_designator) {
+                error("E_SEMA_DESIGNATOR_MIX", designator.location,
+                      "positional initializer elements cannot follow a "
+                      "designated element in " + label);
+                return false;
+            }
+            target = next_positional++;
+            break;
+        case InitDesignator::Kind::Index:
+            error("E_SEMA_DESIGNATOR_TARGET", designator.location,
+                  "array index designator cannot initialize a field of " +
+                      label);
+            return false;
+        case InitDesignator::Kind::Field: {
+            seen_designator = true;
+            for (std::size_t j = 0; j < fields.size(); ++j) {
+                if (fields[j].name == designator.field) {
+                    target = static_cast<int64_t>(j);
+                    break;
+                }
+            }
+            if (target < 0) {
+                if (designator.field == "base") {
+                    error("E_SEMA_DESIGNATOR_BASE", designator.location,
+                          "designated initialization of a base subobject "
+                          "('.base = ...') is not supported in " + label);
+                } else {
+                    error("E_SEMA_DESIGNATOR_UNKNOWN", designator.location,
+                          "unknown field '." + designator.field +
+                              "' in " + label);
+                }
+                return false;
+            }
+            break;
+        }
+        }
+        if (target < 0 || target >= static_cast<int64_t>(fields.size())) {
+            if (designator.kind == InitDesignator::Kind::Positional) {
+                error("E_SEMA_INIT_TOO_MANY", init->location,
+                      "too many fields in initializer for " + label);
+            } else {
+                error("E_SEMA_DESIGNATOR_RANGE", designator.location,
+                      "designated field index is out of range in " + label);
+            }
+            return false;
+        }
+        if (selected[static_cast<std::size_t>(target)]) {
+            error("E_SEMA_DESIGNATOR_DUPLICATE", designator.location,
+                  "duplicate initializer for field '" +
+                      fields[static_cast<std::size_t>(target)].name + "' in " +
+                      label);
+            return false;
+        }
+        selected[static_cast<std::size_t>(target)] = true;
+        designator.target_index = target;
+    }
+    return true;
+}
+
+bool Checker::check_class_array_variable_initializer(
+    const TypePtr& type, const ExprPtr& init, const std::string& label,
+    bool global, ClassInfo& info) {
+    if (!init || init->kind != ExprKind::InitList) {
+        error("E_SEMA_CLASS_INIT", init ? init->location : SourceLocation{},
+              "class array '" + label +
+                  "' must be initialized with an initializer list or "
+                  "default-constructed without an initializer");
+        return false;
+    }
+    if (!is_class_object_array(type) || !type->element) {
+        error("E_SEMA_CLASS_INIT", init->location,
+              "class array '" + label + "' has no class element type");
+        return false;
+    }
+    if (!resolve_array_initializer_designators(init, type->array_size, label,
+                                              nullptr, nullptr)) {
+        return false;
+    }
+    const TypePtr& element = type->element;
+    for (std::size_t i = 0; i < init->args.size(); ++i) {
+        const ExprPtr& item = init->args[i];
+        if (!item ||
+            (item->kind == ExprKind::NullLiteral && item->null_value) ||
+            item->kind == ExprKind::InitList) {
+            error("E_SEMA_CLASS_INIT",
+                  item ? item->location : init->location,
+                  "class array '" + label +
+                      "' element requires a class '" + element->name +
+                      "' value");
+            return false;
+        }
+        TypePtr actual = check_expr(item, element);
+        TypePtr source = strip_reference(actual);
+        if (!source || source->kind != TypeKind::Class ||
+            source->name != element->name) {
+            error("E_SEMA_INITIALIZER_TYPE", item->location,
+                  "class array '" + label + "' requires a class '" +
+                      element->name + "' value");
+            return false;
+        }
+        if (global && !global_copy_source_constructed(item)) {
+            error("E_SEMA_CLASS_INIT", item->location,
+                  "global class array '" + label +
+                      "' requires every supplied element source to be already "
+                      "constructed: a previously declared module-scope class "
+                      "object, its field or class-array element, or a "
+                      "class-returning call temporary");
+            return false;
+        }
+        FunctionDeclPtr selected;
+        bool source_const = false;
+        bool source_rvalue = false;
+        if (!choose_class_copy_constructor(info, item, label, item->location,
+                                           &selected, &source_const,
+                                           &source_rvalue)) {
+            return false;
+        }
+        item->class_copy_checked = true;
+        item->class_copy_ctor = selected;
+        item->class_copy_source_const = source_const;
+        item->class_copy_rvalue = source_rvalue;
+        item->value_copy_source_checked = true;
+        item->value_copy_source_const = source_const;
+        item->value_copy_source_rvalue = source_rvalue;
+    }
+    return true;
+}
+
+bool Checker::check_class_construction_preconditions(
+    const ClassInfo& info, const SourceLocation& location,
+    const std::string& label) {
+    if (info.decl && info.decl->is_abstract) {
+        error("E_SEMA_ABSTRACT_CLASS", location,
+              "cannot instantiate abstract class '" + label + "'");
+        return false;
+    }
+    if (info.decl && info.decl->has_base) {
+        if (!base_destructors_accessible_from_derived(info)) {
+            error("E_SEMA_ACCESS", location,
+                  "a base destructor of class '" + label +
+                      "' is not accessible from the derived class");
+            return false;
+        }
+        if (info.decl->dtor &&
+            !access_allowed(info.decl->dtor->access, info.decl->name)) {
+            error("E_SEMA_ACCESS", location,
+                  "destructor of class '" + label +
+                      "' is not accessible here");
+            return false;
+        }
+        return true;
+    }
+    if (info.has_dtor &&
+        !access_allowed(info.dtor.access, info.decl->name)) {
+        error("E_SEMA_ACCESS", location,
+              "destructor of class '" + label + "' is not accessible here");
+        return false;
     }
     return true;
 }
@@ -4276,7 +4567,9 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
                   "array type requires a known size or an initializer list");
             return;
         }
-        type->array_size = static_cast<int64_t>(variable->init->args.size());
+        int64_t bound = 0;
+        if (!initializer_array_bound(variable->init, bound)) return;
+        type->array_size = bound;
         type->is_complete = true;
     }
 
@@ -4408,13 +4701,6 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
                       variable->name);
             return;
         }
-        if (variable->init) {
-            error("E_SEMA_CLASS_INIT", variable->location,
-                  "class arrays cannot be copy-initialized with '=': " +
-                      variable->name + " (use '" + type->element->name +
-                      "[N] name;' and construct each element implicitly)");
-            return;
-        }
         auto class_it = classes_.find(type->element->name);
         if (class_it == classes_.end() || !class_it->second.checked) {
             error("E_SEMA_INCOMPLETE_TYPE", variable->location,
@@ -4427,8 +4713,37 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
                   "global name conflicts with another symbol: " + variable->name);
             return;
         }
-        if (!check_constructor_call(class_it->second, variable,
-                                    type->element->name)) {
+        if (variable->init) {
+            if (variable->init->kind != ExprKind::InitList) {
+                error("E_SEMA_CLASS_INIT", variable->location,
+                      "class array '" + variable->name +
+                          "' must be initialized with an aggregate "
+                          "initializer list");
+                return;
+            }
+            const bool has_omitted =
+                static_cast<int64_t>(variable->init->args.size()) <
+                type->array_size;
+            if (has_omitted) {
+                if (!check_constructor_call(class_it->second, variable,
+                                            type->element->name)) {
+                    return;
+                }
+            } else {
+                if (!check_class_construction_preconditions(
+                        class_it->second, variable->location,
+                        type->element->name)) {
+                    return;
+                }
+                variable->constructor.reset();
+            }
+            if (!check_class_array_variable_initializer(
+                    type, variable->init, variable->name, true,
+                    class_it->second)) {
+                return;
+            }
+        } else if (!check_constructor_call(class_it->second, variable,
+                                            type->element->name)) {
             return;
         }
         variable->is_const =
@@ -5433,7 +5748,9 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
                   "array type requires a known size or an initializer list");
             return;
         }
-        type->array_size = static_cast<int64_t>(decl->init->args.size());
+        int64_t bound = 0;
+        if (!initializer_array_bound(decl->init, bound)) return;
+        type->array_size = bound;
         type->is_complete = true;
     }
 
@@ -5574,21 +5891,43 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
                   "class arrays do not take constructor arguments: " + decl->name);
             return;
         }
-        if (decl->init) {
-            error("E_SEMA_CLASS_INIT", decl->location,
-                  "class arrays cannot be copy-initialized with '=': " +
-                      decl->name + " (use '" + type->element->name +
-                      "[N] name;' and construct each element implicitly)");
-            return;
-        }
         auto class_it = classes_.find(type->element->name);
         if (class_it == classes_.end() || !class_it->second.checked) {
             error("E_SEMA_INCOMPLETE_TYPE", decl->location,
                   "class '" + type->element->name + "' is incomplete");
             return;
         }
-        if (!check_constructor_call(class_it->second, decl,
-                                    type->element->name)) {
+        if (decl->init) {
+            if (decl->init->kind != ExprKind::InitList) {
+                error("E_SEMA_CLASS_INIT", decl->location,
+                      "class array '" + decl->name +
+                          "' must be initialized with an aggregate "
+                          "initializer list");
+                return;
+            }
+            const bool has_omitted =
+                static_cast<int64_t>(decl->init->args.size()) <
+                type->array_size;
+            if (has_omitted) {
+                if (!check_constructor_call(class_it->second, decl,
+                                            type->element->name)) {
+                    return;
+                }
+            } else {
+                if (!check_class_construction_preconditions(
+                        class_it->second, decl->location,
+                        type->element->name)) {
+                    return;
+                }
+                decl->constructor.reset();
+            }
+            if (!check_class_array_variable_initializer(
+                    type, decl->init, decl->name, false,
+                    class_it->second)) {
+                return;
+            }
+        } else if (!check_constructor_call(class_it->second, decl,
+                                            type->element->name)) {
             return;
         }
         decl->is_const =
@@ -5696,38 +6035,90 @@ void Checker::check_initializer(TypePtr type, ExprPtr init) {
                       "array size is unknown");
                 return;
             }
-            if (static_cast<int64_t>(init->args.size()) >
-                array_type->array_size) {
-                error("E_SEMA_INIT_TOO_MANY", init->location,
-                      "too many elements in array initializer");
+            std::vector<bool> supplied;
+            int64_t required = 0;
+            if (!resolve_array_initializer_designators(
+                    init, array_type->array_size, "array initializer",
+                    &supplied, &required)) {
+                return;
             }
-            for (const ExprPtr& element : init->args) {
-                check_initializer(array_type->element, element);
+            const TypePtr& element_type = array_type->element;
+            for (std::size_t i = 0; i < init->args.size(); ++i) {
+                const ExprPtr& item = init->args[i];
+                if (element_type &&
+                    element_type->kind == TypeKind::Class) {
+                    if (!item ||
+                        (item->kind == ExprKind::NullLiteral &&
+                         item->null_value) ||
+                        item->kind == ExprKind::InitList) {
+                        error("E_SEMA_CLASS_INIT",
+                              item ? item->location : init->location,
+                              "class array element requires a class '" +
+                                  element_type->name + "' value");
+                        return;
+                    }
+                    TypePtr actual = check_expr(item, element_type);
+                    TypePtr source = strip_reference(actual);
+                    if (!source || source->kind != TypeKind::Class ||
+                        source->name != element_type->name) {
+                        error("E_SEMA_INITIALIZER_TYPE", item->location,
+                              "class array element requires a class '" +
+                                  element_type->name + "' value");
+                        return;
+                    }
+                    auto class_it = classes_.find(element_type->name);
+                    if (class_it == classes_.end() ||
+                        !class_it->second.decl ||
+                        !class_it->second.checked) {
+                        error("E_SEMA_INCOMPLETE_TYPE", item->location,
+                              "class array element has an incomplete class "
+                              "type '" + element_type->name + "'");
+                        return;
+                    }
+                    FunctionDeclPtr selected;
+                    bool source_const = false;
+                    bool source_rvalue = false;
+                    if (!choose_class_copy_constructor(
+                            class_it->second, item, element_type->name,
+                            item->location, &selected, &source_const,
+                            &source_rvalue)) {
+                        return;
+                    }
+                    item->class_copy_checked = true;
+                    item->class_copy_ctor = selected;
+                    item->class_copy_source_const = source_const;
+                    item->class_copy_rvalue = source_rvalue;
+                    item->value_copy_source_checked = true;
+                    item->value_copy_source_const = source_const;
+                    item->value_copy_source_rvalue = source_rvalue;
+                } else {
+                    check_initializer(element_type, item);
+                }
             }
             // M1D-B2b: omitted array elements of a struct type that stores
             // class objects by value are default-constructed; every omitted
             // element needs the accessible class default constructor.
-            const TypePtr& element_type = array_type->element;
-            if (element_type && element_type->kind == TypeKind::Class &&
-                static_cast<int64_t>(init->args.size()) <
-                    array_type->array_size) {
-                // Class-array struct fields take the dedicated
-                // class_array_field_initializer path; this covers any other
-                // omitted class element: it default-constructs.
-                check_default_construction(
-                    element_type, init->location,
-                    "omitted class array element of type '" +
-                        element_type->name + "'");
-            }
-            if (element_type && element_type->kind != TypeKind::Class &&
-                element_type->kind != TypeKind::Array &&
-                type_contains_class_field(element_type) &&
-                static_cast<int64_t>(init->args.size()) <
-                    array_type->array_size) {
-                check_default_construction(
-                    element_type, init->location,
-                    "omitted array element of struct type '" +
-                        element_type->name + "'");
+            for (int64_t k = 0; k < array_type->array_size; ++k) {
+                if (k < static_cast<int64_t>(supplied.size()) && supplied[k]) {
+                    continue;
+                }
+                if (element_type && element_type->kind == TypeKind::Class) {
+                    if (!check_default_construction(
+                            element_type, init->location,
+                            "omitted class array element of type '" +
+                                element_type->name + "'")) {
+                        return;
+                    }
+                } else if (element_type &&
+                           element_type->kind != TypeKind::Array &&
+                           type_contains_class_field(element_type)) {
+                    if (!check_default_construction(
+                            element_type, init->location,
+                            "omitted array element of struct type '" +
+                                element_type->name + "'")) {
+                        return;
+                    }
+                }
             }
             return;
         }
@@ -5739,35 +6130,52 @@ void Checker::check_initializer(TypePtr type, ExprPtr init) {
                 return;
             }
             const std::vector<Field>& fields = it->second->fields;
-            if (init->args.size() > fields.size()) {
-                error("E_SEMA_INIT_TOO_MANY", init->location,
-                      "too many fields in struct initializer");
+            if (!resolve_struct_initializer_designators(type, init, fields)) {
+                return;
             }
+            std::vector<bool> supplied(fields.size(), false);
             for (std::size_t i = 0; i < init->args.size(); ++i) {
-                if (fields[i].type &&
-                    fields[i].type->kind == TypeKind::Class) {
+                const int64_t target = init->designators[i].target_index;
+                if (target < 0 ||
+                    target >= static_cast<int64_t>(fields.size())) {
+                    error("E_SEMA_DESIGNATOR_RANGE", init->location,
+                          "initializer target is out of range for struct '" +
+                              type->name + "'");
+                    return;
+                }
+                const std::size_t index = static_cast<std::size_t>(target);
+                supplied[index] = true;
+                if (fields[index].type &&
+                    fields[index].type->kind == TypeKind::Class) {
                     // M1D-B2b: a supplied class field is copy/move-constructed
                     // from the same-type value; no default constructor runs.
-                    check_class_field_initializer(fields[i], init->args[i],
-                                                  init->location);
-                } else if (fields[i].type &&
-                           is_class_object_array(fields[i].type)) {
+                    if (!check_class_field_initializer(
+                            fields[index], init->args[i], init->location)) {
+                        return;
+                    }
+                } else if (fields[index].type &&
+                           is_class_object_array(fields[index].type)) {
                     // M1D-B2b: a supplied class-array field is a nested
                     // initializer list whose elements copy/move-construct;
                     // omitted elements default-construct.
-                    check_class_array_field_initializer(
-                        fields[i], init->args[i], init->location);
+                    if (!check_class_array_field_initializer(
+                            fields[index], init->args[i], init->location)) {
+                        return;
+                    }
                 } else {
-                    check_initializer(fields[i].type, init->args[i]);
+                    check_initializer(fields[index].type, init->args[i]);
                 }
             }
-            for (std::size_t i = init->args.size(); i < fields.size(); ++i) {
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                if (supplied[i]) continue;
                 if (fields[i].type &&
                     type_contains_class_field(fields[i].type)) {
-                    check_default_construction(
-                        fields[i].type, init->location,
-                        "omitted field '" + fields[i].name + "' of struct '" +
-                            type->name + "'");
+                    if (!check_default_construction(
+                            fields[i].type, init->location,
+                            "omitted field '" + fields[i].name +
+                                "' of struct '" + type->name + "'")) {
+                        return;
+                    }
                 }
             }
             return;
@@ -8067,7 +8475,9 @@ bool Checker::infer_auto(TypePtr declared, ExprPtr initializer, TypePtr& inferre
                   "array; M0 supports only one-dimensional arrays");
             return false;
         }
-        TypePtr result = makeArray(element, static_cast<int64_t>(initializer->args.size()));
+        int64_t bound = 0;
+        if (!initializer_array_bound(initializer, bound)) return false;
+        TypePtr result = makeArray(element, bound);
         result->is_const = declared->is_const;
         if (declared->element->is_const) {
             result->element = std::make_shared<Type>(*result->element);

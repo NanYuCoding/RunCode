@@ -1,0 +1,20 @@
+int defs;
+int copies;
+int moves;
+class C {
+    int x;
+    public {
+        C() : x(1) { defs = defs + 1; }
+        C(int v) : x(v) { defs = defs + 1; }
+        C(const C& o) : x(o.x + 10) { copies = copies + 1; }
+        C(C&& o) : x(o.x + 100) { o.x = -1; moves = moves + 1; }
+        int get() const { return x; }
+    }
+}
+C g(3);
+C[3] ga = { [2] = g, [0] = g };
+int main() {
+    if (g.get() != 3 || ga[0].get() != 13 || ga[1].get() != 1 || ga[2].get() != 13) { return 1; }
+    if (defs != 2 || copies != 2 || moves != 0) { return 2; }
+    return 0;
+}

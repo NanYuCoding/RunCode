@@ -1,0 +1,27 @@
+int defs;
+int copies;
+int moves;
+class C {
+    int x;
+    public {
+        C() : x(1) { defs = defs + 1; }
+        C(int v) : x(v) { defs = defs + 1; }
+        C(const C& o) : x(o.x + 10) { copies = copies + 1; }
+        C(C&& o) : x(o.x + 100) { o.x = -1; moves = moves + 1; }
+        int get() const { return x; }
+    }
+}
+struct S { C a; int y; C[2] arr; }
+C makeC() {
+    C c(7);
+    return c;
+}
+int main() {
+    defs = 0;
+    copies = 0;
+    moves = 0;
+    S s = { .arr = { [0] = makeC() }, .y = 3, .a = makeC() };
+    if (defs != 3 || copies != 0 || moves < 4) { return 1; }
+    if (s.a.get() < 107 || s.arr[0].get() < 107 || s.arr[1].get() != 1 || s.y != 3) { return 2; }
+    return 0;
+}

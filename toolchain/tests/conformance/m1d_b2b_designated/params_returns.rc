@@ -1,0 +1,17 @@
+struct P { int x; int y; int z; }
+P makeP() {
+    P p = { .z = 3, .x = 1 };
+    return p;
+}
+int takeP(P p) {
+    return p.x + p.y + p.z;
+}
+int main() {
+    P p = makeP();
+    if (takeP(p) != 4) { return 1; }
+    P q = { .y = 2 };
+    if (takeP(q) != 2) { return 2; }
+    P r = { 5, .z = 7 };
+    if (takeP(r) != 12) { return 3; }
+    return 0;
+}
