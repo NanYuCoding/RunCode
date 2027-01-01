@@ -1,0 +1,4 @@
+// expected: E_SEMA_CLASS_INIT
+class B { int x; }
+class D : public B { int y; }
+int main() { D d; B b = d; return 0; }

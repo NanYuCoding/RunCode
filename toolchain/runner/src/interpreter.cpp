@@ -534,6 +534,13 @@ struct Interpreter::Impl {
                                    const Cell* object = nullptr) const;
     std::vector<FunctionDeclPtr> destructor_chain(const std::string& class_name) const;
     const std::vector<Field>& class_fields(const ClassDeclPtr& decl) const;
+    // M1D-B2b: implicit memberwise class copy (copy initialization and copy
+    // assignment). `type` is the static class of the target; only its fields
+    // are written, so copying through a base lvalue cannot read past the base
+    // subobject. Scalar/struct/array fields are cloned recursively, pointer
+    // fields stay shallow and a class reference field copies its binding.
+    void copy_class_value(const Value& source, Value& target,
+                          const TypePtr& type);
     std::shared_ptr<Cell> object_cell_from_this() const;
     std::shared_ptr<Cell> construct_class_object(const VariableDeclPtr& variable,
                                                  bool register_destructor = true);
@@ -988,6 +995,39 @@ const std::vector<Field>& Interpreter::Impl::class_fields(
     return decl->all_fields.empty() ? decl->fields : decl->all_fields;
 }
 
+void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
+                                         const TypePtr& type) {
+    if (!type || type->kind != TypeKind::Class) {
+        fail("E_RUNTIME_ASSIGN", "class copy target has no class type");
+    }
+    if (source.kind != ValueKind::Class) {
+        fail("E_RUNTIME_ASSIGN", "class copy source is not a class object");
+    }
+    if (target.kind != ValueKind::Class) {
+        fail("E_RUNTIME_ASSIGN", "class copy target is not a class object");
+    }
+    auto class_it = classes_.find(type->name);
+    if (class_it == classes_.end() || !class_it->second) {
+        fail("E_RUNTIME_ASSIGN", "class copy target has an unknown class type");
+    }
+    // The checker accepts only same-static-type copies; use the target's
+    // static field list (base fields first) so a base-lvalue copy slices
+    // exactly like the D17 aggregate copy of the same static type.
+    const std::vector<Field>& fields = class_fields(class_it->second);
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        if (i >= source.fields.size() || i >= target.fields.size()) {
+            fail("E_RUNTIME_ASSIGN",
+                 "class copy source or target is missing a field");
+        }
+        if (fields[i].type && fields[i].type->kind == TypeKind::Reference) {
+            // A reference field copies its binding, not the referred value.
+            target.fields[i] = source.fields[i];
+        } else {
+            target.fields[i] = make_cell(clone(source.fields[i]->value));
+        }
+    }
+}
+
 std::vector<FunctionDeclPtr> Interpreter::Impl::destructor_chain(
     const std::string& class_name) const {
     std::vector<FunctionDeclPtr> chain;
@@ -1212,7 +1252,33 @@ std::shared_ptr<Cell> Interpreter::Impl::construct_class_object(
     this_value.cell = object_cell;
     auto this_cell = make_cell(this_value);
 
-    if (variable->constructor) {
+    if (variable->copy_init) {
+        if (!variable->copy_source) {
+            fail("E_RUNTIME_CONSTRUCT",
+                 "class copy initialization has no source expression");
+        }
+        if (variable->constructor) {
+            // A user-declared copy constructor C(const C&)/C(C&) selected by
+            // the checker. The existing constructor call path binds the
+            // source lvalue to the reference parameter; no default
+            // constructor runs.
+            std::vector<ExprPtr> args{variable->copy_source};
+            std::vector<unsigned char> present{1};
+            call_constructor_with_args(variable->constructor, args, present,
+                                       this_cell);
+        } else {
+            // Implicit memberwise copy. The object was created by
+            // default_value (zero fields) without running any default
+            // constructor; overwrite the fields from the source's class
+            // lvalue storage.
+            LValue source = eval_lvalue(variable->copy_source);
+            if (!source.cell) {
+                fail("E_RUNTIME_CONSTRUCT",
+                     "class copy source has no storage");
+            }
+            copy_class_value(source.cell->value, object_cell->value, type);
+        }
+    } else if (variable->constructor) {
         call_constructor_with_args(variable->constructor, variable->ctor_args,
                                    variable->ctor_arg_present, this_cell);
     } else if (variable->has_ctor_init) {
@@ -2060,6 +2126,41 @@ Value Interpreter::Impl::eval_assign(const ExprPtr& expr) {
     LValue target = eval_lvalue(expr->lhs);
 
     TypePtr target_type = target.cell->value.type;
+    TypePtr target_static = expr->lhs ? expr->lhs->type : nullptr;
+    if (target_static && target_static->kind == TypeKind::Class) {
+        // M1D-B2b: implicit memberwise class copy assignment. Operator= is
+        // not parsed, so there is no user-defined assignment to call; the
+        // source class object may be const and the target may be a class
+        // array element. Self-assignment is safe because the source Value
+        // shares its field cells with the target while each field is cloned
+        // into a fresh cell.
+        if (expr->op != "=") {
+            fail("E_RUNTIME_ASSIGN",
+                 "compound assignment on a class object is not supported");
+        }
+        if (!target_type || target_type->kind != TypeKind::Class) {
+            fail("E_RUNTIME_ASSIGN",
+                 "class assignment target is not a class object");
+        }
+        // The checker accepts only a same-static-type source and target. At
+        // run time the source or target object may be a derived instance
+        // reached through a base lvalue (for example
+        // `B b; D d; B* p = &d; b = *p;` or `B& r = d; r = b;`). The
+        // assignment then writes only the target expression's static class
+        // fields and never changes the target object's dynamic type: a fresh
+        // B object is sliced to B, while an existing D object assigned
+        // through B& keeps its D fields and class id.
+        TypePtr static_source = expr->rhs ? expr->rhs->type : nullptr;
+        if (!static_source || static_source->kind != TypeKind::Class ||
+            static_source->name != target_static->name ||
+            source.kind != ValueKind::Class) {
+            fail("E_RUNTIME_ASSIGN",
+                 "class assignment requires a same-type class object");
+        }
+        TypePtr target_class = makeClassType(target_static->name);
+        copy_class_value(source, target.cell->value, target_class);
+        return read_cell(target.cell);
+    }
     if (expr->op == "=") {
         write_cell(target.cell, convert(source, target_type));
         return read_cell(target.cell);

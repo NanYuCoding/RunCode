@@ -115,6 +115,15 @@ private:
                                   const std::vector<unsigned char>& arg_present,
                                   const std::string& label, bool has_ctor_init,
                                   FunctionDeclPtr* selected_out);
+    // M1D-B2b: local same-type class copy initialization. Selects a user copy
+    // constructor C(const C&)/C(C&) when one is declared and bindable, or
+    // records the implicit memberwise copy (constructor reset). The source
+    // expression has already been type-checked and must be a class lvalue of
+    // exactly this class.
+    bool check_class_copy_init(ClassInfo& info,
+                               const VariableDeclPtr& variable,
+                               const ExprPtr& source,
+                               const std::string& label);
     const MethodInfo* select_constructor(const std::vector<MethodInfo>& list,
                                          const ExprPtr& call, const std::string& label,
                                          const SourceLocation& location);

@@ -278,6 +278,16 @@ struct VariableDecl {
     std::vector<unsigned char> ctor_arg_present;
     bool has_ctor_init = false;
     FunctionDeclPtr constructor;
+    // M1D-B2b class copy initialization (local, same-type class source):
+    //   C b = a;      -> copy_init = true, copy_source = a
+    //   C b(a);       -> copy_init = true, copy_source = a
+    // A non-null constructor selects a user copy constructor C(const C&) /
+    // C(C&) through the existing constructor overload rules. A null
+    // constructor means the implicit memberwise copy (base fields, fields and
+    // the hidden class id; no default constructor is run). Sources are class
+    // lvalues, so const class objects and class-array elements are allowed.
+    bool copy_init = false;
+    ExprPtr copy_source;
 };
 
 using VariableDeclPtr = std::shared_ptr<VariableDecl>;

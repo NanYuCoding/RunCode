@@ -128,6 +128,35 @@ add_test(
             ${CMAKE_CXX_COMPILER}
 )
 
+# M1D-B2b local same-type class copy initialization and default copy
+# assignment backend parity: D17 RCIF1 -> D37 -> RCS1 -> verifier/VM/JIT and
+# the native AOT CLI, compared with the AST interpreter, plus compile-error
+# cases for the still-excluded copy surfaces.
+add_executable(rc_m1d_b2b_copy_tests m1d_b2b_copy_tests.cpp)
+target_link_libraries(
+    rc_m1d_b2b_copy_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_copy_tests
+    COMMAND rc_m1d_b2b_copy_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+)
+
+# M1D-B2b class copy conformance (AST interpreter): local copy initialization,
+# memberwise assignment, class-array elements, user copy constructors,
+# virtual/base copies, destructor registration and the still-rejected copy
+# diagnostics.
+add_executable(rc_m1d_b2b_copy_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_m1d_b2b_copy_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_copy_conformance
+    COMMAND rc_m1d_b2b_copy_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_copy/manifest.tsv
+)
+
 # M1D-B2b module teardown (class-object global destructors) parity: D17 -> D37
 # -> RCS1 -> verifier/VM/JIT and the native AOT CLI, compared with the AST
 # interpreter on printed destructor order, normal return, explicit exit and

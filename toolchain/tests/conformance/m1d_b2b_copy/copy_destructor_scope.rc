@@ -1,0 +1,21 @@
+// expected: run
+int destroyed;
+class C {
+    int x;
+    public {
+        C() : x(3) { }
+        ~C() { destroyed = destroyed + 1; }
+        int get() const { return x; }
+    }
+}
+int main() {
+    destroyed = 0;
+    {
+        C a;
+        C b = a;
+        if (b.get() != 3) { return 1; }
+        if (destroyed != 0) { return 2; }
+    }
+    if (destroyed != 2) { return 3; }
+    return 0;
+}

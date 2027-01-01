@@ -1095,6 +1095,119 @@ bool Checker::check_class_construction(ClassInfo& info,
     return true;
 }
 
+bool Checker::check_class_copy_init(ClassInfo& info,
+                                    const VariableDeclPtr& variable,
+                                    const ExprPtr& source,
+                                    const std::string& label) {
+    if (!info.decl) return false;
+    if (!info.decl->complete) {
+        error("E_SEMA_INCOMPLETE_TYPE", variable->location,
+              "class '" + label + "' is incomplete");
+        return false;
+    }
+    if (info.decl->is_abstract) {
+        error("E_SEMA_ABSTRACT_CLASS", variable->location,
+              "cannot instantiate abstract class '" + label + "'");
+        return false;
+    }
+    // Local objects must still have an accessible destructor; copy
+    // initialization is object construction even though no default
+    // constructor is run.
+    if (info.decl->has_base) {
+        if (!base_destructors_accessible_from_derived(info)) {
+            error("E_SEMA_ACCESS", variable->location,
+                  "a base destructor of class '" + label +
+                      "' is not accessible from the derived class");
+            return false;
+        }
+        if (info.decl->dtor &&
+            !access_allowed(info.decl->dtor->access, info.decl->name)) {
+            error("E_SEMA_ACCESS", variable->location,
+                  "destructor of class '" + label + "' is not accessible here");
+            return false;
+        }
+    } else if (info.has_dtor &&
+               !access_allowed(info.dtor.access, info.decl->name)) {
+        error("E_SEMA_ACCESS", variable->location,
+              "destructor of class '" + label + "' is not accessible here");
+        return false;
+    }
+
+    TypePtr source_type = source ? strip_reference(source->type) : nullptr;
+    if (!source || !source_type || source_type->kind != TypeKind::Class ||
+        source_type->name != info.decl->name || !is_lvalue(source)) {
+        error("E_SEMA_CLASS_INIT", variable->location,
+              "class copy initialization of '" + variable->name +
+                  "' requires a same-type class lvalue; use '" + label +
+                  " name;' for default construction");
+        return false;
+    }
+
+    // A copy constructor is a single-parameter constructor whose parameter is
+    // an lvalue reference to exactly this class (const or non-const). Only
+    // those candidates participate: other converting constructors are not
+    // copy constructors and class objects are not copied by value.
+    std::vector<MethodInfo> copy_ctors;
+    for (const MethodInfo& ctor : info.ctors) {
+        if (!ctor.decl || ctor.param_types.size() != 1) continue;
+        TypePtr param = ctor.param_types[0];
+        if (!param || param->kind != TypeKind::Reference || param->is_rvalue ||
+            !param->element) {
+            continue;
+        }
+        if (param->element->kind != TypeKind::Class ||
+            param->element->name != info.decl->name) {
+            continue;
+        }
+        copy_ctors.push_back(ctor);
+    }
+
+    variable->copy_init = true;
+    variable->copy_source = source;
+    variable->constructor.reset();
+    if (copy_ctors.empty()) {
+        // No user copy constructor: implicit memberwise copy. No default
+        // constructor is selected or run.
+        return true;
+    }
+
+    const MethodInfo* best = nullptr;
+    int best_rank = 0;
+    bool ambiguous = false;
+    for (const MethodInfo& ctor : copy_ctors) {
+        const int rank = conversion_rank(source, ctor.param_types[0]);
+        if (rank == 0) continue;
+        if (!best || rank > best_rank) {
+            best = &ctor;
+            best_rank = rank;
+            ambiguous = false;
+        } else if (rank == best_rank) {
+            ambiguous = true;
+        }
+    }
+    if (!best) {
+        error("E_SEMA_OVERLOAD_UNRESOLVED", variable->location,
+              "no matching copy constructor for class '" + label + "'");
+        return false;
+    }
+    if (ambiguous) {
+        error("E_SEMA_AMBIGUOUS_OVERLOAD", variable->location,
+              "ambiguous copy constructor for class '" + label + "'");
+        return false;
+    }
+    if (!access_allowed(best->access, info.decl->name)) {
+        error("E_SEMA_ACCESS", variable->location,
+              "copy constructor of class '" + label + "' is not accessible here");
+        return false;
+    }
+    // Re-run the standard argument checks for the selected candidate (reference
+    // binding, const rules). The rank computation above already proved it is
+    // feasible, so this normally emits nothing.
+    check_single_call_argument(source, best->param_types[0], 0, label);
+    variable->constructor = best->decl;
+    return true;
+}
+
 void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info,
                                     const std::string& previous_class) {
     if (!decl || !decl->has_body) return;
@@ -1719,7 +1832,45 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
                   "global name conflicts with another symbol: " + variable->name);
             return;
         }
+        // M1D-B2b: global class copy initialization is still excluded (both
+        // `C g = a;` handled above and `C g(a);`). A global construct with a
+        // same-type class object argument would be a copy construction, and a
+        // different-class argument selected into a copy constructor is
+        // slicing; both are rejected.
+        TypePtr single_ctor_arg_type;
+        if (variable->has_ctor_init && variable->ctor_args.size() == 1 &&
+            variable->ctor_args[0] &&
+            (variable->ctor_arg_present.empty() ||
+             variable->ctor_arg_present[0] != 0)) {
+            single_ctor_arg_type = check_expr(variable->ctor_args[0]);
+            if (single_ctor_arg_type &&
+                single_ctor_arg_type->kind == TypeKind::Class &&
+                single_ctor_arg_type->name == type->name) {
+                error("E_SEMA_CLASS_INIT", variable->location,
+                      "class copy initialization is only supported for local "
+                      "class objects: " + variable->name);
+                return;
+            }
+        }
         if (!check_constructor_call(class_it->second, variable, type->name)) return;
+        if (single_ctor_arg_type &&
+            single_ctor_arg_type->kind == TypeKind::Class &&
+            single_ctor_arg_type->name != type->name &&
+            variable->constructor &&
+            variable->constructor->params.size() == 1 &&
+            variable->constructor->params[0].type &&
+            variable->constructor->params[0].type->kind == TypeKind::Reference &&
+            !variable->constructor->params[0].type->is_rvalue &&
+            variable->constructor->params[0].type->element &&
+            variable->constructor->params[0].type->element->kind ==
+                TypeKind::Class &&
+            variable->constructor->params[0].type->element->name ==
+                type->name) {
+            error("E_SEMA_CLASS_INIT", variable->location,
+                  "class copy initialization from a different class type "
+                  "(slicing) is not supported: " + variable->name);
+            return;
+        }
         globals_[variable->name] = variable;
         return;
     }
@@ -2658,24 +2809,125 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
     decl->type = type;
 
     if (type->kind == TypeKind::Class) {
+        auto class_it = classes_.find(type->name);
+        const bool class_ready =
+            class_it != classes_.end() && class_it->second.checked;
+        auto is_copy_constructor_decl = [&](const FunctionDeclPtr& ctor) {
+            if (!ctor || ctor->params.size() != 1) return false;
+            TypePtr param = ctor->params[0].type;
+            return param && param->kind == TypeKind::Reference &&
+                   !param->is_rvalue && param->element &&
+                   param->element->kind == TypeKind::Class &&
+                   param->element->name == type->name;
+        };
+        // M1D-B2b: local class copy initialization. `C b = a;` and `C b(a);`
+        // are accepted for a same-type class lvalue source (local object,
+        // dereferenced class pointer/reference or class array element). A user
+        // copy constructor is selected when declared; otherwise the copy is
+        // implicit and memberwise. Global class copy initialization and
+        // different-type/slicing copies stay rejected.
+        if (decl->init) {
+            if (global) {
+                error("E_SEMA_CLASS_INIT", decl->location,
+                      "class copy initialization is only supported for local "
+                      "class objects: " + decl->name);
+                return;
+            }
+            if (!class_ready) {
+                error("E_SEMA_INCOMPLETE_TYPE", decl->location,
+                      "class '" + type->name + "' is incomplete");
+                return;
+            }
+            if (decl->init->kind == ExprKind::InitList) {
+                error("E_SEMA_CLASS_INIT", decl->location,
+                      "class objects cannot be initialized from an initializer "
+                      "list: " + decl->name);
+                return;
+            }
+            TypePtr source_type = check_expr(decl->init);
+            if (!source_type || source_type->kind != TypeKind::Class ||
+                source_type->name != type->name) {
+                error("E_SEMA_CLASS_INIT", decl->location,
+                      "class copy initialization of '" + decl->name +
+                          "' requires a same-type class lvalue (class '" +
+                          type->name + "')");
+                return;
+            }
+            if (!check_class_copy_init(class_it->second, decl, decl->init,
+                                       type->name)) {
+                return;
+            }
+            decl->is_const = type->is_const;
+            declare_local(decl->name, type, decl->is_const, decl->location);
+            return;
+        }
+        TypePtr single_ctor_arg_type;
+        if (decl->has_ctor_init && decl->ctor_args.size() == 1 &&
+            decl->ctor_args[0] &&
+            (decl->ctor_arg_present.empty() ||
+             decl->ctor_arg_present[0] != 0)) {
+            const ExprPtr& copy_arg = decl->ctor_args[0];
+            TypePtr arg_type = check_expr(copy_arg);
+            single_ctor_arg_type = arg_type;
+            if (arg_type && arg_type->kind == TypeKind::Class &&
+                arg_type->name == type->name) {
+                if (global) {
+                    error("E_SEMA_CLASS_INIT", decl->location,
+                          "class copy initialization is only supported for "
+                          "local class objects: " + decl->name);
+                    return;
+                }
+                if (!class_ready) {
+                    error("E_SEMA_INCOMPLETE_TYPE", decl->location,
+                          "class '" + type->name + "' is incomplete");
+                    return;
+                }
+                if (!is_lvalue(copy_arg)) {
+                    error("E_SEMA_CLASS_INIT", decl->location,
+                          "class copy initialization of '" + decl->name +
+                              "' requires a same-type class lvalue");
+                    return;
+                }
+                if (!check_class_copy_init(class_it->second, decl, copy_arg,
+                                           type->name)) {
+                    return;
+                }
+                // A direct-initialization copy no longer needs the constructor
+                // argument list: the copy path owns the selected copy
+                // constructor and source.
+                decl->has_ctor_init = false;
+                decl->ctor_args.clear();
+                decl->ctor_arg_present.clear();
+                decl->is_const = type->is_const;
+                declare_local(decl->name, type, decl->is_const,
+                              decl->location);
+                return;
+            }
+        }
         if (global) {
             error("E_SEMA_CLASS_GLOBAL", decl->location,
                   "class objects cannot be global variables in M1A: " + decl->name);
             return;
         }
-        if (decl->init) {
-            error("E_SEMA_CLASS_INIT", decl->location,
-                  "class objects cannot be initialized with '=' in M1A; use '" +
-                      type->name + " name(args);' or '" + type->name + " name;'");
-            return;
-        }
-        auto class_it = classes_.find(type->name);
-        if (class_it == classes_.end() || !class_it->second.checked) {
+        if (!class_ready) {
             error("E_SEMA_INCOMPLETE_TYPE", decl->location,
                   "class '" + type->name + "' is incomplete");
             return;
         }
         if (!check_constructor_call(class_it->second, decl, type->name)) return;
+        // Slicing through a declared copy constructor: a derived-class
+        // argument bound to C's C(const C&) parameter would copy only the
+        // base subobject. Same-type copy initialization is handled above and
+        // different-type copies stay rejected.
+        if (single_ctor_arg_type &&
+            single_ctor_arg_type->kind == TypeKind::Class &&
+            single_ctor_arg_type->name != type->name &&
+            is_copy_constructor_decl(decl->constructor)) {
+            error("E_SEMA_CLASS_INIT", decl->location,
+                  "class copy initialization from a different class type "
+                  "(slicing) is not supported: " + decl->name);
+            return;
+        }
         decl->is_const = type->is_const;
         declare_local(decl->name, type, decl->is_const, decl->location);
         return;
@@ -3949,6 +4201,65 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
         error("E_SEMA_ASSIGN_CONST", expr->location,
               "cannot assign to a const object");
     }
+    // M1D-B2b: same-type class copy assignment. Operator= is not parsed, so
+    // there is no user-defined copy assignment; the accepted form is always
+    // the implicit memberwise assignment. A class target with a const field
+    // (or a reference field, whose binding cannot be reseated) is not
+    // assignable. The source may be const; class-array elements are ordinary
+    // lvalues here.
+    if (target && target->kind == TypeKind::Class) {
+        if (expr->op != "=") {
+            error("E_SEMA_COMPOUND_TYPE", expr->location,
+                  "compound assignment requires a numeric target");
+            return target;
+        }
+        TypePtr source = check_expr(expr->rhs, target);
+        if (!source || source->kind != TypeKind::Class ||
+            source->name != target->name) {
+            if (source && source->kind == TypeKind::Class) {
+                error("E_SEMA_CLASS_ASSIGN", expr->location,
+                      "class assignment requires the same class type "
+                      "(different-type/slicing copy is not supported)");
+            } else {
+                error("E_SEMA_ASSIGN_TYPE", expr->location,
+                      "cannot assign " + type_name(source) + " to " +
+                          type_name(target));
+            }
+            return target;
+        }
+        if (!is_lvalue(expr->rhs)) {
+            error("E_SEMA_CLASS_ASSIGN", expr->location,
+                  "class assignment requires a class lvalue source");
+            return target;
+        }
+        auto class_it = classes_.find(target->name);
+        if (class_it != classes_.end() && class_it->second.decl) {
+            const std::vector<Field>& fields =
+                class_it->second.decl->all_fields.empty()
+                    ? class_it->second.decl->fields
+                    : class_it->second.decl->all_fields;
+            bool has_const_field = false;
+            bool has_reference_field = false;
+            for (const Field& field : fields) {
+                if (field.is_const ||
+                    (field.type && field.type->is_const) ||
+                    (field.type && type_has_const_field(field.type))) {
+                    has_const_field = true;
+                }
+                if (field.type && field.type->kind == TypeKind::Reference) {
+                    has_reference_field = true;
+                }
+            }
+            if (has_const_field) {
+                error("E_SEMA_ASSIGN_CONST", expr->location,
+                      "cannot assign to a class with const fields");
+            } else if (has_reference_field) {
+                error("E_SEMA_CLASS_ASSIGN", expr->location,
+                      "cannot assign to a class with reference fields");
+            }
+        }
+        return target;
+    }
     // M7: a whole-struct assignment writes every field, so a struct with a
     // const field (directly, nested, or in an array field) is not assignable
     // even when the target object itself is not const. Copying *from* such a
@@ -3967,7 +4278,7 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
     }
     if (contains_class_value(target)) {
         error("E_SEMA_CLASS_ASSIGN", expr->location,
-              "class objects cannot be assigned in M1C (copy/assignment is not supported)");
+              "class arrays cannot be assigned as a whole");
         return target;
     }
     if (target->kind == TypeKind::Array) {
@@ -3983,7 +4294,7 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
     TypePtr source = check_expr(expr->rhs, expr->op == "=" ? target : nullptr);
     if (contains_class_value(source)) {
         error("E_SEMA_CLASS_ASSIGN", expr->location,
-              "class objects cannot be assigned in M1C (copy/assignment is not supported)");
+              "class objects cannot be assigned to a non-class target");
         return target;
     }
     if (expr->op == "=") {

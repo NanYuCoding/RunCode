@@ -781,6 +781,17 @@ private:
                                      std::uint64_t slot,
                                      const TypePtr& pointer_type,
                                      const SourceLocation& location);
+    // M1D-B2b: copy only the declared class fields (base fields first, then
+    // derived fields) from a class-value temporary into a target object
+    // addressed through a pointer temporary. The hidden class-id field and the
+    // synthetic layout padding are deliberately not copied: copy construction
+    // sets the static class id afterwards, while copy assignment must preserve
+    // the target object's dynamic class id and any derived fields that share a
+    // base subobject's tail padding.
+    bool emit_class_copy_fields(const TypePtr& class_type,
+                                std::uint64_t source_slot,
+                                std::uint64_t target_address_slot,
+                                const SourceLocation& location);
     bool emit_destructor_chain_via_address(
         const std::string& class_name,
         const std::function<bool(const TypePtr&, const SourceLocation&)>&
@@ -6834,6 +6845,75 @@ bool Lowerer::emit_class_id_store_pointer(const std::string& class_name,
     return !failed_;
 }
 
+// M1D-B2b: copy the declared class fields from a class-value temporary into a
+// target object addressed through a pointer temporary. Synthetic padding and
+// the hidden class-id field are not copied, so a base-subobject assignment
+// never clobbers derived fields that share base tail padding and never changes
+// the target's dynamic class id.
+bool Lowerer::emit_class_copy_fields(const TypePtr& class_type,
+                                     std::uint64_t source_slot,
+                                     std::uint64_t target_address_slot,
+                                     const SourceLocation& location) {
+    const ClassDecl* cls = direct_class_decl(class_type);
+    if (!cls) {
+        return fail(location,
+                    "class copy of unknown class type " +
+                        describe_type(class_type));
+    }
+    const std::vector<Field>& declared_fields =
+        cls->all_fields.empty() ? cls->fields : cls->all_fields;
+    const std::vector<Field>* layout = fields_for_type(class_type);
+    if (!layout) {
+        return fail(location,
+                    "class '" + cls->name +
+                        "' has no flattened field layout in the lowering pass");
+    }
+    const std::uint64_t class_type_id = value_type_id(class_type);
+    if (failed_) return false;
+    const std::uint64_t class_pointer_id =
+        intern_pointer_type(class_type_id);
+    if (failed_) return false;
+    for (const Field& field : declared_fields) {
+        std::uint64_t field_index = 0;
+        bool found = false;
+        for (std::size_t i = 0; i < layout->size(); ++i) {
+            if ((*layout)[i].name == field.name) {
+                field_index = static_cast<std::uint64_t>(i);
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return fail(location,
+                        "internal lowering error: class field '" + field.name +
+                            "' of '" + cls->name +
+                            "' is missing from the D17 class layout");
+        }
+        const TypePtr storage_type = field_storage_type(class_type, field.type);
+        const std::uint64_t field_type_id = value_type_id(storage_type);
+        if (failed_) return false;
+        const std::uint64_t field_pointer_id =
+            intern_pointer_type(field_type_id);
+        if (failed_) return false;
+        // Load the source field from the class-value temporary.
+        emit(rcif::Opcode::AddrLocal, class_pointer_id,
+             {rcif::Operand::immediate(source_slot)});
+        emit(rcif::Opcode::AddrField, field_pointer_id,
+             {rcif::Operand::immediate(field_index)});
+        emit(rcif::Opcode::Load, field_type_id);
+        if (failed_) return false;
+        // Store it through the saved target address.
+        if (!emit_temp_load(target_address_slot, makePointer(class_type))) {
+            return false;
+        }
+        emit(rcif::Opcode::AddrField, field_pointer_id,
+             {rcif::Operand::immediate(field_index)});
+        emit(rcif::Opcode::Store, 0);
+        if (failed_) return false;
+    }
+    return true;
+}
+
 // M1D-B2a: emit the static destruction chain (most-derived body first, then
 // each base body) for an object whose address is held in a pointer temp slot.
 bool Lowerer::emit_destructor_chain_via_address(
@@ -7635,13 +7715,18 @@ bool Lowerer::lower_class_local(const VariableDeclPtr& var) {
                     "class local '" + var->name + "' has unknown class type " +
                         describe_type(var->type));
     }
-    if (var->init) {
+    if (var->init && !var->copy_init) {
         return fail(var->location,
                     "class local '" + var->name +
                         "' has an initializer expression; M1A class locals only "
                         "support constructor initialization");
     }
-    if (!var->constructor && var->has_ctor_init) {
+    if (var->copy_init && !var->copy_source) {
+        return fail(var->location,
+                    "class local '" + var->name +
+                        "' is a copy initialization with no source expression");
+    }
+    if (!var->constructor && var->has_ctor_init && !var->copy_init) {
         return fail(var->location,
                     "class local '" + var->name +
                         "' has constructor arguments but no selected constructor");
@@ -7662,7 +7747,70 @@ bool Lowerer::lower_class_local(const VariableDeclPtr& var) {
         return false;
     }
 
-    if (var->constructor) {
+    if (var->copy_init) {
+        // M1D-B2b class copy initialization. A checker-selected user copy
+        // constructor is called through the ordinary hidden-constructor ABI;
+        // otherwise the implicit memberwise copy snapshots the source class
+        // value and copies only the declared fields of the static class type.
+        // Neither path runs a default constructor.
+        if (var->constructor) {
+            auto entry_found =
+                member_entry_by_decl_.find(var->constructor.get());
+            if (entry_found == member_entry_by_decl_.end()) {
+                return fail(var->location,
+                            "copy constructor of class '" + cls->name +
+                                "' has no M1D lowering entry");
+            }
+            const FunctionEntry& entry = entries_[entry_found->second];
+            const FunctionDecl& ctor = *var->constructor;
+            if (ctor.params.size() != 1 ||
+                !ctor.params[0].type ||
+                ctor.params[0].type->kind != TypeKind::Reference) {
+                return fail(var->location,
+                            "copy constructor of class '" + cls->name +
+                                "' does not have a single reference parameter");
+            }
+            const std::uint64_t class_type_id = value_type_id(class_type);
+            if (failed_) return false;
+            const std::uint64_t pointer_type_id =
+                intern_pointer_type(class_type_id);
+            if (failed_) return false;
+            emit(rcif::Opcode::AddrLocal, pointer_type_id,
+                 {rcif::Operand::immediate(slot)});
+            const std::string label = cls->name + "::" + cls->short_name;
+            if (!emit_bound_argument(var->copy_source, true, ctor.params[0],
+                                     label, 0)) {
+                return false;
+            }
+            emit(rcif::Opcode::Call, 0,
+                 {rcif::Operand::symbol_id(entry.symbol_id)});
+            if (failed_) return false;
+        } else {
+            // Implicit memberwise copy: snapshot the source class value into a
+            // hidden temporary, then copy only the declared fields into the
+            // new object. The class-id store below sets the new object's
+            // static (most-derived) class id.
+            const std::uint64_t source_slot = local_count_;
+            ++local_count_;
+            if (!lower_value_as(var->copy_source, class_type,
+                                var->copy_source->location)) {
+                return false;
+            }
+            if (!emit_temp_store(source_slot, class_type)) return false;
+            const std::uint64_t target_address_slot = local_count_;
+            ++local_count_;
+            const TypePtr pointer_type = makePointer(class_type);
+            if (!emit_root_address(root)) return false;
+            if (!emit_temp_store(target_address_slot, pointer_type)) {
+                return false;
+            }
+            if (!emit_class_copy_fields(class_type, source_slot,
+                                        target_address_slot,
+                                        var->location)) {
+                return false;
+            }
+        }
+    } else if (var->constructor) {
         auto entry_found =
             member_entry_by_decl_.find(var->constructor.get());
         if (entry_found == member_entry_by_decl_.end()) {
@@ -9395,6 +9543,48 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
         return fail(expression->lhs->location,
                     "assignment target call does not return an lvalue reference "
                     "in the M0 RCIF lowering subset");
+    }
+
+    // M1D-B2b: implicit memberwise class copy assignment. The checker accepts
+    // only same-static-type class lvalues and rejects const/reference-field
+    // class targets. The source class value and the target lvalue address are
+    // each evaluated exactly once. Only the declared fields of the target
+    // expression's static class are copied: the target object's dynamic class
+    // id and any derived fields (including fields sharing a base subobject's
+    // tail padding) are preserved, so `B& r = d; r = b;` assigns the B
+    // subobject of d without turning the object into a B. No constructor or
+    // destructor is called.
+    if (expression->lhs->type &&
+        expression->lhs->type->kind == TypeKind::Class) {
+        if (!expression->rhs) {
+            return fail(expression->location,
+                        "assignment has no right-hand expression");
+        }
+        const TypePtr target_type = makeClassType(expression->lhs->type->name);
+        const uint64_t source_slot = local_count_;
+        ++local_count_;
+        if (!lower_value_as(expression->rhs, target_type,
+                            expression->rhs->location)) {
+            return false;
+        }
+        if (!emit_temp_store(source_slot, target_type)) return false;
+        const uint64_t address_slot = local_count_;
+        ++local_count_;
+        const TypePtr pointer_type = makePointer(target_type);
+        if (!emit_lvalue_address(expression->lhs)) return false;
+        if (!emit_temp_store(address_slot, pointer_type)) return false;
+        if (!emit_class_copy_fields(target_type, source_slot, address_slot,
+                                    expression->lhs->location)) {
+            return false;
+        }
+        if (value_used) {
+            if (!emit_temp_load(address_slot, pointer_type)) return false;
+            const std::uint64_t type_id = value_type_id(target_type);
+            if (failed_) return false;
+            emit(rcif::Opcode::Load, type_id);
+            if (failed_) return false;
+        }
+        return true;
     }
 
     if (lvalue_requires_single_evaluation(expression->lhs)) {

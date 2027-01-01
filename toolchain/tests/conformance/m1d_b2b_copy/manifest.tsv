@@ -1,0 +1,15 @@
+# M1D-B2b local same-type class copy initialization and default copy
+# assignment conformance map. Columns: rule<TAB>file<TAB>mode<TAB>expected
+RC-CPY-01	copy_init_local.rc	run	0
+RC-CPY-02	copy_assignment_local.rc	run	0
+RC-CPY-03	copy_array_elements.rc	run	0
+RC-CPY-04	copy_user_ctor.rc	run	0
+RC-CPY-05	copy_virtual_base.rc	run	0
+RC-CPY-06	copy_destructor_scope.rc	run	0
+RC-CPY-07	invalid_slicing_init.rc	compile-error	E_SEMA_CLASS_INIT
+RC-CPY-08	invalid_class_array_copy.rc	compile-error	E_SEMA_CLASS_INIT
+RC-CPY-09	invalid_global_copy.rc	compile-error	E_SEMA_CLASS_INIT
+RC-CPY-10	invalid_const_field_assign.rc	compile-error	E_SEMA_ASSIGN_CONST
+RC-CPY-11	invalid_operator_assign.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
+RC-CPY-12	invalid_copy_ctor_delete.rc	compile-error	E_PARSE_DELETED_FUNCTION
+RC-CPY-13	copy_assignment_class_id.rc	run	0

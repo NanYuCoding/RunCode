@@ -1,0 +1,21 @@
+// expected: run
+class C {
+    int x;
+    public {
+        C() : x(1) { }
+        C(int v) : x(v) { }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+int main() {
+    C a(3);
+    C b(4);
+    b = a;
+    if (b.get() != 3) { return 1; }
+    a.set(8);
+    if (b.get() != 3) { return 2; }
+    b.set(7);
+    if (a.get() != 8) { return 3; }
+    return 0;
+}
