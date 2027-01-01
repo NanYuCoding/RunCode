@@ -1,0 +1,26 @@
+// expected: run
+class V {
+    int x;
+    public {
+        V() : x(4) { }
+        virtual int f() const { return x + 1; }
+        int getx() const { return x; }
+    }
+}
+class D {
+    V v;
+    public {
+        D() : v() { }
+        int call() const { return v.f() + v.getx(); }
+    }
+}
+int main() {
+    D d;
+    if (d.call() != 9) { return 1; }
+    V* p = &d.v;
+    if (p->f() != 5) { return 2; }
+    V& r = d.v;
+    if (r.f() != 5) { return 3; }
+    if (d.v.getx() != 4) { return 4; }
+    return 0;
+}

@@ -360,6 +360,10 @@ struct MemberInit {
     // Checker-selected base constructor (null means the base's implicit
     // default construction path).
     FunctionDeclPtr constructor;
+    // M1D-B2b: a class-field initializer `c(other)` whose field class declares
+    // no user copy constructor denotes implicit memberwise copy construction
+    // (constructor stays null; args[0] is the same-type class lvalue source).
+    bool implicit_copy = false;
     // Checker-computed absolute field index in the flattened class layout;
     // -1 for a base initializer.
     int64_t field_index = -1;
@@ -402,6 +406,14 @@ struct Field {
     SourceLocation location;
     // M1C: qualified name of the class that declared this field.
     std::string owner_class;
+    // M1D-B2b: for a class-typed field, the copy constructor selected by the
+    // checker for an implicit copy of the containing class. `copy_ctor` is the
+    // best candidate for a non-const source (a non-const reference parameter
+    // beats a const one), `const_copy_ctor` is the candidate for a const
+    // source. A null pointer means no viable user copy constructor exists; the
+    // implicit memberwise copy is used when the field's class declares none.
+    FunctionDeclPtr copy_ctor;
+    FunctionDeclPtr const_copy_ctor;
 };
 
 struct StructDecl {

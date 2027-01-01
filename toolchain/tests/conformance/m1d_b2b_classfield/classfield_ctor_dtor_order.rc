@@ -1,0 +1,36 @@
+// expected: run
+int log;
+class C {
+    int id;
+    public {
+        C() : id(1) { log = log * 10 + 1; }
+        C(int v) : id(v) { log = log * 10 + 2; }
+        ~C() { log = log * 10 + 9; }
+        int get() const { return id; }
+    }
+}
+class B {
+    public {
+        B() { log = log * 10 + 3; }
+        ~B() { log = log * 10 + 8; }
+    }
+}
+class D : public B {
+    C a;
+    C b;
+    public {
+        D() : a(5), b() { log = log * 10 + 4; }
+        ~D() { log = log * 10 + 7; }
+    }
+}
+int main() {
+    log = 0;
+    {
+        D d;
+        if (d.a.get() != 5) { return 1; }
+        if (d.b.get() != 1) { return 2; }
+        if (log != 3214) { return 3; }
+    }
+    if (log != 32147998) { return 4; }
+    return 0;
+}

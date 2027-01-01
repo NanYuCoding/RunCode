@@ -630,7 +630,7 @@ int run_unit_cases() {
          "class C { int x; } C f() { return 0; } int main() { return 0; }",
          false, 0, "E_SEMA_CLASS_RETURN"},
         {"m1c_class_object_by_value_field",
-         "class C { int x; } class D { C c; } int main() { return 0; }",
+         "class C { int x; } class D { C[2] c; } int main() { return 0; }",
          false, 0, "E_SEMA_CLASS_FIELD"},
         {"m1c_class_object_global_copy_init",
          "class C { int x; } C g = { }; int main() { return 0; }",

@@ -821,7 +821,7 @@ int main(int argc, char** argv) {
          R"RC(class C { int x; } C f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},
         {"m1dbc_class_field_by_value_rejected",
-         R"RC(class C { int x; } class H { C c; } int main() { return 0; })RC",
+         R"RC(class C { int x; } class H { C[2] c; } int main() { return 0; })RC",
          "E_SEMA_CLASS_FIELD"},
         // No-copy classes via `= delete` and user copy assignment remain
         // parser limitations: the language has neither `= delete` nor

@@ -157,6 +157,35 @@ add_test(
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_copy/manifest.tsv
 )
 
+# M1D-B2b class-typed fields by value inside class objects backend parity:
+# D17 RCIF1 -> D37 -> RCS1 -> verifier/VM/JIT and the native AOT CLI, compared
+# with the AST interpreter, plus compile-error cases for the still-excluded
+# class-field surfaces.
+add_executable(rc_m1d_b2b_classfield_tests m1d_b2b_classfield_tests.cpp)
+target_link_libraries(
+    rc_m1d_b2b_classfield_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_classfield_tests
+    COMMAND rc_m1d_b2b_classfield_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+)
+
+# M1D-B2b class-field conformance (AST interpreter): default and explicit
+# field construction, constructor/destructor order, inherited and virtual
+# fields, containing-class copies, globals/arrays/heap/class arrays, global
+# teardown with class-field destructors and the still-rejected diagnostics.
+add_executable(rc_m1d_b2b_classfield_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_m1d_b2b_classfield_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_classfield_conformance
+    COMMAND rc_m1d_b2b_classfield_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_classfield/manifest.tsv
+)
+
 # M1D-B2b module teardown (class-object global destructors) parity: D17 -> D37
 # -> RCS1 -> verifier/VM/JIT and the native AOT CLI, compared with the AST
 # interpreter on printed destructor order, normal return, explicit exit and

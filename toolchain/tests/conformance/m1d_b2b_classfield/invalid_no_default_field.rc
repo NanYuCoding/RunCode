@@ -1,0 +1,4 @@
+// expected: E_SEMA_CLASS_DEFAULT_CTOR
+class N { int x; public { N(int v) : x(v) { } } }
+class H { N n; }
+int main() { H h; return 0; }

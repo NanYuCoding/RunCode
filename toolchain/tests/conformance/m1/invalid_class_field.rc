@@ -1,4 +1,4 @@
 // expected: E_SEMA_CLASS_FIELD
 class C { int x; }
-class D { C c; }
+class D { C[2] c; }
 int main() { return 0; }

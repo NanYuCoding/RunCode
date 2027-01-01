@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -519,6 +520,14 @@ struct Interpreter::Impl {
     // M1D-B2b: run the global class-object destructors in reverse construction
     // order. Called once by run() after main returns normally.
     void run_global_destructors();
+    // M1D-B2b: does the class (or any class-typed field at any nesting depth,
+    // or any base) have a concrete destructor body?
+    bool class_needs_destruction(const std::string& class_name) const;
+    // M1D-B2b: run the full destruction chain of a class object: the class's
+    // own destructor body, its class-typed fields in reverse declaration order,
+    // then the base destructor chain.
+    void destroy_class_object(const ClassDeclPtr& cls,
+                              const std::shared_ptr<Cell>& object);
     void apply_member_initializers(const FunctionDeclPtr& decl);
     void run_base_constructor(const FunctionDeclPtr& decl,
                               const std::shared_ptr<Cell>& this_cell);
@@ -539,8 +548,13 @@ struct Interpreter::Impl {
     // are written, so copying through a base lvalue cannot read past the base
     // subobject. Scalar/struct/array fields are cloned recursively, pointer
     // fields stay shallow and a class reference field copies its binding.
+    // `constructing` selects copy construction: a class field with a viable
+    // user copy constructor is copied by calling it (a field without one is
+    // copied memberwise); assignment is always memberwise. `source_const` is
+    // whether the source subobject is const, used to pick the copy constructor.
     void copy_class_value(const Value& source, Value& target,
-                          const TypePtr& type);
+                          const TypePtr& type, bool constructing,
+                          bool source_const);
     std::shared_ptr<Cell> object_cell_from_this() const;
     std::shared_ptr<Cell> construct_class_object(const VariableDeclPtr& variable,
                                                  bool register_destructor = true);
@@ -996,7 +1010,8 @@ const std::vector<Field>& Interpreter::Impl::class_fields(
 }
 
 void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
-                                         const TypePtr& type) {
+                                         const TypePtr& type,
+                                         bool constructing, bool source_const) {
     if (!type || type->kind != TypeKind::Class) {
         fail("E_RUNTIME_ASSIGN", "class copy target has no class type");
     }
@@ -1022,9 +1037,50 @@ void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
         if (fields[i].type && fields[i].type->kind == TypeKind::Reference) {
             // A reference field copies its binding, not the referred value.
             target.fields[i] = source.fields[i];
-        } else {
-            target.fields[i] = make_cell(clone(source.fields[i]->value));
+            continue;
         }
+        if (fields[i].type && fields[i].type->kind == TypeKind::Class) {
+            const bool field_source_const =
+                source_const || fields[i].type->is_const || fields[i].is_const;
+            if (constructing) {
+                const FunctionDeclPtr selected =
+                    field_source_const ? fields[i].const_copy_ctor
+                                       : fields[i].copy_ctor;
+                const bool has_user_copy =
+                    fields[i].copy_ctor || fields[i].const_copy_ctor;
+                if (selected) {
+                    // Copy construction calls the field class's user copy
+                    // constructor on the target field cell, passing the source
+                    // field cell as the reference argument.
+                    Value this_value = make_pointer_to(
+                        makePointer(makeClassType(fields[i].type->name)),
+                        target.fields[i]);
+                    auto field_this = make_cell(this_value);
+                    std::vector<Value> args(1);
+                    std::vector<std::shared_ptr<Cell>> arg_cells(1);
+                    args[0] = source.fields[i]->value;
+                    arg_cells[0] = source.fields[i];
+                    call_user_function(selected, args, arg_cells, field_this);
+                    continue;
+                }
+                if (has_user_copy) {
+                    fail("E_RUNTIME_CONSTRUCT",
+                         "class field '" + fields[i].name +
+                             "' has no usable copy constructor for this copy "
+                             "construction");
+                }
+                copy_class_value(source.fields[i]->value,
+                                 target.fields[i]->value, fields[i].type,
+                                 true, field_source_const);
+                continue;
+            }
+            // Assignment is always memberwise; it never invokes a constructor.
+            copy_class_value(source.fields[i]->value,
+                             target.fields[i]->value, fields[i].type, false,
+                             field_source_const);
+            continue;
+        }
+        target.fields[i] = make_cell(clone(source.fields[i]->value));
     }
 }
 
@@ -1040,6 +1096,82 @@ std::vector<FunctionDeclPtr> Interpreter::Impl::destructor_chain(
         current = it->second->base_name;
     }
     return chain;
+}
+
+bool Interpreter::Impl::class_needs_destruction(
+    const std::string& class_name) const {
+    std::unordered_set<std::string> visited;
+    std::function<bool(const std::string&)> needs =
+        [&](const std::string& name) -> bool {
+        if (name.empty() || !visited.insert(name).second) return false;
+        std::string current = name;
+        for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
+            auto it = classes_.find(current);
+            if (it == classes_.end() || !it->second) return false;
+            const ClassDeclPtr& cls = it->second;
+            if (cls->dtor && !cls->dtor->is_pure && cls->dtor->has_body) {
+                return true;
+            }
+            for (const Field& field : cls->fields) {
+                if (field.type && field.type->kind == TypeKind::Class &&
+                    needs(field.type->name)) {
+                    return true;
+                }
+            }
+            if (!cls->has_base) break;
+            current = cls->base_name;
+        }
+        return false;
+    };
+    return needs(class_name);
+}
+
+void Interpreter::Impl::destroy_class_object(
+    const ClassDeclPtr& cls, const std::shared_ptr<Cell>& object) {
+    if (!cls || !object) return;
+    if (cls->dtor && !cls->dtor->is_pure && cls->dtor->has_body) {
+        Value this_value;
+        this_value.type = makePointer(makeClassType(cls->name));
+        this_value.kind = ValueKind::Pointer;
+        this_value.cell = object;
+        auto this_cell = make_cell(this_value);
+        std::vector<Value> args;
+        std::vector<std::shared_ptr<Cell>> arg_cells;
+        call_user_function(cls->dtor, args, arg_cells, this_cell);
+    }
+    // M1D-B2b: class-typed fields are destroyed in reverse declaration order
+    // after the owning destructor body and before the base destructor chain.
+    if (object->value.kind == ValueKind::Class) {
+        const std::vector<Field>& fields = class_fields(cls);
+        for (auto it = cls->fields.rbegin(); it != cls->fields.rend(); ++it) {
+            const Field& field = *it;
+            if (!field.type || field.type->kind != TypeKind::Class) continue;
+            std::size_t index = fields.size();
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                if (fields[i].name == field.name) {
+                    index = i;
+                    break;
+                }
+            }
+            if (index >= object->value.fields.size()) {
+                fail("E_RUNTIME_CONSTRUCT",
+                     "class object has no storage for field '" + field.name +
+                         "' during destruction");
+            }
+            auto field_class_it = classes_.find(field.type->name);
+            if (field_class_it == classes_.end() || !field_class_it->second) {
+                continue;
+            }
+            destroy_class_object(field_class_it->second,
+                                 object->value.fields[index]);
+        }
+    }
+    if (cls->has_base) {
+        auto base_it = classes_.find(cls->base_name);
+        if (base_it != classes_.end() && base_it->second) {
+            destroy_class_object(base_it->second, object);
+        }
+    }
 }
 
 FunctionDeclPtr Interpreter::Impl::virtual_target(
@@ -1076,7 +1208,13 @@ FunctionDeclPtr Interpreter::Impl::virtual_target(
 }
 
 void Interpreter::Impl::run_destructor(const DestructionEntry& entry) {
-    if (!entry.object || entry.destructors.empty()) return;
+    if (!entry.object) return;
+    auto class_it = classes_.find(entry.class_name);
+    if (class_it != classes_.end() && class_it->second) {
+        destroy_class_object(class_it->second, entry.object);
+        return;
+    }
+    if (entry.destructors.empty()) return;
     Value this_value;
     this_value.type = makePointer(makeClassType(entry.class_name));
     this_value.kind = ValueKind::Pointer;
@@ -1109,7 +1247,7 @@ std::shared_ptr<Cell> Interpreter::Impl::object_cell_from_this() const {
 }
 
 void Interpreter::Impl::apply_member_initializers(const FunctionDeclPtr& decl) {
-    if (!decl || !decl->is_constructor || decl->member_inits.empty()) return;
+    if (!decl || !decl->is_constructor) return;
     auto object = object_cell_from_this();
     Value& object_value = object->value;
     if (object_value.kind != ValueKind::Class || !object_value.type) {
@@ -1124,24 +1262,91 @@ void Interpreter::Impl::apply_member_initializers(const FunctionDeclPtr& decl) {
     }
     const ClassDeclPtr& class_decl = class_it->second;
     const std::vector<Field>& fields = class_fields(class_decl);
-    // Initializers run in field declaration order, not source order. Base
-    // fields are owned by the base constructor and are skipped here.
-    for (std::size_t i = 0; i < fields.size(); ++i) {
-        const Field& field = fields[i];
+    // Initializers and class-object field construction run in field
+    // declaration order, not source order. Base fields are owned by the base
+    // constructor and are skipped here.
+    for (std::size_t i = 0; i < class_decl->fields.size(); ++i) {
+        const Field& field = class_decl->fields[i];
+        const MemberInit* selected = nullptr;
         for (const MemberInit& init : decl->member_inits) {
-            if (init.is_base || init.field != field.name || !init.value) continue;
-            std::size_t index = i;
-            if (init.field_index >= 0) index = static_cast<std::size_t>(init.field_index);
-            if (index >= object_value.fields.size()) {
-                fail("E_RUNTIME_CONSTRUCT", "class object has no storage for field");
-            }
-            if (field.type && field.type->kind == TypeKind::Reference) {
-                object_value.fields[index] = eval_lvalue(init.value).cell;
+            if (!init.is_base && init.field == field.name) {
+                selected = &init;
                 break;
             }
-            Value value = init_value(field.type, init.value);
-            write_cell(object_value.fields[index], convert(value, field.type));
-            break;
+        }
+        std::size_t index = fields.size();
+        if (selected && selected->field_index >= 0) {
+            index = static_cast<std::size_t>(selected->field_index);
+        } else {
+            for (std::size_t k = 0; k < fields.size(); ++k) {
+                if (fields[k].name == field.name) {
+                    index = k;
+                    break;
+                }
+            }
+        }
+        if (index >= object_value.fields.size()) {
+            fail("E_RUNTIME_CONSTRUCT",
+                 "class object has no storage for field '" + field.name + "'");
+        }
+        if (field.type && field.type->kind == TypeKind::Reference) {
+            if (selected && selected->value) {
+                object_value.fields[index] = eval_lvalue(selected->value).cell;
+            }
+            continue;
+        }
+        if (field.type && field.type->kind == TypeKind::Class) {
+            auto field_class_it = classes_.find(field.type->name);
+            if (field_class_it == classes_.end() || !field_class_it->second) {
+                fail("E_RUNTIME_CONSTRUCT",
+                     "unknown class type '" + field.type->name + "'");
+            }
+            Value field_this_value = make_pointer_to(
+                makePointer(makeClassType(field.type->name)),
+                object_value.fields[index]);
+            auto field_this_cell = make_cell(field_this_value);
+            if (selected && selected->implicit_copy) {
+                if (selected->args.empty() || !selected->args[0]) {
+                    fail("E_RUNTIME_CONSTRUCT",
+                         "implicit class-field copy of '" + field.name +
+                             "' has no source expression");
+                }
+                LValue source = eval_lvalue(selected->args[0]);
+                if (!source.cell) {
+                    fail("E_RUNTIME_CONSTRUCT",
+                         "class-field copy source has no storage");
+                }
+                bool source_const = false;
+                TypePtr source_type = selected->args[0]->type;
+                while (source_type &&
+                       source_type->kind == TypeKind::Reference) {
+                    if (source_type->is_const) source_const = true;
+                    source_type = source_type->element;
+                }
+                if (source_type && source_type->is_const) source_const = true;
+                copy_class_value(source.cell->value,
+                                 object_value.fields[index]->value,
+                                 field.type, true, source_const);
+            } else if (selected && selected->constructor) {
+                call_constructor_with_args(selected->constructor,
+                                           selected->args,
+                                           selected->arg_present,
+                                           field_this_cell);
+            } else {
+                if (selected && !selected->args.empty()) {
+                    fail("E_RUNTIME_UNDEFINED_CTOR",
+                         "class field '" + field.name + "' has no constructor "
+                         "to call");
+                }
+                call_default_constructor(field_class_it->second,
+                                         field_this_cell, field.type->name);
+            }
+            continue;
+        }
+        if (selected && selected->value) {
+            Value value = init_value(field.type, selected->value);
+            write_cell(object_value.fields[index],
+                       convert(value, field.type));
         }
     }
 }
@@ -1206,6 +1411,41 @@ void Interpreter::Impl::call_default_constructor(
         if (base_it != classes_.end()) {
             call_default_constructor(base_it->second, this_cell, dynamic_class);
         }
+    }
+    // M1D-B2b: the implicit default constructor default-constructs every
+    // class-typed field in declaration order after the base chain.
+    if (!this_cell || this_cell->value.kind != ValueKind::Pointer ||
+        !this_cell->value.cell ||
+        this_cell->value.cell->value.kind != ValueKind::Class) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "default construction receiver is not a class object");
+    }
+    Value& object_value = this_cell->value.cell->value;
+    const std::vector<Field>& fields = class_fields(cls);
+    for (const Field& field : cls->fields) {
+        if (!field.type || field.type->kind != TypeKind::Class) continue;
+        std::size_t index = fields.size();
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            if (fields[i].name == field.name) {
+                index = i;
+                break;
+            }
+        }
+        if (index >= object_value.fields.size()) {
+            fail("E_RUNTIME_CONSTRUCT",
+                 "class object has no storage for field '" + field.name + "'");
+        }
+        auto field_class_it = classes_.find(field.type->name);
+        if (field_class_it == classes_.end() || !field_class_it->second) {
+            fail("E_RUNTIME_CONSTRUCT",
+                 "unknown class type '" + field.type->name + "'");
+        }
+        Value field_this_value = make_pointer_to(
+            makePointer(makeClassType(field.type->name)),
+            object_value.fields[index]);
+        auto field_this_cell = make_cell(field_this_value);
+        call_default_constructor(field_class_it->second, field_this_cell,
+                                 field.type->name);
     }
 }
 
@@ -1276,7 +1516,11 @@ std::shared_ptr<Cell> Interpreter::Impl::construct_class_object(
                 fail("E_RUNTIME_CONSTRUCT",
                      "class copy source has no storage");
             }
-            copy_class_value(source.cell->value, object_cell->value, type);
+            const bool source_const =
+                variable->copy_source && variable->copy_source->type &&
+                variable->copy_source->type->is_const;
+            copy_class_value(source.cell->value, object_cell->value, type,
+                             true, source_const);
         }
     } else if (variable->constructor) {
         call_constructor_with_args(variable->constructor, variable->ctor_args,
@@ -1288,18 +1532,14 @@ std::shared_ptr<Cell> Interpreter::Impl::construct_class_object(
         call_default_constructor(class_it->second, this_cell, type->name);
     }
 
-    if (register_destructor) {
-        std::vector<FunctionDeclPtr> destructors = destructor_chain(type->name);
-        if (!destructors.empty()) {
-            if (destruction_scopes_.empty()) {
-                fail("E_RUNTIME_SCOPE", "no active local scope for class object");
-            }
-            DestructionEntry entry;
-            entry.object = object_cell;
-            entry.destructors = std::move(destructors);
-            entry.class_name = type->name;
-            destruction_scopes_.back().push_back(std::move(entry));
+    if (register_destructor && class_needs_destruction(type->name)) {
+        if (destruction_scopes_.empty()) {
+            fail("E_RUNTIME_SCOPE", "no active local scope for class object");
         }
+        DestructionEntry entry;
+        entry.object = object_cell;
+        entry.class_name = type->name;
+        destruction_scopes_.back().push_back(std::move(entry));
     }
     return object_cell;
 }
@@ -1336,20 +1576,15 @@ std::shared_ptr<Cell> Interpreter::Impl::construct_class_array_element(
                                  element_type->name);
     }
 
-    if (register_destructor) {
-        std::vector<FunctionDeclPtr> destructors =
-            destructor_chain(element_type->name);
-        if (!destructors.empty()) {
-            if (destruction_scopes_.empty()) {
-                fail("E_RUNTIME_SCOPE",
-                     "no active local scope for class array element");
-            }
-            DestructionEntry entry;
-            entry.object = object_cell;
-            entry.destructors = std::move(destructors);
-            entry.class_name = element_type->name;
-            destruction_scopes_.back().push_back(std::move(entry));
+    if (register_destructor && class_needs_destruction(element_type->name)) {
+        if (destruction_scopes_.empty()) {
+            fail("E_RUNTIME_SCOPE",
+                 "no active local scope for class array element");
         }
+        DestructionEntry entry;
+        entry.object = object_cell;
+        entry.class_name = element_type->name;
+        destruction_scopes_.back().push_back(std::move(entry));
     }
     return object_cell;
 }
@@ -2158,7 +2393,8 @@ Value Interpreter::Impl::eval_assign(const ExprPtr& expr) {
                  "class assignment requires a same-type class object");
         }
         TypePtr target_class = makeClassType(target_static->name);
-        copy_class_value(source, target.cell->value, target_class);
+        copy_class_value(source, target.cell->value, target_class, false,
+                         false);
         return read_cell(target.cell);
     }
     if (expr->op == "=") {
@@ -2892,16 +3128,8 @@ void Interpreter::Impl::initialize_globals() {
                 global_it->second->value.array) {
                 Value& value = global_it->second->value;
                 const TypePtr& element_type = variable->type->element;
-                std::vector<FunctionDeclPtr> destructors =
-                    destructor_chain(element_type->name);
-                bool destroyable = false;
-                for (const FunctionDeclPtr& destructor : destructors) {
-                    if (destructor && !destructor->is_pure &&
-                        destructor->has_body) {
-                        destroyable = true;
-                        break;
-                    }
-                }
+                const bool destroyable =
+                    class_needs_destruction(element_type->name);
                 for (std::size_t i = 0; i < value.array->elements.size(); ++i) {
                     std::shared_ptr<Cell> element =
                         construct_class_array_element(
@@ -2910,7 +3138,6 @@ void Interpreter::Impl::initialize_globals() {
                     if (destroyable) {
                         DestructionEntry entry;
                         entry.object = element;
-                        entry.destructors = destructors;
                         entry.class_name = element_type->name;
                         global_destruction_entries_.push_back(std::move(entry));
                     }
@@ -2926,20 +3153,9 @@ void Interpreter::Impl::initialize_globals() {
             // destructor call.
             auto cell = construct_class_object(variable, false);
             globals_[variable->name] = cell;
-            std::vector<FunctionDeclPtr> destructors =
-                destructor_chain(variable->type->name);
-            bool destroyable = false;
-            for (const FunctionDeclPtr& destructor : destructors) {
-                if (destructor && !destructor->is_pure &&
-                    destructor->has_body) {
-                    destroyable = true;
-                    break;
-                }
-            }
-            if (destroyable) {
+            if (class_needs_destruction(variable->type->name)) {
                 DestructionEntry entry;
                 entry.object = cell;
-                entry.destructors = std::move(destructors);
                 entry.class_name = variable->type->name;
                 global_destruction_entries_.push_back(std::move(entry));
             }
