@@ -1,0 +1,14 @@
+class C {
+    int* p;
+    public {
+        C(int v) { p = new int; *p = v; print(100 + v); }
+        C(C&& o) { p = o.p; o.p = nullptr; print(300 + *p); }
+        ~C() { if (p != nullptr) { print(500 + *p); delete p; } }
+    }
+}
+C make(int v) { C a(v); return a; }
+int main() {
+    C b = make(7);
+    print(*b.p);
+    return 0;
+}

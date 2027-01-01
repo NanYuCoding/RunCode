@@ -1,0 +1,23 @@
+class B {
+    int b;
+    public {
+        B(int v) : b(v) { print(100 + b); }
+        B(const B& o) : b(o.b + 10) { print(200 + b); }
+        ~B() { print(600 + b); }
+        int get() const { return b; }
+    }
+}
+B makeB() { B a(2); return a; }
+class D : public B {
+    int d;
+    public {
+        D() : B(makeB()), d(7) { print(300 + d); }
+        ~D() { print(700 + d); }
+    }
+}
+int main() {
+    D x;
+    print(x.get());
+    print(x.d);
+    return 0;
+}

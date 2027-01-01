@@ -1,3 +1,4 @@
+// M1D-B2b: rvalue class sources select C(C&&); lvalue sources still copy.
 class C {
     int x;
     public {

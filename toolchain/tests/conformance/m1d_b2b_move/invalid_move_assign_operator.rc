@@ -1,0 +1,8 @@
+// expected: E_PARSE_UNSUPPORTED_OPERATOR
+class C {
+    int x;
+    public {
+        C& operator=(C&& other) { return *this; }
+    }
+}
+int main() { return 0; }

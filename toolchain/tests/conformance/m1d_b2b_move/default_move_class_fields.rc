@@ -1,0 +1,26 @@
+class I {
+    int x;
+    public {
+        I() : x(0) { print(100 + x); }
+        I(int v) : x(v) { print(100 + x); }
+        I(I&& o) : x(o.x + 20) { print(300 + x); }
+        ~I() { print(500 + x); }
+        int get() const { return x; }
+    }
+}
+class O {
+    public {
+        I a;
+        I b[2];
+        O() : a(1) { print(600); }
+        ~O() { print(700); }
+    }
+}
+O make() { O o; return o; }
+int main() {
+    O x = make();
+    print(x.a.get());
+    print(x.b[0].get());
+    print(x.b[1].get());
+    return 0;
+}

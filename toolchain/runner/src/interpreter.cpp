@@ -444,6 +444,12 @@ struct Interpreter::Impl {
 
     Value default_value(TypePtr type);
     Value clone(const Value& value);
+    // M1D-B2b: cell for an rvalue-reference argument. A class rvalue binds the
+    // caller temporary itself (its field cells are shared, so a move
+    // constructor steals from the real object); scalar/struct rvalues keep the
+    // M0 materialized-copy binding.
+    std::shared_ptr<Cell> rvalue_argument_cell(const Value& value,
+                                               const TypePtr& target);
     Value make_int(TypePtr type, int64_t value) const;
     Value make_bool(bool value) const;
     Value make_float(TypePtr type, double value) const;
@@ -568,7 +574,7 @@ struct Interpreter::Impl {
     // whether the source subobject is const, used to pick the copy constructor.
     void copy_class_value(const Value& source, Value& target,
                           const TypePtr& type, bool constructing,
-                          bool source_const);
+                          bool source_const, bool moving = false);
     std::shared_ptr<Cell> object_cell_from_this() const;
     std::shared_ptr<Cell> construct_class_object(const VariableDeclPtr& variable,
                                                  bool register_destructor = true);
@@ -600,7 +606,7 @@ struct Interpreter::Impl {
     // local and register the parameter object's destructor in the call scope.
     void bind_class_parameter(const Param& param, const Value& arg,
                               const FunctionDeclPtr& selected,
-                              bool source_const);
+                              bool source_const, bool moving);
     // M1D-B2b: call a user function collecting the checker's class copy
     // annotations from the argument expressions. This helper is used only when
     // a call has a by-value class parameter or a class return, so ordinary
@@ -792,6 +798,14 @@ Value Interpreter::Impl::default_value(TypePtr type) {
     value.type = type;
     value.kind = ValueKind::Void;
     return value;
+}
+
+std::shared_ptr<Cell> Interpreter::Impl::rvalue_argument_cell(
+    const Value& value, const TypePtr& target) {
+    if (target && target->kind == TypeKind::Class) {
+        return make_cell(value);
+    }
+    return make_cell(clone(value));
 }
 
 Value Interpreter::Impl::clone(const Value& value) {
@@ -1051,7 +1065,8 @@ const std::vector<Field>& Interpreter::Impl::class_fields(
 
 void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
                                          const TypePtr& type,
-                                         bool constructing, bool source_const) {
+                                         bool constructing, bool source_const,
+                                         bool moving) {
     if (!type || type->kind != TypeKind::Class) {
         fail("E_RUNTIME_ASSIGN", "class copy target has no class type");
     }
@@ -1083,15 +1098,25 @@ void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
             const bool field_source_const =
                 source_const || fields[i].type->is_const || fields[i].is_const;
             if (constructing) {
-                const FunctionDeclPtr selected =
-                    field_source_const ? fields[i].const_copy_ctor
-                                       : fields[i].copy_ctor;
+                const bool field_moving = moving && !field_source_const;
+                FunctionDeclPtr selected;
+                if (field_moving) {
+                    selected = fields[i].move_ctor;
+                } else if (moving) {
+                    selected = fields[i].const_move_ctor;
+                    if (!selected) selected = fields[i].const_copy_ctor;
+                } else {
+                    selected = field_source_const ? fields[i].const_copy_ctor
+                                                  : fields[i].copy_ctor;
+                }
                 const bool has_user_copy =
                     fields[i].copy_ctor || fields[i].const_copy_ctor;
                 if (selected) {
-                    // Copy construction calls the field class's user copy
+                    // Move/copy construction calls the field class's user
                     // constructor on the target field cell, passing the source
-                    // field cell as the reference argument.
+                    // field cell as the reference argument. The source is the
+                    // real field object, so a move constructor can steal from
+                    // it and leave it destructible.
                     Value this_value = make_pointer_to(
                         makePointer(makeClassType(fields[i].type->name)),
                         target.fields[i]);
@@ -1103,7 +1128,7 @@ void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
                     call_user_function(selected, args, arg_cells, field_this);
                     continue;
                 }
-                if (has_user_copy) {
+                if (has_user_copy && !field_moving) {
                     fail("E_RUNTIME_CONSTRUCT",
                          "class field '" + fields[i].name +
                              "' has no usable copy constructor for this copy "
@@ -1111,7 +1136,7 @@ void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
                 }
                 copy_class_value(source.fields[i]->value,
                                  target.fields[i]->value, fields[i].type,
-                                 true, field_source_const);
+                                 true, field_source_const, field_moving);
                 continue;
             }
             // Assignment is always memberwise; it never invokes a constructor.
@@ -1130,9 +1155,19 @@ void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
                 source_const || fields[i].type->is_const ||
                 fields[i].is_const ||
                 (element && element->is_const);
-            const FunctionDeclPtr selected =
-                field_source_const ? fields[i].const_copy_ctor
-                                   : fields[i].copy_ctor;
+            const bool field_moving = moving && !field_source_const;
+            FunctionDeclPtr selected;
+            if (constructing) {
+                if (field_moving) {
+                    selected = fields[i].move_ctor;
+                } else if (moving) {
+                    selected = fields[i].const_move_ctor;
+                    if (!selected) selected = fields[i].const_copy_ctor;
+                } else {
+                    selected = field_source_const ? fields[i].const_copy_ctor
+                                                  : fields[i].copy_ctor;
+                }
+            }
             const bool has_user_copy =
                 fields[i].copy_ctor || fields[i].const_copy_ctor;
             if (!source.fields[i] || !target.fields[i] ||
@@ -1144,7 +1179,7 @@ void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
                      "class array field '" + fields[i].name +
                          "' has no array storage");
             }
-            if (constructing && has_user_copy && !selected) {
+            if (constructing && has_user_copy && !selected && !field_moving) {
                 fail("E_RUNTIME_CONSTRUCT",
                      "class array field '" + fields[i].name +
                          "' has no usable copy constructor for this copy "
@@ -1176,7 +1211,8 @@ void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
                 }
                 copy_class_value(source_elements[k]->value,
                                  target_elements[k]->value, element,
-                                 constructing, field_source_const);
+                                 constructing, field_source_const,
+                                 field_moving);
             }
             continue;
         }
@@ -1473,7 +1509,17 @@ void Interpreter::Impl::apply_member_initializers(const FunctionDeclPtr& decl) {
                 makePointer(makeClassType(field.type->name)),
                 object_value.fields[index]);
             auto field_this_cell = make_cell(field_this_value);
-            if (selected && selected->implicit_copy) {
+            if (selected && selected->implicit_move) {
+                if (selected->args.empty() || !selected->args[0]) {
+                    fail("E_RUNTIME_CONSTRUCT",
+                         "implicit class-field move of '" + field.name +
+                             "' has no source expression");
+                }
+                Value source_value = eval(selected->args[0]);
+                copy_class_value(source_value,
+                                 object_value.fields[index]->value,
+                                 field.type, true, false, true);
+            } else if (selected && selected->implicit_copy) {
                 if (selected->args.empty() || !selected->args[0]) {
                     fail("E_RUNTIME_CONSTRUCT",
                          "implicit class-field copy of '" + field.name +
@@ -1542,7 +1588,8 @@ void Interpreter::Impl::call_constructor_with_args(
         if (param_type && param_type->kind == TypeKind::Reference) {
             if (param_type->is_rvalue) {
                 args[i] = convert(eval(arg_exprs[i]), param_type->element);
-                arg_cells[i] = make_cell(clone(args[i]));
+                arg_cells[i] = rvalue_argument_cell(args[i],
+                                                    param_type->element);
             } else {
                 arg_cells[i] = eval_lvalue(arg_exprs[i]).cell;
             }
@@ -1557,7 +1604,9 @@ void Interpreter::Impl::call_constructor_with_args(
         if (arg_exprs[i] && arg_exprs[i]->class_copy_checked) {
             class_copy_ctors[i] = arg_exprs[i]->class_copy_ctor;
             class_source_const[i] =
-                arg_exprs[i]->class_copy_source_const ? 1 : 0;
+                arg_exprs[i]->class_copy_source_const
+                    ? 1
+                    : (arg_exprs[i]->class_copy_rvalue ? 2 : 0);
         }
     }
     call_user_function(ctor, args, arg_cells, this_cell, class_copy_ctors,
@@ -1675,6 +1724,20 @@ void Interpreter::Impl::run_base_constructor(const FunctionDeclPtr& decl,
     if (base_init && base_init->constructor) {
         call_constructor_with_args(base_init->constructor, base_init->args,
                                    base_init->arg_present, this_cell);
+    } else if (base_init && base_init->implicit_move) {
+        if (base_init->args.empty() || !base_init->args[0]) {
+            fail("E_RUNTIME_CONSTRUCT",
+                 "implicit base move has no source expression");
+        }
+        Value source_value = eval(base_init->args[0]);
+        if (!this_cell || this_cell->value.kind != ValueKind::Pointer ||
+            !this_cell->value.cell ||
+            this_cell->value.cell->value.kind != ValueKind::Class) {
+            fail("E_RUNTIME_CONSTRUCT",
+                 "base move target is not a class object");
+        }
+        copy_class_value(source_value, this_cell->value.cell->value,
+                         makeClassType(base->name), true, false, true);
     } else {
         std::string dynamic_class;
         if (this_cell && this_cell->value.type) dynamic_class = this_cell->value.type->name;
@@ -1732,11 +1795,10 @@ std::shared_ptr<Cell> Interpreter::Impl::construct_class_object(
             // default_value (zero fields) without running any default
             // constructor; overwrite the fields from the source's class
             // lvalue/rvalue storage.
-            const bool source_const =
-                variable->copy_source && variable->copy_source->type &&
-                (variable->copy_source->type->is_const || !source_lvalue);
+            const bool source_const = variable->copy_source_const;
             copy_class_value(source_value, object_cell->value, type, true,
-                             source_const);
+                             source_const,
+                             variable->copy_rvalue && !source_const);
         }
     } else if (variable->constructor) {
         call_constructor_with_args(variable->constructor, variable->ctor_args,
@@ -1949,7 +2011,17 @@ Value Interpreter::Impl::eval_new(const ExprPtr& expr) {
     this_value.cell = object_cell;
     auto this_cell = make_cell(this_value);
 
-    if (expr->callee) {
+    if (expr->new_move_init) {
+        // M1D-B2b: new C(make()) with no user move constructor uses the
+        // implicit memberwise move; no default constructor runs.
+        if (expr->args.empty() || !expr->args[0]) {
+            fail("E_RUNTIME_NEW",
+                 "new class move initialization has no source expression");
+        }
+        Value source_value = eval(expr->args[0]);
+        copy_class_value(source_value, object_cell->value, class_type, true,
+                         false, true);
+    } else if (expr->callee) {
         call_constructor_with_args(expr->callee, expr->args, expr->arg_present,
                                    this_cell);
     } else {
@@ -2829,7 +2901,8 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
             if (param_type && param_type->kind == TypeKind::Reference) {
                 if (param_type->is_rvalue) {
                     args[i] = convert(eval(expr->args[i]), param_type->element);
-                    arg_cells[i] = make_cell(clone(args[i]));
+                    arg_cells[i] = rvalue_argument_cell(args[i],
+                                                        param_type->element);
                 } else {
                     arg_cells[i] = eval_lvalue(expr->args[i]).cell;
                 }
@@ -2899,7 +2972,8 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
                 }
                 if (param_type->is_rvalue) {
                     args[i] = convert(eval(expr->args[i]), param_type->element);
-                    arg_cells[i] = make_cell(clone(args[i]));
+                    arg_cells[i] = rvalue_argument_cell(args[i],
+                                                        param_type->element);
                 } else {
                     arg_cells[i] = eval_lvalue(expr->args[i]).cell;
                 }
@@ -2961,7 +3035,8 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
         if (param_type && param_type->kind == TypeKind::Reference) {
             if (param_type->is_rvalue) {
                 args[i] = convert(eval(expr->args[i]), param_type->element);
-                arg_cells[i] = make_cell(clone(args[i]));
+                arg_cells[i] = rvalue_argument_cell(args[i],
+                                                    param_type->element);
             } else {
                 arg_cells[i] = eval_lvalue(expr->args[i]).cell;
             }
@@ -3023,7 +3098,8 @@ Value Interpreter::Impl::materialize_class_temporary(Value result,
 void Interpreter::Impl::bind_class_parameter(const Param& param,
                                              const Value& arg,
                                              const FunctionDeclPtr& selected,
-                                             bool source_const) {
+                                             bool source_const,
+                                             bool moving) {
     const TypePtr& param_type = param.type;
     if (!param_type || param_type->kind != TypeKind::Class) {
         fail("E_RUNTIME_CONSTRUCT",
@@ -3052,7 +3128,7 @@ void Interpreter::Impl::bind_class_parameter(const Param& param,
         call_user_function(selected, ctor_args, ctor_cells, parameter_this);
     } else {
         copy_class_value(arg, object_cell->value, storage_type, true,
-                         source_const);
+                         source_const, moving && !source_const);
     }
     declare_local(param.name, object_cell);
     if (class_needs_destruction(param_type->name)) {
@@ -3078,7 +3154,9 @@ Value Interpreter::Impl::invoke_user_function(
         if (arg_exprs[i] && arg_exprs[i]->class_copy_checked) {
             class_copy_ctors[i] = arg_exprs[i]->class_copy_ctor;
             class_source_const[i] =
-                arg_exprs[i]->class_copy_source_const ? 1 : 0;
+                arg_exprs[i]->class_copy_source_const
+                    ? 1
+                    : (arg_exprs[i]->class_copy_rvalue ? 2 : 0);
         }
     }
     Value result = call_user_function(decl, args, arg_cells, this_cell,
@@ -3114,10 +3192,14 @@ Value Interpreter::Impl::call_user_function(
         } else if (param_type && param_type->kind == TypeKind::Class) {
             FunctionDeclPtr selected;
             if (i < class_copy_ctors.size()) selected = class_copy_ctors[i];
-            const bool source_const =
-                i >= class_source_const.size() || class_source_const[i] != 0;
+            // Annotation encoding: 0 non-const copy source, 1 const source,
+            // 2 non-const rvalue source (implicit move).
+            const unsigned char annotation =
+                i < class_source_const.size() ? class_source_const[i] : 0;
+            const bool source_const = annotation == 1;
+            const bool moving = annotation == 2;
             bind_class_parameter(decl->params[i], args[i], selected,
-                                 source_const);
+                                 source_const, moving);
         } else {
             declare_local(decl->params[i].name, make_cell(clone(args[i])));
         }
@@ -3236,10 +3318,14 @@ Value Interpreter::Impl::make_class_return_value(const StmtPtr& stmt) {
         call_user_function(selected, ctor_args, ctor_cells, return_this);
     } else {
         const bool source_const =
-            stmt->expr && stmt->expr->type &&
-            (stmt->expr->type->is_const || !lvalue);
+            stmt->expr && stmt->expr->class_copy_checked
+                ? stmt->expr->class_copy_source_const
+                : (stmt->expr && stmt->expr->type &&
+                   (stmt->expr->type->is_const || !lvalue));
         copy_class_value(source_value, object_cell->value, storage_type, true,
-                         source_const);
+                         source_const,
+                         stmt->expr && stmt->expr->class_copy_rvalue &&
+                             !source_const);
     }
     return object_cell->value;
 }
