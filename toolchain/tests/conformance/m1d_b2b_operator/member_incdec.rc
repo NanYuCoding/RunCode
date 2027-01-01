@@ -1,0 +1,32 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+        C& operator++() { x = x + 1; return *this; }
+        C operator++(int) { C old(x); x = x + 1; return old; }
+        C& operator--() { x = x - 1; return *this; }
+        C operator--(int) { C old(x); x = x - 1; return old; }
+    }
+}
+int main() {
+    C a(5);
+    C b = ++a;
+    print(a.get());
+    print(b.get());
+    C c = a++;
+    print(a.get());
+    print(c.get());
+    C d = --a;
+    print(a.get());
+    print(d.get());
+    C e = a--;
+    print(a.get());
+    print(e.get());
+    ++(++a);
+    print(a.get());
+    int t = (a++).get();
+    print(t);
+    print(a.get());
+    return 0;
+}

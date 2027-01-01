@@ -1,0 +1,40 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+        C operator+(const C& o) const { C r(x + o.x); return r; }
+        C operator-(const C& o) const { C r(x - o.x); return r; }
+        C operator*(const C& o) const { C r(x * o.x); return r; }
+        C operator/(const C& o) const { C r(x / o.x); return r; }
+        C operator%(const C& o) const { C r(x % o.x); return r; }
+        C operator+() const { C r(x + 100); return r; }
+        C operator-() const { C r(-x); return r; }
+        C operator~() const { C r(~x); return r; }
+        bool operator!() const { return x == 0; }
+    }
+}
+int main() {
+    C a(17);
+    C b(5);
+    C z(0);
+    C c = a + b;
+    print(c.get());
+    c = a - b;
+    print(c.get());
+    c = a * b;
+    print(c.get());
+    c = a / b;
+    print(c.get());
+    c = a % b;
+    print(c.get());
+    c = +a;
+    print(c.get());
+    c = -a;
+    print(c.get());
+    c = ~a;
+    print(c.get());
+    if (!b) { print(1); } else { print(0); }
+    if (!z) { print(1); } else { print(0); }
+    return 0;
+}

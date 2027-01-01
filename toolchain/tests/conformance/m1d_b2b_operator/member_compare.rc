@@ -1,0 +1,25 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        bool operator<(const C& o) const { return x < o.x; }
+        bool operator<=(const C& o) const { return x <= o.x; }
+        bool operator>(const C& o) const { return x > o.x; }
+        bool operator>=(const C& o) const { return x >= o.x; }
+        bool operator==(const C& o) const { return x == o.x; }
+        bool operator!=(const C& o) const { return x != o.x; }
+    }
+}
+int main() {
+    C a(5);
+    C b(9);
+    if (a < b) { print(1); } else { print(0); }
+    if (b <= b) { print(1); } else { print(0); }
+    if (b > a) { print(1); } else { print(0); }
+    if (a >= a) { print(1); } else { print(0); }
+    if (a == a) { print(1); } else { print(0); }
+    if (a != b) { print(1); } else { print(0); }
+    if (a == b) { print(1); } else { print(0); }
+    if (a > b) { print(1); } else { print(0); }
+    return 0;
+}

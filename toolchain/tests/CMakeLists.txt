@@ -306,6 +306,33 @@ add_test(
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_designated/manifest.tsv
 )
 
+# RC-EXP-06 operator overloading phase 1: cross-path parity over the operator
+# conformance manifest. Every run row is compared across the AST interpreter,
+# D37 verifier/VM/JIT and the native AOT CLI; every compile-error row must
+# fail with its canonical diagnostic.
+add_executable(rc_m1d_b2b_operator_tests m1d_b2b_operator_tests.cpp)
+target_link_libraries(
+    rc_m1d_b2b_operator_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_operator_tests
+    COMMAND rc_m1d_b2b_operator_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_operator/manifest.tsv
+)
+
+# RC-EXP-06 operator overloading phase 1 conformance (AST interpreter).
+add_executable(rc_m1d_b2b_operator_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_m1d_b2b_operator_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_operator_conformance
+    COMMAND rc_m1d_b2b_operator_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_operator/manifest.tsv
+)
+
 # M1D-B2b module teardown (class-object global destructors) parity: D17 -> D37
 # -> RCS1 -> verifier/VM/JIT and the native AOT CLI, compared with the AST
 # interpreter on printed destructor order, normal return, explicit exit and

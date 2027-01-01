@@ -1,0 +1,13 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int operator+(int k) const { return x + k; }
+    }
+}
+int main() {
+    C a(1);
+    C b(2);
+    int r = a + b;
+    return r;
+}

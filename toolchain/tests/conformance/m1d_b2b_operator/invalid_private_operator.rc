@@ -1,0 +1,15 @@
+class C {
+    int x;
+    private {
+        C operator+(const C& o) const { C r(x + o.x); return r; }
+    }
+    public {
+        C(int v) : x(v) { }
+    }
+}
+int main() {
+    C a(1);
+    C b(2);
+    C c = a + b;
+    return c.get();
+}

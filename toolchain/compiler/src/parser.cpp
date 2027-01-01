@@ -26,6 +26,46 @@ bool is_assignment_operator(TokenKind kind) {
     }
 }
 
+// RC-EXP-06 phase 1: the operator symbols accepted after the `operator`
+// keyword. `=` is included so `operator=` continues to reach its dedicated
+// special-member path; its free spelling is rejected by the top-level parser.
+bool operator_name_symbol(TokenKind kind, std::string& text) {
+    switch (kind) {
+    case TokenKind::Assign: text = "="; return true;
+    case TokenKind::Plus: text = "+"; return true;
+    case TokenKind::Minus: text = "-"; return true;
+    case TokenKind::Star: text = "*"; return true;
+    case TokenKind::Slash: text = "/"; return true;
+    case TokenKind::Percent: text = "%"; return true;
+    case TokenKind::Shl: text = "<<"; return true;
+    case TokenKind::Shr: text = ">>"; return true;
+    case TokenKind::Lt: text = "<"; return true;
+    case TokenKind::Le: text = "<="; return true;
+    case TokenKind::Gt: text = ">"; return true;
+    case TokenKind::Ge: text = ">="; return true;
+    case TokenKind::Eq: text = "=="; return true;
+    case TokenKind::Ne: text = "!="; return true;
+    case TokenKind::Amp: text = "&"; return true;
+    case TokenKind::Pipe: text = "|"; return true;
+    case TokenKind::Caret: text = "^"; return true;
+    case TokenKind::Tilde: text = "~"; return true;
+    case TokenKind::Bang: text = "!"; return true;
+    case TokenKind::PlusPlus: text = "++"; return true;
+    case TokenKind::MinusMinus: text = "--"; return true;
+    case TokenKind::PlusAssign: text = "+="; return true;
+    case TokenKind::MinusAssign: text = "-="; return true;
+    case TokenKind::StarAssign: text = "*="; return true;
+    case TokenKind::SlashAssign: text = "/="; return true;
+    case TokenKind::PercentAssign: text = "%="; return true;
+    case TokenKind::ShlAssign: text = "<<="; return true;
+    case TokenKind::ShrAssign: text = ">>="; return true;
+    case TokenKind::AmpAssign: text = "&="; return true;
+    case TokenKind::PipeAssign: text = "|="; return true;
+    case TokenKind::CaretAssign: text = "^="; return true;
+    default: return false;
+    }
+}
+
 std::string token_operator_text(TokenKind kind) {
     switch (kind) {
     case TokenKind::Assign: return "=";
@@ -324,17 +364,22 @@ void Parser::parse_top_level() {
     const SourceLocation location = current().location;
     TypePtr type = parse_type();
     if (check(TokenKind::KwOperator)) {
-        // M1D-B2b: the only overload spelling recognized so far is the
-        // special member `operator=`, and it must be declared in a class
-        // body. A free (namespace-scope) `C& operator=(...)` stays rejected.
-        const bool is_assign =
-            index_ + 1 < tokens_.size() &&
-            tokens_[index_ + 1].kind == TokenKind::Assign;
-        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
-             is_assign
-                 ? "operator= must be declared as a member function"
-                 : "operator overloads and conversion operators are not "
-                   "supported in M1A");
+        // RC-EXP-06 phase 1: namespace-scope free operators use the usual
+        // `R operator@(L, R)` form. `operator=` stays member-only, and the
+        // still-staged/forbidden spellings are rejected by parse_operator_name.
+        const std::string operator_name = parse_operator_name();
+        if (operator_name == "=") {
+            fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "operator= must be declared as a member function");
+        }
+        FunctionDeclPtr function = parse_function(
+            std::move(type), "operator" + operator_name, location, operator_name);
+        TopDecl top;
+        top.kind = TopKind::Function;
+        top.location = location;
+        top.function = std::move(function);
+        program_.declarations.push_back(std::move(top));
+        return;
     }
     const Token& name = expect(TokenKind::Identifier, "expected declaration name");
     if (check(TokenKind::Scope)) {
@@ -401,7 +446,19 @@ void Parser::parse_struct() {
     while (!check(TokenKind::RBrace)) {
         Field field;
         field.location = current().location;
+        if (check(TokenKind::KwOperator)) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "struct '" + decl->name +
+                     "' has no member operators; structs only allow free-form "
+                     "operator overloads");
+        }
         field.type = parse_type();
+        if (check(TokenKind::KwOperator)) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "struct '" + decl->name +
+                     "' has no member operators; structs only allow free-form "
+                     "operator overloads");
+        }
         const Token& field_name = expect(TokenKind::Identifier, "expected field name");
         field.name = field_name.text;
         if (field.type && field.type->kind == TypeKind::Named &&
@@ -569,6 +626,49 @@ bool Parser::out_of_line_definition_ahead() const {
     return i < tokens_.size() && tokens_[i].kind == TokenKind::Scope;
 }
 
+std::string Parser::parse_operator_name() {
+    expect(TokenKind::KwOperator, "expected 'operator'");
+    std::string symbol;
+    if (operator_name_symbol(current().kind, symbol)) {
+        consume();
+        return symbol;
+    }
+    switch (current().kind) {
+    case TokenKind::LBracket:
+        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             "operator[] is still staged and not supported in operator "
+             "overloading phase 1");
+    case TokenKind::LParen:
+        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             "operator() is still staged and not supported in operator "
+             "overloading phase 1 (conversion operators and call operators "
+             "are not part of this slice)");
+    case TokenKind::Arrow:
+        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             "operator-> is still staged and not supported in operator "
+             "overloading phase 1");
+    case TokenKind::Comma:
+        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             "operator, cannot be overloaded");
+    case TokenKind::AndAnd:
+        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             "operator&& cannot be overloaded");
+    case TokenKind::OrOr:
+        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             "operator|| cannot be overloaded");
+    case TokenKind::KwNew:
+        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             "operator new cannot be overloaded");
+    case TokenKind::KwDelete:
+        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             "operator delete cannot be overloaded");
+    default:
+        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             "conversion operators are still staged and not supported in "
+             "operator overloading phase 1");
+    }
+}
+
 void Parser::parse_parameter_list(const FunctionDeclPtr& function) {
     expect(TokenKind::LParen, "expected '(' after function name");
     if (!check(TokenKind::RParen)) {
@@ -580,8 +680,19 @@ void Parser::parse_parameter_list(const FunctionDeclPtr& function) {
                 fail(param.location, "E_PARSE_VOID_PARAMETER",
                      "a parameter cannot have type void");
             }
-            const Token& param_name = expect(TokenKind::Identifier, "expected parameter name");
-            param.name = param_name.text;
+            // RC-EXP-06: the postfix increment/decrement dummy parameter may
+            // be unnamed (`operator++(int)`), and an operator operand may
+            // omit its name too. Synthetic names keep the rest of the
+            // compiler (duplicate checks, local binding, lowering) unchanged.
+            if (function && function->is_operator &&
+                !check(TokenKind::Identifier) &&
+                (check(TokenKind::Comma) || check(TokenKind::RParen))) {
+                param.name = "$param" + std::to_string(function->params.size());
+            } else {
+                const Token& param_name =
+                    expect(TokenKind::Identifier, "expected parameter name");
+                param.name = param_name.text;
+            }
             if (param.type && param.type->kind == TypeKind::Named &&
                 class_names_.count(param.type->name) != 0) {
                 param.type = parse_declarator_array_suffix(std::move(param.type));
@@ -782,7 +893,9 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
              "member templates are not supported in M1A");
     case TokenKind::KwOperator:
         fail(location, "E_PARSE_UNSUPPORTED_OPERATOR",
-             "operator overloads and conversion operators are not supported in M1A");
+             "conversion operators and operators without an explicit return "
+             "type are still staged; declare a phase-1 operator as 'R "
+             "operator@(args)'");
     case TokenKind::KwUsing:
     case TokenKind::KwAlias:
         fail(location, "E_PARSE_UNSUPPORTED_ALIAS",
@@ -971,29 +1084,29 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
 
     TypePtr type = parse_type();
     bool operator_assign = false;
+    bool is_operator = false;
+    std::string operator_name;
     std::string member_name;
     if (check(TokenKind::KwOperator)) {
-        // M1D-B2b: the only member operator overload spelling recognized is
-        // the special assignment operator `operator=`. Every other operator
-        // (and conversion operators, which have no leading type here) stays
-        // rejected exactly as before.
-        consume();
-        if (!check(TokenKind::Assign)) {
-            fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
-                 "operator overloads and conversion operators are not "
-                 "supported in M1A");
+        // RC-EXP-06 phase 1: member operators use `R operator@(Arg)`. The
+        // special `operator=` keeps its dedicated special-member path.
+        is_operator = true;
+        operator_name = parse_operator_name();
+        if (operator_name == "=") {
+            operator_assign = true;
+            member_name = "operator=";
+        } else {
+            member_name = "operator" + operator_name;
         }
-        consume();
-        operator_assign = true;
-        member_name = "operator=";
     } else {
         const Token& name_token =
             expect(TokenKind::Identifier, "expected member name");
         member_name = name_token.text;
     }
-    if (operator_assign && !check(TokenKind::LParen)) {
+    if (is_operator && !check(TokenKind::LParen)) {
         fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
-             "expected '(' after 'operator='");
+             operator_assign ? "expected '(' after 'operator='"
+                             : "expected '(' after operator name");
     }
     if (check(TokenKind::LParen)) {
         auto function = std::make_shared<FunctionDecl>();
@@ -1003,6 +1116,8 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
         function->is_method = true;
         function->is_virtual = virtual_prefix;
         function->is_operator_assign = operator_assign;
+        function->is_operator = is_operator;
+        function->operator_name = operator_name;
         function->owner_class = decl->name;
         function->access = access;
         function->location = location;
@@ -1107,12 +1222,15 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
 }
 
 FunctionDeclPtr Parser::parse_function(TypePtr return_type, const std::string& name,
-                                       const SourceLocation& location) {
+                                       const SourceLocation& location,
+                                       const std::string& operator_name) {
     auto function = std::make_shared<FunctionDecl>();
     function->return_type = std::move(return_type);
     function->name = qualify_name(name);
     function->namespace_prefix = current_namespace();
     function->location = location;
+    function->is_operator = !operator_name.empty();
+    function->operator_name = operator_name;
 
     parse_parameter_list(function);
 

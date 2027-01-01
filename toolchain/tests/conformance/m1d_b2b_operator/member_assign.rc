@@ -1,0 +1,45 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+        C& operator+=(const C& o) { x = x + o.x; return *this; }
+        C& operator-=(const C& o) { x = x - o.x; return *this; }
+        C& operator*=(const C& o) { x = x * o.x; return *this; }
+        C& operator/=(const C& o) { x = x / o.x; return *this; }
+        C& operator%=(const C& o) { x = x % o.x; return *this; }
+        C& operator<<=(int k) { x = x << k; return *this; }
+        C& operator>>=(int k) { x = x >> k; return *this; }
+        C& operator&=(const C& o) { x = x & o.x; return *this; }
+        C& operator|=(const C& o) { x = x | o.x; return *this; }
+        C& operator^=(const C& o) { x = x ^ o.x; return *this; }
+    }
+}
+int main() {
+    C a(20);
+    C b(3);
+    a += b;
+    print(a.get());
+    a -= b;
+    print(a.get());
+    a *= b;
+    print(a.get());
+    a /= b;
+    print(a.get());
+    a %= b;
+    print(a.get());
+    C c(5);
+    c <<= 2;
+    print(c.get());
+    c >>= 1;
+    print(c.get());
+    C d(6);
+    C e(3);
+    d &= e;
+    print(d.get());
+    d |= e;
+    print(d.get());
+    d ^= e;
+    print(d.get());
+    return 0;
+}

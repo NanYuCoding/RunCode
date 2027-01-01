@@ -1,0 +1,29 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+        C operator+(const C& o) const { C r(x + o.x); return r; }
+    }
+}
+int main() {
+    C a(1);
+    C b(2);
+    C c = a + b;
+    print(c.get());
+    int i = 5;
+    int j = 7;
+    print(i + j);
+    print(i - j);
+    print(i * j);
+    print(i / j);
+    print(i % j);
+    print(i << 2);
+    print(i >> 1);
+    print(i & j);
+    print(i | j);
+    print(i ^ j);
+    if (i < j) { print(1); } else { print(0); }
+    if (i == j) { print(1); } else { print(0); }
+    return 0;
+}

@@ -1,5 +1,5 @@
 // expected: E_PARSE_UNSUPPORTED_OPERATOR
-// M1D-B2b: operator= is now the special copy/move assignment; other operator
-// overloads remain rejected.
-class C { int x; public { C& operator+(const C& other) { return *this; } } }
+// Operator overloading phase 1 accepts the phase-1 operator set; the
+// still-staged operator[] keeps this rejection fixture.
+class C { int x; public { C& operator[](const C& other) { return *this; } } }
 int main() { return 0; }

@@ -1,0 +1,17 @@
+class C {
+    int x;
+    private {
+        C operator+(const C& o) const { C r(x + o.x); return r; }
+    }
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+        C twice() const { C r = *this + *this; return r; }
+    }
+}
+int main() {
+    C a(7);
+    C b = a.twice();
+    print(b.get());
+    return 0;
+}

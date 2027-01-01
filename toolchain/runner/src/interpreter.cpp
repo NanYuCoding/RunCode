@@ -4349,10 +4349,18 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
                                                 decl->name + "'");
             }
             if (param_type && param_type->kind == TypeKind::Reference) {
-                if (param_type->is_rvalue) {
-                    args[i] = convert(eval(expr->args[i]), param_type->element);
-                    arg_cells[i] = rvalue_argument_cell(args[i],
-                                                        param_type->element);
+                const TypePtr& target = param_type->element;
+                const bool const_class_temporary =
+                    !param_type->is_rvalue && target && target->is_const &&
+                    expr->args[i] && expr->args[i]->type &&
+                    (target->kind == TypeKind::Class ||
+                     target->kind == TypeKind::Struct) &&
+                    (expr->args[i]->type->kind == TypeKind::Class ||
+                     expr->args[i]->type->kind == TypeKind::Struct) &&
+                    !is_lvalue_expr(expr->args[i]);
+                if (param_type->is_rvalue || const_class_temporary) {
+                    args[i] = convert(eval(expr->args[i]), target);
+                    arg_cells[i] = rvalue_argument_cell(args[i], target);
                 } else {
                     arg_cells[i] = eval_lvalue(expr->args[i]).cell;
                 }
@@ -4426,10 +4434,18 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
                 if (!present) {
                     fail("E_RUNTIME_REFERENCE", "missing reference argument");
                 }
-                if (param_type->is_rvalue) {
-                    args[i] = convert(eval(expr->args[i]), param_type->element);
-                    arg_cells[i] = rvalue_argument_cell(args[i],
-                                                        param_type->element);
+                const TypePtr& target = param_type->element;
+                const bool const_class_temporary =
+                    !param_type->is_rvalue && target && target->is_const &&
+                    expr->args[i] && expr->args[i]->type &&
+                    (target->kind == TypeKind::Class ||
+                     target->kind == TypeKind::Struct) &&
+                    (expr->args[i]->type->kind == TypeKind::Class ||
+                     expr->args[i]->type->kind == TypeKind::Struct) &&
+                    !is_lvalue_expr(expr->args[i]);
+                if (param_type->is_rvalue || const_class_temporary) {
+                    args[i] = convert(eval(expr->args[i]), target);
+                    arg_cells[i] = rvalue_argument_cell(args[i], target);
                 } else {
                     arg_cells[i] = eval_lvalue(expr->args[i]).cell;
                 }
@@ -4495,10 +4511,18 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
             fail("E_RUNTIME_ARGUMENTS", "missing argument in function value call");
         }
         if (param_type && param_type->kind == TypeKind::Reference) {
-            if (param_type->is_rvalue) {
-                args[i] = convert(eval(expr->args[i]), param_type->element);
-                arg_cells[i] = rvalue_argument_cell(args[i],
-                                                    param_type->element);
+            const TypePtr& target = param_type->element;
+            const bool const_class_temporary =
+                !param_type->is_rvalue && target && target->is_const &&
+                expr->args[i] && expr->args[i]->type &&
+                (target->kind == TypeKind::Class ||
+                 target->kind == TypeKind::Struct) &&
+                (expr->args[i]->type->kind == TypeKind::Class ||
+                 expr->args[i]->type->kind == TypeKind::Struct) &&
+                !is_lvalue_expr(expr->args[i]);
+            if (param_type->is_rvalue || const_class_temporary) {
+                args[i] = convert(eval(expr->args[i]), target);
+                arg_cells[i] = rvalue_argument_cell(args[i], target);
             } else {
                 arg_cells[i] = eval_lvalue(expr->args[i]).cell;
             }

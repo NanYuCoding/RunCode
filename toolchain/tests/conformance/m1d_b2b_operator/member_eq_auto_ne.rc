@@ -1,0 +1,17 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        bool operator==(const C& o) const { return x == o.x; }
+    }
+}
+int main() {
+    C a(4);
+    C b(4);
+    C c(5);
+    if (a == b) { print(1); } else { print(0); }
+    if (a != b) { print(1); } else { print(0); }
+    if (a != c) { print(1); } else { print(0); }
+    if (a == c) { print(1); } else { print(0); }
+    return 0;
+}

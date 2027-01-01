@@ -1,0 +1,60 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+    }
+}
+C operator+(const C& a, const C& b) { C r(a.get() + b.get()); return r; }
+C operator-(const C& a, const C& b) { C r(a.get() - b.get()); return r; }
+C operator*(const C& a, const C& b) { C r(a.get() * b.get()); return r; }
+C operator/(const C& a, const C& b) { C r(a.get() / b.get()); return r; }
+C operator%(const C& a, const C& b) { C r(a.get() % b.get()); return r; }
+C operator&(const C& a, const C& b) { C r(a.get() & b.get()); return r; }
+C operator|(const C& a, const C& b) { C r(a.get() | b.get()); return r; }
+C operator^(const C& a, const C& b) { C r(a.get() ^ b.get()); return r; }
+C operator<<(const C& a, int k) { C r(a.get() << k); return r; }
+C operator>>(const C& a, int k) { C r(a.get() >> k); return r; }
+C operator+(const C& a) { C r(a.get() + 100); return r; }
+C operator-(const C& a) { C r(-a.get()); return r; }
+bool operator<(const C& a, const C& b) { return a.get() < b.get(); }
+bool operator<=(const C& a, const C& b) { return a.get() <= b.get(); }
+bool operator>(const C& a, const C& b) { return a.get() > b.get(); }
+bool operator>=(const C& a, const C& b) { return a.get() >= b.get(); }
+bool operator==(const C& a, const C& b) { return a.get() == b.get(); }
+bool operator!=(const C& a, const C& b) { return a.get() != b.get(); }
+int main() {
+    C a(17);
+    C b(5);
+    C c = a + b;
+    print(c.get());
+    c = a - b;
+    print(c.get());
+    c = a * b;
+    print(c.get());
+    c = a / b;
+    print(c.get());
+    c = a % b;
+    print(c.get());
+    c = +a;
+    print(c.get());
+    c = -a;
+    print(c.get());
+    c = a & b;
+    print(c.get());
+    c = a | b;
+    print(c.get());
+    c = a ^ b;
+    print(c.get());
+    c = a << 2;
+    print(c.get());
+    c = a >> 1;
+    print(c.get());
+    if (b < a) { print(1); } else { print(0); }
+    if (b <= b) { print(1); } else { print(0); }
+    if (a > b) { print(1); } else { print(0); }
+    if (a >= a) { print(1); } else { print(0); }
+    if (a == a) { print(1); } else { print(0); }
+    if (a != b) { print(1); } else { print(0); }
+    return 0;
+}

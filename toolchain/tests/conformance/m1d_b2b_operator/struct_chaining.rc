@@ -1,0 +1,15 @@
+struct S { int x; }
+S operator+(const S& a, const S& b) { S r = { a.x + b.x }; return r; }
+int f(const S& s) { return s.x; }
+S make(int v) { S s = { v }; return s; }
+int main() {
+    S a = { 1 };
+    S b = { 2 };
+    S c = { 3 };
+    S d = (a + b) + c;
+    print(d.x);
+    print(f(a + b));
+    S e = a + make(4);
+    print(e.x);
+    return 0;
+}
