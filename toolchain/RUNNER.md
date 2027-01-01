@@ -9,8 +9,8 @@
 > D37 pre-execution verifier；
 > D37 ISA / D17 RCIF1 / D39 RCS1 的格式编码、RCS1 发射与 loader/linker stage 1
 > 已实现；D37 VM/JIT 与 AOT 已支持 M1A-M1D-B2a 的 class/object 后端面及 M1D-B2b
-> 非 class heap/new[]、class-object globals、fixed/heap class arrays 与 module teardown（见 M1.md），
-> class-array fields/parameters/returns、class 按值/拷贝、缓存与 Worker 调度尚未实现。
+> 非 class heap/new[]、class-object globals、fixed/heap class arrays、module teardown 与 local class copy init/assignment（见 M1.md），
+> class-array fields/parameters/returns、class 按值参数/返回/字段、global copy init、custom copy assignment、缓存与 Worker 调度尚未实现。
 > AOT 不经过 Runner；AOT stage 2C 由 Compiler 产出原生 x64。
 
 ## 1. 结构
@@ -58,7 +58,7 @@ JIT
 init 顺序 → LoadedProgram；随后 D37 verifier 可预校验，D37 VM stage 2 与
 D37 JIT stage 2C 均可执行完整 M0 正例集，并支持 M1D-B2a 的 class/object
 后端面（隐藏成员函数、class-id dispatch、class-object heap new/delete）。
-未做：重定位应用、M1D-B2b class-array fields/parameters/returns/class 按值/拷贝、
+未做：重定位应用、M1D-B2b class-array fields/parameters/returns/class 按值参数/返回/字段、global copy init、custom copy assignment、
 完整 vtable/typeinfo、缓存、Worker。
 ```
 
