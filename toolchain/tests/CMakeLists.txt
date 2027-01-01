@@ -247,6 +247,38 @@ add_test(
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_structclass/manifest.tsv
 )
 
+# M1D-B2b class-typed fixed-array fields inside structs with implicit struct
+# lifetime: cross-path parity over the struct-class-array-field conformance
+# manifest. Every run case is compared across the AST interpreter, D37
+# verifier/VM/JIT and the native AOT CLI; every compile-error case must fail
+# with its canonical diagnostic.
+add_executable(rc_m1d_b2b_structarray_tests m1d_b2b_structarray_tests.cpp)
+target_link_libraries(
+    rc_m1d_b2b_structarray_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_structarray_tests
+    COMMAND rc_m1d_b2b_structarray_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_structarray/manifest.tsv
+)
+
+# M1D-B2b struct class-array-field conformance (AST interpreter): default
+# element construction, destruction order, element-wise copy/move construction
+# and assignment, const elements, aggregate initialization, nested
+# struct/class composition, globals/arrays/params/returns/class arrays/heap,
+# virtual ids, module teardown and the still-rejected diagnostics.
+add_executable(rc_m1d_b2b_structarray_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_m1d_b2b_structarray_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_structarray_conformance
+    COMMAND rc_m1d_b2b_structarray_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_structarray/manifest.tsv
+)
+
 # M1D-B2b module teardown (class-object global destructors) parity: D17 -> D37
 # -> RCS1 -> verifier/VM/JIT and the native AOT CLI, compared with the AST
 # interpreter on printed destructor order, normal return, explicit exit and

@@ -18,10 +18,11 @@
 // and struct fields (including class arrays of structs), virtual-layout class
 // fields and their hidden class id, const class fields, local/global/array
 // struct objects, heap-allocated structs, struct parameters/returns, module
-// teardown order, and the still-rejected shapes (class-array fields in
-// structs, abstract class fields, class fields with no usable default
-// construction when default construction or aggregate omission needs one,
-// class-array parameters/returns, class-by-value struct field restrictions).
+// teardown order, and the still-rejected shapes (abstract class fields, class
+// fields with no usable default construction when default construction or
+// aggregate omission needs one, class-array parameters/returns, class-by-value
+// struct field restrictions). Class-array fields in structs are covered by the
+// separate rc_m1d_b2b_structarray_tests suite.
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/d37_verifier.hpp"
 #include "rc/backend/rcs_emitter.hpp"

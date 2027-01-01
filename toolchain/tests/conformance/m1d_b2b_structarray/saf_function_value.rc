@@ -1,0 +1,26 @@
+class C {
+    int x;
+    public {
+        C() : x(1) { }
+        C(const C& o) : x(o.x + 5) { }
+        C(C&& o) : x(o.x + 50) { o.x = -1; }
+        int get() const { return x; }
+    }
+}
+struct S { C a[2]; int y; }
+S makeS() {
+    S s;
+    s.y = 7;
+    return s;
+}
+int takeS(S v) {
+    return v.a[0].x + v.a[1].x + v.y;
+}
+int main() {
+    S()* fp = &makeS;
+    S s = (*fp)();
+    print(s.a[0].x + s.a[1].x + s.y);
+    int(S)* tp = &takeS;
+    print((*tp)(s));
+    return 0;
+}

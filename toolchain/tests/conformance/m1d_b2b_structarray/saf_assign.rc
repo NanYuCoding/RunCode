@@ -1,0 +1,71 @@
+int copyassign;
+int moveassign;
+class C {
+    int x;
+    public {
+        C() : x(0) { }
+        C(const C& o) : x(o.x + 5) { }
+        C(C&& o) : x(o.x + 50) { o.x = -1; }
+        C& operator=(const C& o) { x = o.x + 20; copyassign = copyassign + 1; return *this; }
+        C& operator=(C&& o) { x = o.x + 60; o.x = -1; moveassign = moveassign + 1; return *this; }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+class N {
+    int x;
+    public {
+        N() : x(0) { }
+        N& operator=(const N& o) { x = o.x + 3; return *this; }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+struct P { int p; }
+struct S { C a[2]; C[2] b; N n; P pt; int[2] arr; int y; int* ptr; }
+S makeS() {
+    S s;
+    s.a[0].set(10);
+    s.a[1].set(11);
+    s.b[0].set(12);
+    s.b[1].set(13);
+    s.n.set(14);
+    s.pt.p = 15;
+    s.arr[0] = 16;
+    s.arr[1] = 17;
+    s.y = 18;
+    return s;
+}
+int main() {
+    int target = 77;
+    S s;
+    s.a[0].set(3);
+    s.a[1].set(4);
+    s.b[0].set(5);
+    s.b[1].set(6);
+    s.n.set(7);
+    s.pt.p = 8;
+    s.arr[0] = 9;
+    s.arr[1] = 10;
+    s.y = 11;
+    s.ptr = &target;
+    copyassign = 0;
+    moveassign = 0;
+    S t;
+    t = s;
+    if (copyassign != 4) { return 1; }
+    if (moveassign != 0) { return 2; }
+    if (t.a[0].get() != 23 || t.a[1].get() != 24 || t.b[0].get() != 25 || t.b[1].get() != 26) { return 3; }
+    if (t.n.get() != 10) { return 4; }
+    if (t.pt.p != 8 || t.arr[0] != 9 || t.arr[1] != 10 || t.y != 11) { return 5; }
+    if (*t.ptr != 77 || t.ptr != &target) { return 6; }
+    copyassign = 0;
+    moveassign = 0;
+    t = makeS();
+    if (moveassign != 4) { return 7; }
+    if (copyassign != 0) { return 8; }
+    if (t.a[0].get() < 60 || t.a[1].get() < 60 || t.b[0].get() < 60 || t.b[1].get() < 60) { return 9; }
+    if (t.n.get() != 14 || t.pt.p != 15 || t.arr[1] != 17 || t.y != 18) { return 10; }
+    print(t.pt.p + t.arr[1] + t.y + t.n.get());
+    return 0;
+}

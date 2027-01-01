@@ -1,0 +1,47 @@
+int defs;
+int copies;
+int moves;
+class C {
+    int x;
+    public {
+        C() : x(1) { defs = defs + 1; }
+        C(int v) : x(v) { defs = defs + 1; }
+        C(const C& o) : x(o.x + 10) { copies = copies + 1; }
+        C(C&& o) : x(o.x + 100) { o.x = -1; moves = moves + 1; }
+        int get() const { return x; }
+    }
+}
+struct S { C a[2]; C[2] b; int y; }
+struct R { int y; C a[2]; }
+C makeC() {
+    C c(7);
+    return c;
+}
+int main() {
+    defs = 0;
+    copies = 0;
+    moves = 0;
+    C c(3);
+    S s = { { c }, { c, c }, 5 };
+    if (copies != 3) { return 1; }
+    if (defs != 2) { return 2; }
+    if (s.a[0].get() != 13 || s.a[1].get() != 1 || s.b[0].get() != 13 || s.b[1].get() != 13 || s.y != 5) { return 3; }
+    S e = { { c, c }, {}, 6 };
+    if (copies != 5) { return 4; }
+    if (defs != 4) { return 5; }
+    if (e.a[0].get() != 13 || e.a[1].get() != 13 || e.b[0].get() != 1 || e.b[1].get() != 1 || e.y != 6) { return 6; }
+    R r = { 4, { c, c } };
+    if (r.y != 4 || r.a[0].get() != 13 || r.a[1].get() != 13) { return 7; }
+    S z = {};
+    if (defs != 8) { return 8; }
+    if (z.a[0].get() != 1 || z.a[1].get() != 1 || z.b[0].get() != 1 || z.b[1].get() != 1 || z.y != 0) { return 9; }
+    copies = 0;
+    moves = 0;
+    S t = { { makeC(), makeC() }, { c }, 7 };
+    if (moves < 2) { return 10; }
+    if (copies != 1) { return 11; }
+    if (t.a[0].get() < 107 || t.a[1].get() < 107) { return 12; }
+    if (t.b[0].get() != 13 || t.b[1].get() != 1 || t.y != 7) { return 13; }
+    print(t.b[0].get() + t.b[1].get() + t.y);
+    return 0;
+}

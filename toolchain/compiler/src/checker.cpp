@@ -14,10 +14,9 @@ namespace rc {
 namespace {
 
 // M1D-B2b: a fixed-size array whose elements are class objects. Such arrays
-// are supported only as local and module-scope variables; class arrays as
-// fields, parameters, returns, heap allocations and copy sources stay
-// rejected through contains_class_value and the explicit new/assignment
-// checks.
+// are supported as local and module-scope variables and as class-array fields
+// of classes and structs; class arrays as parameters and returns stay rejected
+// through contains_class_value and the explicit new/assignment checks.
 bool is_class_object_array(const TypePtr& type) {
     return type && type->kind == TypeKind::Array && type->element &&
            type->element->kind == TypeKind::Class;
@@ -334,42 +333,41 @@ void Checker::check_struct(StructDeclPtr decl) {
         TypePtr resolved = resolve_type(field.type, true);
         field.type = resolved;
         // M1D-B2b: a struct may store a single non-array, non-reference class
-        // object by value. Class arrays (and any other class-containing shape)
-        // remain rejected, as do class references in structs.
+        // object or a fixed array of class objects by value. Any other
+        // class-containing shape stays rejected, as do class references in
+        // structs.
         const bool class_field = resolved && resolved->kind == TypeKind::Class;
         const bool class_array_field = is_class_object_array(resolved);
-        if (class_array_field) {
-            error("E_SEMA_CLASS_FIELD", field.location,
-                  "class array fields are not supported in structs: " +
-                      field.name +
-                      " (use a single class field, a class pointer or a class "
-                      "reference)");
-        } else if (contains_class_value(resolved) && !class_field) {
+        if (!class_field && !class_array_field &&
+            contains_class_value(resolved)) {
             error("E_SEMA_CLASS_FIELD", field.location,
                   "class objects cannot be stored by value in this struct field: " +
-                      field.name + " (use a single class field, a class pointer "
-                      "or a class reference)");
+                      field.name + " (use a single class field, a class array "
+                      "field, a class pointer or a class reference)");
         }
-        if (class_field) {
-            auto field_class_it = classes_.find(resolved->name);
+        if (class_field || class_array_field) {
+            const TypePtr element = class_field
+                                        ? resolved
+                                        : class_array_element(resolved);
+            auto field_class_it = classes_.find(element->name);
+            const std::string subject =
+                (class_array_field ? "class array field '" : "class field '") +
+                field.name + "'";
             if (field_class_it == classes_.end() ||
                 !field_class_it->second.decl) {
                 error("E_SEMA_INCOMPLETE_TYPE", field.location,
-                      "class field '" + field.name +
-                          "' has an unknown class type '" + resolved->name +
+                      subject + " has an unknown class type '" + element->name +
                           "'");
             } else {
                 if (!field_class_it->second.decl->complete ||
                     !field_class_it->second.checked) {
                     error("E_SEMA_INCOMPLETE_TYPE", field.location,
-                          "class field '" + field.name +
-                              "' has an incomplete class type '" +
-                              resolved->name + "'");
+                          subject + " has an incomplete class type '" +
+                              element->name + "'");
                 }
                 if (field_class_it->second.decl->is_abstract) {
                     error("E_SEMA_ABSTRACT_CLASS", field.location,
-                          "class field '" + field.name +
-                              "' cannot have abstract class type '" +
+                          subject + " cannot have abstract class type '" +
                               field_class_it->second.decl->short_name + "'");
                 }
                 fill_class_field_specials(field);
@@ -1029,6 +1027,133 @@ bool Checker::check_class_field_initializer(const Field& field,
     return true;
 }
 
+bool Checker::check_class_array_field_initializer(
+    const Field& field, const ExprPtr& value, const SourceLocation& location) {
+    if (!value || !field.type || !is_class_object_array(field.type)) return true;
+    const TypePtr element = field.type->element;
+    auto class_it = classes_.find(element->name);
+    if (class_it == classes_.end() || !class_it->second.decl ||
+        !class_it->second.checked) {
+        error("E_SEMA_INCOMPLETE_TYPE", location,
+              "class array field '" + field.name +
+                  "' has an incomplete class type '" + element->name + "'");
+        return false;
+    }
+    const ClassInfo& field_class = class_it->second;
+    if (value->kind != ExprKind::InitList) {
+        error("E_SEMA_CLASS_INIT", location,
+              "class array field '" + field.name +
+                  "' must be initialized with an initializer list of class "
+                  "values");
+        return false;
+    }
+    if (static_cast<int64_t>(value->args.size()) > field.type->array_size) {
+        error("E_SEMA_INIT_TOO_MANY", value->location,
+              "too many elements in initializer for class array field '" +
+                  field.name + "'");
+        return false;
+    }
+    for (std::size_t i = 0; i < value->args.size(); ++i) {
+        const ExprPtr& item = value->args[i];
+        if (!item ||
+            (item->kind == ExprKind::NullLiteral && item->null_value)) {
+            error("E_SEMA_INITIALIZER_TYPE",
+                  item ? item->location : location,
+                  "class array field '" + field.name +
+                      "' element requires a class '" + element->name +
+                      "' value");
+            return false;
+        }
+        if (item->kind == ExprKind::InitList) {
+            error("E_SEMA_CLASS_INIT", item->location,
+                  "class array field '" + field.name +
+                      "' element cannot be initialized from an initializer "
+                      "list");
+            return false;
+        }
+        TypePtr actual = check_expr(item, element);
+        TypePtr source = strip_reference(actual);
+        if (!source || source->kind != TypeKind::Class ||
+            source->name != element->name) {
+            error("E_SEMA_INITIALIZER_TYPE", item->location,
+                  "class array field '" + field.name +
+                      "' requires a class '" + element->name + "' value");
+            return false;
+        }
+        const bool lvalue = is_lvalue(item);
+        const bool source_const =
+            lvalue ? is_const_lvalue(item)
+                   : (item->type && item->type->is_const);
+        const bool source_rvalue = !lvalue;
+        const bool field_source_const =
+            source_const || field.type->is_const || field.is_const ||
+            element->is_const;
+        const bool field_moving = source_rvalue && !field_source_const;
+        FunctionDeclPtr selected;
+        if (field_moving) {
+            selected = field.move_ctor;
+        } else if (source_rvalue) {
+            selected = field.const_move_ctor;
+            if (!selected) selected = field.const_copy_ctor;
+        } else {
+            selected = field_source_const ? field.const_copy_ctor
+                                          : field.copy_ctor;
+        }
+        if (selected) {
+            if (selected->is_deleted) {
+                error("E_SEMA_DELETED_FUNCTION", item->location,
+                      "use of deleted copy/move constructor of class '" +
+                          element->name + "' for class array field '" +
+                          field.name + "'");
+                return false;
+            }
+            if (!access_allowed(selected->access, field_class.decl->name)) {
+                error("E_SEMA_ACCESS", item->location,
+                      "copy/move constructor of class '" + element->name +
+                          "' for class array field '" + field.name +
+                          "' is not accessible here");
+                return false;
+            }
+        } else {
+            const bool has_user_copy =
+                field.copy_ctor || field.const_copy_ctor;
+            if (!field_moving && has_user_copy) {
+                error("E_SEMA_OVERLOAD_UNRESOLVED", item->location,
+                      "no usable copy constructor of class '" +
+                          element->name + "' for class array field '" +
+                          field.name + "'");
+                return false;
+            }
+            if (field_moving) {
+                if (!implicit_field_move_constructible(field_class, false)) {
+                    error("E_SEMA_CLASS_INIT", item->location,
+                          "implicit move of class array field '" +
+                              field.name +
+                              "' cannot move one of its element class's "
+                              "fields");
+                    return false;
+                }
+            } else if (!implicit_field_copy_constructible(
+                           field_class, field_source_const)) {
+                error("E_SEMA_CLASS_INIT", item->location,
+                      "implicit copy of class array field '" + field.name +
+                          "' cannot copy one of its element class's fields");
+                return false;
+            }
+        }
+        item->value_copy_source_checked = true;
+        item->value_copy_source_const = source_const;
+        item->value_copy_source_rvalue = source_rvalue;
+    }
+    if (static_cast<int64_t>(value->args.size()) <
+        field.type->array_size) {
+        check_default_construction(
+            element, value->location,
+            "omitted element of class array field '" + field.name + "'");
+    }
+    return true;
+}
+
 bool Checker::check_struct_value_copy(const TypePtr& type, bool source_const,
                                       bool source_rvalue, bool moving,
                                       const SourceLocation& location,
@@ -1126,6 +1251,79 @@ bool Checker::check_struct_value_copy(const TypePtr& type, bool source_const,
                 }
                 continue;
             }
+            if (is_class_object_array(field.type)) {
+                const TypePtr element = class_array_element(field.type);
+                auto field_class_it = classes_.find(element->name);
+                if (field_class_it == classes_.end() ||
+                    !field_class_it->second.decl ||
+                    !field_class_it->second.checked) {
+                    error("E_SEMA_INCOMPLETE_TYPE", location,
+                          "class array field '" + field.name +
+                              "' has an incomplete class type");
+                    return false;
+                }
+                const ClassInfo& field_info = field_class_it->second;
+                const bool element_source_const =
+                    field_source_const || (element && element->is_const);
+                const bool element_moving = mv && !element_source_const;
+                const bool element_rvalue = rv || element_moving;
+                const FunctionDeclPtr selected =
+                    element_moving
+                        ? field.move_ctor
+                        : (element_rvalue
+                               ? (field.const_move_ctor
+                                      ? field.const_move_ctor
+                                      : field.const_copy_ctor)
+                               : (element_source_const
+                                      ? field.const_copy_ctor
+                                      : field.copy_ctor));
+                if (selected) {
+                    if (selected->is_deleted) {
+                        error("E_SEMA_DELETED_FUNCTION", location,
+                              "use of deleted copy/move constructor of class '" +
+                                  element->name + "' for class array field '" +
+                                  field.name + "' of " + context);
+                        return false;
+                    }
+                    if (!access_allowed(selected->access,
+                                        field_info.decl->name)) {
+                        error("E_SEMA_ACCESS", location,
+                              "copy/move constructor of class '" +
+                                  element->name +
+                                  "' for class array field '" + field.name +
+                                  "' is not accessible here");
+                        return false;
+                    }
+                    continue;
+                }
+                const bool has_user_copy = field.copy_ctor ||
+                                           field.const_copy_ctor;
+                if (!element_moving && has_user_copy) {
+                    error("E_SEMA_OVERLOAD_UNRESOLVED", location,
+                          "no usable copy constructor of class '" +
+                              element->name + "' for class array field '" +
+                              field.name + "' of " + context);
+                    return false;
+                }
+                if (element_moving) {
+                    if (!implicit_field_move_constructible(field_info, false)) {
+                        error("E_SEMA_CLASS_INIT", location,
+                              "implicit move of class array field '" +
+                                  field.name + "' of " + context +
+                                  " cannot move one of its element class's "
+                                  "fields");
+                        return false;
+                    }
+                } else if (!implicit_field_copy_constructible(
+                               field_info, element_source_const)) {
+                    error("E_SEMA_CLASS_INIT", location,
+                          "implicit copy of class array field '" +
+                              field.name + "' of " + context +
+                              " cannot copy one of its element class's fields");
+                    return false;
+                }
+                continue;
+            }
             if (!check(field.type, field_source_const, field_rvalue,
                        field_moving)) {
                 return false;
@@ -1216,6 +1414,66 @@ bool Checker::check_struct_value_assign(const TypePtr& type, bool source_const,
                 }
                 if (!implicit_class_assignment_ok(field_info, field_moving,
                                                   field_source_const,
+                                                  location)) {
+                    return false;
+                }
+                continue;
+            }
+            if (is_class_object_array(field.type)) {
+                const TypePtr element = class_array_element(field.type);
+                auto field_class_it = classes_.find(element->name);
+                if (field_class_it == classes_.end() ||
+                    !field_class_it->second.decl ||
+                    !field_class_it->second.checked) {
+                    error("E_SEMA_INCOMPLETE_TYPE", location,
+                          "class array field '" + field.name +
+                              "' has an incomplete class type");
+                    return false;
+                }
+                const ClassInfo& field_info = field_class_it->second;
+                const bool element_source_const =
+                    field_source_const || (element && element->is_const);
+                const bool element_moving = mv && !element_source_const;
+                FunctionDeclPtr selected;
+                bool has_user = false;
+                if (element_moving) {
+                    selected = field.move_assign;
+                    has_user = field.has_move_assign;
+                } else {
+                    selected = element_source_const
+                                   ? field.const_copy_assign
+                                   : field.copy_assign;
+                    has_user = field.has_copy_assign;
+                }
+                if (selected) {
+                    if (selected->is_deleted) {
+                        error("E_SEMA_DELETED_FUNCTION", location,
+                              "use of deleted assignment operator of class '" +
+                                  element->name +
+                                  "' for class array field '" + field.name +
+                                  "' of " + context);
+                        return false;
+                    }
+                    if (!access_allowed(selected->access,
+                                        field_info.decl->name)) {
+                        error("E_SEMA_ACCESS", location,
+                              "assignment operator of class '" +
+                                  element->name +
+                                  "' for class array field '" + field.name +
+                                  "' is not accessible here");
+                        return false;
+                    }
+                    continue;
+                }
+                if (has_user) {
+                    error("E_SEMA_OVERLOAD_UNRESOLVED", location,
+                          "no usable assignment operator of class '" +
+                              element->name + "' for class array field '" +
+                              field.name + "' of " + context);
+                    return false;
+                }
+                if (!implicit_class_assignment_ok(field_info, element_moving,
+                                                  element_source_const,
                                                   location)) {
                     return false;
                 }
@@ -1368,6 +1626,49 @@ bool Checker::struct_value_copy_constructible(const TypePtr& type,
             }
             continue;
         }
+        if (is_class_object_array(field.type)) {
+            const TypePtr element = class_array_element(field.type);
+            auto field_class_it = classes_.find(element->name);
+            if (field_class_it == classes_.end() ||
+                !field_class_it->second.decl ||
+                !field_class_it->second.checked) {
+                return false;
+            }
+            const ClassInfo& field_info = field_class_it->second;
+            const bool element_source_const =
+                field_source_const || (element && element->is_const);
+            const FunctionDeclPtr selected =
+                element_source_const ? field.const_copy_ctor
+                                     : field.copy_ctor;
+            if (selected) {
+                if (selected->is_deleted ||
+                    !access_allowed(selected->access,
+                                    field_info.decl->name)) {
+                    return false;
+                }
+                continue;
+            }
+            bool has_user_copy = false;
+            for (const MethodInfo& ctor : field_info.ctors) {
+                if (!ctor.decl || ctor.param_types.size() != 1) continue;
+                TypePtr param = ctor.param_types[0];
+                if (!param || param->kind != TypeKind::Reference ||
+                    param->is_rvalue || !param->element) {
+                    continue;
+                }
+                if (param->element->kind == TypeKind::Class &&
+                    param->element->name == field_info.decl->name) {
+                    has_user_copy = true;
+                    break;
+                }
+            }
+            if (has_user_copy) return false;
+            if (!implicit_field_copy_constructible(field_info,
+                                                   element_source_const)) {
+                return false;
+            }
+            continue;
+        }
         if (!struct_value_copy_constructible(field.type,
                                              field_source_const)) {
             return false;
@@ -1406,6 +1707,62 @@ bool Checker::struct_value_move_constructible(const TypePtr& type,
             }
             const ClassInfo& field_info = field_class_it->second;
             if (field_source_const) {
+                FunctionDeclPtr selected = field.const_move_ctor;
+                if (!selected) selected = field.const_copy_ctor;
+                if (selected) {
+                    if (selected->is_deleted ||
+                        !access_allowed(selected->access,
+                                        field_info.decl->name)) {
+                        return false;
+                    }
+                    continue;
+                }
+                bool has_user_copy = false;
+                for (const MethodInfo& ctor : field_info.ctors) {
+                    if (!ctor.decl || ctor.param_types.size() != 1) continue;
+                    TypePtr param = ctor.param_types[0];
+                    if (!param || param->kind != TypeKind::Reference ||
+                        param->is_rvalue || !param->element) {
+                        continue;
+                    }
+                    if (param->element->kind == TypeKind::Class &&
+                        param->element->name == field_info.decl->name) {
+                        has_user_copy = true;
+                        break;
+                    }
+                }
+                if (has_user_copy) return false;
+                if (!implicit_field_copy_constructible(field_info, true)) {
+                    return false;
+                }
+                continue;
+            }
+            if (field.move_ctor) {
+                if (field.move_ctor->is_deleted ||
+                    !access_allowed(field.move_ctor->access,
+                                    field_info.decl->name)) {
+                    return false;
+                }
+                continue;
+            }
+            if (class_has_user_move_constructor(field_info)) return false;
+            if (!implicit_field_move_constructible(field_info, false)) {
+                return false;
+            }
+            continue;
+        }
+        if (is_class_object_array(field.type)) {
+            const TypePtr element = class_array_element(field.type);
+            auto field_class_it = classes_.find(element->name);
+            if (field_class_it == classes_.end() ||
+                !field_class_it->second.decl ||
+                !field_class_it->second.checked) {
+                return false;
+            }
+            const ClassInfo& field_info = field_class_it->second;
+            const bool element_source_const =
+                field_source_const || (element && element->is_const);
+            if (element_source_const) {
                 FunctionDeclPtr selected = field.const_move_ctor;
                 if (!selected) selected = field.const_copy_ctor;
                 if (selected) {
@@ -1509,6 +1866,44 @@ bool Checker::struct_value_assignable(const TypePtr& type, bool moving,
             if (has_user) return false;
             if (!implicit_class_assignment_ok(field_info, field_moving,
                                               field_source_const,
+                                              SourceLocation{})) {
+                return false;
+            }
+            continue;
+        }
+        if (is_class_object_array(field.type)) {
+            const TypePtr element = class_array_element(field.type);
+            auto field_class_it = classes_.find(element->name);
+            if (field_class_it == classes_.end() ||
+                !field_class_it->second.decl ||
+                !field_class_it->second.checked) {
+                return false;
+            }
+            const ClassInfo& field_info = field_class_it->second;
+            const bool element_source_const =
+                field_source_const || (element && element->is_const);
+            const bool element_moving = moving && !element_source_const;
+            FunctionDeclPtr selected;
+            bool has_user = false;
+            if (element_moving) {
+                selected = field.move_assign;
+                has_user = field.has_move_assign;
+            } else {
+                selected = element_source_const ? field.const_copy_assign
+                                                : field.copy_assign;
+                has_user = field.has_copy_assign;
+            }
+            if (selected) {
+                if (selected->is_deleted ||
+                    !access_allowed(selected->access,
+                                    field_info.decl->name)) {
+                    return false;
+                }
+                continue;
+            }
+            if (has_user) return false;
+            if (!implicit_class_assignment_ok(field_info, element_moving,
+                                              element_source_const,
                                               SourceLocation{})) {
                 return false;
             }
@@ -5313,6 +5708,17 @@ void Checker::check_initializer(TypePtr type, ExprPtr init) {
             // class objects by value are default-constructed; every omitted
             // element needs the accessible class default constructor.
             const TypePtr& element_type = array_type->element;
+            if (element_type && element_type->kind == TypeKind::Class &&
+                static_cast<int64_t>(init->args.size()) <
+                    array_type->array_size) {
+                // Class-array struct fields take the dedicated
+                // class_array_field_initializer path; this covers any other
+                // omitted class element: it default-constructs.
+                check_default_construction(
+                    element_type, init->location,
+                    "omitted class array element of type '" +
+                        element_type->name + "'");
+            }
             if (element_type && element_type->kind != TypeKind::Class &&
                 element_type->kind != TypeKind::Array &&
                 type_contains_class_field(element_type) &&
@@ -5344,6 +5750,13 @@ void Checker::check_initializer(TypePtr type, ExprPtr init) {
                     // from the same-type value; no default constructor runs.
                     check_class_field_initializer(fields[i], init->args[i],
                                                   init->location);
+                } else if (fields[i].type &&
+                           is_class_object_array(fields[i].type)) {
+                    // M1D-B2b: a supplied class-array field is a nested
+                    // initializer list whose elements copy/move-construct;
+                    // omitted elements default-construct.
+                    check_class_array_field_initializer(
+                        fields[i], init->args[i], init->location);
                 } else {
                     check_initializer(fields[i].type, init->args[i]);
                 }

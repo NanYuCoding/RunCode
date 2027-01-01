@@ -72,8 +72,8 @@ struct LValue {
 };
 
 // M1D-B2b: a fixed-size array whose elements are class objects. Inside a
-// class, such arrays are stored as class-array fields; each element cell is a
-// nested class object constructed/destroyed independently.
+// class or struct, such arrays are stored as class-array fields; each element
+// cell is a nested class object constructed/destroyed independently.
 bool is_class_object_array_type(const TypePtr& type) {
     return type && type->kind == TypeKind::Array && type->element &&
            type->element->kind == TypeKind::Class;
@@ -596,6 +596,19 @@ struct Interpreter::Impl {
     void construct_class_field_value(const std::shared_ptr<Cell>& target,
                                      const Field& field,
                                      const ExprPtr& source);
+    // M1D-B2b class-array struct fields: element-wise copy/move construction
+    // and assignment using the element class's selected special members, and
+    // in-place aggregate initialization (supplied class values copy/move;
+    // omitted elements default-construct exactly once).
+    void copy_class_array_field_value(const Field& field, const Value& source,
+                                      Value& target, bool constructing,
+                                      bool source_const, bool moving);
+    void init_class_array_field_into_cell(const std::shared_ptr<Cell>& cell,
+                                          const Field& field,
+                                          const ExprPtr& init);
+    void construct_class_array_element_value(
+        const std::shared_ptr<Cell>& target, const Field& field,
+        const ExprPtr& source);
     // In-place struct/array initialization used by struct locals, globals,
     // aggregate initializers, class fields and struct parameters. The target
     // cell already holds a default_value of `type` (zero scalar fields, class
@@ -1553,7 +1566,8 @@ void Interpreter::Impl::copy_struct_value(const Value& source, Value& target,
         for (std::size_t i = 0; i < count; ++i) {
             if (type->element && type->element->kind == TypeKind::Class) {
                 fail("E_RUNTIME_ASSIGN",
-                     "class-array fields are not supported in structs");
+                     "a class-array value has no containing field for its "
+                     "element-wise copy");
             }
             if (type_contains_class_value(type->element)) {
                 copy_struct_value(source.array->elements[i]->value,
@@ -1677,6 +1691,12 @@ void Interpreter::Impl::copy_struct_value(const Value& source, Value& target,
                              field_source_const, field_moving);
             continue;
         }
+        if (is_class_object_array_type(field.type)) {
+            copy_class_array_field_value(field, source.fields[i]->value,
+                                         target.fields[i]->value,
+                                         constructing, source_const, moving);
+            continue;
+        }
         if (type_contains_class_value(field.type)) {
             copy_struct_value(source.fields[i]->value,
                               target.fields[i]->value, field.type,
@@ -1783,6 +1803,211 @@ void Interpreter::Impl::construct_class_field_value(
                      field_source_const, moving);
 }
 
+void Interpreter::Impl::construct_class_array_element_value(
+    const std::shared_ptr<Cell>& target, const Field& field,
+    const ExprPtr& source) {
+    if (!field.type || !is_class_object_array_type(field.type) ||
+        !field.type->element) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "class array field '" + field.name + "' has no class array type");
+    }
+    const TypePtr& element = field.type->element;
+    if (!source) {
+        default_construct_cell_value(target, element);
+        return;
+    }
+    bool source_const = false;
+    bool source_rvalue = false;
+    struct_source_annotations(source, &source_const, &source_rvalue);
+    const bool field_source_const = source_const || field.type->is_const ||
+                                    field.is_const || element->is_const;
+    const bool moving = source_rvalue && !field_source_const;
+    Value source_value;
+    std::shared_ptr<Cell> source_cell;
+    if (is_lvalue_expr(source)) {
+        LValue lvalue = eval_lvalue(source);
+        source_cell = lvalue.cell;
+        if (!source_cell) {
+            fail("E_RUNTIME_CONSTRUCT",
+                 "class array field initializer source has no storage");
+        }
+        source_value = read_cell(source_cell);
+    } else {
+        source_value = eval(source);
+        source_cell = make_cell(source_value);
+    }
+    FunctionDeclPtr selected;
+    if (moving) {
+        selected = field.move_ctor;
+    } else if (source_rvalue) {
+        selected = field.const_move_ctor;
+        if (!selected) selected = field.const_copy_ctor;
+    } else {
+        selected = field_source_const ? field.const_copy_ctor
+                                      : field.copy_ctor;
+    }
+    const bool has_user_copy = field.copy_ctor || field.const_copy_ctor;
+    if (selected) {
+        Value this_value = make_pointer_to(
+            makePointer(makeClassType(element->name)), target);
+        auto this_cell = make_cell(this_value);
+        std::vector<Value> args(1, source_value);
+        std::vector<std::shared_ptr<Cell>> arg_cells(1, source_cell);
+        call_user_function(selected, args, arg_cells, this_cell);
+        return;
+    }
+    if (has_user_copy && !moving) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "class array field '" + field.name +
+                 "' has no usable copy constructor for this initializer");
+    }
+    copy_class_value(source_value, target->value, element, true,
+                     field_source_const, moving);
+}
+
+void Interpreter::Impl::init_class_array_field_into_cell(
+    const std::shared_ptr<Cell>& cell, const Field& field,
+    const ExprPtr& init) {
+    if (!cell || !field.type || !is_class_object_array_type(field.type) ||
+        !field.type->element) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "class array field '" + field.name +
+                 "' initialization has no class array type");
+    }
+    if (cell->value.kind != ValueKind::Array || !cell->value.array) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "class array field '" + field.name + "' has no array storage");
+    }
+    const std::vector<std::shared_ptr<Cell>>& elements =
+        cell->value.array->elements;
+    if (!init || (init->kind == ExprKind::NullLiteral && init->null_value)) {
+        default_construct_cell_value(cell, field.type);
+        return;
+    }
+    if (init->kind != ExprKind::InitList) {
+        fail("E_RUNTIME_INIT",
+             "class array field '" + field.name +
+                 "' must be initialized with an initializer list");
+    }
+    if (init->args.size() > elements.size()) {
+        fail("E_RUNTIME_INIT",
+             "too many elements in initializer for class array field '" +
+                 field.name + "'");
+    }
+    for (std::size_t i = 0; i < elements.size(); ++i) {
+        const ExprPtr& arg = i < init->args.size() ? init->args[i] : nullptr;
+        if (arg &&
+            !(arg->kind == ExprKind::NullLiteral && arg->null_value)) {
+            construct_class_array_element_value(elements[i], field, arg);
+        } else {
+            default_construct_cell_value(elements[i], field.type->element);
+        }
+    }
+}
+
+void Interpreter::Impl::copy_class_array_field_value(
+    const Field& field, const Value& source, Value& target, bool constructing,
+    bool source_const, bool moving) {
+    if (!field.type || !is_class_object_array_type(field.type) ||
+        !field.type->element) {
+        fail("E_RUNTIME_ASSIGN",
+             "class array field '" + field.name + "' has no class array type");
+    }
+    const TypePtr& element = field.type->element;
+    const bool field_source_const =
+        source_const || field.type->is_const || field.is_const ||
+        element->is_const;
+    const bool field_moving = moving && !field_source_const;
+    FunctionDeclPtr selected;
+    if (constructing) {
+        if (field_moving) {
+            selected = field.move_ctor;
+        } else if (moving) {
+            selected = field.const_move_ctor;
+            if (!selected) selected = field.const_copy_ctor;
+        } else {
+            selected = field_source_const ? field.const_copy_ctor
+                                          : field.copy_ctor;
+        }
+    }
+    const bool has_user_copy = field.copy_ctor || field.const_copy_ctor;
+    if (constructing && has_user_copy && !selected && !field_moving) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "class array field '" + field.name +
+                 "' has no usable copy constructor for this copy "
+                 "construction");
+    }
+    if (source.kind != ValueKind::Array || target.kind != ValueKind::Array ||
+        !source.array || !target.array) {
+        fail("E_RUNTIME_ASSIGN",
+             "class array field '" + field.name + "' has no array storage");
+    }
+    const std::vector<std::shared_ptr<Cell>>& source_elements =
+        source.array->elements;
+    std::vector<std::shared_ptr<Cell>>& target_elements =
+        target.array->elements;
+    if (source_elements.size() != target_elements.size()) {
+        fail("E_RUNTIME_ASSIGN",
+             "class array field '" + field.name +
+                 "' copy source and target have different element counts");
+    }
+    for (std::size_t k = 0; k < target_elements.size(); ++k) {
+        if (constructing && selected) {
+            Value this_value = make_pointer_to(
+                makePointer(makeClassType(element->name)),
+                target_elements[k]);
+            auto element_this = make_cell(this_value);
+            std::vector<Value> args(1);
+            std::vector<std::shared_ptr<Cell>> arg_cells(1);
+            args[0] = source_elements[k]->value;
+            arg_cells[0] = source_elements[k];
+            call_user_function(selected, args, arg_cells, element_this);
+            continue;
+        }
+        if (!constructing) {
+            FunctionDeclPtr assignment_op;
+            bool has_user_assignment = false;
+            if (field_moving) {
+                assignment_op = field.move_assign;
+                has_user_assignment = field.has_move_assign;
+            } else {
+                assignment_op = field_source_const
+                                    ? field.const_copy_assign
+                                    : field.copy_assign;
+                has_user_assignment = field.has_copy_assign;
+            }
+            if (assignment_op) {
+                if (assignment_op->is_deleted) {
+                    fail("E_RUNTIME_ASSIGN",
+                         "use of deleted assignment operator of class '" +
+                             element->name + "' for class array field '" +
+                             field.name + "'");
+                }
+                Value this_value = make_pointer_to(
+                    makePointer(makeClassType(element->name)),
+                    target_elements[k]);
+                auto element_this = make_cell(this_value);
+                std::vector<Value> args(1);
+                std::vector<std::shared_ptr<Cell>> arg_cells(1);
+                args[0] = source_elements[k]->value;
+                arg_cells[0] = source_elements[k];
+                call_user_function(assignment_op, args, arg_cells,
+                                   element_this);
+                continue;
+            }
+            if (has_user_assignment) {
+                fail("E_RUNTIME_ASSIGN",
+                     "class array field '" + field.name +
+                         "' has no usable assignment operator for this "
+                         "assignment");
+            }
+        }
+        copy_class_value(source_elements[k]->value,
+                         target_elements[k]->value, element, constructing,
+                         field_source_const, field_moving);
+    }
+}
+
 void Interpreter::Impl::init_struct_into_cell(const std::shared_ptr<Cell>& cell,
                                               const TypePtr& type,
                                               const ExprPtr& init) {
@@ -1818,6 +2043,10 @@ void Interpreter::Impl::init_struct_into_cell(const std::shared_ptr<Cell>& cell,
                 } else {
                     default_construct_cell_value(field_cell, field.type);
                 }
+                continue;
+            }
+            if (field.type && is_class_object_array_type(field.type)) {
+                init_class_array_field_into_cell(field_cell, field, arg);
                 continue;
             }
             if (field.type && type_contains_class_value(field.type)) {

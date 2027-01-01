@@ -1,0 +1,4 @@
+// expected: E_SEMA_DELETED_FUNCTION
+class C { int x; public { C() : x(1) { } C& operator=(const C& o) = delete; } }
+struct S { C a[2]; }
+int main() { S s; S t; t = s; return 0; }

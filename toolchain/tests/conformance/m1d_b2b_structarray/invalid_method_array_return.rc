@@ -1,0 +1,4 @@
+// expected: E_SEMA_CLASS_RETURN
+class C { int x; }
+class D { public { C[2] f() { } } }
+int main() { return 0; }

@@ -1,3 +1,6 @@
+// M1D-B2b: class-array fields are accepted inside structs now; this former
+// rejection fixture stays as a class-array parameter rejection.
+// expected: E_SEMA_CLASS_PARAM
 class C { int x; public { C() : x(1) { } } }
-struct S { C a[2]; }
+int take(C[2] v) { return 0; }
 int main() { return 0; }

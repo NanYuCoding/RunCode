@@ -1,0 +1,4 @@
+// expected: E_SEMA_CLASS_PARAM
+class C { int x; }
+class D { public { void f(C[2] a) { } } }
+int main() { return 0; }

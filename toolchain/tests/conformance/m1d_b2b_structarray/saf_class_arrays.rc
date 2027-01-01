@@ -1,0 +1,26 @@
+int dtor;
+class C {
+    int x;
+    public {
+        C() : x(2) { }
+        ~C() { dtor = dtor + 1; }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+struct S { C a[2]; int y; }
+S[2] g_la;
+int main() {
+    dtor = 0;
+    if (g_la[0].a[0].get() != 2 || g_la[1].a[1].get() != 2) { return 1; }
+    {
+        S[2] la;
+        la[0].a[0].set(9);
+        if (la[0].a[0].get() != 9) { return 2; }
+        if (la[1].a[1].get() != 2) { return 3; }
+        if (dtor != 0) { return 4; }
+    }
+    if (dtor != 4) { return 5; }
+    print(dtor);
+    return 0;
+}

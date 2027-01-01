@@ -9,16 +9,17 @@
 // RunCodeCompiler `aot` CLI and executed natively. `compile-error` rows must
 // fail in the front end with the manifest's canonical diagnostic code.
 //
-// The slice covers class-array fields in classes only: default construction
+// The slice covers class-array fields in class objects: default construction
 // in both array spellings, explicit containing constructors, base/field/body
 // construction and destruction order, inherited fields, virtual-layout
 // elements with the hidden class id and padding, containing-class copy
 // construction and assignment (element user copy constructors when viable,
 // implicit memberwise otherwise), globals/class arrays/heap/teardown, const
-// elements and the still-rejected shapes (struct class-array fields, abstract
-// or non-default-constructible elements, array member initializer arguments,
-// whole-array copy/assignment, array parameters/returns, reference arrays and
-// multi-dimensional class arrays).
+// elements and the still-rejected shapes (abstract or non-default-constructible
+// elements, array member initializer arguments, whole-array copy/assignment,
+// array parameters/returns, reference arrays and multi-dimensional class
+// arrays). Class-array fields in structs are covered by the separate
+// rc_m1d_b2b_structarray_tests suite.
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/d37_verifier.hpp"
 #include "rc/backend/rcs_emitter.hpp"

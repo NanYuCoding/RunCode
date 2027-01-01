@@ -529,12 +529,15 @@ int run_unit_cases() {
         {"class_global_init_rejected",
          "class C { int x; } C g = { }; int main() { return 0; }", false, 0,
          "E_SEMA_CLASS_INIT"},
-        {"class_field_rejected",
-         "class C { int x; } struct S { C[2] c; } int main() { return 0; }", false, 0,
-         "E_SEMA_CLASS_FIELD"},
-        {"class_struct_field_rejected",
-         "class C { int x; } struct S { C[2] c; } int main() { return 0; }", false, 0,
-         "E_SEMA_CLASS_FIELD"},
+        // M1D-B2b now accepts class-array fields inside structs. These former
+        // class-field rejection cases stay as class-array parameter/return
+        // rejections so the unit count is preserved.
+        {"class_array_param_rejected",
+         "class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; }", false, 0,
+         "E_SEMA_CLASS_PARAM"},
+        {"class_array_return_rejected",
+         "class C { int x; } C[2] f() { return 0; } int main() { return 0; }", false, 0,
+         "E_SEMA_CLASS_RETURN"},
         {"class_method_param_rejected",
          "class C { int x; } class D { public { void f(C[2] a) { } } } "
          "int main() { return 0; }",

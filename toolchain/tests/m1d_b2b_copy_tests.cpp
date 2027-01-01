@@ -825,9 +825,11 @@ int main(int argc, char** argv) {
         {"m1dbc_class_return_by_value_rejected",
          R"RC(class C { int x; } C[2] f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},
+        // M1D-B2b accepts class-array fields inside structs now; the former
+        // class-field rejection stays as a class-array parameter rejection.
         {"m1dbc_class_field_by_value_rejected",
-         R"RC(class C { int x; } struct S { C[2] c; } int main() { return 0; })RC",
-         "E_SEMA_CLASS_FIELD"},
+         R"RC(class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; })RC",
+         "E_SEMA_CLASS_PARAM"},
         // M1D-B2b: `= delete` is now accepted for the copy/move constructor
         // and copy/move assignment; selecting a deleted copy constructor is a
         // semantic error. General operator overloads stay rejected.

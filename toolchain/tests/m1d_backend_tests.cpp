@@ -1055,11 +1055,11 @@ int main(int argc, char** argv) {
          "E_PARSE_UNSUPPORTED_OPERATOR"},
         // M1D-B2b implements non-class new and D37 NEW_ARRAY. Class arrays are
         // now supported as local/global variables and new C[n] is implemented;
-        // struct class-array fields stay rejected (E_SEMA_CLASS_FIELD) and
-        // class array copy initialization stays rejected (E_SEMA_CLASS_INIT).
+        // class-array parameters/returns stay rejected and class array copy
+        // initialization stays rejected (E_SEMA_CLASS_INIT).
         {"m1d_reject_class_array_field",
-         R"RC(class C { int x; } struct S { C[2] a; } int main() { return 0; })RC",
-         "E_SEMA_CLASS_FIELD"},
+         R"RC(class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; })RC",
+         "E_SEMA_CLASS_PARAM"},
         {"m1d_reject_delete_array_expression",
          R"RC(int main() { int* p = nullptr; delete[] p; return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},

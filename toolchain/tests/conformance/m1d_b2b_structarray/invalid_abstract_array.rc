@@ -1,0 +1,4 @@
+// expected: E_SEMA_ABSTRACT_CLASS
+class A { public { virtual int f() const = 0; } }
+struct S { A a[2]; }
+int main() { return 0; }

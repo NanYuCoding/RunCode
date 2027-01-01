@@ -961,12 +961,14 @@ int main() { C* p = new const C[2]; return 0; }
         {"m1db2_new_non_class_array_with_arguments_rejected",
          R"RC(int main() { int* p = new int[2](1); return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
+        // M1D-B2b accepts class-array fields inside structs now; the former
+        // class-field rejection stays as a class-array parameter rejection.
         {"m1db2_class_array_field_still_rejected",
          R"RC(class C { int x; }
-struct S { C[2] a; }
+int take(C[2] a) { return 0; }
 int main() { return 0; }
 )RC",
-         "E_SEMA_CLASS_FIELD"},
+         "E_SEMA_CLASS_PARAM"},
         {"m1db2_new_class_array_no_element_count_rejected",
          R"RC(class C { int x; }
 int main() { C* p = new C[ ]; return 0; }

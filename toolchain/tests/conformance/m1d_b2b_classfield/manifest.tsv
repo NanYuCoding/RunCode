@@ -12,8 +12,8 @@ RC-CF-09	classfield_global_teardown.rc	run	0
 RC-CF-10	invalid_no_default_field.rc	compile-error	E_SEMA_CLASS_DEFAULT_CTOR
 RC-CF-11	invalid_ctor_uninitialized_no_default.rc	compile-error	E_SEMA_CLASS_DEFAULT_CTOR
 RC-CF-12	invalid_const_field_uninitialized.rc	compile-error	E_SEMA_CONST_FIELD_INIT
-RC-CF-13	invalid_class_array_field.rc	compile-error	E_SEMA_CLASS_FIELD
-RC-CF-14	invalid_struct_class_field.rc	compile-error	E_SEMA_CLASS_FIELD
+RC-CF-13	invalid_class_array_field.rc	compile-error	E_SEMA_CLASS_PARAM
+RC-CF-14	invalid_struct_class_field.rc	compile-error	E_SEMA_CLASS_RETURN
 RC-CF-15	invalid_const_field_assign.rc	compile-error	E_SEMA_ASSIGN_CONST
 RC-CF-16	invalid_const_source_copy.rc	compile-error	E_SEMA_CLASS_INIT
 RC-CF-17	invalid_class_param.rc	compile-error	E_SEMA_CLASS_PARAM

@@ -1,0 +1,33 @@
+int copies;
+class C {
+    int x;
+    public {
+        C() : x(3) { }
+        C(const C& o) : x(o.x + 10) { copies = copies + 1; }
+        int get() const { return x; }
+    }
+}
+struct S { const C a[2]; int y; }
+struct T { const C[2] a; }
+class H { S s; public { H() { } int get() const { return s.a[0].get() + s.a[1].get() + s.y; } } }
+int main() {
+    S s;
+    copies = 0;
+    S t = s;
+    if (copies != 2) { return 1; }
+    if (t.a[0].get() != 13 || t.a[1].get() != 13 || t.y != 0) { return 2; }
+    if (s.a[0].get() != 3 || s.a[1].get() != 3) { return 3; }
+
+    copies = 0;
+    T u;
+    T v = u;
+    if (copies != 2) { return 4; }
+    if (v.a[0].get() != 13 || v.a[1].get() != 13) { return 5; }
+    copies = 0;
+    H h;
+    H g = h;
+    if (copies != 2) { return 6; }
+    if (g.get() != 26) { return 7; }
+    print(t.a[0].get() + v.a[1].get());
+    return 0;
+}

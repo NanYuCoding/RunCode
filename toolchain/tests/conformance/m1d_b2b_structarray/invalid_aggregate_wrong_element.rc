@@ -1,0 +1,4 @@
+// expected: E_SEMA_INITIALIZER_TYPE
+class C { int x; public { C() : x(1) { } } }
+struct S { C a[2]; }
+int main() { S s = { { 3 } }; return 0; }

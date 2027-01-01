@@ -1,0 +1,4 @@
+// expected: E_PARSE_MULTIDIM_ARRAY
+class C { int x; public { C() : x(1) { } } }
+struct S { C a[2][3]; }
+int main() { return 0; }

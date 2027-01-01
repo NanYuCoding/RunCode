@@ -1,0 +1,4 @@
+// expected: E_PARSE_EXPECTED_TOKEN
+class C { int x; public { C() : x(1) { } } }
+struct S { C& a[2]; }
+int main() { return 0; }

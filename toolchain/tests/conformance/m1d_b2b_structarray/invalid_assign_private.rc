@@ -1,0 +1,4 @@
+// expected: E_SEMA_ACCESS
+class C { int x; public { C() : x(1) { } } private { C& operator=(const C& o) { x = o.x; return *this; } } }
+struct S { C a[2]; }
+int main() { S s; S t; t = s; return 0; }
