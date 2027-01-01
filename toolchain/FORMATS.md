@@ -378,7 +378,7 @@ D17 RCIF1：
   固定数组越界按语言规范是 UB，只有部分诊断（AOT 静态数组类型、VM/JIT cell/负索引）；
   M1A-M1D-B2a 的 class/object 前端与后端 surface 已接入（class/struct 聚合、隐藏
   成员函数、class-id dispatch、class-object heap new/delete；见 M1.md）
-  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 161/161 M0 正例；AOT stage 2C 已覆盖 160/160 M0 run；M1D-B2b 的非 class new/new T[n]/统一 delete、class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete 已实现；class-array parameters/returns、完整 vtable/typeinfo 尚未实现
+  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 161/161 M0 正例；AOT stage 2C 已覆盖 160/160 M0 run；M1D-B2b 的非 class new/new T[n]/统一 delete、class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers 已实现；class-array parameters/returns、完整 vtable/typeinfo 尚未实现
   D37 backend stage 1：D17→D37Function 已实现（619 checks；JMP/JZ/JNZ target 放 a、
   CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6；可达 D17 UNREACHABLE 且前一条不是
   EXIT 时发射 D37 UNREACHABLE=68，前一条是 EXIT 的结构项仍丢弃）；RCS1 stage 1 已把
@@ -531,6 +531,6 @@ AOT stage 2C：
 RCS1 loader/linker stage 1 -> D37 verifier -> D37 VM stage 2 / D37 JIT stage 2C；
 另有 D17 -> AOT stage 2C 原生 x64 exe。可产 .rci/.rcs、load/verify/run-rcs、
 run-jit-rcs 执行完整 M0 正例集；AOT 也可原生执行 160/160 M0 run。上述执行链也
-适用于 M1A-M1D-B2a 的 class/object 后端面以及 M1D-B2b 的非 class heap/new[]、class-object globals、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete（见 M1.md）；class-array parameters/returns、完整 vtable/typeinfo 仍拒绝或受限制。M0 默认
+适用于 M1A-M1D-B2a 的 class/object 后端面以及 M1D-B2b 的非 class heap/new[]、class-object globals、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers（见 M1.md）；class-array parameters/returns、完整 vtable/typeinfo 仍拒绝或受限制。M0 默认
 run 仍走 AST 解释器。
 ```
