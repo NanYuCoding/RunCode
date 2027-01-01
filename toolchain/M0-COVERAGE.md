@@ -227,8 +227,8 @@ The evidence counts below are the baseline audit's `P/N` manifest-row counts.
 | `RC-LEX-06` | 8/8 | partial | Suffix rejection, `null`/`nullptr` separation, `null` for scalar/bool/struct/array, and direct negative minima are now implemented and evidenced. Missing string literals, full escape set (`\x`, octal, `\u`, `\U`), and numeric separators (outside M0). |
 | `RC-LEX-07` | 1/0 | partial | C++20 precedence/associativity for supported operators; `->`, `::`, all assignment and bitwise operators. `...` is absent (`out-of-M0` varargs); unary `new/delete/typeof/typecast` are rejected. `declarations.rc` exercises no precedence or punctuation. |
 | `RC-TYP-01` | 1/0 | full | Widths/alignment, signed/unsigned variants, and illegal spellings are enforced. `declarations.rc` tests only `int`/`const`; `m0_tests.cpp` adds `float_value`, `unsigned_value`, `sizeof_unsigned`. |
-| `RC-TYP-02` | 1/0 | partial | One-dimensional fixed arrays and `[]` length inference work. No multi-dimensional arrays, array parameters, or array decay (`out-of-M0`; rejected with `E_PARSE_MULTIDIM_ARRAY` / `E_SEMA_*`). |
-| `RC-TYP-03` | 16/16 | partial | Pointer/reference model, folding, rvalue-reference parameters/returns, function pointer/reference fixtures. The null/nullptr and const-drop defects are fixed. Missing `const (T*)` pointer-const form, `operator->`/`this->`, and pointer arithmetic (M0 simplification). |
+| `RC-TYP-02` | 1/0 | partial | One-dimensional fixed arrays and `[]` length inference work. Multi-dimensional arrays remain staged; array parameters/decay were added later by M1D-B5. |
+| `RC-TYP-03` | 16/16 | partial | Pointer/reference model, folding, rvalue-reference parameters/returns, function pointer/reference fixtures. The null/nullptr and const-drop defects are fixed. `operator->`/`this->` and pointer arithmetic/ordering were added later (M1D-B4/B6); `const (T*)` pointer-const form remains missing. |
 | `RC-TYP-04` | 18/16 | partial | Function types, function values, function pointers, calls, target selection, and function values as variables/parameters/returns/globals/struct fields are implemented and evidenced (34 rows). Missing C varargs `R(S, ...)`, calling-convention prefixes, and method pointers (classes absent). |
 | `RC-TYP-05` | 1/0 | partial | Basic enum, `Enum::Member`, `enum E;` forward. No underlying integer, base enum, or base-member copy (`out-of-M0`). |
 | `RC-TYP-06` | 4/3 | partial | `type` over scalar, pointer, fixed array, or existing type; forward; nominal-only explicit conversion; function-pointer `type` base. No method-pointer base (`out-of-M0`). |
@@ -248,7 +248,7 @@ The evidence counts below are the baseline audit's `P/N` manifest-row counts.
 | `RC-EXP-03` | 1/0 | partial | `.`, `->`, and `(*p).` are implemented. No `operator->` or `this->`, no class bare members. `struct_enum.rc` only exercises `p.a`; no arrow/deref. |
 | `RC-EXP-04` | 4/5 | partial | Direct calls, function-value calls, and function-pointer calls are implemented and evidenced. No methods, constructors, operators, method values, or `#cmd` (`out-of-M0`). |
 | `RC-EXP-09` | 1/0 | full | Left-to-right operands, bool short-circuit, one-branch `?:`, RHS-before-LHS assignment, LHS evaluated once. `eval_order.rc` tests only short-circuit. |
-| `RC-EXP-10` | 2/9 | partial | Width-specific `INT_MIN / -1` and `INT_MIN % -1` are runtime errors; constant-expression `/0`, `%0`, `INT_MIN / -1`, and `INT_MIN % -1` are now compile-time errors (`E_SEMA_CONST_DIV_ZERO` / `E_SEMA_CONST_OVERFLOW`); int/long/short and constant-expression fixtures added. Still missing pointer arithmetic and class/struct/user-defined comparisons (`out-of-M0`). |
+| `RC-EXP-10` | 2/9 | partial | Width-specific `INT_MIN / -1` and `INT_MIN % -1` are runtime errors; constant-expression `/0`, `%0`, `INT_MIN / -1`, and `INT_MIN % -1` are now compile-time errors (`E_SEMA_CONST_DIV_ZERO` / `E_SEMA_CONST_OVERFLOW`); int/long/short and constant-expression fixtures added. Pointer arithmetic/order was added by M1D-B6; class/struct/user comparisons exist through M1D-B4 operators. |
 | `RC-STM-02` | 0/1 | full | bool-only conditions; implicit integer-to-bool rejected; `!`, `&&`, `||`, `?:` require bool. |
 | `RC-STM-03` | 1/0 | full | while/do/for, omitted clauses, for-init scope, break/continue. Manifest covers for/while but not do-while or `for(;;)`; `m0_tests.cpp` `do_while` covers do-while. |
 | `RC-STM-04` | 1/0 | full | Integer/enum condition, constant/unique case labels, at most one default, fallthrough. Duplicate-case negative fixture exists but is mapped to `RC-DIAG-01`; `RC-STM-04` itself has no negative row. |
@@ -462,7 +462,7 @@ Ranked by rule coverage and dependency value, not by implementation order:
 | 1 | Class/object model: methods, `this`, constructors/destructors, single inheritance, virtual dispatch; then operator overloading | `RC-CLS-02`–`RC-CLS-07`, `RC-CLS-09`, `RC-EXP-06`, `RC-MEM-02`, `RC-MEM-04`; completes the partial `RC-CLS-01`, `RC-CLS-08`, `RC-MEM-01` |
 | 2 | Preprocessor, `#cmd`, `embed`, imports/exports, language packs | `RC-PRE-01`–`RC-PRE-03`, `RC-DEC-11`, `RC-LEX-08`; completes the partial `RC-LEX-02` |
 | 3 | Templates, packs, pack expansion, field packs | `RC-DEC-09`, `RC-DEC-09.1`, `RC-CLS-09`, `RC-EXP-08` |
-| 4 | Remaining function/pointer/array surface: C varargs, calling conventions, method values/pointers (after classes), lambdas, pointer arithmetic, array decay/multi-dimensional arrays, `const (T*)` forms | `RC-TYP-04`, `RC-EXP-07`, `RC-TYP-02`, `RC-TYP-03`, `RC-TYP-08`, `RC-EXP-10`; fills `RC-DEC-04`, `RC-EXP-04`, `RC-DEC-04.1` |
+| 4 | Remaining function/pointer/array surface: C varargs, calling conventions, method values/pointers (after classes), lambdas, multi-dimensional arrays, `const (T*)` forms | `RC-TYP-04`, `RC-EXP-07`, `RC-TYP-02`, `RC-TYP-03`, `RC-TYP-08`, `RC-EXP-10`; fills `RC-DEC-04`, `RC-EXP-04`, `RC-DEC-04.1` |
 | 5 | `new`/`delete`, exceptions, `static` locals, `typeof`/`typecast`, alias/using, explicit, function forwarding | `RC-MEM-03`, `RC-STM-07`, `RC-DEC-02`, `RC-TYP-11`, `RC-DEC-08`, `RC-DEC-06`, `RC-DEC-10` |
 | 6 | Language-level literal completion: strings, full escapes, separators | completes `RC-LEX-06`, `RC-TYP-09` |
 
@@ -498,7 +498,7 @@ not those pipeline gaps.
 - `toolchain/tests/CMakeLists.txt` registers the M0 tests
   (`rc_m0_tests`, `rc_m0_conformance`) plus the M1A/M1C tests,
   M1B backend parity, and the format/backend suites;
-  `ctest --test-dir toolchain/build` reports 60/60 passed.
+  `ctest --test-dir toolchain/build` reports 62/62 passed.
 - Those 317 rows are all RC-rule rows: the single original `M0-SCOPE`
   `invalid_class.rc` row was retired under M1A (classes now belong to the M1A
   surface). The 317 rows cover **36 distinct rule IDs** (299 fixture files).
@@ -513,12 +513,12 @@ not those pipeline gaps.
   `m0_tests.cpp`; the M1A/M1D counts live in `M1.md`.
 - Backend test counts at this revision: RCIF1 lowering 3925, D37 backend 619,
   D37 verifier 641 (161/161 M0 positives), D37 VM 1615 (160 run + 1 check),
-  D37 JIT 2954 (160 run + 1 check), AOT 4405 (160/160), `ctest` 60/60.
+  D37 JIT 2954 (160 run + 1 check), AOT 4405 (160/160), `ctest` 62/62.
 - `toolchain/PENDING.md` §11 is current: M0 frontend/type-check/interpreter,
   RCIF1/RCS1 lowering and formats, loader/linker stage 1, D37
   backend/verifier/VM/JIT, AOT, Builder object/link/build, and the
   M1A-M1D-B2a class backend surface and M1D-B2b non-class new/new[]/delete,
-  class-object globals, fixed/heap class arrays, module teardown and local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b、M1D-B5 array decay are implemented;
+  class-object globals, fixed/heap class arrays, module teardown and local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b、M1D-B5 array decay、M1D-B6 pointer arithmetic are implemented;
   , general operator overloads other than `operator=`, full
   vtable/typeinfo, real RELOCS/cross-module rewriting, and real Debugger
   functionality remain pending.

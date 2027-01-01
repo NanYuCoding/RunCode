@@ -85,7 +85,7 @@ M0 明确不包含：
   template/lambda/闭包/异常
   using/alias/import/export/#define/#cmd
   static、引用字段、全局引用、T&& 变量/字段/全局
-  多维数组/数组退化/数组传参/指针算术
+  多维数组（数组退化/数组传参/指针算术已由后续 M1D-B5/B6 实现）
   new/delete、C ABI、C varargs、stdarg、标准库
   语言包关键字别名
 ```
@@ -94,7 +94,7 @@ M0 明确不包含：
 > class/object 前端与 AST 解释器、方法/构造析构/`this`、单继承、virtual dispatch、
 > class-object heap `new`/`delete` 以及 D17/D37/RCS1/VM/JIT/AOT 后端面（见 `M1.md`）；
 > 这些不改变 M0 冻结规则。M1D-B2b 已实现非 class `new`/`new T[n]`/统一 `delete`、
-> class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b、M1D-B5 array decay；
+> class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b、M1D-B5 array decay、M1D-B6 pointer arithmetic；
 > 完整 vtable/typeinfo 仍未实现。
 
 ## 3. 后端阶段的约束
@@ -119,7 +119,7 @@ Runner 的装载/链接/JIT/缓存路径不得违反 ARCHITECTURE.md / RUNNER.md
   RCIF1/RCS1 格式与 lowering、loader/linker stage 1、D37 verifier、D37 VM/JIT、
   AOT stage 2C 与 Builder object/link/build 均已实现；
   M1A-M1D-B2a class/object 面已接入各后端；M1D-B2b 已接入非 class new/new T[n]/
-  统一 delete、class-object globals、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b、M1D-B5 array decay。
+  统一 delete、class-object globals、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b、M1D-B5 array decay、M1D-B6 pointer arithmetic。
   仍未实现：
   完整 vtable/typeinfo、真实 RELOCS/跨模块代码改写、Debug/异常表；Debugger 仍为占位。
 ```
