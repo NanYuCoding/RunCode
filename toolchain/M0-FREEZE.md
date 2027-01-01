@@ -94,8 +94,8 @@ M0 明确不包含：
 > class/object 前端与 AST 解释器、方法/构造析构/`this`、单继承、virtual dispatch、
 > class-object heap `new`/`delete` 以及 D17/D37/RCS1/VM/JIT/AOT 后端面（见 `M1.md`）；
 > 这些不改变 M0 冻结规则。M1D-B2b 已实现非 class `new`/`new T[n]`/统一 `delete`、
-> class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment；
-> class-array fields/parameters/returns、class 按值参数/返回/字段、global copy init、custom copy assignment与完整 vtable/typeinfo 仍未实现。
+> class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields；
+> class-array fields/parameters/returns、class 按值参数/返回、class-typed struct fields、global copy init、custom copy assignment与完整 vtable/typeinfo 仍未实现。
 
 ## 3. 后端阶段的约束
 
@@ -119,8 +119,8 @@ Runner 的装载/链接/JIT/缓存路径不得违反 ARCHITECTURE.md / RUNNER.md
   RCIF1/RCS1 格式与 lowering、loader/linker stage 1、D37 verifier、D37 VM/JIT、
   AOT stage 2C 与 Builder object/link/build 均已实现；
   M1A-M1D-B2a class/object 面已接入各后端；M1D-B2b 已接入非 class new/new T[n]/
-  统一 delete、class-object globals、fixed/heap class arrays、module teardown 与 local class copy init/assignment。
-  仍未实现：class-array fields/parameters/returns、class 按值参数/返回/字段、global copy init、custom copy assignment、
+  统一 delete、class-object globals、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields。
+  仍未实现：class-array fields/parameters/returns、class 按值参数/返回、class-typed struct fields、global copy init、custom copy assignment、
   完整 vtable/typeinfo、真实 RELOCS/跨模块代码改写、Debug/异常表；Debugger 仍为占位。
 ```
 
