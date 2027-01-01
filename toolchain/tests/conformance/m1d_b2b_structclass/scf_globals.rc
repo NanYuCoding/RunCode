@@ -1,0 +1,21 @@
+class C {
+    int x;
+    public {
+        C() : x(1) { print(10); }
+        C(int v) : x(v) { print(11); }
+        C(const C& o) : x(o.x + 5) { print(12); }
+        ~C() { print(13); }
+        int get() const { return x; }
+    }
+}
+struct S { C c; int y; }
+C g1(2);
+S g2;
+S g3 = { g1, 3 };
+S[2] g4 = { { g1, 4 } };
+int main() {
+    print(g2.c.get() + g2.y);
+    print(g3.c.get() + g3.y);
+    print(g4[0].c.get() + g4[0].y + g4[1].c.get() + g4[1].y);
+    return 0;
+}

@@ -1,0 +1,17 @@
+class C {
+    int x;
+    public {
+        C() : x(2) { print(10); }
+        ~C() { print(11); }
+        int get() const { return x; }
+    }
+}
+struct S { C c; int y; }
+int main() {
+    S* p = new S;
+    S* q = new S[3];
+    print(p->c.get() + q[2].c.get());
+    delete q;
+    delete p;
+    return 0;
+}

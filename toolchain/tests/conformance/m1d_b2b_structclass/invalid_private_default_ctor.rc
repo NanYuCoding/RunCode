@@ -1,0 +1,4 @@
+// expected: E_SEMA_CLASS_DEFAULT_CTOR
+class C { int x; private { C() : x(1) { } } }
+struct S { C c; }
+int main() { S s; return 0; }

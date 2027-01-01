@@ -1,0 +1,24 @@
+class C {
+    int x;
+    public {
+        C() : x(1) { print(10); }
+        C(int v) : x(v) { print(11); }
+        C(const C& o) : x(o.x + 1) { print(12); }
+        C(C&& o) : x(o.x + 2) { o.x = -1; print(13); }
+        ~C() { print(14); }
+        int get() const { return x; }
+    }
+}
+struct S { C c; int y; }
+C makeC() { C c(7); return c; }
+int main() {
+    C a(3);
+    S s = { a, 4 };
+    print(s.c.get() + s.y);
+    S t;
+    t = s;
+    print(t.c.get() + t.y);
+    S u = { makeC(), 5 };
+    print(u.c.get() + u.y);
+    return 0;
+}

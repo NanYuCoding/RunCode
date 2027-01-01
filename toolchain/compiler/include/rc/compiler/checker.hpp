@@ -97,6 +97,51 @@ private:
                                      bool is_const) const;
     std::string signature_type_key(const TypePtr& type) const;
     bool class_default_constructible(const ClassInfo& info) const;
+    // M1D-B2b: class-typed struct fields. True when the type stores a class
+    // object by value at any nesting depth (direct class, struct field or
+    // fixed array element). Pointers, references and function values do not
+    // store their target by value.
+    bool type_contains_class_field(const TypePtr& type) const;
+    // True when the class's implicit/explicit default construction is usable
+    // from the current access context (zero-argument ctor exists, is not
+    // deleted and is accessible; an implicit default ctor recurses into the
+    // base chain).
+    bool class_default_ctor_accessible(const ClassInfo& info) const;
+    // True when an omitted/default construction of the type is well-formed:
+    // every contained class field has an accessible usable default constructor
+    // and every nested struct/array field is recursively default constructible.
+    bool struct_default_constructible(const TypePtr& type) const;
+    // Emit the struct default-construction diagnostic for `type` at `location`.
+    bool check_default_construction(const TypePtr& type,
+                                    const SourceLocation& location,
+                                    const std::string& context);
+    // M1D-B2b: validate a class-typed struct field initializer (same-type
+    // class lvalue/rvalue) using the ordinary copy/move constructor selection.
+    bool check_class_field_initializer(const Field& field, const ExprPtr& value,
+                                       const SourceLocation& location);
+    // Validate implicit copy/move construction and assignment of a struct (or
+    // a nested struct/array field) whose class fields may declare user copy,
+    // move and assignment operators.
+    bool check_struct_value_copy(const TypePtr& type, bool source_const,
+                                 bool source_rvalue, bool moving,
+                                 const SourceLocation& location,
+                                 const std::string& context);
+    bool check_struct_value_assign(const TypePtr& type, bool source_const,
+                                   bool source_rvalue, bool moving,
+                                   const SourceLocation& location,
+                                   const std::string& context);
+    // Quiet (diagnostic-free) structural checks used while deciding whether an
+    // implicit class special member is well-formed for a struct field.
+    bool struct_value_copy_constructible(const TypePtr& type,
+                                         bool source_const) const;
+    bool struct_value_move_constructible(const TypePtr& type,
+                                         bool source_const) const;
+    bool struct_value_assignable(const TypePtr& type, bool moving,
+                                 bool source_const);
+    // Fill the class-field copy/move/assignment selection metadata for `field`
+    // (a single class object or a class-array field). Shared by class and
+    // struct field checking.
+    void fill_class_field_specials(Field& field);
     bool base_destructors_accessible_from_derived(const ClassInfo& info) const;
     TypePtr this_type() const;
     bool type_mentions_class(TypePtr type) const;

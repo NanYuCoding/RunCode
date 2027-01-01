@@ -1,0 +1,21 @@
+class C {
+    int x;
+    public {
+        C() : x(1) { print(10); }
+        C(int v) : x(v) { print(11); }
+        C(const C& o) : x(o.x + 5) { print(12); }
+        ~C() { print(13); }
+        C& operator=(const C& o) { x = o.x + 20; print(14); return *this; }
+        int get() const { return x; }
+    }
+}
+struct S { C c; int y; }
+int main() {
+    C v(2);
+    S[2] a = { { v, 4 } };
+    print(a[0].c.get() + a[0].y + a[1].c.get() + a[1].y);
+    S[2] b = { { v, 5 }, { v, 6 } };
+    a[0] = b[1];
+    print(a[0].c.get() + a[0].y);
+    return 0;
+}
