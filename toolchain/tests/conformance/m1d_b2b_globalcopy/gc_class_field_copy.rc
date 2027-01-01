@@ -1,0 +1,25 @@
+// expected: run
+int copies = 0;
+class Inner {
+    int x;
+    public {
+        Inner(int v) : x(v) { }
+        Inner(const Inner& o) : x(o.x + 100) { copies = copies + 1; }
+        int get() const { return x; }
+    }
+}
+class Outer {
+    Inner i;
+    public {
+        Outer() : i(5) { }
+        int get() const { return i.get(); }
+    }
+}
+Outer g1;
+Outer g2 = g1;
+int main() {
+    print(copies);
+    print(g2.get());
+    print(g1.get());
+    return 0;
+}

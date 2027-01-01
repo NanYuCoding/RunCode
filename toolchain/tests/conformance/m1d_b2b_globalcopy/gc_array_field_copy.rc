@@ -1,0 +1,23 @@
+// expected: run
+class C {
+    int[3] arr;
+    public {
+        C() {
+            arr[0] = 2;
+            arr[1] = 3;
+            arr[2] = 4;
+        }
+        int get(int i) const { return arr[i]; }
+        void set(int i, int v) { arr[i] = v; }
+    }
+}
+C g1;
+C g2 = g1;
+int main() {
+    g1.set(0, 9);
+    if (g2.get(0) != 2) { return 1; }
+    if (g2.get(1) != 3) { return 2; }
+    if (g2.get(2) != 4) { return 3; }
+    if (g1.get(0) != 9) { return 4; }
+    return 0;
+}

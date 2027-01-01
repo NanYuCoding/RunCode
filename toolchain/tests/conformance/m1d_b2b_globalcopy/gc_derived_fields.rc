@@ -1,0 +1,22 @@
+// expected: run
+class B {
+    int x;
+    public {
+        B() : x(1) { }
+        int getx() const { return x; }
+    }
+}
+class D : public B {
+    int y;
+    public {
+        D() : y(2) { }
+        int gety() const { return y; }
+    }
+}
+D g1;
+D g2 = g1;
+int main() {
+    print(g2.getx());
+    print(g2.gety());
+    return 0;
+}

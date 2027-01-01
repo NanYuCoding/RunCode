@@ -1,0 +1,30 @@
+// expected: run
+class B {
+    int x;
+    public {
+        B() : x(1) { }
+        B(const B& o) : x(o.x + 10) { }
+        virtual int f() const { return x; }
+    }
+}
+class D : public B {
+    int y;
+    public {
+        D() : y(2) { }
+        D(const D& o) : y(o.y + 20) { }
+        int f() const override { return 100 + y; }
+    }
+}
+D gd;
+D gdc = gd;
+B gb;
+B gbc = gb;
+B* p = &gdc;
+B* q = &gbc;
+int main() {
+    print(gdc.f());
+    print(p->f());
+    print(gbc.f());
+    print(q->f());
+    return 0;
+}

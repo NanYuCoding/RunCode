@@ -4917,13 +4917,16 @@ bool Lowerer::build_tables() {
             global.decl->type->kind == TypeKind::Class) {
             // M1D-B2b: a class-object global is always zero-initialized and
             // then constructed by the hidden module init function, in source
-            // order, exactly once. Copy initialization is rejected by the
-            // checker; the lowerer never builds one.
-            if (global.decl->init) {
+            // order, exactly once. Copy initialization (`C g = a;`) keeps its
+            // source expression but no longer builds an ordinary initializer
+            // value; the runtime initializer selects the copy construction
+            // path from copy_init/copy_source.
+            if (global.decl->init && !global.decl->copy_init) {
                 return fail(global.decl->location,
                             "class-object global '" + global.name +
                                 "' has an initializer expression; class globals "
-                                "must use direct construction");
+                                "must use direct construction or same-type copy "
+                                "initialization");
             }
             mark_runtime();
             continue;
@@ -5682,11 +5685,11 @@ bool Lowerer::emit_runtime_class_global_initializer(const GlobalEntry& global) {
                         "' has unknown class type " +
                         describe_type(global.type));
     }
-    if (global.decl->init) {
+    if (global.decl->init && !global.decl->copy_init) {
         return fail(global.decl->location,
                     "class-object global '" + global.name +
                         "' has an initializer expression; direct construction "
-                        "is required");
+                        "or same-type copy initialization is required");
     }
     if (global.decl->has_ctor_init && !global.decl->constructor) {
         return fail(global.decl->location,
@@ -5708,6 +5711,74 @@ bool Lowerer::emit_runtime_class_global_initializer(const GlobalEntry& global) {
         }
         return !failed_;
     };
+    if (global.decl->copy_init) {
+        // M1D-B2b module-scope class copy initialization. This mirrors the
+        // local copy path: a checker-selected user copy constructor is called
+        // through the ordinary hidden-constructor ABI; otherwise the implicit
+        // memberwise copy snapshots the source class value and copies only the
+        // declared fields. The object was zeroed by the init function's first
+        // pass, and no default constructor runs in either path. The static
+        // class id is written afterwards like every other class global.
+        if (!global.decl->copy_source) {
+            return fail(global.decl->location,
+                        "class-object global '" + global.name +
+                            "' is a copy initialization with no source "
+                            "expression");
+        }
+        if (global.decl->constructor) {
+            auto entry_found =
+                member_entry_by_decl_.find(global.decl->constructor.get());
+            if (entry_found == member_entry_by_decl_.end()) {
+                return fail(global.decl->location,
+                            "copy constructor of class '" + cls->name +
+                                "' has no M1D lowering entry");
+            }
+            const FunctionEntry& entry = entries_[entry_found->second];
+            const FunctionDecl& ctor = *global.decl->constructor;
+            if (ctor.params.size() != 1 || !ctor.params[0].type ||
+                ctor.params[0].type->kind != TypeKind::Reference) {
+                return fail(global.decl->location,
+                            "copy constructor of class '" + cls->name +
+                                "' does not have a single reference parameter");
+            }
+            if (!emit_root_address(root)) return false;
+            const std::string label = cls->name + "::" + cls->short_name;
+            if (!emit_bound_argument(global.decl->copy_source, true,
+                                     ctor.params[0], label, 0)) {
+                return false;
+            }
+            emit(rcif::Opcode::Call, 0,
+                 {rcif::Operand::symbol_id(entry.symbol_id)});
+            if (failed_) return false;
+        } else {
+            const std::uint64_t source_slot = local_count_;
+            ++local_count_;
+            if (!lower_value_as(global.decl->copy_source, class_type,
+                                global.decl->copy_source->location)) {
+                return false;
+            }
+            if (!emit_temp_store(source_slot, class_type)) return false;
+            const std::uint64_t target_address_slot = local_count_;
+            ++local_count_;
+            if (!emit_root_address(root)) return false;
+            if (!emit_temp_store(target_address_slot, object_pointer)) {
+                return false;
+            }
+            const bool source_const =
+                global.decl->copy_source && global.decl->copy_source->type &&
+                global.decl->copy_source->type->is_const;
+            if (!emit_class_copy_fields(class_type, source_slot,
+                                        target_address_slot, true,
+                                        source_const, global.decl->location)) {
+                return false;
+            }
+        }
+        if (!emit_class_id_store_global(cls->name, global.symbol_id,
+                                        global.decl->location)) {
+            return false;
+        }
+        return !failed_;
+    }
     if (global.decl->constructor) {
         auto entry_found =
             member_entry_by_decl_.find(global.decl->constructor.get());

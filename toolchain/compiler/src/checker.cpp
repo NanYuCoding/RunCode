@@ -2204,13 +2204,6 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
     variable->is_const = type->is_const;
 
     if (type->kind == TypeKind::Class) {
-        if (variable->init) {
-            error("E_SEMA_CLASS_INIT", variable->location,
-                  "class objects cannot be initialized with '='; use '" +
-                      type->name + " name(args);' or '" + type->name +
-                      " name;'");
-            return;
-        }
         auto class_it = classes_.find(type->name);
         if (class_it == classes_.end() || !class_it->second.checked) {
             error("E_SEMA_INCOMPLETE_TYPE", variable->location,
@@ -2223,23 +2216,77 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
                   "global name conflicts with another symbol: " + variable->name);
             return;
         }
-        // M1D-B2b: global class copy initialization is still excluded (both
-        // `C g = a;` handled above and `C g(a);`). A global construct with a
-        // same-type class object argument would be a copy construction, and a
-        // different-class argument selected into a copy constructor is
-        // slicing; both are rejected.
+        // M1D-B2b: module-scope class copy initialization. `C g = a;` and
+        // `C g(a);` are accepted for a same-type class lvalue that is already
+        // constructed at this point in the hidden module init function (a
+        // previously declared module-scope class object, or a field/array
+        // element of one). A user copy constructor is selected when declared;
+        // otherwise the implicit memberwise copy is used, exactly as for local
+        // copy initialization. Different-type/slicing copies, initializer
+        // lists, class arrays and non-class values stay rejected.
+        if (variable->init) {
+            if (variable->init->kind == ExprKind::InitList) {
+                error("E_SEMA_CLASS_INIT", variable->location,
+                      "class objects cannot be initialized from an initializer "
+                      "list: " + variable->name);
+                return;
+            }
+            TypePtr source_type = check_expr(variable->init);
+            if (!source_type || source_type->kind != TypeKind::Class ||
+                source_type->name != type->name) {
+                error("E_SEMA_CLASS_INIT", variable->location,
+                      "global class copy initialization of '" + variable->name +
+                          "' requires a same-type class lvalue");
+                return;
+            }
+            if (!global_copy_source_constructed(variable->init)) {
+                error("E_SEMA_CLASS_INIT", variable->location,
+                      "global class copy initialization of '" + variable->name +
+                          "' requires a source object that is already "
+                          "constructed: a previously declared module-scope "
+                          "class object, or its field or class-array element; "
+                          "pointer/reference-rooted sources are not supported");
+                return;
+            }
+            if (!check_class_copy_init(class_it->second, variable,
+                                       variable->init, type->name)) {
+                return;
+            }
+            globals_[variable->name] = variable;
+            return;
+        }
         TypePtr single_ctor_arg_type;
         if (variable->has_ctor_init && variable->ctor_args.size() == 1 &&
             variable->ctor_args[0] &&
             (variable->ctor_arg_present.empty() ||
              variable->ctor_arg_present[0] != 0)) {
-            single_ctor_arg_type = check_expr(variable->ctor_args[0]);
+            const ExprPtr& copy_arg = variable->ctor_args[0];
+            single_ctor_arg_type = check_expr(copy_arg);
             if (single_ctor_arg_type &&
                 single_ctor_arg_type->kind == TypeKind::Class &&
                 single_ctor_arg_type->name == type->name) {
-                error("E_SEMA_CLASS_INIT", variable->location,
-                      "class copy initialization is only supported for local "
-                      "class objects: " + variable->name);
+                if (!global_copy_source_constructed(copy_arg)) {
+                    error("E_SEMA_CLASS_INIT", variable->location,
+                          "global class copy initialization of '" +
+                              variable->name +
+                              "' requires a source object that is already "
+                              "constructed: a previously declared module-scope "
+                              "class object, or its field or class-array "
+                              "element; pointer/reference-rooted sources are "
+                              "not supported");
+                    return;
+                }
+                if (!check_class_copy_init(class_it->second, variable,
+                                           copy_arg, type->name)) {
+                    return;
+                }
+                // Direct-initialization copy: the copy path owns the selected
+                // copy constructor and source; no ordinary ctor argument list
+                // remains (the lowerer and interpreter dispatch on copy_init).
+                variable->has_ctor_init = false;
+                variable->ctor_args.clear();
+                variable->ctor_arg_present.clear();
+                globals_[variable->name] = variable;
                 return;
             }
         }
@@ -5127,6 +5174,56 @@ bool Checker::is_lvalue(const ExprPtr& expr) const {
                !expr->callee->return_type->is_rvalue;
     case ExprKind::Unary:
         return expr->op == "*";
+    default:
+        return false;
+    }
+}
+
+bool Checker::global_copy_source_constructed(const ExprPtr& expr) const {
+    if (!expr) return false;
+    switch (expr->kind) {
+    case ExprKind::Name: {
+        // Module-scope copy initialization runs in the hidden init function in
+        // source order. A name that passed type checking is a global, and only
+        // globals declared earlier are in globals_ at this point, so a class
+        // object named here has already been constructed. A reference global is
+        // only a binding: its target's construction order is not known from
+        // this declaration, so it is not an acceptable source root.
+        const std::string& name =
+            expr->resolved_name.empty() ? expr->name : expr->resolved_name;
+        auto global = globals_.find(name);
+        if (global == globals_.end() || !global->second) return false;
+        const TypePtr& type = global->second->type;
+        return type && type->kind != TypeKind::Reference;
+    }
+    case ExprKind::Member: {
+        // Only `.` member access stays inside an already constructed object.
+        // `->` goes through a pointer whose target is not tied to the
+        // declaration order. Selecting a reference-typed field is also a
+        // binding, not a constructed subobject, so it is rejected for the same
+        // reason as a reference global.
+        if (expr->arrow) return false;
+        if (expr->lhs && expr->lhs->type &&
+            expr->lhs->type->kind == TypeKind::Class) {
+            auto class_it = classes_.find(expr->lhs->type->name);
+            if (class_it != classes_.end()) {
+                const Field* field =
+                    find_class_field(class_it->second, expr->name);
+                if (field && field->type &&
+                    field->type->kind == TypeKind::Reference) {
+                    return false;
+                }
+            }
+        }
+        return global_copy_source_constructed(expr->lhs);
+    }
+    case ExprKind::Index:
+        // Indexing a class array (or a class-typed array field) of an earlier
+        // global is safe: every element was constructed before this global.
+        // Indexing a pointer is not: its target need not have been constructed.
+        return expr->lhs && expr->lhs->type &&
+               expr->lhs->type->kind == TypeKind::Array &&
+               global_copy_source_constructed(expr->lhs);
     default:
         return false;
     }

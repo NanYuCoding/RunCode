@@ -1,0 +1,17 @@
+// expected: run
+class C {
+    int x;
+    int y;
+    public {
+        C() : x(3), y(4) { }
+        int getx() const { return x; }
+        int gety() const { return y; }
+    }
+}
+C g1;
+C g2(g1);
+int main() {
+    if (g2.getx() != 3) { return 1; }
+    if (g2.gety() != 4) { return 2; }
+    return 0;
+}

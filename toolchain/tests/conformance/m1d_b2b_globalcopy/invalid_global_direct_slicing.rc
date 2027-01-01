@@ -1,0 +1,17 @@
+// expected: E_SEMA_CLASS_COPY
+class B {
+    int x;
+    public {
+        B() : x(1) { }
+        B(const B& o) : x(o.x) { }
+    }
+}
+class D : public B {
+    int y;
+    public {
+        D() : y(2) { }
+    }
+}
+D gd;
+B gb(gd);
+int main() { return 0; }

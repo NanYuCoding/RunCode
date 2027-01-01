@@ -1,0 +1,16 @@
+// expected: run
+class B {
+    int x;
+    public {
+        B() : x(3) { }
+        virtual int f() const { return x; }
+    }
+}
+B gb;
+B gbc = gb;
+B* p = &gbc;
+int main() {
+    print(p->f());
+    print(gbc.f());
+    return 0;
+}
