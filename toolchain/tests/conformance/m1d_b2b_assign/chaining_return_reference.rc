@@ -1,0 +1,26 @@
+class C {
+    int x;
+    public {
+        C() : x(0) { }
+        C& operator=(const C& other) {
+            x = other.x + 1;
+            return *this;
+        }
+    }
+}
+
+int main() {
+    C a;
+    C b;
+    C c;
+    b.x = 2;
+    c.x = 4;
+    a = b = c;
+    print(a.x);
+    print(b.x);
+    print(c.x);
+    C& r = (a = b);
+    r.x = 9;
+    print(a.x);
+    return 0;
+}

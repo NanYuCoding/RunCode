@@ -1,0 +1,32 @@
+class B {
+    int x;
+    public {
+        B() : x(0) { }
+        virtual int id() { return 1; }
+        B& operator=(const B& other) {
+            x = other.x + 10;
+            return *this;
+        }
+    }
+}
+
+class D : B {
+    int y;
+    public {
+        D() : y(0) { }
+        int id() override { return 2; }
+    }
+}
+
+int main() {
+    D d;
+    B b;
+    b.x = 5;
+    d.y = 7;
+    B& r = d;
+    r = b;
+    print(r.id());
+    print(d.x);
+    print(d.y);
+    return 0;
+}

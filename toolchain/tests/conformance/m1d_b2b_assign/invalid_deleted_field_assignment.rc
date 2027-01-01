@@ -1,0 +1,19 @@
+class F {
+    int v;
+    public {
+        F() : v(0) { }
+        F& operator=(const F& other) = delete;
+    }
+}
+class C {
+    F f;
+    public {
+        C() { }
+    }
+}
+int main() {
+    C a;
+    C b;
+    a = b;
+    return 0;
+}

@@ -1,0 +1,13 @@
+class C {
+    int x;
+    public {
+        C() { }
+        C& operator=(const C& other) = delete;
+    }
+}
+int main() {
+    C a;
+    C b;
+    a = b;
+    return 0;
+}

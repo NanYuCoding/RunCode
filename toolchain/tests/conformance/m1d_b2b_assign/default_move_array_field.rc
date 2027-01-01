@@ -1,0 +1,33 @@
+class F {
+    int v;
+    public {
+        F() : v(0) { }
+        F& operator=(F&& other) {
+            v = other.v + 40;
+            other.v = 0;
+            return *this;
+        }
+    }
+}
+
+class C {
+    F[2] a;
+    public {
+        C() { }
+    }
+}
+
+C make() {
+    C c;
+    c.a[0].v = 2;
+    c.a[1].v = 3;
+    return c;
+}
+
+int main() {
+    C x;
+    x = make();
+    print(x.a[0].v);
+    print(x.a[1].v);
+    return 0;
+}

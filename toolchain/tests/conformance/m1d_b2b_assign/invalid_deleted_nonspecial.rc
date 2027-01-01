@@ -1,0 +1,7 @@
+class C {
+    int x;
+    public {
+        void f() = delete;
+    }
+}
+int main() { return 0; }

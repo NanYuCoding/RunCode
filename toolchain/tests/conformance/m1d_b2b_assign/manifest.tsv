@@ -1,0 +1,40 @@
+# M1D-B2b class copy/move assignment operators and = delete special members.
+# Run rows are compared across the AST interpreter, D37 verifier/VM/JIT and the
+# native AOT CLI; compile-error rows must fail in the front end with the listed
+# canonical diagnostic.
+# stdout	user_copy_assignment.rc	12\n0\n
+# stdout	user_move_assignment.rc	27\n1\n2\n1\n
+# stdout	default_move_assignment.rc	105\n9\n
+# stdout	default_copy_fields.rc	11\n12\n13\n3\n
+# stdout	self_assignment.rc	6\n1\n10\n
+# stdout	chaining_return_reference.rc	6\n5\n4\n9\n
+# stdout	virtual_id_base_reference.rc	2\n15\n7\n
+# stdout	default_move_reference_field.rc	0\n
+# stdout	copy_assignment_overload_rank.rc	1\n2\n
+# stdout	default_move_array_field.rc	42\n43\n
+# stdout	derived_operator_assign_body.rc	4\n6\n
+RC-ASN-01	user_copy_assignment.rc	run	0
+RC-ASN-02	user_move_assignment.rc	run	0
+RC-ASN-03	default_move_assignment.rc	run	0
+RC-ASN-04	default_copy_fields.rc	run	0
+RC-ASN-05	self_assignment.rc	run	0
+RC-ASN-06	chaining_return_reference.rc	run	0
+RC-ASN-07	virtual_id_base_reference.rc	run	0
+RC-ASN-08	default_move_reference_field.rc	run	0
+RC-ASN-09	invalid_deleted_copy_assignment.rc	compile-error	E_SEMA_DELETED_FUNCTION
+RC-ASN-10	invalid_deleted_move_assignment.rc	compile-error	E_SEMA_DELETED_FUNCTION
+RC-ASN-11	invalid_deleted_copy_constructor.rc	compile-error	E_SEMA_DELETED_FUNCTION
+RC-ASN-12	invalid_deleted_move_constructor.rc	compile-error	E_SEMA_DELETED_FUNCTION
+RC-ASN-13	invalid_deleted_nonspecial.rc	compile-error	E_PARSE_DELETED_FUNCTION
+RC-ASN-14	invalid_defaulted_operator.rc	compile-error	E_PARSE_DELETED_FUNCTION
+RC-ASN-15	invalid_free_operator_assign.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
+RC-ASN-16	invalid_operator_assign_return.rc	compile-error	E_SEMA_CLASS_ASSIGN
+RC-ASN-17	invalid_operator_assign_param.rc	compile-error	E_SEMA_CLASS_ASSIGN
+RC-ASN-18	invalid_const_field_default_assign.rc	compile-error	E_SEMA_ASSIGN_CONST
+RC-ASN-19	invalid_deleted_field_assignment.rc	compile-error	E_SEMA_DELETED_FUNCTION
+RC-ASN-20	invalid_general_operator.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
+RC-ASN-21	invalid_const_operator_assign.rc	compile-error	E_SEMA_CLASS_ASSIGN
+RC-ASN-22	invalid_deleted_move_field_assignment.rc	compile-error	E_SEMA_DELETED_FUNCTION
+RC-ASN-23	copy_assignment_overload_rank.rc	run	0
+RC-ASN-24	default_move_array_field.rc	run	0
+RC-ASN-25	derived_operator_assign_body.rc	run	0

@@ -34,7 +34,7 @@ RC-CP-31	invalid_struct_class_field.rc	compile-error	E_SEMA_CLASS_FIELD
 RC-CP-32	invalid_struct_class_array_field.rc	compile-error	E_SEMA_CLASS_FIELD
 RC-CP-33	invalid_class_default_param.rc	compile-error	E_SEMA_DEFAULT_TYPE
 RC-CP-34	invalid_operator_assign.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
-RC-CP-35	invalid_copy_ctor_delete.rc	compile-error	E_PARSE_DELETED_FUNCTION
+RC-CP-35	invalid_copy_ctor_delete.rc	compile-error	E_SEMA_DELETED_FUNCTION
 RC-CP-36	invalid_copy_ctor_default.rc	compile-error	E_PARSE_DELETED_FUNCTION
 RC-CP-37	invalid_class_array_copy_init.rc	compile-error	E_SEMA_CLASS_INIT
 RC-CP-38	invalid_class_array_assign.rc	compile-error	E_SEMA_CLASS_ASSIGN

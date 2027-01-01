@@ -1,0 +1,22 @@
+class F {
+    int v;
+    public {
+        F() : v(0) { }
+        F& operator=(F&& other) = delete;
+    }
+}
+class C {
+    F f;
+    public {
+        C() { }
+    }
+}
+C make() {
+    C c;
+    return c;
+}
+int main() {
+    C a;
+    a = make();
+    return 0;
+}

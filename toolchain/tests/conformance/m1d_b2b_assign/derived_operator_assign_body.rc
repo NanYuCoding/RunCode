@@ -1,0 +1,29 @@
+class B {
+    int x;
+    public {
+        B() : x(0) { }
+    }
+}
+
+class D : B {
+    int y;
+    public {
+        D() : y(0) { }
+        D& operator=(const D& other) {
+            x = other.x + 1;
+            y = other.y + 2;
+            return *this;
+        }
+    }
+}
+
+int main() {
+    D a;
+    D b;
+    b.x = 3;
+    b.y = 4;
+    a = b;
+    print(a.x);
+    print(a.y);
+    return 0;
+}

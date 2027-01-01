@@ -515,7 +515,7 @@ struct Interpreter::Impl {
     Value eval_call(const ExprPtr& expr);
     Value eval_binary(const ExprPtr& expr);
     Value eval_unary(const ExprPtr& expr);
-    Value eval_assign(const ExprPtr& expr);
+    Value eval_assign(const ExprPtr& expr, LValue* target_out = nullptr);
     Value eval_index(const ExprPtr& expr);
     Value eval_member(const ExprPtr& expr);
     Value eval_sizeof(const ExprPtr& expr);
@@ -1097,8 +1097,8 @@ void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
         if (fields[i].type && fields[i].type->kind == TypeKind::Class) {
             const bool field_source_const =
                 source_const || fields[i].type->is_const || fields[i].is_const;
+            const bool field_moving = moving && !field_source_const;
             if (constructing) {
-                const bool field_moving = moving && !field_source_const;
                 FunctionDeclPtr selected;
                 if (field_moving) {
                     selected = fields[i].move_ctor;
@@ -1139,17 +1139,54 @@ void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
                                  true, field_source_const, field_moving);
                 continue;
             }
-            // Assignment is always memberwise; it never invokes a constructor.
+            // Default assignment recurses through the field class's user
+            // assignment operator when one is declared, otherwise memberwise.
+            FunctionDeclPtr assignment_op;
+            bool has_user_assignment = false;
+            if (field_moving) {
+                assignment_op = fields[i].move_assign;
+                has_user_assignment = fields[i].has_move_assign;
+            } else {
+                assignment_op = field_source_const
+                                    ? fields[i].const_copy_assign
+                                    : fields[i].copy_assign;
+                has_user_assignment = fields[i].has_copy_assign;
+            }
+            if (assignment_op) {
+                if (assignment_op->is_deleted) {
+                    fail("E_RUNTIME_ASSIGN",
+                         "use of deleted assignment operator of class '" +
+                             fields[i].type->name + "' for field '" +
+                             fields[i].name + "'");
+                }
+                Value this_value = make_pointer_to(
+                    makePointer(makeClassType(fields[i].type->name)),
+                    target.fields[i]);
+                auto field_this = make_cell(this_value);
+                std::vector<Value> args(1);
+                std::vector<std::shared_ptr<Cell>> arg_cells(1);
+                args[0] = source.fields[i]->value;
+                arg_cells[0] = source.fields[i];
+                call_user_function(assignment_op, args, arg_cells, field_this);
+                continue;
+            }
+            if (has_user_assignment) {
+                fail("E_RUNTIME_ASSIGN",
+                     "class field '" + fields[i].name +
+                         "' has no usable assignment operator for this "
+                         "assignment");
+            }
             copy_class_value(source.fields[i]->value,
                              target.fields[i]->value, fields[i].type, false,
-                             field_source_const);
+                             field_source_const, field_moving);
             continue;
         }
         if (is_class_object_array_type(fields[i].type)) {
             // M1D-B2b: a class-array field copies every element in index
             // order. Constructing copy uses the element class's viable user
             // copy constructor (implicit memberwise otherwise) and never
-            // default-constructs an element; assignment is always memberwise.
+            // default-constructs an element; assignment selects the element
+            // class's user copy/move assignment when one is declared.
             const TypePtr element = fields[i].type->element;
             const bool field_source_const =
                 source_const || fields[i].type->is_const ||
@@ -1208,6 +1245,45 @@ void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
                     call_user_function(selected, args, arg_cells,
                                        element_this);
                     continue;
+                }
+                if (!constructing) {
+                    FunctionDeclPtr assignment_op;
+                    bool has_user_assignment = false;
+                    if (field_moving) {
+                        assignment_op = fields[i].move_assign;
+                        has_user_assignment = fields[i].has_move_assign;
+                    } else {
+                        assignment_op = field_source_const
+                                            ? fields[i].const_copy_assign
+                                            : fields[i].copy_assign;
+                        has_user_assignment = fields[i].has_copy_assign;
+                    }
+                    if (assignment_op) {
+                        if (assignment_op->is_deleted) {
+                            fail("E_RUNTIME_ASSIGN",
+                                 "use of deleted assignment operator of class '" +
+                                     element->name +
+                                     "' for class array field '" +
+                                     fields[i].name + "'");
+                        }
+                        Value this_value = make_pointer_to(
+                            makePointer(makeClassType(element->name)),
+                            target_elements[k]);
+                        auto element_this = make_cell(this_value);
+                        std::vector<Value> args(1);
+                        std::vector<std::shared_ptr<Cell>> arg_cells(1);
+                        args[0] = source_elements[k]->value;
+                        arg_cells[0] = source_elements[k];
+                        call_user_function(assignment_op, args, arg_cells,
+                                           element_this);
+                        continue;
+                    }
+                    if (has_user_assignment) {
+                        fail("E_RUNTIME_ASSIGN",
+                             "class array field '" + fields[i].name +
+                                 "' has no usable assignment operator for "
+                                 "this assignment");
+                    }
                 }
                 copy_class_value(source_elements[k]->value,
                                  target_elements[k]->value, element,
@@ -2207,6 +2283,10 @@ bool Interpreter::Impl::is_lvalue_expr(const ExprPtr& expr) const {
     }
     case ExprKind::Unary:
         return expr->op == "*";
+    case ExprKind::Assign:
+        // A class assignment evaluates to the receiver lvalue.
+        return expr->lhs && expr->lhs->type &&
+               expr->lhs->type->kind == TypeKind::Class;
     default:
         return false;
     }
@@ -2214,6 +2294,16 @@ bool Interpreter::Impl::is_lvalue_expr(const ExprPtr& expr) const {
 
 LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
     if (!expr) fail("E_RUNTIME_LVALUE", "missing lvalue expression");
+
+    if (expr->kind == ExprKind::Assign && expr->lhs && expr->lhs->type &&
+        expr->lhs->type->kind == TypeKind::Class) {
+        LValue target;
+        eval_assign(expr, &target);
+        if (!target.cell) {
+            fail("E_RUNTIME_LVALUE", "class assignment has no receiver lvalue");
+        }
+        return target;
+    }
 
     if (expr->kind == ExprKind::Call) {
         if (expr->indirect_call) {
@@ -2645,23 +2735,55 @@ Value Interpreter::Impl::eval_binary(const ExprPtr& expr) {
     fail("E_RUNTIME_TYPE", "unsupported binary operator");
 }
 
-Value Interpreter::Impl::eval_assign(const ExprPtr& expr) {
-    Value source = eval(expr->rhs);
-    LValue target = eval_lvalue(expr->lhs);
-
-    TypePtr target_type = target.cell->value.type;
+Value Interpreter::Impl::eval_assign(const ExprPtr& expr, LValue* target_out) {
     TypePtr target_static = expr->lhs ? expr->lhs->type : nullptr;
     if (target_static && target_static->kind == TypeKind::Class) {
-        // M1D-B2b: implicit memberwise class copy assignment. Operator= is
-        // not parsed, so there is no user-defined assignment to call; the
-        // source class object may be const and the target may be a class
-        // array element. Self-assignment is safe because the source Value
-        // shares its field cells with the target while each field is cloned
-        // into a fresh cell.
+        // M1D-B2b: same-type class assignment. A checker-selected user copy or
+        // move assignment operator is called with the target object as `this`
+        // and the source bound to its reference parameter; without one the
+        // default memberwise copy/move assignment runs. The source is
+        // evaluated first (lvalue sources bind their real object; rvalue
+        // sources share the temporary's field cells, so a user move
+        // assignment can steal from it). The assignment expression evaluates
+        // to the receiver lvalue.
         if (expr->op != "=") {
             fail("E_RUNTIME_ASSIGN",
                  "compound assignment on a class object is not supported");
         }
+        if (!expr->rhs) {
+            fail("E_RUNTIME_ASSIGN",
+                 "class assignment has no right-hand expression");
+        }
+        const FunctionDeclPtr& assign_op = expr->class_assign_op;
+        Value source;
+        std::shared_ptr<Cell> source_cell;
+        if (assign_op) {
+            if (assign_op->params.size() != 1 ||
+                !assign_op->params[0].type ||
+                assign_op->params[0].type->kind != TypeKind::Reference ||
+                !assign_op->params[0].type->element) {
+                fail("E_RUNTIME_ASSIGN",
+                     "selected class assignment operator has no reference "
+                     "parameter");
+            }
+            const TypePtr& param = assign_op->params[0].type;
+            if (!param->is_rvalue && is_lvalue_expr(expr->rhs)) {
+                LValue source_lvalue = eval_lvalue(expr->rhs);
+                source_cell = source_lvalue.cell;
+                source = read_cell(source_cell);
+            } else {
+                source = eval(expr->rhs);
+                source_cell = rvalue_argument_cell(source, param->element);
+            }
+        } else {
+            source = eval(expr->rhs);
+        }
+        LValue target = eval_lvalue(expr->lhs);
+        if (!target.cell) {
+            fail("E_RUNTIME_ASSIGN",
+                 "class assignment target has no storage");
+        }
+        TypePtr target_type = target.cell->value.type;
         if (!target_type || target_type->kind != TypeKind::Class) {
             fail("E_RUNTIME_ASSIGN",
                  "class assignment target is not a class object");
@@ -2681,11 +2803,32 @@ Value Interpreter::Impl::eval_assign(const ExprPtr& expr) {
             fail("E_RUNTIME_ASSIGN",
                  "class assignment requires a same-type class object");
         }
-        TypePtr target_class = makeClassType(target_static->name);
-        copy_class_value(source, target.cell->value, target_class, false,
-                         false);
+        if (assign_op) {
+            if (!source_cell) {
+                fail("E_RUNTIME_ASSIGN",
+                     "class assignment source has no storage");
+            }
+            TypePtr class_type = makeClassType(target_static->name);
+            Value this_value = make_pointer_to(makePointer(class_type),
+                                               target.cell);
+            auto this_cell = make_cell(this_value);
+            std::vector<Value> args(1, source_cell->value);
+            std::vector<std::shared_ptr<Cell>> arg_cells(1, source_cell);
+            call_user_function(assign_op, args, arg_cells, this_cell);
+        } else {
+            TypePtr target_class = makeClassType(target_static->name);
+            copy_class_value(source, target.cell->value, target_class, false,
+                             expr->class_assign_source_const,
+                             expr->class_assign_moving);
+        }
+        if (target_out) *target_out = target;
         return read_cell(target.cell);
     }
+
+    Value source = eval(expr->rhs);
+    LValue target = eval_lvalue(expr->lhs);
+
+    TypePtr target_type = target.cell->value.type;
     if (expr->op == "=") {
         write_cell(target.cell, convert(source, target_type));
         return read_cell(target.cell);

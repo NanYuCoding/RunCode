@@ -1,0 +1,14 @@
+class C {
+    int x;
+    public {
+        C() { }
+        C& operator=(C&& other) = delete;
+    }
+}
+C g;
+C make() { return g; }
+int main() {
+    C a;
+    a = make();
+    return 0;
+}

@@ -154,6 +154,43 @@ private:
                                                   bool source_const) const;
     bool implicit_field_move_constructible(const ClassInfo& info,
                                            bool source_const) const;
+    // M1D-B2b: class assignment operators (`operator=`). Only a member taking
+    // one lvalue-reference (copy) or rvalue-reference (move) parameter to the
+    // same class is a special assignment operator. The copy list is used for
+    // lvalue sources and the move list for rvalue sources; a rvalue source
+    // does not fall back to a user copy assignment (const rvalues still use
+    // the move list first and then the copy path).
+    void collect_assignment_operators(
+        const ClassInfo& info, std::vector<const MethodInfo*>* copies,
+        std::vector<const MethodInfo*>* moves) const;
+    // Best assignment candidate for the source constness (non-const
+    // parameter beats const for a non-const source; a const source can bind
+    // only the const parameter). Null when no candidate binds.
+    const MethodInfo* select_assignment_operator(
+        const std::vector<const MethodInfo*>& candidates,
+        bool source_const) const;
+    // Select the user copy/move assignment for a same-type class source, or
+    // record the default memberwise assignment (selected null). `source_const`
+    // and `rvalue` describe the source; `moving` is true when the default
+    // path is the memberwise move (non-const rvalue with no user move
+    // assignment).
+    bool choose_class_assignment(const ClassInfo& info, const ExprPtr& source,
+                                 const std::string& label,
+                                 const SourceLocation& location,
+                                 FunctionDeclPtr* selected, bool* source_const,
+                                 bool* rvalue, bool* moving);
+    // True when the default (memberwise) assignment of `info` is well-formed
+    // for the given source classification. Every class/class-array field with
+    // a user assignment of the selected kind must bind and must not be
+    // deleted; fields without one recurse. Emits the diagnostic at `location`
+    // and returns false on the first unusable field.
+    bool implicit_class_assignment_ok(const ClassInfo& info, bool moving,
+                                      bool source_const,
+                                      const SourceLocation& location);
+    // Recompute the field copy/move constructor and assignment selection after
+    // every class has been checked (field classes may be declared later in the
+    // file than the containing class).
+    void refresh_class_field_specials();
     // M1D-B2b: after all declarations are checked, walk the AST and select the
     // copy constructor for every class-by-value argument and return. The
     // selected declaration is stored on the argument/return expression so the
