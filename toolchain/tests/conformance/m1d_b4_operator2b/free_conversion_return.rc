@@ -1,0 +1,6 @@
+// expected: run 12
+// A free conversion is selected for a return value.
+struct T { int v; }
+int operator(T t) { return t.v; }
+int make() { T t; t.v = 12; return t; }
+int main() { return make(); }

@@ -1,0 +1,11 @@
+// expected: run 6
+// A free conversion may take a class source too.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+int operator(C c) { return c.get(); }
+int main() { C c(6); int n = c; return n; }

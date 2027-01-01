@@ -1,0 +1,10 @@
+// expected: run 31
+// A member conversion function targets a scalar; copy-initialization selects it.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int operator() const { return x; }
+    }
+}
+int main() { C c(31); int n = c; return n; }

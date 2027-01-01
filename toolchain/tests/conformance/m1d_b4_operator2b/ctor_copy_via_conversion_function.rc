@@ -1,0 +1,16 @@
+// expected: run 3
+// Copy-initialization uses a non-explicit conversion function returning the
+// target class and then copy/move construction.
+class C {
+    int x;
+    public {
+        C() { x = 3; }
+        int get() const { return x; }
+    }
+}
+class D {
+    public {
+        C operator() const { C c; return c; }
+    }
+}
+int main() { D d; C c = d; return c.get(); }

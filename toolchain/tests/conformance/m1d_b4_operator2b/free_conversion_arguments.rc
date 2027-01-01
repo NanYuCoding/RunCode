@@ -1,0 +1,6 @@
+// expected: run 11
+// A free conversion is selected for a by-value function argument.
+struct T { int v; }
+int operator(T t) { return t.v; }
+int take(int v) { return v + 1; }
+int main() { T t; t.v = 10; return take(t); }

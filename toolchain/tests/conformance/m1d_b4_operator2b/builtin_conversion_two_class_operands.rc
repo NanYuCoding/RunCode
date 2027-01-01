@@ -1,0 +1,18 @@
+// expected: run 7
+// Two class operands each use one user-defined conversion to int for a
+// built-in arithmetic operator.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int operator() const { return x; }
+    }
+}
+class D {
+    int y;
+    public {
+        D(int v) { y = v; }
+        int operator() const { return y; }
+    }
+}
+int main() { C c(3); D d(4); return c + d; }

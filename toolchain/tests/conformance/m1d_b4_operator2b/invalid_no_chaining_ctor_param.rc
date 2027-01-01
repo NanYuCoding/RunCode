@@ -1,0 +1,15 @@
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+class D {
+    int y;
+    public {
+        D(int v) { y = v; }
+        int operator() const { return y; }
+    }
+}
+int main() { D d(3); C c = d; return c.get(); }

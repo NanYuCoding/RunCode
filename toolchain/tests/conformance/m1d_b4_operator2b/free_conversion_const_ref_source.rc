@@ -1,0 +1,6 @@
+// expected: run 5
+// A free conversion may take its source by const reference; the standard
+// binding of the lvalue is the initial conversion of the sequence.
+struct T { int v; }
+int operator(const T& t) { return t.v + 2; }
+int main() { T t; t.v = 3; int n = t; return n; }

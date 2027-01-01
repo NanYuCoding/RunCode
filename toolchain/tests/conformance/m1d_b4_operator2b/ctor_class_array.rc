@@ -1,0 +1,10 @@
+// expected: run 41
+// Class array elements use the converting constructor element-wise.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+int main() { C a[2] = { 20, 21 }; return a[0].get() + a[1].get(); }

@@ -1,0 +1,5 @@
+// expected: run 13
+// A free conversion is selected for an assignment right operand.
+struct T { int v; }
+int operator(T t) { return t.v; }
+int main() { T t; t.v = 13; int x = 0; x = t; return x; }

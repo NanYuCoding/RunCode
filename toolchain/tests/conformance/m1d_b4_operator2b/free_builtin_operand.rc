@@ -1,0 +1,5 @@
+// expected: run 15
+// A free conversion participates in a built-in operator operand.
+struct T { int v; }
+int operator(T t) { return t.v; }
+int main() { T t; t.v = 14; return t + 1; }

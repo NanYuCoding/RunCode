@@ -1,0 +1,7 @@
+// expected: run 3
+// Two free conversion functions with different targets coexist; the target
+// selects int identity vs long identity independently.
+struct T { int v; }
+int operator(T t) { return 1; }
+long operator(T t) { return 2; }
+int main() { T t; t.v = 0; int a = t; long b = t; return a + (int)b; }

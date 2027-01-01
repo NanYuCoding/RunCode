@@ -1,0 +1,5 @@
+// expected: run 7
+// A free conversion to bool is used in a condition.
+struct T { int v; }
+bool operator(T t) { return t.v != 0; }
+int main() { T t; t.v = 5; if (t) { return 7; } return 0; }

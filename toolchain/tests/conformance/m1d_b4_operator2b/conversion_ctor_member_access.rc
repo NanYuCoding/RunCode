@@ -1,0 +1,12 @@
+// expected: run 26
+// A conversion function defined in the private section is still usable by
+// members of its own class; a public wrapper exposes the converted value.
+class C {
+    int x;
+    int operator() const { return x + 1; }
+    public {
+        C(int v) { x = v; }
+        int exposed() const { return *this; }
+    }
+}
+int main() { C c(25); return c.exposed(); }

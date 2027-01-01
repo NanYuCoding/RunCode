@@ -1,0 +1,10 @@
+// expected: run 70
+// A conversion function is const and callable through const objects/references.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int operator() const { return x; }
+    }
+}
+int main() { const C c(35); const C& r = c; int a = c; int b = r; return a + b; }

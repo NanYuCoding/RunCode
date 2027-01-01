@@ -262,6 +262,11 @@ bool Checker::check(bool require_main) {
     // both the member and the free form (declaration-time prohibition).
     check_duplicate_operator_signatures();
 
+    // RC-EXP-06 phase 2b: conversion identity is source + target. The same
+    // source/target may not be declared as both a member and a free conversion
+    // function, and a free conversion may not repeat a normalized identity.
+    check_duplicate_conversion_signatures();
+
     auto main_it = functions_.find("main");
     if (main_it != functions_.end() && !main_it->second.empty()) {
         if (main_it->second.size() > 1) {
@@ -569,7 +574,13 @@ void Checker::check_function(FunctionDeclPtr decl) {
 
     // RC-EXP-06 phase 1: free operator declarations are checked here (member
     // operators are checked in check_class once their signature is resolved).
-    validate_operator_declaration(decl, param_types, false);
+    // Phase 2b: free conversion functions `R operator(S)` have their own
+    // source/target identity rules.
+    if (decl->is_conversion) {
+        validate_conversion_declaration(decl, param_types, false);
+    } else {
+        validate_operator_declaration(decl, param_types, false);
+    }
 
     auto& list = functions_[decl->name];
     for (const FunctionInfo& info : list) {
@@ -586,12 +597,25 @@ void Checker::check_function(FunctionDeclPtr decl) {
     }
 
     for (FunctionInfo& existing : list) {
-        if (!same_signature_list(existing.param_types, param_types)) continue;
+        if (decl->is_conversion && existing.decl &&
+            existing.decl->is_conversion) {
+            // The target of a conversion function is part of its identity:
+            // two conversions with the same source and different targets are
+            // distinct; `explicit` is not part of the identity.
+            if (decl->params.empty() || existing.decl->params.empty()) continue;
+            if (conversion_identity_key(existing.decl->params[0].type,
+                                        existing.decl->return_type) !=
+                conversion_identity_key(decl->params[0].type, return_type)) {
+                continue;
+            }
+        } else {
+            if (!same_signature_list(existing.param_types, param_types)) continue;
 
-        if (!same_type(existing.return_type, return_type)) {
-            error("E_SEMA_OVERLOAD_RETURN", decl->location,
-                  "overloads cannot differ only by return type: " + decl->name);
-            return;
+            if (!same_type(existing.return_type, return_type)) {
+                error("E_SEMA_OVERLOAD_RETURN", decl->location,
+                      "overloads cannot differ only by return type: " + decl->name);
+                return;
+            }
         }
 
         for (std::size_t i = 0; i < decl->params.size(); ++i) {
@@ -1046,6 +1070,15 @@ bool Checker::check_class_field_initializer(const Field& field,
     TypePtr source = strip_reference(actual);
     if (!source || source->kind != TypeKind::Class ||
         source->name != field.type->name) {
+        // RC-EXP-06 phase 2b: aggregate/member copy-initialization uses one
+        // non-explicit user-defined conversion.
+        if (apply_user_conversion(value, field.type, false, location)) {
+            actual = value->type;
+            source = strip_reference(actual);
+        }
+    }
+    if (!source || source->kind != TypeKind::Class ||
+        source->name != field.type->name) {
         error("E_SEMA_INITIALIZER_TYPE", location,
               "class field '" + field.name + "' requires a class '" +
                   field.type->name + "' value");
@@ -1112,6 +1145,14 @@ bool Checker::check_class_array_field_initializer(
         }
         TypePtr actual = check_expr(item, element);
         TypePtr source = strip_reference(actual);
+        if (!source || source->kind != TypeKind::Class ||
+            source->name != element->name) {
+            if (apply_user_conversion(item, element, false,
+                                      item->location)) {
+                actual = item->type;
+                source = strip_reference(actual);
+            }
+        }
         if (!source || source->kind != TypeKind::Class ||
             source->name != element->name) {
             error("E_SEMA_INITIALIZER_TYPE", item->location,
@@ -1415,6 +1456,14 @@ bool Checker::check_class_array_variable_initializer(
         }
         TypePtr actual = check_expr(item, element);
         TypePtr source = strip_reference(actual);
+        if (!source || source->kind != TypeKind::Class ||
+            source->name != element->name) {
+            if (apply_user_conversion(item, element, false,
+                                      item->location)) {
+                actual = item->type;
+                source = strip_reference(actual);
+            }
+        }
         if (!source || source->kind != TypeKind::Class ||
             source->name != element->name) {
             error("E_SEMA_INITIALIZER_TYPE", item->location,
@@ -3028,7 +3077,8 @@ bool Checker::choose_class_copy_constructor(const ClassInfo& info,
                                             FunctionDeclPtr* selected,
                                             bool* source_const,
                                             bool* rvalue,
-                                            bool forced_rvalue) {
+                                            bool forced_rvalue,
+                                            bool allow_explicit) {
     if (selected) selected->reset();
     if (source_const) *source_const = false;
     if (rvalue) *rvalue = false;
@@ -3051,6 +3101,8 @@ bool Checker::choose_class_copy_constructor(const ClassInfo& info,
     // converting constructors are not special members.
     std::vector<MethodInfo> copy_ctors;
     std::vector<MethodInfo> move_ctors;
+    bool explicit_copy_declared = false;
+    bool explicit_move_declared = false;
     for (const MethodInfo& ctor : info.ctors) {
         if (!ctor.decl || ctor.param_types.size() != 1) continue;
         TypePtr param = ctor.param_types[0];
@@ -3059,6 +3111,20 @@ bool Checker::choose_class_copy_constructor(const ClassInfo& info,
         }
         if (param->element->kind != TypeKind::Class ||
             param->element->name != info.decl->name) {
+            continue;
+        }
+        // RC-EXP-06 phase 2b: an explicit copy/move constructor is excluded
+        // from copy-initialization (arguments, returns, `C b = a;`), but
+        // direct-initialization (`C b(a);`) reaches this helper with
+        // allow_explicit set. A user-declared explicit copy constructor still
+        // suppresses the implicit copy fallback, so copy-initialization fails
+        // rather than silently copying memberwise.
+        if (ctor.decl->is_explicit && !allow_explicit) {
+            if (param->is_rvalue) {
+                explicit_move_declared = true;
+            } else {
+                explicit_copy_declared = true;
+            }
             continue;
         }
         if (param->is_rvalue) {
@@ -3117,10 +3183,12 @@ bool Checker::choose_class_copy_constructor(const ClassInfo& info,
             }
             // No viable move constructor (a const rvalue source with only a
             // non-const C(C&&)): fall through to the copy rules below.
-        } else if (!source_is_const) {
-            // No user move constructor: implicit memberwise move. Every
-            // class/class-array field is moved with the field class's viable
-            // move constructor or recursively; scalars/pointers are copied.
+        } else if (!source_is_const && !explicit_move_declared) {
+            // No user (non-explicit) move constructor: implicit memberwise
+            // move. Every class/class-array field is moved with the field
+            // class's viable move constructor or recursively; scalars/pointers
+            // are copied. An explicit move constructor is not available to
+            // copy-initialization; the copy path decides instead.
             if (!implicit_field_move_constructible(info, false)) {
                 error("E_SEMA_CLASS_INIT", location,
                       "implicit move of class '" + label +
@@ -3133,6 +3201,12 @@ bool Checker::choose_class_copy_constructor(const ClassInfo& info,
     }
 
     if (copy_ctors.empty()) {
+        if (explicit_copy_declared) {
+            error("E_SEMA_CLASS_INIT", location,
+                  "explicit copy constructor of class '" + label +
+                      "' is not usable in copy-initialization");
+            return false;
+        }
         // No user copy constructor: implicit memberwise copy. No default
         // constructor is selected or run. Every class-typed field is copied
         // through its own copy constructor when it has a viable one for this
@@ -3183,6 +3257,12 @@ bool Checker::choose_class_copy_constructor(const ClassInfo& info,
             }
             if (selected) *selected = best->decl;
             return true;
+        }
+        if (explicit_copy_declared) {
+            error("E_SEMA_CLASS_INIT", location,
+                  "explicit copy constructor of class '" + label +
+                      "' is not usable in copy-initialization");
+            return false;
         }
         if (!implicit_field_copy_constructible(info, true)) {
             error("E_SEMA_CLASS_INIT", location,
@@ -3242,7 +3322,8 @@ bool Checker::choose_class_copy_constructor(const ClassInfo& info,
 bool Checker::check_class_copy_init(ClassInfo& info,
                                     const VariableDeclPtr& variable,
                                     const ExprPtr& source,
-                                    const std::string& label) {
+                                    const std::string& label,
+                                    bool allow_explicit) {
     if (!info.decl) return false;
     if (!info.decl->complete) {
         error("E_SEMA_INCOMPLETE_TYPE", variable->location,
@@ -3295,7 +3376,8 @@ bool Checker::check_class_copy_init(ClassInfo& info,
     bool source_rvalue = false;
     if (!choose_class_copy_constructor(info, source, label, variable->location,
                                        &selected, &source_is_const,
-                                       &source_rvalue)) {
+                                       &source_rvalue, false,
+                                       allow_explicit)) {
         return false;
     }
     variable->constructor = selected;
@@ -4374,8 +4456,25 @@ void Checker::check_class(ClassDeclPtr decl) {
 
         // RC-EXP-06 phase 1: member operator signatures (arity, forbidden
         // unary spellings, postfix int parameter). operator= has its own
-        // special-member rules below.
-        if (method->is_operator) {
+        // special-member rules below. Phase 2b: a conversion function's
+        // target (return type) is part of its identity, so the signature key
+        // carries it; two conversions with different targets may coexist.
+        if (method->is_conversion) {
+            // The normalized target (references stripped, top-level const
+            // removed) is the conversion identity. The source is the class
+            // that declares the member, so it is not part of the key: a
+            // derived override must match its base conversion.
+            TypePtr conversion_target =
+                strip_reference(info_entry.return_type);
+            if (conversion_target && conversion_target->is_const) {
+                conversion_target = std::make_shared<Type>(*conversion_target);
+                conversion_target->is_const = false;
+            }
+            method->signature_key =
+                "conv|" + signature_type_key(conversion_target);
+            validate_conversion_declaration(method, info_entry.param_types,
+                                            true);
+        } else if (method->is_operator) {
             validate_operator_declaration(method, info_entry.param_types, true);
         }
 
@@ -4684,6 +4783,55 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
             TypePtr source_type = check_expr(variable->init);
             if (!source_type || source_type->kind != TypeKind::Class ||
                 source_type->name != type->name) {
+                // RC-EXP-06 phase 2b: module-scope copy initialization from
+                // another type uses one non-explicit user-defined conversion.
+                if (!apply_user_conversion(variable->init, type, false,
+                                           variable->location)) {
+                    error("E_SEMA_CLASS_INIT", variable->location,
+                          "global class copy initialization of '" +
+                              variable->name +
+                              "' requires a same-type class source or a "
+                              "user-defined conversion");
+                    return;
+                }
+                if (variable->init->kind == ExprKind::Call &&
+                    variable->init->ctor_call && variable->init->callee) {
+                    const ExprPtr ctor_call = variable->init;
+                    const FunctionDeclPtr selected = ctor_call->callee;
+                    if (!check_class_construction_preconditions(
+                            class_it->second, variable->location, type->name)) {
+                        return;
+                    }
+                    if (!access_allowed(selected->access,
+                                        class_it->second.decl->name)) {
+                        error("E_SEMA_ACCESS", variable->location,
+                              "constructor of class '" + type->name +
+                                  "' is not accessible here");
+                        return;
+                    }
+                    std::vector<TypePtr> ctor_params;
+                    for (const Param& param : selected->params) {
+                        ctor_params.push_back(param.type);
+                    }
+                    for (std::size_t i = 0; i < ctor_call->args.size() &&
+                                            i < ctor_params.size();
+                         ++i) {
+                        check_single_call_argument(ctor_call->args[i],
+                                                   ctor_params[i], i,
+                                                   type->name);
+                    }
+                    variable->has_ctor_init = true;
+                    variable->ctor_args = ctor_call->args;
+                    variable->ctor_arg_present = ctor_call->arg_present;
+                    variable->constructor = selected;
+                    variable->init.reset();
+                    globals_[variable->name] = variable;
+                    return;
+                }
+                source_type = variable->init->type;
+            }
+            if (!source_type || source_type->kind != TypeKind::Class ||
+                source_type->name != type->name) {
                 error("E_SEMA_CLASS_INIT", variable->location,
                       "global class copy initialization of '" + variable->name +
                           "' requires a same-type class source");
@@ -4729,12 +4877,46 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
                     return;
                 }
                 if (!check_class_copy_init(class_it->second, variable,
-                                           copy_arg, type->name)) {
+                                           copy_arg, type->name, true)) {
                     return;
                 }
                 // Direct-initialization copy: the copy path owns the selected
                 // copy constructor and source; no ordinary ctor argument list
                 // remains (the lowerer and interpreter dispatch on copy_init).
+                variable->has_ctor_init = false;
+                variable->ctor_args.clear();
+                variable->ctor_arg_present.clear();
+                globals_[variable->name] = variable;
+                return;
+            }
+            // RC-EXP-06 phase 2b: direct-initialization `C g(src)` where no
+            // constructor accepts the argument but a conversion function of
+            // the source produces C: construct the temporary and copy/move it
+            // into the global through the ordinary copy-initialization path.
+            bool viable_ctor = false;
+            for (const MethodInfo& ctor : class_it->second.ctors) {
+                if (!ctor.decl || ctor.decl->is_deleted) continue;
+                if (ctor.param_types.size() != 1) continue;
+                if (conversion_rank(copy_arg, ctor.param_types[0]) > 0) {
+                    viable_ctor = true;
+                    break;
+                }
+            }
+            if (!viable_ctor &&
+                apply_user_conversion(copy_arg, type, true,
+                                      variable->location)) {
+                if (!global_copy_source_constructed(copy_arg)) {
+                    error("E_SEMA_CLASS_INIT", variable->location,
+                          "global class initialization of '" + variable->name +
+                              "' requires a source object that is already "
+                              "constructed or a class-returning call "
+                              "temporary");
+                    return;
+                }
+                if (!check_class_copy_init(class_it->second, variable,
+                                           copy_arg, type->name, true)) {
+                    return;
+                }
                 variable->has_ctor_init = false;
                 variable->ctor_args.clear();
                 variable->ctor_arg_present.clear();
@@ -5738,6 +5920,12 @@ void Checker::check_stmt(const StmtPtr& stmt) {
                           "return type mismatch: expected " +
                               type_name(current_return_type_) + ", got " +
                               type_name(actual));
+                } else if (!can_standard_implicit(stmt->expr,
+                                                  current_return_type_)) {
+                    // RC-EXP-06 phase 2b: a return is a copy-initialization
+                    // context; the conversion must not be explicit.
+                    apply_user_conversion(stmt->expr, current_return_type_,
+                                          false, stmt->expr->location);
                 }
                 // M1D-B2b: returning a non-parameter automatic class local of
                 // the return type is an implicit move context. RC performs no
@@ -5876,6 +6064,68 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
             TypePtr source_type = check_expr(decl->init);
             if (!source_type || source_type->kind != TypeKind::Class ||
                 source_type->name != type->name) {
+                // RC-EXP-06 phase 2b: copy-initialization from another type
+                // uses one non-explicit user-defined conversion. A converting
+                // constructor is materialized as a constructed temporary; it
+                // is promoted to direct constructor initialization below so
+                // no extra copy/move is required. A conversion function
+                // returning the class leaves a class temporary for the normal
+                // copy-initialization path.
+                const bool converted = apply_user_conversion(
+                    decl->init, type, false, decl->location);
+                if (!converted) {
+                    error("E_SEMA_CLASS_INIT", decl->location,
+                          "class copy initialization of '" + decl->name +
+                              "' requires a same-type class source (class '" +
+                              type->name + "') or a user-defined conversion");
+                    return;
+                }
+                source_type = decl->init->type;
+            }
+            if (decl->init && decl->init->kind == ExprKind::Call &&
+                decl->init->ctor_call && decl->init->callee) {
+                // Lift the synthesized constructor temporary into direct
+                // constructor initialization of this local.
+                const ExprPtr ctor_call = decl->init;
+                const FunctionDeclPtr selected = ctor_call->callee;
+                if (!check_class_construction_preconditions(
+                        class_it->second, decl->location, type->name)) {
+                    return;
+                }
+                if (!access_allowed(selected->access,
+                                    class_it->second.decl->name)) {
+                    error("E_SEMA_ACCESS", decl->location,
+                          "constructor of class '" + type->name +
+                              "' is not accessible here");
+                    return;
+                }
+                std::vector<TypePtr> ctor_params;
+                for (const Param& param : selected->params) {
+                    ctor_params.push_back(param.type);
+                }
+                for (std::size_t i = 0; i < ctor_call->args.size() &&
+                                        i < ctor_params.size();
+                     ++i) {
+                    check_single_call_argument(ctor_call->args[i],
+                                               ctor_params[i], i,
+                                               type->name);
+                }
+                decl->has_ctor_init = true;
+                decl->ctor_args = ctor_call->args;
+                decl->ctor_arg_present = ctor_call->arg_present;
+                decl->constructor = selected;
+                decl->init.reset();
+                decl->is_const = type->is_const;
+                if (!global) {
+                    declare_local(decl->name, type, decl->is_const,
+                                  decl->location);
+                } else {
+                    globals_[decl->name] = decl;
+                }
+                return;
+            }
+            if (!source_type || source_type->kind != TypeKind::Class ||
+                source_type->name != type->name) {
                 error("E_SEMA_CLASS_INIT", decl->location,
                       "class copy initialization of '" + decl->name +
                           "' requires a same-type class source (class '" +
@@ -5912,7 +6162,7 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
                     return;
                 }
                 if (!check_class_copy_init(class_it->second, decl, copy_arg,
-                                           type->name)) {
+                                           type->name, true)) {
                     return;
                 }
                 // A direct-initialization copy no longer needs the constructor
@@ -5925,6 +6175,36 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
                 declare_local(decl->name, type, decl->is_const,
                               decl->location);
                 return;
+            }
+            // RC-EXP-06 phase 2b: direct-initialization `C c(src)` where no
+            // constructor accepts the argument but a conversion function of
+            // the source produces C: construct the temporary and copy/move it
+            // into the local through the ordinary copy-initialization path.
+            if (!global && class_ready) {
+                bool viable_ctor = false;
+                for (const MethodInfo& ctor : class_it->second.ctors) {
+                    if (!ctor.decl || ctor.decl->is_deleted) continue;
+                    if (ctor.param_types.size() != 1) continue;
+                    if (conversion_rank(copy_arg, ctor.param_types[0]) > 0) {
+                        viable_ctor = true;
+                        break;
+                    }
+                }
+                if (!viable_ctor &&
+                    apply_user_conversion(copy_arg, type, true,
+                                          decl->location)) {
+                    if (!check_class_copy_init(class_it->second, decl,
+                                               copy_arg, type->name, true)) {
+                        return;
+                    }
+                    decl->has_ctor_init = false;
+                    decl->ctor_args.clear();
+                    decl->ctor_arg_present.clear();
+                    decl->is_const = type->is_const;
+                    declare_local(decl->name, type, decl->is_const,
+                                  decl->location);
+                    return;
+                }
             }
         }
         if (global) {
@@ -6141,6 +6421,14 @@ void Checker::check_initializer(TypePtr type, ExprPtr init) {
                     TypePtr source = strip_reference(actual);
                     if (!source || source->kind != TypeKind::Class ||
                         source->name != element_type->name) {
+                        if (apply_user_conversion(item, element_type, false,
+                                                  item->location)) {
+                            actual = item->type;
+                            source = strip_reference(actual);
+                        }
+                    }
+                    if (!source || source->kind != TypeKind::Class ||
+                        source->name != element_type->name) {
                         error("E_SEMA_INITIALIZER_TYPE", item->location,
                               "class array element requires a class '" +
                                   element_type->name + "' value");
@@ -6283,6 +6571,15 @@ void Checker::check_initializer(TypePtr type, ExprPtr init) {
     }
 
     TypePtr actual = check_expr(init, type);
+    // RC-EXP-06 phase 2b: copy-initialization from an expression uses at most
+    // one user-defined conversion (non-explicit conversion function or
+    // converting constructor, whichever the target allows).
+    if (!null_zero && !same_type(type, actual) &&
+        !can_standard_implicit(init, type)) {
+        if (apply_user_conversion(init, type, false, init->location)) {
+            actual = init->type;
+        }
+    }
     if (type->kind == TypeKind::Struct) {
         if (!same_type(type, actual) && !null_zero) {
             error("E_SEMA_STRUCT_INIT_TYPE", init->location,
@@ -6319,6 +6616,8 @@ void Checker::check_initializer(TypePtr type, ExprPtr init) {
         error("E_SEMA_INITIALIZER_TYPE", init->location,
               "cannot initialize " + type_name(type) + " with " +
                   type_name(actual));
+    } else if (!can_standard_implicit(init, type)) {
+        apply_user_conversion(init, type, false, init->location);
     }
 }
 
@@ -6594,7 +6893,7 @@ bool Checker::is_constant_expression(const ExprPtr& expr) const {
     }
 }
 
-int Checker::conversion_rank(const ExprPtr& expr, TypePtr param) const {
+int Checker::standard_conversion_rank(const ExprPtr& expr, TypePtr param) const {
     if (!expr || !param || !expr->type) return 0;
     if (is_reference(param)) {
         TypePtr target = param->element;
@@ -6633,7 +6932,7 @@ int Checker::conversion_rank(const ExprPtr& expr, TypePtr param) const {
         return (target->is_const && !from->is_const) ? 2 : 3;
     }
     if (same_type(expr->type, param)) return 3;
-    if (can_implicit(expr, param)) {
+    if (can_standard_implicit(expr, param)) {
         if (is_pointer(expr->type) && is_pointer(param) && expr->type->element &&
             param->element && expr->type->element->kind == TypeKind::Class &&
             param->element->kind == TypeKind::Class &&
@@ -6643,6 +6942,35 @@ int Checker::conversion_rank(const ExprPtr& expr, TypePtr param) const {
         return 2;
     }
     return 0;
+}
+
+// RC-EXP-06 phase 2b: full implicit conversion rank. Standard conversions
+// keep their positive ranks; user-defined conversions are negative so every
+// standard conversion outranks every user-defined one.
+int Checker::conversion_rank(const ExprPtr& expr, TypePtr param) const {
+    if (!expr || !param || !expr->type) return 0;
+    const int standard = standard_conversion_rank(expr, param);
+    if (standard > 0) return standard;
+    if (is_reference(param)) {
+        // A user-defined conversion produces a temporary. It can bind only a
+        // const lvalue reference (or an rvalue reference); class/struct
+        // temporaries are the supported shapes.
+        TypePtr target = param->element;
+        if (!target) return 0;
+        if (!is_rvalue_reference(param) && !target->is_const) return 0;
+        TypePtr value_target = target;
+        if (value_target->kind == TypeKind::Class ||
+            value_target->kind == TypeKind::Struct) {
+            if (value_target->is_const) {
+                value_target = std::make_shared<Type>(*value_target);
+                value_target->is_const = false;
+            }
+        } else {
+            return 0;
+        }
+        return user_conversion_rank(expr, value_target);
+    }
+    return user_conversion_rank(expr, param);
 }
 
 bool Checker::same_signature_type(const TypePtr& a, const TypePtr& b) const {
@@ -6757,15 +7085,52 @@ void Checker::check_single_call_argument(const ExprPtr& arg, TypePtr param,
     if (!arg || !param) return;
     TypePtr argument_type = check_expr(arg, param);
     if (!is_reference(param) && param->kind != TypeKind::Class &&
-        contains_class_value(argument_type)) {
+        contains_class_value(argument_type) && !can_implicit(arg, param)) {
         // M1D-B2b keeps rejecting class objects passed by value to a
         // non-class parameter (the parameter itself would have to be a class
-        // object of the same type).
+        // object of the same type). Phase 2b: a user-defined conversion that
+        // turns the class value into the parameter type is allowed; when only
+        // an explicit conversion exists, report the type mismatch (the
+        // conversion is excluded from this implicit-argument context).
+        ConversionCandidate probe;
+        bool probe_ambiguous = false;
+        if (select_user_conversion(arg, param, true, &probe,
+                                   &probe_ambiguous)) {
+            error("E_SEMA_ARGUMENT_TYPE", arg->location,
+                  "argument " + std::to_string(index + 1) + " of '" + name +
+                      "' expects " + type_name(param) + ", got " +
+                      type_name(argument_type));
+            return;
+        }
         error("E_SEMA_CLASS_COPY", arg->location,
               "class objects cannot be passed by value to a non-class parameter");
         return;
     }
     if (is_reference(param)) {
+        // RC-EXP-06 phase 2b: a user-defined conversion may produce a class or
+        // struct temporary that binds to a const lvalue reference (or an
+        // rvalue reference). Non-const lvalue references keep requiring the
+        // source object itself.
+        TypePtr reference_target =
+            param->element ? strip_reference(param->element) : nullptr;
+        if (reference_target &&
+            (reference_target->kind == TypeKind::Class ||
+             reference_target->kind == TypeKind::Struct) &&
+            standard_conversion_rank(arg, param) == 0) {
+            const bool bindable_reference =
+                is_rvalue_reference(param) || reference_target->is_const;
+            if (bindable_reference) {
+                TypePtr value_target = reference_target;
+                if (value_target->is_const) {
+                    value_target = std::make_shared<Type>(*value_target);
+                    value_target->is_const = false;
+                }
+                if (apply_user_conversion(arg, value_target, false,
+                                          arg->location)) {
+                    argument_type = arg->type;
+                }
+            }
+        }
         if (is_rvalue_reference(param)) {
             if (is_lvalue(arg)) {
                 error("E_SEMA_REFERENCE_RVALUE", arg->location,
@@ -6793,7 +7158,8 @@ void Checker::check_single_call_argument(const ExprPtr& arg, TypePtr param,
                     const_class_temporary = true;
                 } else if (source->kind == TypeKind::Class &&
                            target->kind == TypeKind::Class &&
-                           class_base_relationship(source, target, false)) {
+                           (source->name == target->name ||
+                            class_base_relationship(source, target, false))) {
                     const_class_temporary = true;
                 }
             }
@@ -6805,6 +7171,15 @@ void Checker::check_single_call_argument(const ExprPtr& arg, TypePtr param,
         error("E_SEMA_ARGUMENT_TYPE", arg->location,
               "argument " + std::to_string(index + 1) + " of '" + name + "' expects " +
                   type_name(param) + ", got " + type_name(argument_type));
+        return;
+    }
+    // RC-EXP-06 phase 2b: rewrite the argument through the selected
+    // user-defined conversion before the by-value copy construction runs.
+    if (!can_standard_implicit(arg, param)) {
+        if (!apply_user_conversion(arg, param, false, arg->location)) {
+            return;
+        }
+        argument_type = arg->type;
     }
     // M1D-B2b: a same-type struct argument is copy/move-constructed into the
     // by-value parameter; record the source classification for the interpreter
@@ -7581,6 +7956,15 @@ TypePtr Checker::check_index(const ExprPtr& expr) {
             return makeScalar(TypeKind::Int);
         }
     }
+    // RC-EXP-06 phase 2b: a class/struct index uses one user-defined
+    // conversion to the integer index type.
+    if (is_operator_operand_type(index) &&
+        !can_standard_implicit(expr->rhs, makeScalar(TypeKind::Int))) {
+        if (apply_user_conversion(expr->rhs, makeScalar(TypeKind::Int), false,
+                                  expr->rhs->location)) {
+            index = expr->rhs->type;
+        }
+    }
     if (!is_integer(index) || is_bool(index)) {
         error("E_SEMA_INDEX_TYPE", expr->rhs->location,
               "array index must be an integer");
@@ -8237,6 +8621,14 @@ TypePtr Checker::check_unary(const ExprPtr& expr, TypePtr target) {
         }
         if (status == OperatorResolve::Error) return makeScalar(TypeKind::Int);
     }
+    // RC-EXP-06 phase 2b: a built-in unary operator has no contextual target,
+    // so use the source's unique non-explicit scalar conversion function.
+    if (is_operator_operand_type(type) &&
+        (expr->op == "+" || expr->op == "-" || expr->op == "~")) {
+        if (apply_unique_numeric_conversion(expr->lhs)) {
+            type = expr->lhs->type;
+        }
+    }
     if (expr->op == "~") {
         if (!is_integer(type) || is_bool(type)) {
             error("E_SEMA_UNARY_TYPE", expr->location,
@@ -8355,6 +8747,16 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
                                     expr->lhs->null_value;
         const bool right_null_zero = expr->rhs && expr->rhs->kind == ExprKind::NullLiteral &&
                                      expr->rhs->null_value;
+        // RC-EXP-06 phase 2b: `&&`/`||` operands are bool contexts, so an
+        // explicit operator bool is accepted (as in conditions).
+        if (!is_bool(left) && !left_null_zero &&
+            condition_bool_conversion(expr->lhs)) {
+            left = expr->lhs->type;
+        }
+        if (!is_bool(right) && !right_null_zero &&
+            condition_bool_conversion(expr->rhs)) {
+            right = expr->rhs->type;
+        }
         if ((!is_bool(left) && !left_null_zero) ||
             (!is_bool(right) && !right_null_zero)) {
             error("E_SEMA_LOGICAL_TYPE", expr->location,
@@ -8407,6 +8809,35 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
             if (equal_status == OperatorResolve::Error) {
                 return makeScalar(TypeKind::Bool);
             }
+        }
+    }
+
+    // RC-EXP-06 phase 2b: built-in operator operands use one user-defined
+    // conversion when the other operand already has a numeric/bool/pointer
+    // type. The class operand is rewritten into its conversion call (plus the
+    // final standard conversion), then the ordinary built-in rules run.
+    if (is_operator_operand_type(left)) {
+        bool converted = false;
+        if (!is_operator_operand_type(right) &&
+            (is_numeric(right) || is_bool(right) || is_pointer(right))) {
+            converted = apply_user_conversion(expr->lhs, right, false,
+                                              expr->lhs->location);
+            if (converted) left = expr->lhs->type;
+        }
+        if (!converted && apply_unique_numeric_conversion(expr->lhs)) {
+            left = expr->lhs->type;
+        }
+    }
+    if (is_operator_operand_type(right)) {
+        bool converted = false;
+        if (!is_operator_operand_type(left) &&
+            (is_numeric(left) || is_bool(left) || is_pointer(left))) {
+            converted = apply_user_conversion(expr->rhs, left, false,
+                                              expr->rhs->location);
+            if (converted) right = expr->rhs->type;
+        }
+        if (!converted && apply_unique_numeric_conversion(expr->rhs)) {
+            right = expr->rhs->type;
         }
     }
 
@@ -8561,6 +8992,17 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
             return target;
         }
         TypePtr source = check_expr(expr->rhs, target);
+        // RC-EXP-06 phase 2b: assignment is a copy-initialization context. A
+        // non-explicit user-defined conversion may produce the target class
+        // value (conversion function or converting constructor temporary).
+        if ((!source || source->kind != TypeKind::Class ||
+             source->name != target->name) &&
+            !can_standard_implicit(expr->rhs, target)) {
+            if (apply_user_conversion(expr->rhs, target, false,
+                                      expr->rhs->location)) {
+                source = expr->rhs->type;
+            }
+        }
         if (!source || source->kind != TypeKind::Class ||
             source->name != target->name) {
             if (source && source->kind == TypeKind::Class) {
@@ -8657,6 +9099,25 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
     }
 
     TypePtr source = check_expr(expr->rhs, expr->op == "=" ? target : nullptr);
+    // RC-EXP-06 phase 2b: a conversion function/constructor may turn a class
+    // or struct value into the assignment target before the store.
+    if (expr->op == "=" && !can_standard_implicit(expr->rhs, target)) {
+        if (apply_user_conversion(expr->rhs, target, false,
+                                  expr->rhs->location)) {
+            source = expr->rhs->type;
+        }
+    }
+    // RC-EXP-06 phase 2b: a numeric compound assignment converts a class
+    // right operand (for example `x += c` where C converts to int) through
+    // one user-defined conversion.
+    if (expr->op != "=" && contains_class_value(source) &&
+        is_numeric(target) && !is_enum(target) &&
+        !can_standard_implicit(expr->rhs, target)) {
+        if (apply_user_conversion(expr->rhs, target, false,
+                                  expr->rhs->location)) {
+            source = expr->rhs->type;
+        }
+    }
     if (contains_class_value(source)) {
         error("E_SEMA_CLASS_ASSIGN", expr->location,
               "class objects cannot be assigned to a non-class target");
@@ -8740,7 +9201,24 @@ TypePtr Checker::check_cast(const ExprPtr& expr) {
     const bool null_zero_to_pointer =
         is_pointer(to) && expr->lhs && expr->lhs->kind == ExprKind::NullLiteral &&
         expr->lhs->null_value;
-    if (!can_explicit_cast(from, to) || null_zero_to_pointer) {
+    bool user_converted = false;
+    if ((!can_explicit_cast(from, to) || null_zero_to_pointer) &&
+        !is_reference(to) && expr->lhs) {
+        // RC-EXP-06 phase 2b: explicit casts allow explicit conversion
+        // functions and explicit converting constructors. The operand is
+        // rewritten into the selected conversion (plus the final standard
+        // conversion); the cast node then converts the already-target-typed
+        // value, which is an identity cast and is collapsed below.
+        if (apply_user_conversion(expr->lhs, to, true,
+                                  expr->lhs->location)) {
+            from = expr->lhs->type;
+            user_converted = true;
+        }
+    }
+    const bool identity_after_user_conversion =
+        user_converted && from && to && same_type(strip_reference(from), to);
+    if ((!can_explicit_cast(from, to) && !identity_after_user_conversion) ||
+        null_zero_to_pointer) {
         error("E_SEMA_CAST", expr->location,
               "cannot cast " + type_name(from) + " to " + type_name(to));
     }
@@ -8766,6 +9244,15 @@ TypePtr Checker::check_cast(const ExprPtr& expr) {
             error("E_SEMA_INTEGER_RANGE", expr->location,
                   "floating constant is out of range for " + type_name(to));
         }
+    }
+    if (user_converted && expr->lhs && from && to &&
+        same_type(strip_reference(from), to)) {
+        // The selected user-defined conversion already produced the cast
+        // target. Drop the identity cast node so every lowering path sees the
+        // conversion expression itself (aggregate-to-same-aggregate casts have
+        // no representation).
+        ExprPtr inner = expr->lhs;
+        *expr = *inner;
     }
     return to;
 }
@@ -9256,6 +9743,9 @@ bool Checker::global_copy_source_constructed(const ExprPtr& expr) const {
         // the only acceptable call shape: a call returning a class reference
         // (`C&` or `C&&`) aliases a target whose construction order is not
         // known here, so it stays rejected like a reference global.
+        // RC-EXP-06 phase 2b: a synthesized converting-constructor temporary
+        // is constructed at this point as well.
+        if (expr->ctor_call) return true;
         if (expr->indirect_call) {
             TypePtr function = expr->lhs ? expr->lhs->type : nullptr;
             return function && function->kind == TypeKind::Function &&
@@ -9901,7 +10391,7 @@ bool Checker::can_implicit_numeric(TypePtr from, TypePtr to) const {
     return false;
 }
 
-bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
+bool Checker::can_standard_implicit(const ExprPtr& expr, TypePtr to) const {
     if (!expr || !expr->type || !to) return false;
     TypePtr from = expr->type;
 
@@ -9980,6 +10470,27 @@ bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
     return false;
 }
 
+// RC-EXP-06 phase 2b: implicit conversion also includes one user-defined
+// conversion (non-explicit conversion function or converting constructor).
+// The caller applies/rewrites the selected conversion separately.
+bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
+    if (!expr || !expr->type || !to) return false;
+    if (can_standard_implicit(expr, to)) return true;
+    if (is_reference(to)) return false;
+    TypePtr target = strip_reference(to);
+    if (!target) return false;
+    if (target->kind == TypeKind::Class || target->kind == TypeKind::Struct) {
+        if (target->is_const) {
+            target = std::make_shared<Type>(*target);
+            target->is_const = false;
+        }
+    }
+    ConversionCandidate selected;
+    bool ambiguous = false;
+    return select_user_conversion(expr, target, false, &selected, &ambiguous) &&
+           !ambiguous;
+}
+
 bool Checker::can_explicit_cast(TypePtr from, TypePtr to) const {
     if (!from || !to) return false;
     if (contains_class_value(from) || contains_class_value(to)) return false;
@@ -10014,11 +10525,590 @@ bool Checker::can_explicit_cast(TypePtr from, TypePtr to) const {
     return false;
 }
 
+// RC-EXP-06 phase 2b: conversion functions and user-defined conversions.
+
+std::string Checker::conversion_identity_key(const TypePtr& source,
+                                             const TypePtr& target) const {
+    auto normalized = [&](TypePtr type) {
+        TypePtr value = type;
+        int guard = 0;
+        while (value && value->kind == TypeKind::Reference && ++guard <= 64) {
+            value = value->element;
+        }
+        if (value && value->is_const) {
+            value = std::make_shared<Type>(*value);
+            value->is_const = false;
+        }
+        return value;
+    };
+    return signature_type_key(normalized(source)) + "->" +
+           signature_type_key(normalized(target));
+}
+
+int Checker::standard_result_rank(const TypePtr& from,
+                                  const TypePtr& target) const {
+    if (!from || !target) return 0;
+    TypePtr value = from;
+    int guard = 0;
+    while (value && value->kind == TypeKind::Reference && ++guard <= 64) {
+        value = value->element;
+    }
+    TypePtr to = target;
+    guard = 0;
+    while (to && to->kind == TypeKind::Reference && ++guard <= 64) {
+        to = to->element;
+    }
+    if (!value || !to) return 0;
+    if (same_type(value, to)) return 3;
+    if (is_bool(to) || is_enum(to) || is_floating(to) || is_integer(to)) {
+        if (is_numeric(value) && can_implicit_numeric(value, to)) return 2;
+        return 0;
+    }
+    if (is_pointer(to)) {
+        if (value->kind == TypeKind::Null) return 2;
+        if (!is_pointer(value)) return 0;
+        if (value->element && to->element &&
+            value->element->kind == TypeKind::Class &&
+            to->element->kind == TypeKind::Class) {
+            if (value->element->is_const && !to->element->is_const) return 0;
+            return class_base_relationship(value->element, to->element, false)
+                       ? 1
+                       : 0;
+        }
+        if (to->element && to->element->kind == TypeKind::Void) {
+            return value->element && !value->element->is_const ? 2 : 0;
+        }
+        return value->element && to->element && !value->element->is_const &&
+                       to->element->is_const &&
+                       same_type(value->element, to->element)
+                   ? 2
+                   : 0;
+    }
+    // Struct targets accept the same type only (handled above). Class targets
+    // accept the same type only by value; derived-to-base slicing by value is
+    // not an RC implicit conversion.
+    return 0;
+}
+
+void Checker::collect_user_conversions(
+    const ExprPtr& expr, TypePtr target, bool allow_explicit,
+    std::vector<ConversionCandidate>* out) const {
+    out->clear();
+    if (!expr || !expr->type || !target) return;
+    TypePtr source = strip_reference(expr->type);
+    if (!source) return;
+    TypePtr value_target = strip_reference(target);
+    if (!value_target) return;
+    if ((value_target->kind == TypeKind::Class ||
+         value_target->kind == TypeKind::Struct) &&
+        value_target->is_const) {
+        value_target = std::make_shared<Type>(*value_target);
+        value_target->is_const = false;
+    }
+
+    // Member conversion functions of the source class (including inherited
+    // members; the merged visible method set replaces an override).
+    if (source->kind == TypeKind::Class) {
+        auto class_it = classes_.find(source->name);
+        if (class_it != classes_.end()) {
+            const std::vector<MethodInfo>* methods =
+                find_class_methods(class_it->second, "operator");
+            if (methods) {
+                for (const MethodInfo& method : *methods) {
+                    if (!method.decl || !method.decl->is_conversion) continue;
+                    if (!method.decl->is_const_method) continue;
+                    if (method.decl->is_deleted) continue;
+                    if (method.decl->is_explicit && !allow_explicit) continue;
+                    if (!method.param_types.empty()) continue;
+                    const std::string owner = method.owner_class.empty()
+                                                  ? method.decl->owner_class
+                                                  : method.owner_class;
+                    int receiver_rank = 0;
+                    if (source->name == owner) {
+                        receiver_rank = 3;
+                    } else if (!owner.empty() &&
+                               class_derives_from(source->name, owner)) {
+                        receiver_rank = 2;
+                    }
+                    if (receiver_rank == 0) continue;
+                    if (!member_access_allowed(method.access, owner,
+                                               source->name)) {
+                        continue;
+                    }
+                    TypePtr result = strip_reference(method.return_type);
+                    if (!result) continue;
+                    const int result_rank =
+                        standard_result_rank(result, value_target);
+                    if (result_rank == 0) continue;
+                    ConversionCandidate candidate;
+                    candidate.kind = ConversionCandidate::Kind::MemberFunction;
+                    candidate.method = &method;
+                    candidate.result = result;
+                    candidate.is_explicit = method.decl->is_explicit;
+                    candidate.rank =
+                        -((3 - receiver_rank) + (3 - result_rank) + 1);
+                    candidate.key = method.decl.get();
+                    out->push_back(std::move(candidate));
+                }
+            }
+        }
+    }
+
+    // Free conversion functions `R operator(S)`: ordinary lookup plus the
+    // namespaces associated with the source and target class/struct types
+    // (the nearest equivalent of argument-dependent lookup).
+    std::unordered_set<const FunctionDecl*> seen;
+    auto add_free_list = [&](const std::vector<FunctionInfo>* list) {
+        if (!list) return;
+        for (const FunctionInfo& function : *list) {
+            if (!function.decl || function.host ||
+                !function.decl->is_conversion) {
+                continue;
+            }
+            if (function.decl->is_deleted) continue;
+            if (function.decl->is_explicit && !allow_explicit) continue;
+            if (function.param_types.size() != 1) continue;
+            if (!seen.insert(function.decl.get()).second) continue;
+            const int parameter_rank =
+                standard_conversion_rank(expr, function.param_types[0]);
+            if (parameter_rank == 0) continue;
+            TypePtr result = strip_reference(function.return_type);
+            if (!result) continue;
+            const int result_rank = standard_result_rank(result, value_target);
+            if (result_rank == 0) continue;
+            ConversionCandidate candidate;
+            candidate.kind = ConversionCandidate::Kind::FreeFunction;
+            candidate.function = &function;
+            candidate.result = result;
+            candidate.is_explicit = function.decl->is_explicit;
+            candidate.rank =
+                -((3 - parameter_rank) + (3 - result_rank) + 1);
+            candidate.key = function.decl.get();
+            out->push_back(std::move(candidate));
+        }
+    };
+    add_free_list(find_functions("operator"));
+    auto add_associated = [&](const TypePtr& operand_type) {
+        TypePtr value = strip_reference(operand_type);
+        if (!value) return;
+        if (value->kind != TypeKind::Class &&
+            value->kind != TypeKind::Struct) {
+            return;
+        }
+        std::vector<std::string> type_names;
+        value->kind == TypeKind::Struct
+            ? type_names.push_back(value->name)
+            : [&] {
+                  std::string current = value->name;
+                  for (int guard = 0; guard < 64; ++guard) {
+                      type_names.push_back(current);
+                      auto class_it = classes_.find(current);
+                      if (class_it == classes_.end() || !class_it->second.decl ||
+                          !class_it->second.decl->has_base) {
+                          break;
+                      }
+                      current = class_it->second.decl->base_name;
+                  }
+              }();
+        for (const std::string& qualified : type_names) {
+            std::string current = qualified;
+            std::size_t separator = current.rfind("::");
+            if (separator == std::string::npos) {
+                auto found = functions_.find("operator");
+                if (found != functions_.end()) add_free_list(&found->second);
+                continue;
+            }
+            while (separator != std::string::npos) {
+                current = current.substr(0, separator);
+                auto found = functions_.find(current + "::operator");
+                if (found != functions_.end()) add_free_list(&found->second);
+                separator = current.rfind("::");
+            }
+        }
+    };
+    add_associated(source);
+    add_associated(value_target);
+
+    // Converting constructors of a class target: exactly one parameter, not a
+    // copy/move constructor (same class parameter), non-deleted and accessible.
+    if (value_target->kind == TypeKind::Class) {
+        auto class_it = classes_.find(value_target->name);
+        if (class_it != classes_.end() && class_it->second.decl &&
+            !class_it->second.decl->is_abstract) {
+            const ClassInfo& info = class_it->second;
+            for (const MethodInfo& ctor : info.ctors) {
+                if (!ctor.decl || ctor.decl->is_deleted) continue;
+                if (ctor.param_types.size() != 1) continue;
+                if (ctor.decl->is_explicit && !allow_explicit) continue;
+                TypePtr parameter = ctor.param_types[0];
+                TypePtr parameter_value = strip_reference(parameter);
+                if (!parameter_value) continue;
+                // Copy/move constructors are the ordinary same-type special
+                // members, not user-defined conversion candidates.
+                if (parameter_value->kind == TypeKind::Class &&
+                    parameter_value->name == info.decl->name) {
+                    continue;
+                }
+                if (!access_allowed(ctor.access, info.decl->name)) continue;
+                const int parameter_rank =
+                    standard_conversion_rank(expr, parameter);
+                if (parameter_rank == 0) continue;
+                ConversionCandidate candidate;
+                candidate.kind = ConversionCandidate::Kind::Constructor;
+                candidate.ctor = &ctor;
+                candidate.result = value_target;
+                candidate.is_explicit = ctor.decl->is_explicit;
+                candidate.rank = -((3 - parameter_rank) + 1);
+                candidate.key = ctor.decl.get();
+                out->push_back(std::move(candidate));
+            }
+        }
+    }
+}
+
+bool Checker::select_user_conversion(const ExprPtr& expr, TypePtr target,
+                                     bool allow_explicit,
+                                     ConversionCandidate* selected,
+                                     bool* ambiguous) const {
+    if (selected) *selected = ConversionCandidate{};
+    if (ambiguous) *ambiguous = false;
+    std::vector<ConversionCandidate> candidates;
+    collect_user_conversions(expr, target, allow_explicit, &candidates);
+    int best_rank = 0;
+    bool have_best = false;
+    std::vector<const ConversionCandidate*> best;
+    std::unordered_set<const FunctionDecl*> best_keys;
+    for (const ConversionCandidate& candidate : candidates) {
+        if (!have_best || candidate.rank > best_rank) {
+            have_best = true;
+            best_rank = candidate.rank;
+            best.clear();
+            best_keys.clear();
+            best.push_back(&candidate);
+            best_keys.insert(candidate.key);
+        } else if (candidate.rank == best_rank) {
+            if (best_keys.insert(candidate.key).second) {
+                best.push_back(&candidate);
+            }
+        }
+    }
+    if (!have_best) return false;
+    if (best.size() > 1) {
+        if (ambiguous) *ambiguous = true;
+        return true;
+    }
+    if (selected) *selected = *best.front();
+    return true;
+}
+
+int Checker::user_conversion_rank(const ExprPtr& expr, TypePtr target) const {
+    ConversionCandidate selected;
+    bool ambiguous = false;
+    if (!select_user_conversion(expr, target, false, &selected, &ambiguous)) {
+        return 0;
+    }
+    if (ambiguous) return 0;
+    return selected.rank;
+}
+
+ExprPtr Checker::build_conversion_expression(const ConversionCandidate& selected,
+                                             const ExprPtr& source) {
+    ExprPtr source_copy = std::make_shared<Expr>(*source);
+    auto call = std::make_shared<Expr>();
+    call->kind = ExprKind::Call;
+    call->location = source ? source->location : SourceLocation{};
+    TypePtr result = selected.result ? strip_reference(selected.result)
+                                     : selected.result;
+    if (result && result->is_const) {
+        result = std::make_shared<Type>(*result);
+        result->is_const = false;
+    }
+    if (selected.kind == ConversionCandidate::Kind::MemberFunction) {
+        call->method_call = true;
+        call->callee = selected.method->decl;
+        auto member = std::make_shared<Expr>();
+        member->kind = ExprKind::Member;
+        member->location = call->location;
+        member->lhs = source_copy;
+        member->name = "operator";
+        member->type = source_copy->type;
+        call->lhs = member;
+        call->type = result;
+        return call;
+    }
+    if (selected.kind == ConversionCandidate::Kind::FreeFunction) {
+        call->callee = selected.function->decl;
+        auto name = std::make_shared<Expr>();
+        name->kind = ExprKind::Name;
+        name->location = call->location;
+        name->name = "operator";
+        name->resolved_name = selected.function->decl->name;
+        call->lhs = name;
+        call->args.push_back(source_copy);
+        call->arg_present.push_back(1);
+        call->type = result;
+        return call;
+    }
+    // Converting constructor: synthesize a construction temporary. The
+    // interpreter and lowering materialize it like a class-by-value call
+    // result whose object is built by the selected constructor.
+    call->ctor_call = true;
+    call->callee = selected.ctor->decl;
+    call->args.push_back(source_copy);
+    call->arg_present.push_back(1);
+    call->type = result;
+    return call;
+}
+
+bool Checker::apply_user_conversion(const ExprPtr& expr, TypePtr target,
+                                    bool allow_explicit,
+                                    const SourceLocation& location) {
+    if (!expr || !expr->type || !target) return false;
+    TypePtr value_target = strip_reference(target);
+    if (!value_target) return false;
+    if ((value_target->kind == TypeKind::Class ||
+         value_target->kind == TypeKind::Struct) &&
+        value_target->is_const) {
+        value_target = std::make_shared<Type>(*value_target);
+        value_target->is_const = false;
+    }
+    TypePtr source_value = strip_reference(expr->type);
+    if (source_value && same_type(source_value, value_target)) return true;
+    if (can_standard_implicit(expr, value_target)) return true;
+    ConversionCandidate selected;
+    bool ambiguous = false;
+    if (!select_user_conversion(expr, value_target, allow_explicit, &selected,
+                                &ambiguous)) {
+        return false;
+    }
+    if (ambiguous) {
+        error("E_SEMA_AMBIGUOUS_OVERLOAD", location,
+              "ambiguous user-defined conversion from '" +
+                  type_name(expr->type) + "' to '" +
+                  type_name(value_target) + "'");
+        return false;
+    }
+    ExprPtr call = build_conversion_expression(selected, expr);
+    TypePtr result = call->type ? strip_reference(call->type) : nullptr;
+    if (result && result->is_const) {
+        result = std::make_shared<Type>(*result);
+        result->is_const = false;
+    }
+    if (!result || !same_type(result, value_target)) {
+        // The final standard conversion of the user-defined sequence.
+        if (result && standard_result_rank(result, value_target) > 0) {
+            auto cast = std::make_shared<Expr>();
+            cast->kind = ExprKind::Cast;
+            cast->location = location;
+            cast->target_type = value_target;
+            cast->lhs = call;
+            cast->type = value_target;
+            call = cast;
+        }
+    }
+    *expr = *call;
+    return true;
+}
+
+bool Checker::apply_unique_numeric_conversion(const ExprPtr& expr) {
+    if (!expr || !expr->type) return false;
+    TypePtr source = strip_reference(expr->type);
+    if (!source || (source->kind != TypeKind::Class &&
+                    source->kind != TypeKind::Struct)) {
+        return false;
+    }
+    // Probe every scalar target: each conversion function that can produce an
+    // arithmetic/bool result through a standard final conversion is found for
+    // at least one of these targets. Exactly one distinct conversion function
+    // means the built-in operator has a single user-defined candidate; more
+    // than one stays a diagnostic instead of guessing.
+    const std::vector<TypePtr> targets = {
+        makeScalar(TypeKind::Bool),
+        makeScalar(TypeKind::Char),
+        makeScalar(TypeKind::Char, true),
+        makeScalar(TypeKind::Short),
+        makeScalar(TypeKind::Short, true),
+        makeScalar(TypeKind::Int),
+        makeScalar(TypeKind::Int, true),
+        makeScalar(TypeKind::Long),
+        makeScalar(TypeKind::Long, true),
+        makeScalar(TypeKind::Float),
+        makeScalar(TypeKind::Double),
+    };
+    const FunctionDecl* key = nullptr;
+    TypePtr result_type;
+    for (const TypePtr& target : targets) {
+        ConversionCandidate selected;
+        bool ambiguous = false;
+        if (!select_user_conversion(expr, target, false, &selected,
+                                    &ambiguous)) {
+            continue;
+        }
+        if (ambiguous) return false;
+        if (key && key != selected.key) return false;
+        key = selected.key;
+        result_type = selected.result;
+    }
+    if (!key || !result_type) return false;
+    TypePtr value_target = strip_reference(result_type);
+    if (value_target && value_target->is_const) {
+        value_target = std::make_shared<Type>(*value_target);
+        value_target->is_const = false;
+    }
+    if (!value_target) return false;
+    return apply_user_conversion(expr, value_target, false, expr->location);
+}
+
+void Checker::validate_conversion_declaration(
+    const FunctionDeclPtr& decl, const std::vector<TypePtr>& param_types,
+    bool member) {
+    if (!decl || !decl->is_conversion) return;
+    const std::string label = "conversion function";
+    auto signature_error = [&](const std::string& message) {
+        error("E_SEMA_OPERATOR_SIGNATURE", decl->location,
+              label + ": " + message);
+    };
+    if (member) {
+        if (!decl->is_const_method) {
+            signature_error(
+                "a member conversion function must be declared const, as in "
+                "'R operator() const'");
+        }
+        if (!param_types.empty()) {
+            signature_error("a member conversion function takes no parameters");
+        }
+    } else {
+        if (param_types.size() != 1) {
+            signature_error(
+                "a free conversion function takes exactly one source parameter, "
+                "as in 'R operator(S)'");
+        } else {
+            TypePtr source = strip_reference(param_types[0]);
+            if (!source || (source->kind != TypeKind::Class &&
+                            source->kind != TypeKind::Struct)) {
+                signature_error(
+                    "the source parameter of a free conversion function must "
+                    "be a class or struct type");
+            }
+            if (!decl->params.empty() && decl->params[0].default_value) {
+                signature_error(
+                    "a conversion function cannot declare a default argument");
+            }
+        }
+    }
+    TypePtr target = strip_reference(decl->return_type);
+    if (!target || target->kind == TypeKind::Void) {
+        signature_error("a conversion function cannot convert to void");
+    } else if (decl->return_type &&
+               decl->return_type->kind == TypeKind::Reference) {
+        signature_error("a conversion function returns its target by value");
+    } else if (target->kind == TypeKind::Array) {
+        signature_error("a conversion function cannot convert to an array");
+    } else if (target->kind == TypeKind::Function) {
+        signature_error("a conversion function cannot convert to a function");
+    }
+}
+
+void Checker::check_duplicate_conversion_signatures() {
+    struct Entry {
+        std::string key;
+        const FunctionDecl* decl = nullptr;
+    };
+    std::vector<Entry> members;
+    std::vector<Entry> frees;
+    for (const TopDecl& top : program_.declarations) {
+        if (top.kind == TopKind::Class && top.class_decl) {
+            for (const FunctionDeclPtr& method : top.class_decl->methods) {
+                if (!method || !method->is_conversion) continue;
+                const std::string key =
+                    conversion_identity_key(makeClassType(top.class_decl->name),
+                                            method->return_type);
+                bool duplicate = false;
+                for (const Entry& entry : members) {
+                    if (entry.key != key) continue;
+                    duplicate = true;
+                    break;
+                }
+                if (!duplicate) {
+                    members.push_back(Entry{key, method.get()});
+                }
+            }
+            continue;
+        }
+        if (top.kind != TopKind::Function || !top.function) continue;
+        const FunctionDeclPtr& function = top.function;
+        if (!function->is_conversion || function->is_method) continue;
+        if (function->params.empty()) continue;
+        const std::string key = conversion_identity_key(
+            function->params[0].type, function->return_type);
+        for (const Entry& entry : frees) {
+            if (entry.key == key) {
+                error("E_SEMA_FUNCTION_REDEFINITION", function->location,
+                      "duplicate conversion function for the same source and "
+                      "target type");
+                break;
+            }
+        }
+        for (const Entry& entry : members) {
+            if (entry.key != key) continue;
+            error("E_SEMA_FUNCTION_REDEFINITION", function->location,
+                  "conversion function duplicates a member conversion function "
+                  "for the same source and target type");
+            break;
+        }
+        frees.push_back(Entry{key, function.get()});
+    }
+}
+
+bool Checker::condition_bool_conversion(const ExprPtr& expr) {
+    if (!expr || !expr->type) return false;
+    if (is_bool(expr->type)) return true;
+    if (expr->kind == ExprKind::NullLiteral && expr->null_value) {
+        expr->type = makeScalar(TypeKind::Bool);
+        return true;
+    }
+    TypePtr source = strip_reference(expr->type);
+    if (!source || (source->kind != TypeKind::Class &&
+                    source->kind != TypeKind::Struct)) {
+        return false;
+    }
+    TypePtr bool_target = makeScalar(TypeKind::Bool);
+    ConversionCandidate selected;
+    bool ambiguous = false;
+    // An implicit conversion to bool is preferred; otherwise conditions use
+    // the contextual bool rule, which accepts an explicit operator bool.
+    if (select_user_conversion(expr, bool_target, false, &selected,
+                               &ambiguous)) {
+        if (ambiguous) {
+            error("E_SEMA_AMBIGUOUS_OVERLOAD", expr->location,
+                  "ambiguous user-defined conversion to bool");
+            return true;
+        }
+        return apply_user_conversion(expr, bool_target, false, expr->location);
+    }
+    if (select_user_conversion(expr, bool_target, true, &selected,
+                               &ambiguous)) {
+        if (ambiguous) {
+            error("E_SEMA_AMBIGUOUS_OVERLOAD", expr->location,
+                  "ambiguous user-defined conversion to bool");
+            return true;
+        }
+        return apply_user_conversion(expr, bool_target, true, expr->location);
+    }
+    return false;
+}
+
 bool Checker::require_bool(const ExprPtr& expr, const std::string& context) {
     TypePtr type = check_expr(expr);
     if (is_bool(type)) return true;
     if (expr && expr->kind == ExprKind::NullLiteral && expr->null_value) {
         expr->type = makeScalar(TypeKind::Bool);
+        return true;
+    }
+    // RC-EXP-06 phase 2b: conditions are a bool context. An implicit
+    // user-defined conversion to bool is used when available; an explicit
+    // operator bool is also accepted here (and only here).
+    if (condition_bool_conversion(expr)) {
         return true;
     }
     error("E_SEMA_CONDITION_TYPE", expr->location,

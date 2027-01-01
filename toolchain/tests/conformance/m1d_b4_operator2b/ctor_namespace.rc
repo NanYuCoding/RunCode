@@ -1,0 +1,13 @@
+// expected: run 61
+// A converting constructor in a namespace drives namespace-qualified copy
+// initialization.
+namespace N {
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+}
+int main() { N::C c = 61; return c.get(); }

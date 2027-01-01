@@ -1,0 +1,11 @@
+// expected: run 49
+// A return of the class type uses the converting constructor.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+C make() { return 49; }
+int main() { return make().get(); }

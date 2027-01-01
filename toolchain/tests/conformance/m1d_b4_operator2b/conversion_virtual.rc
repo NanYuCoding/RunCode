@@ -1,0 +1,14 @@
+// expected: run 0
+// stdout: conversion_virtual.rc = 2\n2\n
+// A virtual conversion function dispatches through the dynamic class id.
+class B {
+    public {
+        virtual int operator() const { return 1; }
+    }
+}
+class D : public B {
+    public {
+        int operator() const override { return 2; }
+    }
+}
+int main() { D d; B& b = d; int n = b; int m = d; print(n); print(m); return 0; }

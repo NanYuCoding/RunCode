@@ -1,0 +1,12 @@
+// expected: run 12
+// Supplied elements of a class-array field in a struct aggregate initializer
+// use the converting constructor element-wise.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+struct S { C a[2]; int y; }
+int main() { S s = { { 3, 4 }, 5 }; return s.a[0].get() + s.a[1].get() + s.y; }

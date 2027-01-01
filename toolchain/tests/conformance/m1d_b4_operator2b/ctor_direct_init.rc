@@ -1,0 +1,10 @@
+// expected: run 45
+// Direct initialization still calls the constructor directly.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+int main() { C c(45); return c.get(); }

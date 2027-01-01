@@ -1,0 +1,17 @@
+// An explicit cast may use one user-defined conversion: C(int) cannot consume
+// the int produced by D's conversion function (that would be a second one).
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+class D {
+    int y;
+    public {
+        D(int v) { y = v; }
+        int operator() const { return y; }
+    }
+}
+int main() { D d(5); C c = (C)d; return 0; }

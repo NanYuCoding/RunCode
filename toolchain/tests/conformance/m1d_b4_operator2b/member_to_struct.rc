@@ -1,0 +1,12 @@
+// expected: run 34
+// A conversion function may target a struct; copy/move construction uses the
+// ordinary struct value path.
+struct S { int v; }
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        S operator() const { S s; s.v = x; return s; }
+    }
+}
+int main() { C c(34); S s = c; return s.v; }

@@ -1,10 +1,10 @@
 // expected: E_PARSE_UNSUPPORTED_OPERATOR
-// Phase 2a accepts the call operator `R operator()(Args...)`; the conversion
-// spelling `R operator() const` stays staged.
+// The call operator is `R operator()(Args...)`; the retired C++-style
+// conversion spelling with a target type after 'operator' stays rejected.
 class C {
     int x;
     public {
-        int operator() const { return x; }
+        int operator(int) const { return x; }
     }
 }
 int main() { return 0; }

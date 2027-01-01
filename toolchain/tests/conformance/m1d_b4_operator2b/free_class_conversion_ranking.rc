@@ -1,0 +1,12 @@
+// expected: run 2
+// Member int conversion (widening to double) versus free double conversion
+// (identity): the free one wins on the final standard conversion rank.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int operator() const { return 1; }
+    }
+}
+double operator(C c) { return 2.0; }
+int main() { C c(0); double d = c; return (int)d; }

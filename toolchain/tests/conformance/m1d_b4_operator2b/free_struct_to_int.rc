@@ -1,0 +1,5 @@
+// expected: run 5
+// A free conversion takes a struct source and targets a scalar.
+struct T { int v; }
+int operator(T t) { return t.v + 1; }
+int main() { T t; t.v = 4; int n = t; return n; }

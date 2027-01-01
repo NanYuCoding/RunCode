@@ -1,0 +1,18 @@
+// expected: run 3
+// Each statement performs at most one user-defined conversion: A->B through
+// A's conversion function and B->int through B's conversion function.
+class B {
+    int x;
+    public {
+        B(int v) { x = v; }
+        int operator() const { return x; }
+    }
+}
+class A {
+    int y;
+    public {
+        A(int v) { y = v; }
+        B operator() const { B b(y); return b; }
+    }
+}
+int main() { A a(3); B b = a; int n = b; return n; }

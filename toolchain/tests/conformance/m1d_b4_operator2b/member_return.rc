@@ -1,0 +1,11 @@
+// expected: run 42
+// A return is a copy-initialization context and selects the conversion.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int operator() const { return x; }
+    }
+}
+int make() { C c(42); return c; }
+int main() { return make(); }

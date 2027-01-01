@@ -1,0 +1,5 @@
+// expected: run 8
+// An explicit free conversion is available to explicit casts.
+struct T { int v; }
+explicit int operator(T t) { return t.v; }
+int main() { T t; t.v = 8; int n = (int)t; return n; }

@@ -1,0 +1,6 @@
+class C {
+    public {
+        explicit ~C() { }
+    }
+}
+int main() { return 0; }

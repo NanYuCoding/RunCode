@@ -1,0 +1,18 @@
+// expected: run 12
+// Between converting constructors, the identity parameter wins: int selects
+// C(int) and long selects C(long).
+class C {
+    int tag;
+    public {
+        C(int v) { tag = 1; }
+        C(long v) { tag = 2; }
+        int get() const { return tag; }
+    }
+}
+int main() {
+    int i = 5;
+    long l = 7;
+    C a = i;
+    C b = l;
+    return a.get() * 10 + b.get();
+}

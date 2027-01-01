@@ -1,0 +1,7 @@
+// expected: run 5
+// A free conversion is found through the namespace associated with its source.
+namespace N {
+struct S { int v; }
+int operator(S s) { return s.v + 1; }
+}
+int main() { N::S s; s.v = 4; int n = s; return n; }

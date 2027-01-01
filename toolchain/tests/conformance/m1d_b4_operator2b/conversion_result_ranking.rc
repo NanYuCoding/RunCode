@@ -1,0 +1,13 @@
+// expected: run 3
+// The target selects between int and long conversion functions by the final
+// standard conversion: identity beats widening, and widening only applies
+// when it is the target's conversion.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int operator() const { return 1; }
+        long operator() const { return 2; }
+    }
+}
+int main() { C c(0); int a = c; long b = c; return a + (int)b; }

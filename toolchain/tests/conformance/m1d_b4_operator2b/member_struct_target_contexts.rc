@@ -1,0 +1,14 @@
+// expected: run 189
+// A class-to-struct conversion function is selected for an argument, a return
+// and an assignment.
+struct S { int v; }
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        S operator() const { S s; s.v = x; return s; }
+    }
+}
+int take(S s) { return s.v + 1; }
+S make() { C c(62); return c; }
+int main() { C c(63); S s; s = c; return take(c) + make().v + s.v; }

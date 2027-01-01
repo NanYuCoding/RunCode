@@ -62,7 +62,7 @@ RC-EXP-06	invalid_free_call.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
 RC-EXP-06	invalid_free_arrow.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
 RC-EXP-06	invalid_conversion_call.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
 RC-EXP-06	invalid_conversion_operator.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
-RC-EXP-06	invalid_conversion_free.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
+RC-EXP-06	invalid_conversion_free.rc	compile-error	E_SEMA_OPERATOR_SIGNATURE
 RC-EXP-06	invalid_struct_index.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
 RC-EXP-06	invalid_struct_call.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
 RC-EXP-06	invalid_struct_arrow.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR

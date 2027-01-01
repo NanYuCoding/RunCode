@@ -1,0 +1,19 @@
+// expected: run 20
+// A class rvalue source binds to a const-reference converting constructor
+// parameter in both direct-initialization and copy-initialization.
+class D {
+    int y;
+    public {
+        D(int v) { y = v; }
+        int get() const { return y; }
+    }
+}
+class C {
+    int x;
+    public {
+        C(const D& d) { x = d.get() + 1; }
+        int get() const { return x; }
+    }
+}
+D makeD() { D d(9); return d; }
+int main() { C a(makeD()); C b = makeD(); return a.get() + b.get(); }

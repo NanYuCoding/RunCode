@@ -1,0 +1,10 @@
+// expected: run 9
+// A non-explicit operator bool participates in &&/! bool contexts.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        bool operator() const { return x != 0; }
+    }
+}
+int main() { C a(1); C b(0); if (a && !b) { return 9; } return 0; }

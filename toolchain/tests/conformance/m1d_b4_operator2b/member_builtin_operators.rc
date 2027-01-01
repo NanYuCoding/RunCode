@@ -1,0 +1,21 @@
+// expected: run 28
+// Built-in arithmetic/comparison operands use the conversion; the comparison
+// result is a built-in bool.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int operator() const { return x; }
+    }
+}
+int main() {
+    C c(5);
+    int a = c + 2;
+    int b = 3 * c;
+    int d = c - 1;
+    int e = c / 2;
+    bool f = c == 5;
+    bool g = c < 6;
+    if (f && g) { return a + b + d + e; }
+    return 0;
+}

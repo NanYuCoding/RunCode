@@ -1,0 +1,10 @@
+// expected: run 43
+// Assignment converts the class right operand before the store.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int operator() const { return x; }
+    }
+}
+int main() { C c(43); int x = 0; x = c; return x; }

@@ -221,7 +221,8 @@ private:
     bool check_class_copy_init(ClassInfo& info,
                                const VariableDeclPtr& variable,
                                const ExprPtr& source,
-                               const std::string& label);
+                               const std::string& label,
+                               bool allow_explicit = false);
     // M1D-B2b: by-value class parameters and returns. Selects the user copy
     // constructor C(const C&)/C(C&) for a class copy source (an lvalue or a
     // class rvalue expression) or records the implicit memberwise copy in sel.
@@ -243,7 +244,8 @@ private:
                                        FunctionDeclPtr* selected,
                                        bool* source_const,
                                        bool* rvalue,
-                                       bool forced_rvalue = false);
+                                       bool forced_rvalue = false,
+                                       bool allow_explicit = false);
     bool class_has_user_move_constructor(const ClassInfo& info) const;
     FunctionDeclPtr select_field_move_constructor(const ClassInfo& info,
                                                   bool source_const) const;
@@ -426,6 +428,75 @@ private:
     void pop_scope();
     bool is_constant_expression(const ExprPtr& expr) const;
     int conversion_rank(const ExprPtr& expr, TypePtr param) const;
+    // RC-EXP-06 phase 2b: conversion functions and user-defined conversions.
+    struct ConversionCandidate {
+        enum class Kind { MemberFunction, FreeFunction, Constructor };
+        Kind kind = Kind::FreeFunction;
+        const MethodInfo* method = nullptr;
+        const FunctionInfo* function = nullptr;
+        const MethodInfo* ctor = nullptr;
+        TypePtr result;
+        bool is_explicit = false;
+        int rank = 0;
+        const FunctionDecl* key = nullptr;
+    };
+    // The pre-existing standard-conversion rank (identity 3, widening 2,
+    // slicing 1); 0 when no standard conversion exists. This never consults
+    // user-defined conversions.
+    int standard_conversion_rank(const ExprPtr& expr, TypePtr param) const;
+    // Rank the result of a conversion function against the target type for
+    // the final standard conversion of a user-defined sequence.
+    int standard_result_rank(const TypePtr& from, const TypePtr& target) const;
+    // True when the pre-existing implicit-conversion rules accept the
+    // expression (no user-defined conversions).
+    bool can_standard_implicit(const ExprPtr& expr, TypePtr to) const;
+    // Collect the user-defined conversion candidates that turn `expr` into
+    // `target`: member/free conversion functions of the source and (for a
+    // class target) single-parameter constructors. `target` is a value type.
+    // Explicit candidates are collected only when allow_explicit is set.
+    void collect_user_conversions(const ExprPtr& expr, TypePtr target,
+                                  bool allow_explicit,
+                                  std::vector<ConversionCandidate>* out) const;
+    // Select the best user-defined conversion. No diagnostics are emitted;
+    // `ambiguous` reports a tie. Returns false when no candidate exists.
+    bool select_user_conversion(const ExprPtr& expr, TypePtr target,
+                                bool allow_explicit,
+                                ConversionCandidate* selected,
+                                bool* ambiguous) const;
+    // Rewrite `expr` in place into the selected user-defined conversion call
+    // (a member/free conversion call, or a synthesized constructor temporary)
+    // followed by the final standard conversion when one is needed. Returns
+    // true when no user conversion is needed (standard conversion only) or the
+    // rewrite succeeded. Emits a diagnostic and returns false on ambiguity.
+    bool apply_user_conversion(const ExprPtr& expr, TypePtr target,
+                               bool allow_explicit,
+                               const SourceLocation& location);
+    // RC-EXP-06 phase 2b: for a built-in operator operand with no contextual
+    // target type, apply the source's conversion function when exactly one
+    // distinct non-explicit conversion function produces a scalar/bool target
+    // (the usual mixed arithmetic case). Returns true when rewritten.
+    bool apply_unique_numeric_conversion(const ExprPtr& expr);
+    // Best user-defined conversion rank for overload resolution: negative
+    // (all standard ranks are positive), 0 when none/ambiguous. Implicit
+    // contexts exclude explicit candidates.
+    int user_conversion_rank(const ExprPtr& expr, TypePtr target) const;
+    // Declaration validation for `R operator() const` (member, no parameters)
+    // and `R operator(S)` (free, one class/struct parameter, no defaults).
+    void validate_conversion_declaration(const FunctionDeclPtr& decl,
+                                         const std::vector<TypePtr>& param_types,
+                                         bool member);
+    // Normalized conversion identity: source and target with references
+    // stripped and top-level const removed. The target is part of a
+    // conversion function's identity.
+    std::string conversion_identity_key(const TypePtr& source,
+                                        const TypePtr& target) const;
+    void check_duplicate_conversion_signatures();
+    // Build the expression for a selected conversion applied to `source`.
+    ExprPtr build_conversion_expression(const ConversionCandidate& selected,
+                                        const ExprPtr& source);
+    // Contextual bool: try an implicit conversion to bool first, then an
+    // explicit conversion function returning bool (conditions only).
+    bool condition_bool_conversion(const ExprPtr& expr);
     bool same_signature_type(const TypePtr& a, const TypePtr& b) const;
     bool same_signature_list(const std::vector<TypePtr>& a,
                              const std::vector<TypePtr>& b) const;

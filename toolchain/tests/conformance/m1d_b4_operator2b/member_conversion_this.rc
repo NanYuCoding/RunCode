@@ -1,0 +1,11 @@
+// expected: run 120
+// A conversion function is callable on *this inside a member function.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int operator() const { return x; }
+        int self() const { return *this; }
+    }
+}
+int main() { C c(60); return c.self() + c; }

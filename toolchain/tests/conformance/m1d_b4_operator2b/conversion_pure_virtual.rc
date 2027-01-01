@@ -1,0 +1,15 @@
+// expected: run 0
+// stdout: conversion_pure_virtual.rc = 9\n
+// A pure virtual conversion function is implemented by the derived class and
+// dispatches virtually.
+class B {
+    public {
+        virtual int operator() const = 0;
+    }
+}
+class D : public B {
+    public {
+        int operator() const override { return 9; }
+    }
+}
+int main() { D d; B& b = d; int n = b; print(n); return 0; }

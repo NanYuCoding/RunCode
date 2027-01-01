@@ -1,0 +1,8 @@
+// A conversion function cannot target void.
+class C {
+    int x;
+    public {
+        void operator() const { }
+    }
+}
+int main() { return 0; }
