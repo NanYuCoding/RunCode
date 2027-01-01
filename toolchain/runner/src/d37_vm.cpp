@@ -426,6 +426,12 @@ struct Cell {
     // than silently freeing twice. Local/global cells are never heap cells.
     bool heap = false;
     bool released = false;
+    // M1D-B2b new-class-array metadata: one NEW_OBJECT allocation has length
+    // 1, one NEW_ARRAY allocation the runtime element count (0 is valid).
+    // ARRAY_LENGTH reads this only after proving the pointer is the allocation
+    // start of a live heap cell, so D17 delete can run one destructor per
+    // element before DELETE frees the whole allocation.
+    std::uint64_t heap_length = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -2433,6 +2439,7 @@ struct D37VM::Impl {
             auto cell = std::make_shared<Cell>();
             cell->id = static_cast<std::uint32_t>(cells_.size());
             cell->heap = true;
+            cell->heap_length = 1;
             cell->value.type = meta->sem;
             if (meta->sem.kind == SemKind::Aggregate) {
                 cell->value.bytes.assign(
@@ -2498,11 +2505,48 @@ struct D37VM::Impl {
             auto cell = std::make_shared<Cell>();
             cell->id = static_cast<std::uint32_t>(cells_.size());
             cell->heap = true;
+            cell->heap_length = count;
             cell->value.type = aggregate_type(total);
             cell->value.bytes.assign(static_cast<std::size_t>(total), 0);
             cells_.push_back(cell);
             push_value(make_address_value(
                 encode_cell_address(cell->id, 0)));
+            return;
+        }
+
+        case fmt::RCSOpcode::ARRAY_LENGTH: {
+            // M1D-B2b: read the element count of one live heap allocation.
+            // The pointer must be the allocation start (offset 0); a null,
+            // local/global, stale, interior or foreign pointer fails with the
+            // cross-engine E_RUNTIME_BAD_DELETE before any destructor runs.
+            // The result is a 64-bit signed long; a NEW_OBJECT allocation has
+            // length 1 and a NEW_ARRAY allocation its runtime count.
+            const Value operand = pop_value();
+            if (operand.type.kind != SemKind::Address) {
+                fail(kErrBadDelete,
+                     "ARRAY_LENGTH operand is not a heap object pointer");
+            }
+            if (operand.bits == 0) {
+                fail(kErrBadDelete,
+                     "ARRAY_LENGTH operand is a null pointer");
+            }
+            const std::uint8_t tag =
+                static_cast<std::uint8_t>(operand.bits >> kAddressTagShift);
+            const std::uint32_t cell_id = static_cast<std::uint32_t>(
+                (operand.bits >> kAddressCellIdShift) & kAddressCellIdMask);
+            const std::uint32_t offset = static_cast<std::uint32_t>(
+                operand.bits & kAddressOffsetMask);
+            if (tag != kAddressTagCell || cell_id == 0 ||
+                cell_id >= cells_.size() || !cells_[cell_id] ||
+                !cells_[cell_id]->heap || cells_[cell_id]->released ||
+                offset != 0) {
+                fail(kErrBadDelete,
+                     "ARRAY_LENGTH operand is not a live heap object pointer (it "
+                     "may be a local/global object, an already-deleted object, an "
+                     "interior pointer, or otherwise not allocated by new)");
+            }
+            push_value(make_int_value(int_type(64, false),
+                                      cells_[cell_id]->heap_length));
             return;
         }
 

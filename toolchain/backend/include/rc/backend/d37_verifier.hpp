@@ -54,9 +54,16 @@
 //   types.  NEW_OBJECT validates an allocatable object type (class/struct,
 //   scalar, pointer or enum) and pushes its address; NEW_ARRAY takes the
 //   element type in `a` (b = 0), pops the integral runtime element count and
-//   pushes the first-element address; DELETE validates a pointer/reference
-//   with a statically known non-void, non-function pointee (a statically null
-//   operand is a no-op).  A statically known null address/function value used
+//   pushes the first-element address (a class element type uses its physical
+//   class record, including the hidden virtual class-id, as the element);
+//   ARRAY_LENGTH (a = b = 0) pops a pointer to a statically known non-void,
+//   non-function pointee and pushes the 64-bit element count; DELETE validates
+//   a pointer/reference with a statically known non-void, non-function pointee
+//   (a statically null operand is a no-op).  The engines' allocation registries
+//   decide at run time whether an ARRAY_LENGTH/DELETE pointer is a live
+//   allocation start (NEW_OBJECT length 1, NEW_ARRAY its runtime count),
+//   rejecting null/local/stale/interior/foreign pointers with
+//   E_RUNTIME_BAD_DELETE.  A statically known null address/function value used
 //   for a dereference, field/element address or indirect call is rejected.
 //   UNREACHABLE (the M0 F1 additive trap) has a=b=0 and requires an empty
 //   evaluation stack; it ends its path with no successor and is a valid

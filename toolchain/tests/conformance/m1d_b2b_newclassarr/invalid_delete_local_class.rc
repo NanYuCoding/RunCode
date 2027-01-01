@@ -1,0 +1,10 @@
+class C {
+    int x;
+}
+
+int main() {
+    C c;
+    C* p = &c;
+    delete p;
+    return 0;
+}

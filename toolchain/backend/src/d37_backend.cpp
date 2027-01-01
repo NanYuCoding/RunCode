@@ -41,6 +41,7 @@ const char* d17_opcode_name(std::uint16_t opcode) {
         "MOVE",         "MAKE_RECORD", "EXTRACT",    "MAKE_ARRAY", "THROW",
         "TRY_BEGIN",    "TRY_END",    "CATCH",       "CLEANUP",    "TYPEID",
         "POP",          "EXIT",       "LOAD_FUNC",   "NEW_ARRAY",
+        "ARRAY_LENGTH",
     };
     const std::size_t count = sizeof(names) / sizeof(names[0]);
     if (opcode < count) return names[opcode];
@@ -1795,6 +1796,45 @@ bool Lowerer::translate_block(const rcif::Function& source,
             Layout layout;
             if (!layout_of(element, layout)) return false;
             emit(RCSOpcode::NEW_ARRAY, 0, 0, a, 0);
+            if (!push_value(stack, instruction.type_ref, context)) return false;
+            break;
+        }
+        case rcif::Opcode::ArrayLength: {
+            // M1D-B2b: D17 ARRAY_LENGTH carries the result integer type in
+            // type_ref and pops one pointer to a live heap allocation. D37
+            // ARRAY_LENGTH has a = b = 0 and pushes the 64-bit element count;
+            // the lowering always uses D17 long, so require that exact width and
+            // signedness to keep the D17 stack type and the D37 verifier's
+            // pushed type in agreement.
+            if (!check_operands(instruction, {}, context)) return false;
+            if (instruction.type_ref == 0) {
+                return fail(context + ": ARRAY_LENGTH has no result type id");
+            }
+            Layout result_layout;
+            if (!layout_of(instruction.type_ref, result_layout) ||
+                result_layout.size != 8 ||
+                !signed_integer_type(instruction.type_ref)) {
+                return fail(context + ": ARRAY_LENGTH result type id " +
+                            std::to_string(instruction.type_ref) +
+                            " is not a 64-bit signed integer");
+            }
+            StackEntry operand;
+            if (!pop_value(stack, operand, context)) return false;
+            std::uint64_t pointee = 0;
+            if (!pointer_pointee(operand.type_id, pointee, context)) {
+                return false;
+            }
+            const rcif::TypeRecord* object = find_type(pointee);
+            if (object == nullptr || object->kind == rcif::TypeKind::Void ||
+                object->kind == rcif::TypeKind::Reference ||
+                object->kind == rcif::TypeKind::RvalueReference ||
+                object->kind == rcif::TypeKind::Function ||
+                object->kind == rcif::TypeKind::Method) {
+                return fail(context + ": ARRAY_LENGTH operand points at type id " +
+                            std::to_string(pointee) +
+                            ", which is not an allocatable object type");
+            }
+            emit(RCSOpcode::ARRAY_LENGTH, 0, 0, 0, 0);
             if (!push_value(stack, instruction.type_ref, context)) return false;
             break;
         }

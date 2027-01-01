@@ -704,9 +704,9 @@ int main(int argc, char** argv) {
     }
 
     const std::vector<CompileErrorCase> compile_errors = {
-        {"m1dba_new_class_array_rejected",
-         R"RC(class C { int x; } int main() { C* p = new C[2]; return 0; })RC",
-         "E_SEMA_CLASS_TYPE"},
+        {"m1dba_new_class_array_arguments_rejected",
+         R"RC(class C { int x; public { C() : x(1) { } } } int main() { C* p = new C[2](1); return 0; })RC",
+         "E_PARSE_UNSUPPORTED_OPERATOR"},
         {"m1dba_class_field_prefix_rejected",
          R"RC(class C { int x; } class H { C[2] a; } int main() { return 0; })RC",
          "E_SEMA_CLASS_FIELD"},

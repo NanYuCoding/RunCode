@@ -1,0 +1,15 @@
+class C {
+    int x;
+    public {
+        C() { print(1); }
+        ~C() { print(2); }
+    }
+}
+
+int main() {
+    C* p = new C[0];
+    C* q = new C[0];
+    delete p;
+    delete q;
+    return 0;
+}

@@ -1868,6 +1868,12 @@ void Verifier::verify_instruction_fields(const LoadedFunction& fn,
             fail(prefix + ": operand b must be 0 (got " + u64(ins.b) + ")");
         }
         break;
+    case fmt::RCSOpcode::ARRAY_LENGTH:
+        if (ins.a != 0 || ins.b != 0) {
+            fail(prefix + ": operand a/b must be 0 (got a=" + u64(ins.a) +
+                 " b=" + u64(ins.b) + ")");
+        }
+        break;
     case fmt::RCSOpcode::DELETE:
         if (ins.a != 0 || ins.b != 0) {
             fail(prefix + ": operand a/b must be 0 (got a=" + u64(ins.a) +
@@ -2031,6 +2037,31 @@ Verifier::SimResult Verifier::simulate(ModuleState& st, const LoadedFunction& fn
         address.pointee_module = st.index;
         address.pointee_type_id = ins.a;
         push(stack, address, false, fn.max_stack, context);
+        next();
+        return result;
+    }
+
+    case fmt::RCSOpcode::ARRAY_LENGTH: {
+        const StackValue operand = pop(stack, context);
+        if (operand.type.kind != VKind::Address) {
+            fail(context + ": ARRAY_LENGTH operand is " +
+                 describe(operand.type) + ", not a heap object pointer");
+        }
+        if (!operand.type.has_pointee) {
+            fail(context + ": ARRAY_LENGTH operand has no statically known "
+                 "pointee type");
+        }
+        ModuleState& pointee_module = state(operand.type.pointee_module);
+        const TypeInfo& pointee = resolve_type(
+            pointee_module, operand.type.pointee_type_id, "ARRAY_LENGTH pointee");
+        if (pointee.type.kind == VKind::Void ||
+            pointee.type.kind == VKind::Opaque ||
+            pointee.type.kind == VKind::Function) {
+            fail(context + ": ARRAY_LENGTH operand points at " +
+                 describe(pointee.type) + ", not a heap allocation object");
+        }
+        push(stack, make_int(st.index, 64, false), false, fn.max_stack,
+             context);
         next();
         return result;
     }

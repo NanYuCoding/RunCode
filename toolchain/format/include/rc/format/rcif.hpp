@@ -892,8 +892,24 @@ enum class Opcode : std::uint16_t {
     // M1D-B2b additive extension. NEW_ARRAY carries the result pointer type in
     // type_ref and no operands; the element count is on the evaluation stack
     // (the same stack convention as D37 NEW_ARRAY). NEW keeps allocating one
-    // object for both class and non-class targets.
-    NewArray = 0x3F
+    // object for both class and non-class targets. A class element type is
+    // accepted and every element uses the physical class record (including the
+    // hidden virtual class-id); D17 lowering runs the per-element default
+    // constructor chain and writes each element's most-derived class id.
+    NewArray = 0x3F,
+    // M1D-B2b new-class-array extension (additive). ARRAY_LENGTH carries the
+    // result integer type in type_ref (the lowering uses D17 long, a 64-bit
+    // signed integer) and no operands. It pops one pointer to a live
+    // NEW_OBJECT/NEW_ARRAY allocation and pushes that allocation's element
+    // count: 1 for NEW_OBJECT, the runtime NEW_ARRAY count otherwise. The
+    // count is unsigned-normalized (0 is a valid length; a signed negative
+    // NEW_ARRAY count never reaches this instruction because NEW_ARRAY itself
+    // fails allocation). Null/local/stale/interior/foreign pointers are
+    // rejected with E_RUNTIME_BAD_DELETE. D17 delete lowering reads this length
+    // before running a class destructor loop, so emitting ARRAY_LENGTH is what
+    // makes `delete p` destroy all elements of a `new C[n]` allocation in
+    // reverse index order. The matching D37 opcode is ARRAY_LENGTH=69.
+    ArrayLength = 0x40
 };
 
 enum class OperandKind : std::uint8_t {

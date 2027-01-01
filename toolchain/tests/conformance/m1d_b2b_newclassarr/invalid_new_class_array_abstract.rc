@@ -1,0 +1,11 @@
+class A {
+    public {
+        A() { }
+        virtual int f() const = 0;
+    }
+}
+
+int main() {
+    A* p = new A[2];
+    return 0;
+}

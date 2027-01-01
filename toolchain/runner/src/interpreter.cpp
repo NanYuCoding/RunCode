@@ -1371,6 +1371,58 @@ Value Interpreter::Impl::eval_new(const ExprPtr& expr) {
     if (class_it == classes_.end() || !class_it->second) {
         fail("E_RUNTIME_NEW", "unknown class type '" + class_type->name + "'");
     }
+    if (expr->is_array_new) {
+        // M1D-B2b: `new C[n]`. One heap-owned array storage holds n separately
+        // constructed class cells; the returned pointer names element 0. The
+        // allocation's length is the storage element count, which delete reads
+        // back to destroy the elements in reverse index order before releasing
+        // the storage. A zero count is valid and creates no element.
+        if (!expr->array_count) {
+            fail("E_RUNTIME_NEW", "new class array has no element count");
+        }
+        const Value count_value = eval(expr->array_count);
+        if (!is_integer(count_value.type)) {
+            fail("E_RUNTIME_TYPE",
+                 "new class array element count is not an integer value");
+        }
+        if (count_value.integer < 0) {
+            fail("E_RUNTIME_OUT_OF_MEMORY",
+                 "new class array element count is negative");
+        }
+        const int64_t count = count_value.integer;
+        const int64_t element_size = size_of(class_type);
+        if (element_size <= 0 ||
+            count > static_cast<int64_t>(0xFFFFFF) / element_size) {
+            fail("E_RUNTIME_OUT_OF_MEMORY",
+                 "new class array exceeds the addressable heap limit");
+        }
+        Value array_value;
+        array_value.type = makeArray(class_type, count);
+        array_value.kind = ValueKind::Array;
+        array_value.array = std::make_shared<ArrayStorage>();
+        array_value.array->elements.reserve(static_cast<std::size_t>(count));
+        // Each element is default-constructed with the checker-selected
+        // zero-argument constructor (or the implicit base chain); no
+        // destructor is registered with the local scope because the heap
+        // allocation owns the elements until delete.
+        for (int64_t i = 0; i < count; ++i) {
+            array_value.array->elements.push_back(
+                construct_class_array_element(class_type, expr->callee, false));
+        }
+        auto owner = make_cell(Value{});
+        array_value.array->heap_owner = owner;
+        const std::shared_ptr<ArrayStorage> storage = array_value.array;
+        owner->value = std::move(array_value);
+        owner->heap = true;
+        owner->alive = true;
+        // The pointer names element 0 through the array storage (so p[i]
+        // indexes it) and also holds the heap container cell strongly, keeping
+        // the allocation — and its owning length — alive exactly like the
+        // non-class new T[n] pointer's container cell.
+        Value pointer = make_pointer_to_element(makePointer(class_type), storage, 0);
+        pointer.cell = owner;
+        return pointer;
+    }
     auto object_cell = make_cell(default_value(class_type));
     object_cell->heap = true;
     object_cell->alive = true;
@@ -1412,12 +1464,56 @@ Value Interpreter::Impl::eval_delete(const ExprPtr& expr) {
     // and is accepted through the storage's owner back-link; any other element
     // index (or an element of a non-heap array) is an interior pointer and is
     // rejected.
+    const TypePtr pointee_type =
+        (pointer.type && pointer.type->kind == TypeKind::Pointer)
+            ? pointer.type->element
+            : nullptr;
     if (pointer.array) {
         std::shared_ptr<Cell> owner = pointer.array->heap_owner.lock();
         if (!owner || pointer.index != 0 || !owner->heap || !owner->alive) {
             fail("E_RUNTIME_BAD_DELETE",
                  "delete operand is an interior pointer, not an allocation "
                  "start");
+        }
+        // M1D-B2b: `delete p` through C* also names a `new C[n]` allocation.
+        // The array storage's element count is the live allocation length;
+        // destroy the elements in reverse index order with the same static/
+        // virtual destructor semantics as a single object, then release the
+        // container. A pointer whose static pointee is a class may only name a
+        // class-element array, never a foreign (type-confused) allocation.
+        if (pointee_type && pointee_type->kind == TypeKind::Class) {
+            if (!owner->value.type ||
+                owner->value.type->kind != TypeKind::Array ||
+                !owner->value.type->element ||
+                owner->value.type->element->kind != TypeKind::Class) {
+                fail("E_RUNTIME_BAD_DELETE",
+                     "delete operand does not name a live class array "
+                     "allocation");
+            }
+            const std::string static_class = pointee_type->name;
+            if (static_class.empty()) {
+                fail("E_RUNTIME_BAD_DELETE",
+                     "delete operand has no class pointee type");
+            }
+            for (auto it = owner->value.array->elements.rbegin();
+                 it != owner->value.array->elements.rend(); ++it) {
+                const std::shared_ptr<Cell>& element = *it;
+                if (!element || !element->value.type ||
+                    element->value.type->kind != TypeKind::Class) {
+                    fail("E_RUNTIME_BAD_DELETE",
+                         "delete operand's class array element is not a class "
+                         "object");
+                }
+                std::string chain_class = static_class;
+                if (class_has_virtual_destructor(static_class)) {
+                    chain_class = element->value.type->name;
+                }
+                DestructionEntry entry;
+                entry.object = element;
+                entry.destructors = destructor_chain(chain_class);
+                entry.class_name = chain_class;
+                run_destructor(entry);
+            }
         }
         owner->alive = false;
         owner->heap = false;
@@ -1432,10 +1528,6 @@ Value Interpreter::Impl::eval_delete(const ExprPtr& expr) {
              "local/global object, an already-deleted object, or otherwise "
              "not allocated by new)");
     }
-    const TypePtr pointee_type =
-        (pointer.type && pointer.type->kind == TypeKind::Pointer)
-            ? pointer.type->element
-            : nullptr;
     if (!pointee_type) {
         fail("E_RUNTIME_BAD_DELETE",
              "delete operand has no pointee type");

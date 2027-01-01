@@ -1,0 +1,10 @@
+class C {
+    int x;
+}
+
+int main() {
+    C* p = nullptr;
+    delete p;
+    delete nullptr;
+    return 5;
+}

@@ -232,6 +232,7 @@ const char* opcode_name(std::uint16_t opcode) {
     case 0x3D: return "EXIT";
     case 0x3E: return "LOAD_FUNC";
     case 0x3F: return "NEW_ARRAY";
+    case 0x40: return "ARRAY_LENGTH";
     default: break;
     }
     return "UNKNOWN_D17_OPCODE";
@@ -2360,6 +2361,20 @@ bool Generator::compute_stack(const rcif::Function& function,
                 heap_used_ = true;
                 --depth;
                 break;
+            case rcif::Opcode::ArrayLength:
+                // M1D-B2b: pointer -> 64-bit element count; the depth is
+                // unchanged and the heap registry is required.
+                if (!instruction.operands.empty()) {
+                    return malformed(context +
+                                     ": ARRAY_LENGTH has operands");
+                }
+                if (instruction.type_ref == 0) {
+                    return malformed(
+                        context + ": ARRAY_LENGTH has no result type");
+                }
+                if (!need(1)) return false;
+                heap_used_ = true;
+                break;
             case rcif::Opcode::Unreachable:
                 break;
             default:
@@ -4328,6 +4343,10 @@ bool Generator::emit_function(const rcif::Function& function,
                 // One zeroed heap object (class/struct/scalar/pointer); libc
                 // calloc is the only AOT import used for heap allocation. The
                 // runtime registry makes DELETE reject non-heap/stale pointers.
+                // The pending-length slot stores the ARRAY_LENGTH value that
+                // .Lrc_heap_register copies into the per-node length table;
+                // NEW_OBJECT is one element.
+                line("mov qword ptr [rip + .Lrc_heap_pending_length], 1");
                 line("mov ecx, 1");
                 line("mov edx, " + std::to_string(object.size));
                 line("call calloc");
@@ -4391,6 +4410,11 @@ bool Generator::emit_function(const rcif::Function& function,
                     std::to_string(index);
                 const std::uint64_t max_elements =
                     element.size == 0 ? 0 : 0xFFFFFFu / element.size;
+                // Save the runtime element count for ARRAY_LENGTH (including a
+                // valid zero count) before the zero-count calloc adjustment
+                // below replaces rcx with 1.
+                line("mov rax, qword ptr " + mem_of_disp(count.disp));
+                line("mov qword ptr [rip + .Lrc_heap_pending_length], rax");
                 line("mov rcx, qword ptr " + mem_of_disp(count.disp));
                 line("test rcx, rcx");
                 line("jnz " + zero_label);
@@ -4425,6 +4449,48 @@ bool Generator::emit_function(const rcif::Function& function,
                 line("call .Lrc_heap_delete");
                 line("test eax, eax");
                 line("jz .Lrc_rt_bad_delete");
+                heap_used_ = true;
+                break;
+            }
+            case rcif::Opcode::ArrayLength: {
+                if (!instruction.operands.empty()) {
+                    return malformed(context +
+                                     ": ARRAY_LENGTH has operands");
+                }
+                if (instruction.type_ref == 0) {
+                    return malformed(
+                        context + ": ARRAY_LENGTH has no result type");
+                }
+                TypeInfo result;
+                if (!value_type(instruction.type_ref, result, context,
+                                "ARRAY_LENGTH result", false)) {
+                    return false;
+                }
+                if (result.cat != Cat::Int || result.bits != 64) {
+                    return malformed(
+                        context +
+                        ": ARRAY_LENGTH result type is not a 64-bit integer");
+                }
+                StackValue pointer;
+                if (!pop_value(pointer)) return false;
+                if (pointer.info.cat != Cat::Pointer) {
+                    return malformed(
+                        context + ": ARRAY_LENGTH operand is not a pointer");
+                }
+                StackValue v = allocate(8, result);
+                v.type_id = instruction.type_ref;
+                v.bytes = 8;
+                // .Lrc_heap_length returns length+1 for a live allocation start
+                // and 0 for a null/local/stale/interior/foreign pointer (the
+                // latter reports E_RUNTIME_BAD_DELETE). A zero-length array is
+                // still a success, hence the encoded +1.
+                line("mov rcx, qword ptr " + mem_of_disp(pointer.disp));
+                line("call .Lrc_heap_length");
+                line("test rax, rax");
+                line("jz .Lrc_rt_bad_delete");
+                line("sub rax, 1");
+                line("mov qword ptr " + mem_of_disp(v.disp) + ", rax");
+                stack.push_back(v);
                 heap_used_ = true;
                 break;
             }
@@ -4558,6 +4624,14 @@ bool Generator::emit_program(std::string& out) {
             text << ".Lrc_heap_used:\n    .zero 8\n";
             text << ".Lrc_heap_nodes:\n    .zero "
                  << (kHeapRegistryCapacity * 16) << "\n";
+            // M1D-B2b new-class-array metadata: one 8-byte element count per
+            // registry node index (lengths[i] belongs to node id i+1) and the
+            // single pending length copied into that table when a node is
+            // registered. The node structure stays 16 bytes, so DELETE's
+            // traversal is unchanged.
+            text << ".Lrc_heap_lengths:\n    .zero "
+                 << (kHeapRegistryCapacity * 8) << "\n";
+            text << ".Lrc_heap_pending_length:\n    .zero 8\n";
         }
     }
     if (have_data) {
@@ -4732,12 +4806,46 @@ bool Generator::emit_program(std::string& out) {
         text << "    shl r10, 4\n";
         text << "    lea r11, [rip + .Lrc_heap_nodes]\n";
         text << "    mov qword ptr [r11 + r10], r8\n";
+        // ARRAY_LENGTH metadata: copy the caller's pending length into this
+        // node's parallel length slot (node id = index+1).
+        text << "    lea r11, [rip + .Lrc_heap_lengths]\n";
+        text << "    mov rdx, qword ptr [rip + .Lrc_heap_pending_length]\n";
+        text << "    mov qword ptr [r11 + rax*8], rdx\n";
+        text << "    lea r11, [rip + .Lrc_heap_nodes]\n";
         text << "    mov rdx, qword ptr [rip + .Lrc_heap_head]\n";
         text << "    mov qword ptr [r11 + r10 + 8], rdx\n";
         text << "    mov qword ptr [rip + .Lrc_heap_head], r9\n";
         text << "    mov rax, r8\n";
         text << "    ret\n";
         text << ".Lrc_heap_register_fail:\n";
+        text << "    xor eax, eax\n";
+        text << "    ret\n";
+        // M1D-B2b new-class-array ARRAY_LENGTH helper. rcx is the pointer to
+        // inspect; returns length+1 (rax) when it names a live registered
+        // allocation at offset 0, and 0 otherwise (the caller reports
+        // E_RUNTIME_BAD_DELETE). A zero-length array therefore still succeeds.
+        text << ".Lrc_heap_length:\n";
+        text << "    mov r8, rcx\n";
+        text << "    test rcx, rcx\n";
+        text << "    jz .Lrc_heap_length_fail\n";
+        text << "    mov rax, qword ptr [rip + .Lrc_heap_head]\n";
+        text << ".Lrc_heap_length_loop:\n";
+        text << "    test rax, rax\n";
+        text << "    jz .Lrc_heap_length_fail\n";
+        text << "    lea r9, [rax - 1]\n";
+        text << "    shl r9, 4\n";
+        text << "    lea r11, [rip + .Lrc_heap_nodes]\n";
+        text << "    cmp qword ptr [r11 + r9], r8\n";
+        text << "    je .Lrc_heap_length_found\n";
+        text << "    mov rax, qword ptr [r11 + r9 + 8]\n";
+        text << "    jmp .Lrc_heap_length_loop\n";
+        text << ".Lrc_heap_length_found:\n";
+        text << "    lea r9, [rax - 1]\n";
+        text << "    lea r11, [rip + .Lrc_heap_lengths]\n";
+        text << "    mov rax, qword ptr [r11 + r9*8]\n";
+        text << "    add rax, 1\n";
+        text << "    ret\n";
+        text << ".Lrc_heap_length_fail:\n";
         text << "    xor eax, eax\n";
         text << "    ret\n";
         text << ".Lrc_heap_delete:\n";
