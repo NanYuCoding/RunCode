@@ -656,7 +656,7 @@ int main(int argc, char** argv) {
          R"RC(class C { int x; } C f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},
         {"m1dbg_class_field_by_value_rejected",
-         R"RC(class C { int x; } class H { C[2] c; } int main() { return 0; })RC",
+         R"RC(class C { int x; } struct S { C[2] c; } int main() { return 0; })RC",
          "E_SEMA_CLASS_FIELD"},
         {"m1dbg_class_slicing_copy_rejected",
          R"RC(class B { int x; } class D : public B { int y; } int main() { D d; B b = d; return 0; })RC",

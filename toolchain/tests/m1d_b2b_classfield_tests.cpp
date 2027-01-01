@@ -17,7 +17,7 @@
 // containing class (class fields use their own copy constructors when
 // declared; assignment stays memberwise), const class fields, class fields in
 // globals, fixed arrays, heap objects and class arrays, and the still-rejected
-// forms (class-array fields, struct class fields, class by-value
+// forms (struct class fields including class-array fields, class by-value
 // parameters/returns, no-default field classes, const-field assignment and
 // global class copy initialization).
 #include "rc/backend/d37_backend.hpp"
@@ -836,7 +836,7 @@ int main(int argc, char** argv) {
          "E_SEMA_CONST_FIELD_INIT"},
         // Class-array fields and struct class fields remain outside the slice.
         {"m1dcf_class_array_field_rejected",
-         R"RC(class C { int x; } class H { C[2] c; } int main() { return 0; })RC",
+         R"RC(class C { int x; } struct S { C[2] c; } int main() { return 0; })RC",
          "E_SEMA_CLASS_FIELD"},
         {"m1dcf_struct_class_field_rejected",
          R"RC(class C { int x; } struct S { C c; } int main() { return 0; })RC",

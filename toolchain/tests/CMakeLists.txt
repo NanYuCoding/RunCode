@@ -186,6 +186,36 @@ add_test(
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_classfield/manifest.tsv
 )
 
+# M1D-B2b class-typed fixed-array fields inside class objects: cross-path
+# parity over the class-field-array conformance manifest. Every run case is
+# compared across the AST interpreter, D37 verifier/VM/JIT and the native AOT
+# CLI; every compile-error case must fail with its canonical diagnostic.
+add_executable(rc_m1d_b2b_classfieldarray_tests m1d_b2b_classfieldarray_tests.cpp)
+target_link_libraries(
+    rc_m1d_b2b_classfieldarray_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_classfieldarray_tests
+    COMMAND rc_m1d_b2b_classfieldarray_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_classfieldarray/manifest.tsv
+)
+
+# M1D-B2b class-field-array conformance (AST interpreter): default and
+# explicit construction, construction/destruction order, inherited and virtual
+# elements, containing-class copy construction/assignment, globals/arrays/heap/
+# teardown, const elements and the still-rejected diagnostics.
+add_executable(rc_m1d_b2b_classfieldarray_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_m1d_b2b_classfieldarray_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_classfieldarray_conformance
+    COMMAND rc_m1d_b2b_classfieldarray_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_classfieldarray/manifest.tsv
+)
+
 # M1D-B2b module teardown (class-object global destructors) parity: D17 -> D37
 # -> RCS1 -> verifier/VM/JIT and the native AOT CLI, compared with the AST
 # interpreter on printed destructor order, normal return, explicit exit and

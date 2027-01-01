@@ -1,0 +1,32 @@
+int made;
+class C {
+    int x;
+    public {
+        C() : x(1) { made = made + 1; }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+class D {
+    C a[2];
+    C[2] b;
+    public {
+        D() { }
+        int get() const { return a[0].get() + a[1].get() + b[0].get() + b[1].get(); }
+    }
+}
+class E { C a[2]; }
+int main() {
+    made = 0;
+    D d;
+    if (made != 4) { return 1; }
+    if (d.get() != 4) { return 2; }
+    E e;
+    if (made != 6) { return 3; }
+    if (e.a[0].get() != 1) { return 4; }
+    d.a[0].set(9);
+    if (d.get() != 12) { return 5; }
+    if (d.a[1].get() != 1) { return 6; }
+    if (e.a[0].get() != 1) { return 7; }
+    return 0;
+}

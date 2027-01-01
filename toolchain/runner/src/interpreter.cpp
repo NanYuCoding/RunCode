@@ -71,6 +71,14 @@ struct LValue {
     int64_t index = 0;
 };
 
+// M1D-B2b: a fixed-size array whose elements are class objects. Inside a
+// class, such arrays are stored as class-array fields; each element cell is a
+// nested class object constructed/destroyed independently.
+bool is_class_object_array_type(const TypePtr& type) {
+    return type && type->kind == TypeKind::Array && type->element &&
+           type->element->kind == TypeKind::Class;
+}
+
 // M15: canonical object address for pointer equality. The interpreter stores
 // an object pointer either as the address of a Cell (&x, &s, &a) or as an
 // array storage plus element index (&a[i], &p[i]). Casts keep the stored form
@@ -1080,6 +1088,66 @@ void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
                              field_source_const);
             continue;
         }
+        if (is_class_object_array_type(fields[i].type)) {
+            // M1D-B2b: a class-array field copies every element in index
+            // order. Constructing copy uses the element class's viable user
+            // copy constructor (implicit memberwise otherwise) and never
+            // default-constructs an element; assignment is always memberwise.
+            const TypePtr element = fields[i].type->element;
+            const bool field_source_const =
+                source_const || fields[i].type->is_const ||
+                fields[i].is_const ||
+                (element && element->is_const);
+            const FunctionDeclPtr selected =
+                field_source_const ? fields[i].const_copy_ctor
+                                   : fields[i].copy_ctor;
+            const bool has_user_copy =
+                fields[i].copy_ctor || fields[i].const_copy_ctor;
+            if (!source.fields[i] || !target.fields[i] ||
+                source.fields[i]->value.kind != ValueKind::Array ||
+                target.fields[i]->value.kind != ValueKind::Array ||
+                !source.fields[i]->value.array ||
+                !target.fields[i]->value.array) {
+                fail("E_RUNTIME_ASSIGN",
+                     "class array field '" + fields[i].name +
+                         "' has no array storage");
+            }
+            if (constructing && has_user_copy && !selected) {
+                fail("E_RUNTIME_CONSTRUCT",
+                     "class array field '" + fields[i].name +
+                         "' has no usable copy constructor for this copy "
+                         "construction");
+            }
+            const std::vector<std::shared_ptr<Cell>>& source_elements =
+                source.fields[i]->value.array->elements;
+            std::vector<std::shared_ptr<Cell>>& target_elements =
+                target.fields[i]->value.array->elements;
+            if (source_elements.size() != target_elements.size()) {
+                fail("E_RUNTIME_ASSIGN",
+                     "class array field '" + fields[i].name +
+                         "' copy source and target have different element "
+                         "counts");
+            }
+            for (std::size_t k = 0; k < target_elements.size(); ++k) {
+                if (constructing && selected) {
+                    Value this_value = make_pointer_to(
+                        makePointer(makeClassType(element->name)),
+                        target_elements[k]);
+                    auto element_this = make_cell(this_value);
+                    std::vector<Value> args(1);
+                    std::vector<std::shared_ptr<Cell>> arg_cells(1);
+                    args[0] = source_elements[k]->value;
+                    arg_cells[0] = source_elements[k];
+                    call_user_function(selected, args, arg_cells,
+                                       element_this);
+                    continue;
+                }
+                copy_class_value(source_elements[k]->value,
+                                 target_elements[k]->value, element,
+                                 constructing, field_source_const);
+            }
+            continue;
+        }
         target.fields[i] = make_cell(clone(source.fields[i]->value));
     }
 }
@@ -1113,8 +1181,15 @@ bool Interpreter::Impl::class_needs_destruction(
                 return true;
             }
             for (const Field& field : cls->fields) {
-                if (field.type && field.type->kind == TypeKind::Class &&
-                    needs(field.type->name)) {
+                if (!field.type) continue;
+                const TypePtr element =
+                    field.type->kind == TypeKind::Class
+                        ? field.type
+                        : (is_class_object_array_type(field.type)
+                               ? field.type->element
+                               : nullptr);
+                if (element && element->kind == TypeKind::Class &&
+                    needs(element->name)) {
                     return true;
                 }
             }
@@ -1145,7 +1220,10 @@ void Interpreter::Impl::destroy_class_object(
         const std::vector<Field>& fields = class_fields(cls);
         for (auto it = cls->fields.rbegin(); it != cls->fields.rend(); ++it) {
             const Field& field = *it;
-            if (!field.type || field.type->kind != TypeKind::Class) continue;
+            if (!field.type) continue;
+            const bool class_field = field.type->kind == TypeKind::Class;
+            const bool class_array = is_class_object_array_type(field.type);
+            if (!class_field && !class_array) continue;
             std::size_t index = fields.size();
             for (std::size_t i = 0; i < fields.size(); ++i) {
                 if (fields[i].name == field.name) {
@@ -1158,12 +1236,36 @@ void Interpreter::Impl::destroy_class_object(
                      "class object has no storage for field '" + field.name +
                          "' during destruction");
             }
-            auto field_class_it = classes_.find(field.type->name);
-            if (field_class_it == classes_.end() || !field_class_it->second) {
+            if (!class_array) {
+                auto field_class_it = classes_.find(field.type->name);
+                if (field_class_it == classes_.end() || !field_class_it->second) {
+                    continue;
+                }
+                destroy_class_object(field_class_it->second,
+                                     object->value.fields[index]);
                 continue;
             }
-            destroy_class_object(field_class_it->second,
-                                 object->value.fields[index]);
+            // M1D-B2b: class-array field elements are destroyed in reverse
+            // index order before the next field and before the base chain.
+            const TypePtr element = field.type->element;
+            auto element_class_it =
+                element ? classes_.find(element->name) : classes_.end();
+            if (element_class_it == classes_.end() ||
+                !element_class_it->second) {
+                continue;
+            }
+            const std::shared_ptr<Cell>& array_cell =
+                object->value.fields[index];
+            if (!array_cell || array_cell->value.kind != ValueKind::Array ||
+                !array_cell->value.array) {
+                fail("E_RUNTIME_CONSTRUCT",
+                     "class object has no class-array storage for field '" +
+                         field.name + "' during destruction");
+            }
+            for (auto elem = array_cell->value.array->elements.rbegin();
+                 elem != array_cell->value.array->elements.rend(); ++elem) {
+                destroy_class_object(element_class_it->second, *elem);
+            }
         }
     }
     if (cls->has_base) {
@@ -1295,6 +1397,40 @@ void Interpreter::Impl::apply_member_initializers(const FunctionDeclPtr& decl) {
             }
             continue;
         }
+        if (is_class_object_array_type(field.type)) {
+            if (selected) {
+                fail("E_RUNTIME_CONSTRUCT",
+                     "class array field '" + field.name +
+                         "' cannot be initialized in a constructor member "
+                         "initializer list");
+            }
+            const TypePtr element = field.type->element;
+            auto element_class_it =
+                classes_.find(element ? element->name : std::string());
+            if (element_class_it == classes_.end() ||
+                !element_class_it->second) {
+                fail("E_RUNTIME_CONSTRUCT",
+                     "unknown class type '" +
+                         (element ? element->name : std::string()) + "'");
+            }
+            const std::shared_ptr<Cell>& array_cell =
+                object_value.fields[index];
+            if (!array_cell || array_cell->value.kind != ValueKind::Array ||
+                !array_cell->value.array) {
+                fail("E_RUNTIME_CONSTRUCT",
+                     "class object has no class-array storage for field '" +
+                         field.name + "'");
+            }
+            for (const std::shared_ptr<Cell>& element_cell :
+                 array_cell->value.array->elements) {
+                Value element_this_value = make_pointer_to(
+                    makePointer(makeClassType(element->name)), element_cell);
+                auto element_this_cell = make_cell(element_this_value);
+                call_default_constructor(element_class_it->second,
+                                         element_this_cell, element->name);
+            }
+            continue;
+        }
         if (field.type && field.type->kind == TypeKind::Class) {
             auto field_class_it = classes_.find(field.type->name);
             if (field_class_it == classes_.end() || !field_class_it->second) {
@@ -1423,7 +1559,10 @@ void Interpreter::Impl::call_default_constructor(
     Value& object_value = this_cell->value.cell->value;
     const std::vector<Field>& fields = class_fields(cls);
     for (const Field& field : cls->fields) {
-        if (!field.type || field.type->kind != TypeKind::Class) continue;
+        if (!field.type) continue;
+        const bool class_field = field.type->kind == TypeKind::Class;
+        const bool class_array = is_class_object_array_type(field.type);
+        if (!class_field && !class_array) continue;
         std::size_t index = fields.size();
         for (std::size_t i = 0; i < fields.size(); ++i) {
             if (fields[i].name == field.name) {
@@ -1435,17 +1574,39 @@ void Interpreter::Impl::call_default_constructor(
             fail("E_RUNTIME_CONSTRUCT",
                  "class object has no storage for field '" + field.name + "'");
         }
-        auto field_class_it = classes_.find(field.type->name);
+        const TypePtr element = class_field ? field.type : field.type->element;
+        auto field_class_it =
+            classes_.find(element ? element->name : std::string());
         if (field_class_it == classes_.end() || !field_class_it->second) {
             fail("E_RUNTIME_CONSTRUCT",
-                 "unknown class type '" + field.type->name + "'");
+                 "unknown class type '" +
+                     (element ? element->name : std::string()) + "'");
         }
-        Value field_this_value = make_pointer_to(
-            makePointer(makeClassType(field.type->name)),
-            object_value.fields[index]);
-        auto field_this_cell = make_cell(field_this_value);
-        call_default_constructor(field_class_it->second, field_this_cell,
-                                 field.type->name);
+        if (!class_array) {
+            Value field_this_value = make_pointer_to(
+                makePointer(makeClassType(element->name)),
+                object_value.fields[index]);
+            auto field_this_cell = make_cell(field_this_value);
+            call_default_constructor(field_class_it->second, field_this_cell,
+                                     element->name);
+            continue;
+        }
+        const std::shared_ptr<Cell>& array_cell =
+            object_value.fields[index];
+        if (!array_cell || array_cell->value.kind != ValueKind::Array ||
+            !array_cell->value.array) {
+            fail("E_RUNTIME_CONSTRUCT",
+                 "class object has no class-array storage for field '" +
+                     field.name + "'");
+        }
+        for (const std::shared_ptr<Cell>& element_cell :
+             array_cell->value.array->elements) {
+            Value element_this_value = make_pointer_to(
+                makePointer(makeClassType(element->name)), element_cell);
+            auto element_this_cell = make_cell(element_this_value);
+            call_default_constructor(field_class_it->second,
+                                     element_this_cell, element->name);
+        }
     }
 }
 

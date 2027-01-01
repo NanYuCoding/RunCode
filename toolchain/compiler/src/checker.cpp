@@ -22,6 +22,21 @@ bool is_class_object_array(const TypePtr& type) {
            type->element->kind == TypeKind::Class;
 }
 
+// M1D-B2b class-array fields: the element class of `C[N]` for a class C.
+// Returns nullptr for any other field type.
+TypePtr class_array_element(const TypePtr& type) {
+    if (!is_class_object_array(type)) return nullptr;
+    return type->element;
+}
+
+// True when a class-array field element (or the field itself) is const for
+// implicit copy construction: `const C a[N]` makes every element a const
+// source, and so does a const containing object.
+bool class_array_source_is_const(const Field& field, bool source_const) {
+    return source_const || field.is_const || field.type->is_const ||
+           (field.type->element && field.type->element->is_const);
+}
+
 int64_t bits_for(TypePtr type) {
     if (!type) return 0;
     switch (type->kind) {
@@ -733,9 +748,17 @@ bool Checker::class_default_constructible(const ClassInfo& info) const {
     for (const Field& field : info.decl->fields) {
         if (field.is_const || field.type->kind == TypeKind::Reference) return false;
         // M1D-B2b: a by-value class field must itself be default
-        // constructible for the implicit default constructor to exist.
-        if (field.type && field.type->kind == TypeKind::Class) {
-            auto field_class_it = classes_.find(field.type->name);
+        // constructible for the implicit default constructor to exist. The
+        // same rule applies to every element of a class-array field (each
+        // element is default-constructed).
+        if (field.type &&
+            (field.type->kind == TypeKind::Class ||
+             is_class_object_array(field.type))) {
+            const TypePtr element = field.type->kind == TypeKind::Class
+                                        ? field.type
+                                        : class_array_element(field.type);
+            if (!element) return false;
+            auto field_class_it = classes_.find(element->name);
             if (field_class_it == classes_.end() ||
                 field_class_it->second.decl == info.decl ||
                 !field_class_it->second.checked ||
@@ -788,12 +811,20 @@ bool Checker::implicit_field_copy_constructible(const ClassInfo& info,
                                            ? info.decl->fields
                                            : info.decl->all_fields;
     for (const Field& field : fields) {
-        if (!field.type || field.type->kind != TypeKind::Class) continue;
-        const ClassInfo* field_class = find_class(field.type->name);
+        if (!field.type) continue;
+        const bool class_field = field.type->kind == TypeKind::Class;
+        const bool class_array_field = is_class_object_array(field.type);
+        if (!class_field && !class_array_field) continue;
+        const TypePtr element = class_field ? field.type
+                                            : class_array_element(field.type);
+        if (!element) return false;
+        const ClassInfo* field_class = find_class(element->name);
         if (!field_class || field_class->decl == info.decl) return false;
+        // M1D-B2b: a class-array field's copy construction element-wise uses
+        // the element class's own copy constructor when it declares one; the
+        // same constness rules as a single class field apply to every element.
         const bool field_source_const =
-            source_const || field.type->is_const ||
-            (field.is_const);
+            class_array_source_is_const(field, source_const);
         const FunctionDeclPtr selected =
             field_source_const ? field.const_copy_ctor : field.copy_ctor;
         if (selected) continue;
@@ -1157,11 +1188,17 @@ bool Checker::check_class_construction(ClassInfo& info,
             return false;
         }
         // M1D-B2b: the implicit default constructor default-constructs every
-        // class-typed field, so each field's class needs a usable default
-        // constructor.
+        // class-typed field (and every element of a class-array field), so
+        // each element class needs a usable default constructor.
         for (const Field& field : info.decl->fields) {
-            if (!field.type || field.type->kind != TypeKind::Class) continue;
-            auto field_class_it = classes_.find(field.type->name);
+            if (!field.type) continue;
+            const bool class_field = field.type->kind == TypeKind::Class;
+            const bool class_array_field = is_class_object_array(field.type);
+            if (!class_field && !class_array_field) continue;
+            const TypePtr element = class_field ? field.type
+                                                : class_array_element(field.type);
+            if (!element) continue;
+            auto field_class_it = classes_.find(element->name);
             if (field_class_it == classes_.end() ||
                 !class_default_constructible(field_class_it->second)) {
                 error("E_SEMA_CLASS_DEFAULT_CTOR", location,
@@ -1459,6 +1496,14 @@ void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info
                     check_expr(init.value, target);
                     can_bind_reference(init.value, target);
                 }
+            } else if (is_class_object_array(field->type)) {
+                // M1D-B2b: class-array fields have no member initializer
+                // form; every element is default-constructed in place.
+                error("E_SEMA_CLASS_INIT", init.location,
+                      "class array field '" + field->name +
+                          "' cannot be initialized in a constructor member "
+                          "initializer list; its elements are default-constructed");
+                continue;
             } else if (field->type->kind == TypeKind::Class) {
                 // M1D-B2b: a class field is initialized by a constructor call
                 // `c(args...)`. Zero arguments request default construction
@@ -1588,18 +1633,30 @@ void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info
         // M1D-B2b: every class-typed field must either be named in this
         // constructor's initializer list or be default-constructible. Const
         // class fields keep the existing rule below (E_SEMA_CONST_FIELD_INIT).
+        // Class-array fields cannot be named in the list, so every element is
+        // always default-constructed at the field's declaration point.
         for (const Field& field : info.decl->fields) {
-            if (!field.type || field.type->kind != TypeKind::Class) continue;
-            if (field.is_const || field.type->is_const) continue;
-            bool initialized = false;
-            for (const MemberInit& init : decl->member_inits) {
-                if (!init.is_base && init.field == field.name) {
-                    initialized = true;
-                    break;
-                }
+            if (!field.type) continue;
+            const bool class_field = field.type->kind == TypeKind::Class;
+            const bool class_array_field = is_class_object_array(field.type);
+            if (!class_field && !class_array_field) continue;
+            if (class_field && (field.is_const || field.type->is_const)) {
+                continue;
             }
-            if (initialized) continue;
-            auto field_class_it = classes_.find(field.type->name);
+            if (class_field) {
+                bool initialized = false;
+                for (const MemberInit& init : decl->member_inits) {
+                    if (!init.is_base && init.field == field.name) {
+                        initialized = true;
+                        break;
+                    }
+                }
+                if (initialized) continue;
+            }
+            const TypePtr element = class_field ? field.type
+                                                : class_array_element(field.type);
+            auto field_class_it =
+                element ? classes_.find(element->name) : classes_.end();
             const ClassInfo* field_class =
                 field_class_it == classes_.end() ? nullptr
                                                  : &field_class_it->second;
@@ -1711,27 +1768,35 @@ void Checker::check_class(ClassDeclPtr decl) {
         }
         TypePtr resolved = resolve_type(field.type, true);
         field.type = resolved;
-        // M1D-B2b: a single non-array class object may be stored by value in a
-        // class field. Arrays of class objects (fields, parameters and returns)
-        // remain outside the slice, as do struct fields and class references.
-        if (contains_class_value(resolved) &&
-            resolved->kind != TypeKind::Class) {
+        // M1D-B2b: a single non-array class object, or a fixed-size array of
+        // class objects (`C a[N]` / `C[N] a`), may be stored by value in a
+        // class field. Other class-containing field shapes stay rejected, as
+        // do struct class fields and class references.
+        const bool class_field = resolved && resolved->kind == TypeKind::Class;
+        const bool class_array_field = is_class_object_array(resolved);
+        if (contains_class_value(resolved) && !class_field &&
+            !class_array_field) {
             error("E_SEMA_CLASS_FIELD", field.location,
                   "class objects cannot be stored by value here: " + field.name +
-                      " (only a non-array class field is supported in M1D-B2b; "
-                      "use a pointer or reference otherwise)");
+                      " (only a single class field or a fixed class-array field "
+                      "is supported in M1D-B2b; use a pointer or reference "
+                      "otherwise)");
         }
-        if (resolved && resolved->kind == TypeKind::Class) {
-            auto field_class_it = classes_.find(resolved->name);
-            if (field_class_it != classes_.end() &&
+        if (class_field || class_array_field) {
+            const TypePtr element = class_field ? resolved
+                                                : class_array_element(resolved);
+            auto field_class_it =
+                element ? classes_.find(element->name) : classes_.end();
+            if (element && field_class_it != classes_.end() &&
                 field_class_it->second.decl &&
                 field_class_it->second.decl->is_abstract) {
                 error("E_SEMA_ABSTRACT_CLASS", field.location,
-                      "class field '" + field.name +
-                          "' cannot have abstract class type '" +
+                      (class_array_field ? "class array field '"
+                                         : "class field '") +
+                          field.name + "' cannot have abstract class type '" +
                           field_class_it->second.decl->short_name + "'");
             }
-            if (field_class_it != classes_.end() &&
+            if (element && field_class_it != classes_.end() &&
                 field_class_it->second.checked) {
                 field.copy_ctor =
                     select_field_copy_constructor(field_class_it->second, false);
@@ -1770,8 +1835,14 @@ void Checker::check_class(ClassDeclPtr decl) {
     // constructor in check_member_function).
     if (decl->ctors.empty()) {
         for (const Field& field : decl->fields) {
-            if (!field.type || field.type->kind != TypeKind::Class) continue;
-            auto field_class_it = classes_.find(field.type->name);
+            if (!field.type) continue;
+            const bool class_field = field.type->kind == TypeKind::Class;
+            const bool class_array_field = is_class_object_array(field.type);
+            if (!class_field && !class_array_field) continue;
+            const TypePtr element = class_field ? field.type
+                                                : class_array_element(field.type);
+            if (!element) continue;
+            auto field_class_it = classes_.find(element->name);
             if (field_class_it == classes_.end() ||
                 field_class_it->second.decl == decl ||
                 !class_default_constructible(field_class_it->second)) {

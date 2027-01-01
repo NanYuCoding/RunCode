@@ -1,0 +1,36 @@
+class C {
+    int x;
+    public {
+        C() : x(5) { print(21); }
+        ~C() { print(29); }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+class B {
+    C a[2];
+    public {
+        B() { print(23); }
+        ~B() { print(28); }
+        int bget(int i) const { if (i == 0) { return a[0].get(); } return a[1].get(); }
+    }
+}
+class D : public B {
+    C b[2];
+    public {
+        D() { print(24); }
+        ~D() { print(27); }
+        int dget(int i) const { if (i == 0) { return b[0].get(); } return b[1].get(); }
+    }
+}
+int main() {
+    D d;
+    if (d.a[0].get() != 5) { return 1; }
+    if (d.b[1].get() != 5) { return 2; }
+    B* bp = &d;
+    if (bp->bget(1) != 5) { return 3; }
+    if (bp->a[0].get() != 5) { return 4; }
+    d.a[0].set(9);
+    if (bp->bget(0) != 9) { return 5; }
+    return 0;
+}

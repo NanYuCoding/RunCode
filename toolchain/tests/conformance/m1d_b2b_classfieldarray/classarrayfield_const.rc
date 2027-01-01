@@ -1,0 +1,40 @@
+int copies;
+class C {
+    int x;
+    public {
+        C() : x(3) { }
+        C(const C& o) : x(o.x + 10) { copies = copies + 1; }
+        int get() const { return x; }
+    }
+}
+class D {
+    const C a[2];
+    public {
+        D() { }
+        int get() const { return a[0].get() + a[1].get(); }
+    }
+}
+class S {
+    C a[2];
+    public {
+        S() { }
+        int get() const { return a[0].get() + a[1].get(); }
+    }
+}
+int main() {
+    copies = 0;
+    D d;
+    if (d.get() != 6) { return 1; }
+    D e = d;
+    if (copies != 2) { return 2; }
+    if (e.get() != 26) { return 3; }
+    const C& c = d.a[0];
+    if (c.get() != 3) { return 4; }
+    S s;
+    if (s.get() != 6) { return 5; }
+    copies = 0;
+    S s2 = s;
+    if (copies != 2) { return 6; }
+    if (s2.get() != 26) { return 7; }
+    return 0;
+}

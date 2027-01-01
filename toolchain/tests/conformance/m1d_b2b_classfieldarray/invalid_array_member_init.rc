@@ -1,0 +1,14 @@
+class C {
+    int x;
+    public {
+        C() : x(1) { }
+        C(int v) : x(v) { }
+    }
+}
+class D {
+    C a[2];
+    public {
+        D() : a(1) { }
+    }
+}
+int main() { return 0; }

@@ -14,8 +14,9 @@
 // Element fields, methods, virtual calls, address-of and pointer indexing are
 // covered, as is reverse-index destruction of local arrays at scope exit.
 // Module-scope arrays are constructed in source order; the current module
-// lifecycle has no destructor-at-exit pass. new C[n], class array fields,
-// parameters, returns and copies remain rejected.
+// lifecycle has no destructor-at-exit pass. new C[n] is supported; class array
+// fields in structs, class-array parameters/returns and whole-array copies
+// remain rejected.
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/d37_verifier.hpp"
 #include "rc/backend/rcs_emitter.hpp"
@@ -708,10 +709,10 @@ int main(int argc, char** argv) {
          R"RC(class C { int x; public { C() : x(1) { } } } int main() { C* p = new C[2](1); return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
         {"m1dba_class_field_prefix_rejected",
-         R"RC(class C { int x; } class H { C[2] a; } int main() { return 0; })RC",
+         R"RC(class C { int x; } struct S { C[2] a; } int main() { return 0; })RC",
          "E_SEMA_CLASS_FIELD"},
         {"m1dba_class_field_suffix_rejected",
-         R"RC(class C { int x; } class H { C a[2]; } int main() { return 0; })RC",
+         R"RC(class C { int x; } struct S { C a[2]; } int main() { return 0; })RC",
          "E_SEMA_CLASS_FIELD"},
         {"m1dba_struct_field_rejected",
          R"RC(class C { int x; } struct S { C[2] a; } int main() { return 0; })RC",

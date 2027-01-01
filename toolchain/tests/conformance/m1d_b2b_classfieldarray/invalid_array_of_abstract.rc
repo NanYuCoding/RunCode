@@ -1,0 +1,12 @@
+class A {
+    public {
+        virtual int f() const = 0;
+    }
+}
+class D {
+    A a[2];
+    public {
+        D() { }
+    }
+}
+int main() { return 0; }

@@ -1,0 +1,8 @@
+class C { int x; public { C() : x(1) { } } }
+class D { const C a[2]; public { D() { } } }
+int main() {
+    D a;
+    D b;
+    b = a;
+    return 0;
+}

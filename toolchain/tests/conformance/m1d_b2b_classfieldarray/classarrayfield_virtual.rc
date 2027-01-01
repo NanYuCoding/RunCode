@@ -1,0 +1,43 @@
+class V {
+    int x;
+    public {
+        V() : x(4) { }
+        virtual int f() const { return x + 1; }
+        int getx() const { return x; }
+    }
+}
+class W : public V {
+    public {
+        W() : V() { }
+        int f() const override { return 50; }
+    }
+}
+class D {
+    W a[2];
+    int tail;
+    public {
+        D() : tail(9) { }
+        int call() const { return a[0].f() + a[1].getx() + tail; }
+    }
+}
+class G {
+    V v[2];
+    public {
+        G() { }
+    }
+}
+int main() {
+    D d;
+    if (d.call() != 63) { return 1; }
+    V* p = &d.a[1];
+    if (p->f() != 50) { return 2; }
+    if (d.a[0].getx() != 4) { return 3; }
+    if (d.tail != 9) { return 4; }
+    W& r = d.a[0];
+    if (r.f() != 50) { return 5; }
+    G g;
+    if (g.v[0].f() != 5) { return 6; }
+    V* q = &g.v[1];
+    if (q->f() != 5) { return 7; }
+    return 0;
+}

@@ -1,0 +1,24 @@
+class C {
+    public {
+        C() { print(11); }
+        ~C() { print(19); }
+    }
+}
+class B {
+    public {
+        B() { print(13); }
+        ~B() { print(18); }
+    }
+}
+class D : public B {
+    C a[2];
+    C[2] b;
+    public {
+        D() { print(14); }
+        ~D() { print(17); }
+    }
+}
+int main() {
+    { D d; }
+    return 0;
+}

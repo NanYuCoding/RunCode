@@ -17,8 +17,8 @@
 // static/virtual destructor rules of a single object, then frees. The
 // interpreter uses the heap array storage's live element count for the same
 // behavior. `delete[]` remains a parse error, and class copies, class
-// by-value parameters/returns/fields and class-array fields/parameters/returns
-// remain excluded.
+// by-value parameters/returns, class-array parameters/returns and struct
+// class-array fields remain excluded.
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/d37_verifier.hpp"
 #include "rc/backend/rcs_emitter.hpp"
@@ -963,8 +963,8 @@ int main() { C* p = new const C[2]; return 0; }
          "E_PARSE_UNSUPPORTED_OPERATOR"},
         {"m1db2_class_array_field_still_rejected",
          R"RC(class C { int x; }
-class D { C[2] a; }
-int main() { D* p = new D; delete p; return 0; }
+struct S { C[2] a; }
+int main() { return 0; }
 )RC",
          "E_SEMA_CLASS_FIELD"},
         {"m1db2_new_class_array_no_element_count_rejected",
