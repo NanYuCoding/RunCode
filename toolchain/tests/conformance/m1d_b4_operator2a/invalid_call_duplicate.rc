@@ -1,0 +1,10 @@
+// expected: E_SEMA_FUNCTION_REDEFINITION
+// Two member operator() overloads with the same parameter type collide.
+class C {
+    int x;
+    public {
+        int operator()(int a) const { return x; }
+        int operator()(int b) const { return b; }
+    }
+}
+int main() { return 0; }

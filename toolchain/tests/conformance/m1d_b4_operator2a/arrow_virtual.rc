@@ -1,0 +1,45 @@
+struct T {
+    int v;
+}
+class VB {
+    T a;
+    public {
+        VB() { a.v = 1; }
+        virtual T* operator->() { return &a; }
+    }
+}
+class VD : public VB {
+    T b;
+    public {
+        VD() { b.v = 2; }
+        T* operator->() override { return &b; }
+    }
+}
+class CB {
+    T c;
+    public {
+        CB() { c.v = 5; }
+        virtual T* operator->() const { return &c; }
+    }
+}
+class CD : public CB {
+    T d;
+    public {
+        CD() { d.v = 6; }
+        T* operator->() const override { return &d; }
+    }
+}
+int main() {
+    VD d;
+    VB& r = d;
+    print(r->v);
+    print(d->v);
+    VB b;
+    print(b->v);
+    CD cd;
+    const CB& cr = cd;
+    print(cr->v);
+    CB cb;
+    print(cb->v);
+    return 0;
+}

@@ -1,0 +1,10 @@
+// expected: E_SEMA_AMBIGUOUS_OVERLOAD
+// A char argument converts equally to the int and double overloads.
+class C {
+    int x;
+    public {
+        int operator()(int a) const { return x; }
+        int operator()(double a) const { return x; }
+    }
+}
+int main() { C c; char ch = 1; return c(ch); }

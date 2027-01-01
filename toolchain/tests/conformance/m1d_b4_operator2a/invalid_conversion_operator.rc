@@ -1,0 +1,9 @@
+// expected: E_PARSE_UNSUPPORTED_OPERATOR
+// Conversion operators remain staged.
+class C {
+    int x;
+    public {
+        operator int() const { return x; }
+    }
+}
+int main() { return 0; }

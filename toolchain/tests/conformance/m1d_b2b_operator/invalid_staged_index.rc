@@ -1,7 +1,6 @@
-class C {
-    int x;
-    public {
-        int operator[](int i) const { return x; }
-    }
-}
+// expected: E_PARSE_UNSUPPORTED_OPERATOR
+// Phase 2a accepts the member operator[]; the free spelling of operator[]
+// stays rejected because subscripts must be declared as class members.
+class C { int x; }
+int operator[](C c, int i) { return i; }
 int main() { return 0; }

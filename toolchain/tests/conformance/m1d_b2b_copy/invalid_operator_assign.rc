@@ -1,5 +1,6 @@
 // expected: E_PARSE_UNSUPPORTED_OPERATOR
-// Operator overloading phase 1 accepts the phase-1 operator set; the
-// still-staged operator[] keeps this rejection fixture.
-class C { int x; public { C& operator[](const C& other) { return *this; } } }
+// Operator overloading phase 2a accepts the member operator[]; the free
+// operator[] spelling keeps this rejection fixture.
+class C { int x; }
+C& operator[](C& a, const C& other) { return a; }
 int main() { return 0; }

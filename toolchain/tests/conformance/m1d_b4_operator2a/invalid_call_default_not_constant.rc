@@ -1,0 +1,9 @@
+// expected: E_SEMA_DEFAULT_NOT_CONSTANT
+// Default arguments must be compile-time constants.
+int g = 3;
+class C {
+    public {
+        int operator()(int a = g) const { return a; }
+    }
+}
+int main() { C c; return c(); }

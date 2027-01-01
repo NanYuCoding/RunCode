@@ -1,0 +1,15 @@
+// expected: E_SEMA_MEMBER_POINTER
+// operator-> returned a class that supplies no further operator->.
+class Inner {
+    int v;
+    public {
+        Inner() { v = 1; }
+    }
+}
+class C {
+    Inner in;
+    public {
+        Inner operator->() { return in; }
+    }
+}
+int main() { C c; return c->v; }

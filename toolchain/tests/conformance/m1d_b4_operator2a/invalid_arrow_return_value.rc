@@ -1,0 +1,10 @@
+// expected: E_SEMA_OPERATOR_SIGNATURE
+// operator-> must return a pointer to a class/struct or a class with
+// operator->; an int is not a usable arrow result.
+class C {
+    int x;
+    public {
+        int operator->() { return x; }
+    }
+}
+int main() { return 0; }

@@ -1,0 +1,4 @@
+// expected: E_SEMA_MEMBER_POINTER
+// A class without operator-> cannot use '->'.
+class C { int x; }
+int main() { C c; return c->x; }

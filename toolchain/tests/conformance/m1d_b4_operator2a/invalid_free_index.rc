@@ -1,0 +1,5 @@
+// expected: E_PARSE_UNSUPPORTED_OPERATOR
+// operator[] is member-only: a free declaration is rejected.
+class C { int x; }
+int operator[](C c, int i) { return i; }
+int main() { return 0; }

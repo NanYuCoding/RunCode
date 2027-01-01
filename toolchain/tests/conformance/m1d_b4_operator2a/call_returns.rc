@@ -1,0 +1,39 @@
+class Store {
+    int[3] d;
+    public {
+        int& operator()(int i) { return d[i]; }
+        int operator()(int i) const { return d[i]; }
+        int get(int i) const { return d[i]; }
+    }
+}
+class Sink {
+    int total;
+    public {
+        Sink() : total(0) { }
+        void operator()(int a) { total = total + a; }
+        int get() const { return total; }
+    }
+}
+class Step {
+    int v;
+    public {
+        Step(int x) : v(x) { }
+        Step& operator()(int k) { v = v + k; return *this; }
+        int get() const { return v; }
+    }
+}
+int main() {
+    Store s;
+    s(0) = 4;
+    s(1) = 5;
+    print(s(0));
+    print(s.get(1));
+    s(2) = s(0) + s(1);
+    print(s(2));
+    Sink k;
+    k(3); k(4);
+    print(k.get());
+    Step st(1);
+    print(st(2)(3).get());
+    return 0;
+}

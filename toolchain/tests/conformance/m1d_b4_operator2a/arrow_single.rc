@@ -1,0 +1,34 @@
+struct Node {
+    int value;
+    Node* next;
+}
+class Box {
+    public {
+        int v;
+    }
+}
+class Ptr {
+    Node node;
+    public {
+        Ptr() { node.value = 0; node.next = nullptr; }
+        Node* operator->() { return &node; }
+    }
+}
+class BoxPtr {
+    Box box;
+    public {
+        Box* operator->() { return &box; }
+    }
+}
+int main() {
+    Ptr p;
+    p->value = 5;
+    print(p->value);
+    Node q = { .value = 9 };
+    p->next = &q;
+    print(p->next->value);
+    BoxPtr bp;
+    bp->v = 3;
+    print(bp->v);
+    return 0;
+}

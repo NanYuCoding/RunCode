@@ -1,0 +1,12 @@
+// expected: E_SEMA_ACCESS
+// Access control filters a private operator[] candidate.
+class C {
+    int x;
+    private {
+        int operator[](int a) const { return x; }
+    }
+    public {
+        C() : x(0) { }
+    }
+}
+int main() { C c; return c[1]; }

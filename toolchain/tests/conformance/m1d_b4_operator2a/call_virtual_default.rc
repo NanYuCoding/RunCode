@@ -1,0 +1,19 @@
+class B {
+    public {
+        virtual int operator()(int a = 5) const { return a; }
+    }
+}
+class D : public B {
+    public {
+        int operator()(int a) const override { return a + 1; }
+    }
+}
+int main() {
+    D d;
+    B& b = d;
+    print(b());
+    print(b(2));
+    B base;
+    print(base());
+    return 0;
+}

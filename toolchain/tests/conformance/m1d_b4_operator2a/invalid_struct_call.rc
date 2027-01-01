@@ -1,0 +1,4 @@
+// expected: E_PARSE_UNSUPPORTED_OPERATOR
+// Structs have no member operators, including operator().
+struct S { int x; int operator()(int i) const { return x; } }
+int main() { return 0; }

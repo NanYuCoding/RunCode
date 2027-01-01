@@ -1,0 +1,9 @@
+// expected: E_SEMA_DEFAULT_REFERENCE
+// Reference parameters cannot carry default arguments.
+class C {
+    int x;
+    public {
+        int operator()(int& a = 3) const { return x; }
+    }
+}
+int main() { return 0; }

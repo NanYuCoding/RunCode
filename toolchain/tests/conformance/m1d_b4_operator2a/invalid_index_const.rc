@@ -1,0 +1,9 @@
+// expected: E_SEMA_CONST_METHOD
+// A const object cannot select a non-const operator[].
+class C {
+    int x;
+    public {
+        int operator[](int a) { return x; }
+    }
+}
+int main() { const C c; return c[1]; }

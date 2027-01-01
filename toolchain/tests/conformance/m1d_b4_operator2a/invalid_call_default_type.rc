@@ -1,0 +1,8 @@
+// expected: E_SEMA_DEFAULT_TYPE
+// A double default does not implicitly narrow to the int parameter.
+class C {
+    public {
+        int operator()(int a = 2.5) const { return a; }
+    }
+}
+int main() { return 0; }

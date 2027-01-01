@@ -332,6 +332,9 @@ private:
     TypePtr check_indirect_call(const ExprPtr& expr);
     TypePtr check_member(const ExprPtr& expr);
     TypePtr check_index(const ExprPtr& expr);
+    // RC-EXP-06 phase 2a: a class-typed call target selects the member call
+    // operator. The receiver (call->lhs) has already been checked.
+    TypePtr check_call_operator(const ExprPtr& expr, const TypePtr& class_type);
     TypePtr check_unary(const ExprPtr& expr, TypePtr target = nullptr);
     TypePtr check_binary(const ExprPtr& expr);
     TypePtr check_assignment(const ExprPtr& expr);
@@ -366,6 +369,21 @@ private:
         const std::string& op, bool postfix_incdec,
         OperatorCandidate* selected, TypePtr* result_type,
         const SourceLocation& location);
+    // RC-EXP-06 phase 2a: member call operator selection. Unlike the phase-1
+    // resolver, candidates may omit trailing arguments that have declared
+    // defaults; missing/blank arguments are materialized into the call's
+    // argument list so every downstream path still sees a full argument list.
+    OperatorResolve resolve_call_operator(const ExprPtr& call,
+                                          OperatorCandidate* selected,
+                                          TypePtr* result_type);
+    // RC-EXP-06 phase 2a: apply the member operator-> chain of a class-typed
+    // arrow receiver. `receiver` is rewritten in place into ordinary member
+    // calls until its type is no longer a class; the final type is returned
+    // (nullptr after a diagnostic). Shared by field access (`a->field`) and
+    // method calls (`a->method()`), so both reuse the same candidate, access,
+    // const and virtual-dispatch machinery.
+    TypePtr apply_operator_arrow_chain(ExprPtr& receiver, bool* applied,
+                                       const SourceLocation& location);
     void build_operator_call(const ExprPtr& expr,
                              const OperatorCandidate& selected,
                              const std::vector<ExprPtr>& explicit_args,

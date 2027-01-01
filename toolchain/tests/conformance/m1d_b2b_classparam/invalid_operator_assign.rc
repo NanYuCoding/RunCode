@@ -1,10 +1,8 @@
 // expected: E_PARSE_UNSUPPORTED_OPERATOR
-// Operator overloading phase 1 now accepts the arithmetic/comparison/bitwise/
-// shift operators; the still-staged operator[] keeps this failure fixture.
+// Operator overloading phase 2a accepts the member forms of operator[],
+// operator() and operator->; their free spellings stay rejected.
 class C {
     int x;
-    public {
-        C& operator[](const C& other) { return *this; }
-    }
 }
+C& operator[](C& a, const C& other) { return a; }
 int main() { return 0; }

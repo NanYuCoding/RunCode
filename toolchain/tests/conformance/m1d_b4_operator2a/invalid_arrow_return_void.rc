@@ -1,0 +1,9 @@
+// expected: E_SEMA_OPERATOR_SIGNATURE
+// A void result is not a usable arrow result.
+class C {
+    int x;
+    public {
+        void operator->() { }
+    }
+}
+int main() { return 0; }

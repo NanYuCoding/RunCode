@@ -1,0 +1,25 @@
+class Ch {
+    int v;
+    public {
+        Ch(int x) : v(x) { }
+        Ch operator()(int k) const { Ch r(v + k); return r; }
+        int get() const { return v; }
+    }
+}
+class Acc {
+    int v;
+    public {
+        Acc(int x) : v(x) { }
+        int operator()(const Acc& o) const { return v + o.v; }
+    }
+}
+Ch make() { Ch r(100); return r; }
+int main() {
+    Ch c(1);
+    print(make()(2).get());
+    print(c(1)(2)(3).get());
+    Acc a(10);
+    Acc b(20);
+    print(a(b));
+    return 0;
+}

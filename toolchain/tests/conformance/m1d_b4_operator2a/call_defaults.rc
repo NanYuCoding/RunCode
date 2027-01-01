@@ -1,0 +1,28 @@
+class G {
+    public {
+        int operator()(int a = 1, int b = 2) const { return a * 10 + b; }
+    }
+}
+class Z {
+    public {
+        int operator()() const { return 1; }
+        int operator()(int a = 5) const { return 2; }
+    }
+}
+class D {
+    public {
+        int operator()(int a, int b = 7) const { return a * 10 + b; }
+    }
+}
+int main() {
+    G g;
+    print(g());
+    print(g(3));
+    print(g(3, 4));
+    print(g(, 6));
+    Z z;
+    print(z());
+    D d;
+    print(d(1));
+    return 0;
+}

@@ -1,0 +1,35 @@
+struct Leaf {
+    int value;
+}
+class Link {
+    Leaf* p;
+    public {
+        Link() : p(nullptr) { }
+        void bind(Leaf* q) { p = q; }
+        Leaf* operator->() { return p; }
+    }
+}
+class Wrap {
+    Link link;
+    public {
+        Wrap() { }
+        Link operator->() { return link; }
+    }
+}
+class Wrap2 {
+    Wrap wrap;
+    public {
+        Wrap2() { }
+        Wrap operator->() { return wrap; }
+    }
+}
+int main() {
+    Wrap w;
+    Wrap2 w2;
+    Leaf leaf = { .value = 4 };
+    w.link.bind(&leaf);
+    w2.wrap.link.bind(&leaf);
+    print(w->value);
+    print(w2->value);
+    return 0;
+}

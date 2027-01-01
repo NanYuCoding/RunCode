@@ -1,0 +1,11 @@
+// expected: E_SEMA_CONST_METHOD
+// A const object cannot select a non-const operator->.
+struct T { int v; }
+class C {
+    T t;
+    public {
+        C() { t.v = 1; }
+        T* operator->() { return &t; }
+    }
+}
+int main() { const C c; return c->v; }

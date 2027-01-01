@@ -1,0 +1,16 @@
+class Index {
+    public {
+        int operator[](int i) const { return 100 + i; }
+        int operator[](double d) const { return 200; }
+        int operator[](char c) const { return 300 + c; }
+    }
+}
+int main() {
+    Index v;
+    print(v[3]);
+    print(v[2.5]);
+    print(v['A']);
+    long k = 4;
+    print(v[k]);
+    return 0;
+}

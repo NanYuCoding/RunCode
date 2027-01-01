@@ -372,6 +372,15 @@ void Parser::parse_top_level() {
             fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
                  "operator= must be declared as a member function");
         }
+        // RC-EXP-06 phase 2a: operator[] / operator() / operator-> are
+        // member-only. A free declaration is rejected here instead of being
+        // registered as a candidate.
+        if (operator_name == "[]" || operator_name == "()" ||
+            operator_name == "->") {
+            fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "operator" + operator_name +
+                     " must be declared as a member function of a class");
+        }
         FunctionDeclPtr function = parse_function(
             std::move(type), "operator" + operator_name, location, operator_name);
         TopDecl top;
@@ -635,18 +644,32 @@ std::string Parser::parse_operator_name() {
     }
     switch (current().kind) {
     case TokenKind::LBracket:
+        // RC-EXP-06 phase 2a: `operator[]`. The matching `]` is part of the
+        // operator spelling, not a declarator suffix.
+        if (peek(1).kind == TokenKind::RBracket) {
+            consume();
+            consume();
+            return "[]";
+        }
         fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
-             "operator[] is still staged and not supported in operator "
-             "overloading phase 1");
+             "operator[] must be written as 'operator[]'");
     case TokenKind::LParen:
+        // `operator()` is the call operator only when the empty pair is
+        // followed by its parameter list (`operator()(Args...)`). The
+        // conversion spelling `R operator() const` and the free conversion
+        // spelling `R operator(S)` stay staged and are rejected here.
+        if (peek(1).kind == TokenKind::RParen) {
+            consume();
+            consume();
+            return "()";
+        }
         fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
-             "operator() is still staged and not supported in operator "
-             "overloading phase 1 (conversion operators and call operators "
-             "are not part of this slice)");
+             "conversion operators are still staged and not supported in "
+             "operator overloading phase 2a");
     case TokenKind::Arrow:
-        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
-             "operator-> is still staged and not supported in operator "
-             "overloading phase 1");
+        // RC-EXP-06 phase 2a: `operator->`.
+        consume();
+        return "->";
     case TokenKind::Comma:
         fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
              "operator, cannot be overloaded");
@@ -665,7 +688,7 @@ std::string Parser::parse_operator_name() {
     default:
         fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
              "conversion operators are still staged and not supported in "
-             "operator overloading phase 1");
+             "operator overloading phase 2a");
     }
 }
 
@@ -682,11 +705,13 @@ void Parser::parse_parameter_list(const FunctionDeclPtr& function) {
             }
             // RC-EXP-06: the postfix increment/decrement dummy parameter may
             // be unnamed (`operator++(int)`), and an operator operand may
-            // omit its name too. Synthetic names keep the rest of the
+            // omit its name too, including before a default argument
+            // (`operator()(int = 5)`). Synthetic names keep the rest of the
             // compiler (duplicate checks, local binding, lowering) unchanged.
             if (function && function->is_operator &&
                 !check(TokenKind::Identifier) &&
-                (check(TokenKind::Comma) || check(TokenKind::RParen))) {
+                (check(TokenKind::Comma) || check(TokenKind::RParen) ||
+                 check(TokenKind::Assign))) {
                 param.name = "$param" + std::to_string(function->params.size());
             } else {
                 const Token& param_name =
@@ -894,7 +919,7 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
     case TokenKind::KwOperator:
         fail(location, "E_PARSE_UNSUPPORTED_OPERATOR",
              "conversion operators and operators without an explicit return "
-             "type are still staged; declare a phase-1 operator as 'R "
+             "type are still staged; declare an operator as 'R "
              "operator@(args)'");
     case TokenKind::KwUsing:
     case TokenKind::KwAlias:
@@ -1102,6 +1127,15 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
         const Token& name_token =
             expect(TokenKind::Identifier, "expected member name");
         member_name = name_token.text;
+    }
+    if (is_operator && operator_name == "()" && !check(TokenKind::LParen)) {
+        // RC-EXP-06 phase 2a: `R operator() const` is the still-staged
+        // conversion-operator spelling; the call operator always declares a
+        // parameter list (`R operator()(Args...)`).
+        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             "conversion operators of the form 'R operator() const' are still "
+             "staged; a call operator declares a parameter list, as in "
+             "'R operator()(Args...)'");
     }
     if (is_operator && !check(TokenKind::LParen)) {
         fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",

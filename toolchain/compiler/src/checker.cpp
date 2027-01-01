@@ -4310,8 +4310,37 @@ void Checker::check_class(ClassDeclPtr decl) {
                       "array parameters are not supported in M0; use a pointer");
             }
             if (param.default_value) {
-                error("E_SEMA_METHOD_DEFAULT", param.location,
-                      "default arguments on member functions are not supported in M1C");
+                // RC-EXP-06 phase 2a: the call operator is the only member
+                // function that may declare default arguments. They follow the
+                // free-function rules and are materialized into every call
+                // site by resolve_call_operator.
+                if (!(member->is_operator && member->operator_name == "()")) {
+                    error("E_SEMA_METHOD_DEFAULT", param.location,
+                          "default arguments on member functions are not supported in M1C");
+                } else if (resolved->kind == TypeKind::Reference) {
+                    error("E_SEMA_DEFAULT_REFERENCE", param.location,
+                          "reference parameters cannot have default arguments in M0");
+                } else {
+                    // Resolve bare names in the default expression from the
+                    // class's own namespace (signature preparation runs before
+                    // check_class enters the class scope).
+                    const std::string saved_namespace = current_namespace_;
+                    const std::size_t separator = name.rfind("::");
+                    current_namespace_ =
+                        separator == std::string::npos
+                            ? ""
+                            : name.substr(0, separator);
+                    check_expr(param.default_value, resolved);
+                    current_namespace_ = saved_namespace;
+                    if (!is_constant_expression(param.default_value)) {
+                        error("E_SEMA_DEFAULT_NOT_CONSTANT", param.location,
+                              "a default argument must be a compile-time constant");
+                    }
+                    if (!can_implicit(param.default_value, resolved)) {
+                        error("E_SEMA_DEFAULT_TYPE", param.location,
+                              "default argument type does not match parameter type");
+                    }
+                }
             }
             if (!param_names.insert(param.name).second) {
                 error("E_SEMA_PARAM_DUPLICATE", param.location,
@@ -6839,6 +6868,17 @@ TypePtr Checker::check_call(const ExprPtr& expr) {
     if (expr->lhs && expr->lhs->kind == ExprKind::Member) {
         const ExprPtr& member = expr->lhs;
         TypePtr base_type = check_expr(member->lhs);
+        if (member->arrow) {
+            // RC-EXP-06 phase 2a: `object->method()` first applies the
+            // class's operator-> chain, exactly like `object->field`; the
+            // rewritten receiver is an ordinary pointer for the method-call
+            // path below (ordinary lowering, virtual dispatch and access
+            // checks stay unchanged).
+            TypePtr resolved = apply_operator_arrow_chain(
+                member->lhs, nullptr, expr->location);
+            if (!resolved) return makeScalar(TypeKind::Int);
+            base_type = resolved;
+        }
         std::string class_name;
         bool receiver_const = false;
         if (member->arrow) {
@@ -7059,6 +7099,13 @@ TypePtr Checker::check_call(const ExprPtr& expr) {
 
 TypePtr Checker::check_indirect_call(const ExprPtr& expr) {
     TypePtr callee_type = check_expr(expr->lhs);
+    // RC-EXP-06 phase 2a: a class-typed call target selects the member call
+    // operator, so `object(args...)` and `make()(args...)` reach the same
+    // candidate/ranking/access machinery as ordinary member calls.
+    TypePtr callee_value = strip_reference(callee_type);
+    if (callee_value && callee_value->kind == TypeKind::Class) {
+        return check_call_operator(expr, callee_value);
+    }
     if (is_function_pointer(callee_type)) {
         error("E_SEMA_CALL_POINTER", expr->location,
               "a function pointer cannot be called directly; use (*fp)(...)");
@@ -7100,13 +7147,336 @@ TypePtr Checker::check_indirect_call(const ExprPtr& expr) {
     return strip_reference(return_type);
 }
 
+TypePtr Checker::check_call_operator(const ExprPtr& expr,
+                                     const TypePtr& class_type) {
+    auto class_it = classes_.find(class_type->name);
+    if (class_it == classes_.end() || !class_it->second.decl) {
+        error("E_SEMA_INCOMPLETE_TYPE", expr->location,
+              "cannot call an object of incomplete class type '" +
+                  class_type->name + "'");
+        return makeScalar(TypeKind::Int);
+    }
+    const std::vector<MethodInfo>* methods =
+        find_class_methods(class_it->second, "operator()");
+    if (!methods || methods->empty()) {
+        error("E_SEMA_CALL_TARGET", expr->location,
+              "class '" + class_type->name +
+                  "' is not callable: no member operator() overload is "
+                  "declared");
+        return makeScalar(TypeKind::Int);
+    }
+    // Check the supplied argument expressions once before ranking; the selected
+    // candidate re-checks each supplied argument against its parameter type
+    // (target propagation), exactly like the other operator paths.
+    for (std::size_t i = 0; i < expr->args.size(); ++i) {
+        if (call_argument_present(expr, i) && expr->args[i] &&
+            !expr->args[i]->type) {
+            check_expr(expr->args[i]);
+        }
+    }
+    OperatorCandidate chosen;
+    TypePtr result;
+    const OperatorResolve status =
+        resolve_call_operator(expr, &chosen, &result);
+    if (status != OperatorResolve::Selected) {
+        return makeScalar(TypeKind::Int);
+    }
+    build_operator_call(expr, chosen, expr->args, "()", result);
+    return expr->type;
+}
+
+Checker::OperatorResolve Checker::resolve_call_operator(
+    const ExprPtr& call, OperatorCandidate* selected, TypePtr* result_type) {
+    const ExprPtr& receiver = call ? call->lhs : nullptr;
+    TypePtr lhs_type = receiver ? strip_reference(receiver->type) : nullptr;
+    if (!lhs_type || lhs_type->kind != TypeKind::Class) {
+        return OperatorResolve::None;
+    }
+    auto class_it = classes_.find(lhs_type->name);
+    if (class_it == classes_.end() || !class_it->second.decl) {
+        return OperatorResolve::None;
+    }
+    const std::vector<MethodInfo>* methods =
+        find_class_methods(class_it->second, "operator()");
+    if (!methods || methods->empty()) return OperatorResolve::None;
+
+    // A missing arg_present entry means the argument is present (the parser
+    // records a 0 only for an explicit blank position).
+    if (call->arg_present.size() < call->args.size()) {
+        call->arg_present.resize(call->args.size(), 1);
+    }
+    const std::size_t arg_count = call->args.size();
+
+    std::vector<OperatorCandidate> feasible;
+    bool const_blocked = false;
+    bool access_blocked = false;
+    for (const MethodInfo& method : *methods) {
+        if (!method.decl || !method.decl->is_operator) continue;
+        if (arg_count > method.param_types.size()) continue;
+        bool defaults_ok = true;
+        for (std::size_t i = 0; i < method.param_types.size(); ++i) {
+            const bool present = i < arg_count && call_argument_present(call, i);
+            if (present) continue;
+            if (i >= method.decl->params.size() ||
+                !method.decl->params[i].default_value) {
+                defaults_ok = false;
+                break;
+            }
+        }
+        if (!defaults_ok) continue;
+        const int receiver_rank = operator_receiver_rank(receiver, method);
+        if (receiver_rank == 0) {
+            if (!method.is_const &&
+                (lhs_type->is_const || is_const_lvalue(receiver))) {
+                const std::string owner = method.owner_class.empty()
+                                              ? method.decl->owner_class
+                                              : method.owner_class;
+                if (lhs_type->name == owner ||
+                    class_derives_from(lhs_type->name, owner)) {
+                    const_blocked = true;
+                }
+            }
+            continue;
+        }
+        // Access control filters member candidates before ranking.
+        if (!member_access_allowed(method.access, method.owner_class,
+                                   lhs_type->name)) {
+            access_blocked = true;
+            continue;
+        }
+        OperatorCandidate candidate;
+        candidate.is_member = true;
+        candidate.method = &method;
+        candidate.ranks.clear();
+        candidate.ranks.push_back(receiver_rank);
+        bool ok = true;
+        for (std::size_t i = 0; i < method.param_types.size(); ++i) {
+            if (i < arg_count && call_argument_present(call, i)) {
+                const int rank =
+                    conversion_rank(call->args[i], method.param_types[i]);
+                if (rank == 0) {
+                    ok = false;
+                    break;
+                }
+                candidate.ranks.push_back(rank);
+            }
+        }
+        if (ok) feasible.push_back(std::move(candidate));
+    }
+
+    if (feasible.empty()) {
+        if (const_blocked) {
+            error("E_SEMA_CONST_METHOD", call->location,
+                  "cannot call non-const member operator() on a const object");
+        } else if (access_blocked) {
+            error("E_SEMA_ACCESS", call->location,
+                  "member operator() is not accessible here");
+        } else if (methods->size() == 1) {
+            // Match the ordinary single-candidate call diagnostics: an
+            // explicit call shape error is reported as such, while a supplied
+            // argument that simply does not convert stays an unresolved
+            // overload (the phase-1 operator convention).
+            const MethodInfo& only = methods->front();
+            const std::size_t param_count = only.param_types.size();
+            bool supplied_type_ok = true;
+            for (std::size_t i = 0; i < arg_count && i < param_count; ++i) {
+                if (call_argument_present(call, i) &&
+                    conversion_rank(call->args[i], only.param_types[i]) == 0) {
+                    supplied_type_ok = false;
+                    break;
+                }
+            }
+            if (!supplied_type_ok) {
+                error("E_SEMA_OVERLOAD_UNRESOLVED", call->location,
+                      "no matching overload for operator()");
+            } else if (arg_count > param_count) {
+                error("E_SEMA_ARGUMENT_COUNT", call->location,
+                      "member operator() expects at most " +
+                          std::to_string(param_count) + " arguments, got " +
+                          std::to_string(arg_count));
+            } else {
+                std::size_t missing = param_count;
+                for (std::size_t i = 0; i < param_count; ++i) {
+                    if (i < arg_count && call_argument_present(call, i)) continue;
+                    if (i < only.decl->params.size() &&
+                        only.decl->params[i].default_value) {
+                        continue;
+                    }
+                    missing = i;
+                    break;
+                }
+                if (missing < param_count) {
+                    error("E_SEMA_MISSING_ARGUMENT", call->location,
+                          "missing argument " + std::to_string(missing + 1) +
+                              " of 'operator()'");
+                } else {
+                    error("E_SEMA_OVERLOAD_UNRESOLVED", call->location,
+                          "no matching overload for operator()");
+                }
+            }
+        } else {
+            error("E_SEMA_OVERLOAD_UNRESOLVED", call->location,
+                  "no matching overload for operator()");
+        }
+        return OperatorResolve::Error;
+    }
+
+    std::size_t best = 0;
+    if (call->args.empty()) {
+        // RC default-argument rule (Y8): an exact zero-parameter overload is
+        // preferred over candidates that would need defaults. If several
+        // zero-parameter overloads remain (for example a const/non-const
+        // pair), the ordinary ranking below still selects by the receiver.
+        std::vector<OperatorCandidate> zero_param;
+        for (const OperatorCandidate& candidate : feasible) {
+            if (candidate.method->param_types.empty()) {
+                zero_param.push_back(candidate);
+            }
+        }
+        if (!zero_param.empty()) feasible = std::move(zero_param);
+    }
+    auto better = [](const OperatorCandidate& a, const OperatorCandidate& b) {
+        bool any_better = false;
+        for (std::size_t i = 0; i < a.ranks.size() && i < b.ranks.size(); ++i) {
+            if (a.ranks[i] < b.ranks[i]) return false;
+            if (a.ranks[i] > b.ranks[i]) any_better = true;
+        }
+        return any_better;
+    };
+    bool ambiguous = false;
+    for (std::size_t i = 1; i < feasible.size(); ++i) {
+        if (better(feasible[i], feasible[best])) {
+            best = i;
+            ambiguous = false;
+        } else if (!better(feasible[best], feasible[i])) {
+            ambiguous = true;
+        }
+    }
+    if (ambiguous) {
+        error("E_SEMA_AMBIGUOUS_OVERLOAD", call->location,
+              "ambiguous overload for operator()");
+        return OperatorResolve::Error;
+    }
+
+    *selected = feasible[best];
+    const MethodInfo& method = *selected->method;
+    for (std::size_t i = 0; i < method.param_types.size(); ++i) {
+        if (i < arg_count && call_argument_present(call, i)) {
+            check_single_call_argument(call->args[i], method.param_types[i], i,
+                                       "operator()");
+        }
+    }
+
+    // Materialize omitted/defaulted arguments so the interpreter and every
+    // lowering path keep seeing a complete argument list (RC defaults are
+    // completed at compile time).
+    if (call->args.size() < method.param_types.size()) {
+        call->args.resize(method.param_types.size(), nullptr);
+        if (call->arg_present.size() < call->args.size()) {
+            call->arg_present.resize(call->args.size(), 0);
+        }
+    }
+    for (std::size_t i = 0; i < method.param_types.size(); ++i) {
+        if (call_argument_present(call, i)) continue;
+        if (i >= method.decl->params.size() ||
+            !method.decl->params[i].default_value) {
+            error("E_SEMA_MISSING_ARGUMENT", call->location,
+                  "missing argument " + std::to_string(i + 1) +
+                      " of 'operator()'");
+            return OperatorResolve::Error;
+        }
+        call->args[i] = method.decl->params[i].default_value;
+        if (call->arg_present.size() < call->args.size()) {
+            call->arg_present.resize(call->args.size(), 1);
+        }
+        call->arg_present[i] = 1;
+    }
+
+    *result_type = strip_reference(method.return_type);
+    if (!*result_type) *result_type = makeScalar(TypeKind::Int);
+    return OperatorResolve::Selected;
+}
+
+TypePtr Checker::apply_operator_arrow_chain(ExprPtr& receiver, bool* applied,
+                                            const SourceLocation& location) {
+    if (applied) *applied = false;
+    if (!receiver) return nullptr;
+    TypePtr base = receiver->type;
+    for (int guard = 0; guard < 64; ++guard) {
+        TypePtr value = strip_reference(base);
+        if (!value || value->kind != TypeKind::Class) break;
+        const std::vector<ExprPtr> no_args;
+        OperatorCandidate chosen;
+        TypePtr result;
+        const OperatorResolve status = resolve_operator_overload(
+            receiver, no_args, "->", false, &chosen, &result, location);
+        if (status == OperatorResolve::None) {
+            error("E_SEMA_MEMBER_POINTER", location,
+                  "class '" + value->name +
+                      "' has no member operator->; '->' requires a pointer to a "
+                      "class or struct, or a class with operator->");
+            return nullptr;
+        }
+        if (status == OperatorResolve::Error) return nullptr;
+        if (!chosen.is_member || !chosen.method || !chosen.method->decl ||
+            !chosen.method->decl->return_type) {
+            error("E_SEMA_OPERATOR_SIGNATURE", location,
+                  "operator-> has no resolved member declaration");
+            return nullptr;
+        }
+        auto member = std::make_shared<Expr>();
+        member->kind = ExprKind::Member;
+        member->location = location;
+        member->lhs = receiver;
+        member->name = "operator->";
+        member->type = receiver->type;
+        auto call = std::make_shared<Expr>();
+        call->kind = ExprKind::Call;
+        call->location = location;
+        call->method_call = true;
+        call->callee = chosen.method->decl;
+        call->lhs = member;
+        call->type = result;
+        receiver = call;
+        base = result;
+        if (applied) *applied = true;
+    }
+    return base;
+}
+
 TypePtr Checker::check_member(const ExprPtr& expr) {
     TypePtr base = check_expr(expr->lhs);
+    bool operator_arrow_applied = false;
+    if (expr->arrow) {
+        // RC-EXP-06 phase 2a: a class receiver applies its member operator->
+        // repeatedly while the result stays a class type (the pointer-like
+        // chaining rule). Every step is rewritten into an ordinary member
+        // call, so access control, const selection, virtual dispatch and
+        // lowering reuse the phase-1 paths.
+        TypePtr resolved = apply_operator_arrow_chain(
+            expr->lhs, &operator_arrow_applied, expr->location);
+        if (!resolved) return makeScalar(TypeKind::Int);
+        base = resolved;
+    }
     TypePtr object_type;
     if (expr->arrow) {
         if (!is_pointer(base)) {
             error("E_SEMA_MEMBER_POINTER", expr->location,
-                  "'->' requires a pointer to a struct or class");
+                  operator_arrow_applied
+                      ? "operator-> must return a pointer to a class or struct "
+                        "or a class with a further operator->; got " +
+                            type_name(base)
+                      : "'->' requires a pointer to a struct or class");
+            return makeScalar(TypeKind::Int);
+        }
+        if (operator_arrow_applied &&
+            (!base->element ||
+             (base->element->kind != TypeKind::Struct &&
+              base->element->kind != TypeKind::Class))) {
+            error("E_SEMA_MEMBER_POINTER", expr->location,
+                  "operator-> returned a pointer to a non-class type (" +
+                      type_name(base) +
+                      "); '->' can only access a class or struct member");
             return makeScalar(TypeKind::Int);
         }
         object_type = base->element;
@@ -7177,6 +7547,40 @@ TypePtr Checker::check_member(const ExprPtr& expr) {
 TypePtr Checker::check_index(const ExprPtr& expr) {
     TypePtr base = check_expr(expr->lhs);
     TypePtr index = check_expr(expr->rhs);
+    // RC-EXP-06 phase 2a: subscripting a class selects its member operator[].
+    // The index participates in ordinary overload resolution, so the built-in
+    // "index must be an integer" rule does not apply to class subscripts.
+    TypePtr base_value = strip_reference(base);
+    if (base_value && base_value->kind == TypeKind::Class) {
+        auto class_it = classes_.find(base_value->name);
+        if (class_it != classes_.end() && class_it->second.decl) {
+            const std::vector<MethodInfo>* methods =
+                find_class_methods(class_it->second, "operator[]");
+            if (methods && !methods->empty()) {
+                const std::vector<ExprPtr> args{expr->rhs};
+                OperatorCandidate chosen;
+                TypePtr result;
+                const OperatorResolve status = resolve_operator_overload(
+                    expr->lhs, args, "[]", false, &chosen, &result,
+                    expr->location);
+                if (status == OperatorResolve::Selected) {
+                    build_operator_call(expr, chosen, args, "[]", result);
+                    return expr->type;
+                }
+                if (status == OperatorResolve::Error) {
+                    return makeScalar(TypeKind::Int);
+                }
+                error("E_SEMA_OVERLOAD_UNRESOLVED", expr->location,
+                      "no matching overload for operator[]");
+                return makeScalar(TypeKind::Int);
+            }
+            error("E_SEMA_INDEX_BASE", expr->location,
+                  "class '" + base_value->name +
+                      "' has no member operator[]; class subscripting requires "
+                      "an operator[] overload");
+            return makeScalar(TypeKind::Int);
+        }
+    }
     if (!is_integer(index) || is_bool(index)) {
         error("E_SEMA_INDEX_TYPE", expr->rhs->location,
               "array index must be an integer");
@@ -7532,6 +7936,41 @@ void Checker::validate_operator_declaration(
         error("E_SEMA_OPERATOR_OPERAND", decl->location,
               label + " must have at least one class or struct operand");
     };
+
+    // RC-EXP-06 phase 2a: operator[] / operator() / operator-> are member-only.
+    if (op == "[]" || op == "()" || op == "->") {
+        if (!member) {
+            signature_error(label + " must be declared as a member function");
+            return;
+        }
+        if (op == "[]" && count != 1) {
+            signature_error(
+                "operator[] takes exactly one parameter as a member");
+            return;
+        }
+        if (op == "->") {
+            if (count != 0) {
+                signature_error("operator-> takes no parameters as a member");
+                return;
+            }
+            // The result is applied as the pointer for the member access, so
+            // it must be a pointer to a class/struct or a class type that
+            // supplies another operator-> (the pointer-like chaining rule).
+            TypePtr value = strip_reference(decl->return_type);
+            const bool pointer_to_object =
+                value && value->kind == TypeKind::Pointer && value->element &&
+                (value->element->kind == TypeKind::Struct ||
+                 value->element->kind == TypeKind::Class);
+            if (!pointer_to_object &&
+                !(value && value->kind == TypeKind::Class)) {
+                signature_error(
+                    "operator-> must return a pointer to a class or struct, or "
+                    "a class with a further operator->");
+                return;
+            }
+        }
+        return;
+    }
 
     if (is_compound_assignment_operator_symbol(op)) {
         const std::size_t expected = member ? 1 : 2;
