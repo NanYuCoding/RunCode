@@ -1,0 +1,16 @@
+// expected: run 3
+// Direct initialization uses an explicit conversion function returning the
+// target class when no constructor accepts the source.
+class C {
+    int x;
+    public {
+        C() { x = 3; }
+        int get() const { return x; }
+    }
+}
+class D {
+    public {
+        explicit C operator() const { C c; return c; }
+    }
+}
+int main() { D d; C c(d); return c.get(); }

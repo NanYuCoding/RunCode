@@ -1,0 +1,7 @@
+class C {
+    int x;
+    public {
+        explicit int get() const { return x; }
+    }
+}
+int main() { return 0; }

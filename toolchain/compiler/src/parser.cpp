@@ -7,6 +7,13 @@ namespace rc {
 
 namespace {
 
+// RC-EXP-06 phase 2b: parse_operator_name returns this marker for a free
+// conversion declaration `R operator(S)` (the `(` is not the call operator's
+// empty pair). The marker only travels through parse_function so the
+// parameter list accepts an unnamed source parameter; the FunctionDecl keeps
+// is_conversion and an empty operator_name.
+constexpr const char* kConversionOperatorMarker = "@conversion";
+
 bool is_assignment_operator(TokenKind kind) {
     switch (kind) {
     case TokenKind::Assign:
@@ -327,6 +334,15 @@ void Parser::parse_top_level() {
         return;
     }
 
+    // RC-EXP-06 phase 2b: `explicit` is allowed on a constructor (classes) and
+    // on a conversion function. At namespace scope only a free conversion
+    // `explicit R operator(S)` is supported.
+    bool explicit_prefix = false;
+    if (check(TokenKind::KwExplicit)) {
+        explicit_prefix = true;
+        consume();
+    }
+
     if (out_of_line_definition_ahead()) {
         fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
              "out-of-class definitions are not supported in M1A; define methods, "
@@ -368,6 +384,27 @@ void Parser::parse_top_level() {
         // `R operator@(L, R)` form. `operator=` stays member-only, and the
         // still-staged/forbidden spellings are rejected by parse_operator_name.
         const std::string operator_name = parse_operator_name();
+        if (operator_name == kConversionOperatorMarker) {
+            // RC-EXP-06 phase 2b: free conversion `R operator(S)`. The target
+            // is the return type R and the single parameter is the source S.
+            FunctionDeclPtr function = parse_function(
+                std::move(type), "operator", location,
+                kConversionOperatorMarker);
+            function->is_conversion = true;
+            function->is_explicit = explicit_prefix;
+            function->operator_name.clear();
+            TopDecl top;
+            top.kind = TopKind::Function;
+            top.location = location;
+            top.function = std::move(function);
+            program_.declarations.push_back(std::move(top));
+            return;
+        }
+        if (explicit_prefix) {
+            fail(location, "E_PARSE_UNSUPPORTED_EXPLICIT",
+                 "explicit is only supported on constructors and conversion "
+                 "functions");
+        }
         if (operator_name == "=") {
             fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
                  "operator= must be declared as a member function");
@@ -389,6 +426,11 @@ void Parser::parse_top_level() {
         top.function = std::move(function);
         program_.declarations.push_back(std::move(top));
         return;
+    }
+    if (explicit_prefix) {
+        fail(location, "E_PARSE_UNSUPPORTED_EXPLICIT",
+             "explicit is only supported on constructors and conversion "
+             "functions");
     }
     const Token& name = expect(TokenKind::Identifier, "expected declaration name");
     if (check(TokenKind::Scope)) {
@@ -655,17 +697,17 @@ std::string Parser::parse_operator_name() {
              "operator[] must be written as 'operator[]'");
     case TokenKind::LParen:
         // `operator()` is the call operator only when the empty pair is
-        // followed by its parameter list (`operator()(Args...)`). The
-        // conversion spelling `R operator() const` and the free conversion
-        // spelling `R operator(S)` stay staged and are rejected here.
+        // followed by its parameter list (`operator()(Args...)`). A member
+        // conversion is `R operator() const` (the caller detects the missing
+        // parameter list). A non-empty parenthesized list after `operator`
+        // is the free conversion spelling `R operator(S)`: the source type is
+        // the one parameter and the target is the declared return type.
         if (peek(1).kind == TokenKind::RParen) {
             consume();
             consume();
             return "()";
         }
-        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
-             "conversion operators are still staged and not supported in "
-             "operator overloading phase 2a");
+        return kConversionOperatorMarker;
     case TokenKind::Arrow:
         // RC-EXP-06 phase 2a: `operator->`.
         consume();
@@ -687,8 +729,9 @@ std::string Parser::parse_operator_name() {
              "operator delete cannot be overloaded");
     default:
         fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
-             "conversion operators are still staged and not supported in "
-             "operator overloading phase 2a");
+             "a conversion function is written 'R operator() const' (member) "
+             "or 'R operator(S)' (free); the target type is the return type, "
+             "not a type written after 'operator'");
     }
 }
 
@@ -932,16 +975,24 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
     case TokenKind::KwNamespace:
         fail(location, "E_PARSE_UNSUPPORTED_NESTED_TYPE",
              "nested type declarations are not supported in M1A");
-    case TokenKind::KwExplicit:
-        fail(location, "E_PARSE_UNSUPPORTED_EXPLICIT",
-             "explicit is not supported in M1A");
     default:
         break;
+    }
+    // RC-EXP-06 phase 2b: `explicit` is accepted on constructors and
+    // conversion functions only; unsupported placements are rejected below.
+    bool explicit_prefix = false;
+    if (check(TokenKind::KwExplicit)) {
+        explicit_prefix = true;
+        consume();
     }
     bool virtual_prefix = false;
     if (check(TokenKind::Identifier) && current().text == "virtual") {
         virtual_prefix = true;
         consume();
+        if (check(TokenKind::KwExplicit)) {
+            explicit_prefix = true;
+            consume();
+        }
     }
     if (check(TokenKind::Identifier)) {
         const std::string& text = current().text;
@@ -953,6 +1004,10 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
     }
 
     if (check(TokenKind::Tilde)) {
+        if (explicit_prefix) {
+            fail(location, "E_PARSE_UNSUPPORTED_EXPLICIT",
+                 "explicit cannot be applied to a destructor");
+        }
         consume();
         const Token& dtor_name = expect(TokenKind::Identifier, "expected destructor name");
         if (dtor_name.text != decl->short_name) {
@@ -1040,6 +1095,7 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
         function->namespace_prefix = current_namespace();
         function->is_method = true;
         function->is_constructor = true;
+        function->is_explicit = explicit_prefix;
         function->owner_class = decl->name;
         function->access = access;
         function->location = location;
@@ -1117,6 +1173,12 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
         // special `operator=` keeps its dedicated special-member path.
         is_operator = true;
         operator_name = parse_operator_name();
+        if (operator_name == kConversionOperatorMarker) {
+            fail(location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "a member conversion function is written 'R operator() const'; "
+                 "the source type is the receiver class, not a parameter, and "
+                 "the target is the return type");
+        }
         if (operator_name == "=") {
             operator_assign = true;
             member_name = "operator=";
@@ -1128,19 +1190,94 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
             expect(TokenKind::Identifier, "expected member name");
         member_name = name_token.text;
     }
-    if (is_operator && operator_name == "()" && !check(TokenKind::LParen)) {
-        // RC-EXP-06 phase 2a: `R operator() const` is the still-staged
-        // conversion-operator spelling; the call operator always declares a
-        // parameter list (`R operator()(Args...)`).
-        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
-             "conversion operators of the form 'R operator() const' are still "
-             "staged; a call operator declares a parameter list, as in "
-             "'R operator()(Args...)'");
-    }
-    if (is_operator && !check(TokenKind::LParen)) {
+    // RC-EXP-06 phase 2b: `R operator() const` (no parameter list after
+    // operator()) is a member conversion function. The target is the return
+    // type; the source is the receiver. The call operator keeps its explicit
+    // parameter list (`R operator()(Args...)`).
+    const bool is_conversion =
+        is_operator && operator_name == "()" && !check(TokenKind::LParen);
+    if (is_operator && !is_conversion && !check(TokenKind::LParen)) {
         fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
              operator_assign ? "expected '(' after 'operator='"
                              : "expected '(' after operator name");
+    }
+    if (explicit_prefix && !is_conversion) {
+        fail(location, "E_PARSE_UNSUPPORTED_EXPLICIT",
+             "explicit is only supported on constructors and conversion "
+             "functions");
+    }
+    if (is_conversion) {
+        auto function = std::make_shared<FunctionDecl>();
+        function->return_type = std::move(type);
+        function->name = "operator";
+        function->namespace_prefix = current_namespace();
+        function->is_method = true;
+        function->is_virtual = virtual_prefix;
+        function->is_operator = true;
+        function->is_conversion = true;
+        function->is_explicit = explicit_prefix;
+        function->operator_name.clear();
+        function->owner_class = decl->name;
+        function->access = access;
+        function->location = location;
+        if (match(TokenKind::KwConst)) function->is_const_method = true;
+        while (check(TokenKind::Identifier)) {
+            const std::string& text = current().text;
+            if (text == "override") {
+                function->is_override = true;
+                consume();
+                continue;
+            }
+            if (text == "final") {
+                function->is_final = true;
+                consume();
+                continue;
+            }
+            if (text == "noexcept") {
+                fail(current().location, "E_PARSE_UNSUPPORTED_CLASS_MEMBER",
+                     "noexcept is not supported in M1C");
+            }
+            break;
+        }
+        if (check(TokenKind::Assign)) {
+            if (peek(1).kind == TokenKind::IntLiteral &&
+                peek(1).text == "0") {
+                consume();
+                consume();
+                function->is_pure = true;
+                if (!match(TokenKind::Semicolon)) {
+                    fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                         "a pure virtual conversion function declaration ends "
+                         "with ';'");
+                }
+            } else if (peek(1).kind == TokenKind::KwDelete) {
+                consume();
+                consume();
+                function->is_deleted = true;
+                if (!match(TokenKind::Semicolon)) {
+                    fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                         "a deleted conversion function declaration ends with "
+                         "';'");
+                }
+            } else {
+                fail(current().location, "E_PARSE_DELETED_FUNCTION",
+                     "a conversion function cannot be defaulted");
+            }
+        } else {
+            if (check(TokenKind::Semicolon)) {
+                fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
+                     "methods must be defined inline in M1C");
+            }
+            if (!check(TokenKind::LBrace)) {
+                fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                     "expected conversion function body");
+            }
+            StmtPtr block = parse_block();
+            function->has_body = true;
+            function->body = std::move(block->statements);
+        }
+        decl->methods.push_back(std::move(function));
+        return;
     }
     if (check(TokenKind::LParen)) {
         auto function = std::make_shared<FunctionDecl>();
@@ -1264,9 +1401,28 @@ FunctionDeclPtr Parser::parse_function(TypePtr return_type, const std::string& n
     function->namespace_prefix = current_namespace();
     function->location = location;
     function->is_operator = !operator_name.empty();
-    function->operator_name = operator_name;
+    function->operator_name =
+        operator_name == kConversionOperatorMarker ? std::string() : operator_name;
+    function->is_conversion = operator_name == kConversionOperatorMarker;
 
     parse_parameter_list(function);
+
+    if (function->is_conversion) {
+        // RC-EXP-06 phase 2b: a free conversion is `R operator(S)`; the target
+        // R is the return type already written before `operator`. The rejected
+        // C++-style spellings `R operator(R)(S)` / `R operator(R)()` repeat it.
+        if (check(TokenKind::LParen)) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "the conversion target is the function return type; do not "
+                 "write a type after 'operator' or a second parameter list");
+        }
+        for (const Param& param : function->params) {
+            if (param.default_value) {
+                fail(param.location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                     "a conversion function cannot declare a default argument");
+            }
+        }
+    }
 
     if (match(TokenKind::Semicolon)) {
         function->has_body = false;

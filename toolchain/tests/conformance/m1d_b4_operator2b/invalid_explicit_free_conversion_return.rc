@@ -1,0 +1,4 @@
+struct T { int v; }
+explicit int operator(T t) { return t.v; }
+int make() { T t; t.v = 3; return t; }
+int main() { return 0; }

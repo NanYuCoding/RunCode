@@ -1,0 +1,12 @@
+// expected: run 29
+// A global aggregate's class field uses the converting constructor.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+struct S { C c; int y; }
+S s = { 24, 5 };
+int main() { return s.c.get() + s.y; }

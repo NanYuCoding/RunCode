@@ -1,0 +1,3 @@
+struct T { int v; }
+explicit bool operator(T t) { return t.v != 0; }
+int main() { T t; t.v = 3; if (t) { return 1; } return 0; }

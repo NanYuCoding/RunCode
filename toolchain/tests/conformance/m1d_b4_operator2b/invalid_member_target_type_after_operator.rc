@@ -1,0 +1,9 @@
+// A member conversion is 'R operator() const'; a parameter list after
+// operator() would be a call operator, and a target type is the return type.
+class C {
+    int x;
+    public {
+        int operator(int) const { return x; }
+    }
+}
+int main() { return 0; }

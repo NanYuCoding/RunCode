@@ -1,0 +1,10 @@
+// expected: run 9
+// The right operand of a member operator+ is converted through C(int).
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int operator+(const C& o) const { return x + o.x; }
+    }
+}
+int main() { C c(4); return c + 5; }

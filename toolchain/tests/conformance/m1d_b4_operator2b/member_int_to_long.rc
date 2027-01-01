@@ -1,0 +1,10 @@
+// expected: run 31
+// The conversion returns int and the final standard conversion widens to long.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int operator() const { return x; }
+    }
+}
+int main() { C c(31); long n = c; return (int)n; }

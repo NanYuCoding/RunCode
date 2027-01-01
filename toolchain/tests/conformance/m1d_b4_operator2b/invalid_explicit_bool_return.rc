@@ -1,0 +1,9 @@
+class F {
+    int x;
+    public {
+        F(int v) { x = v; }
+        explicit bool operator() const { return x != 0; }
+    }
+}
+bool make() { F f(1); return f; }
+int main() { return 0; }

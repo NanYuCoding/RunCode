@@ -1,0 +1,8 @@
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        double operator() const { return x * 0.5; }
+    }
+}
+int main() { C c(4); int a = -c; return a; }

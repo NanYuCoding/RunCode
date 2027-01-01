@@ -1,0 +1,21 @@
+// expected: run 0
+// stdout: member_explicit_bool_conditions.rc = 1\n3\n4\n
+// Contextual bool accepts an explicit operator bool in if/!/&&/||/while/for.
+class F {
+    int x;
+    public {
+        F(int v) { x = v; }
+        explicit bool operator() const { return x != 0; }
+    }
+}
+int main() {
+    F f(3);
+    F z(0);
+    if (f) { print(1); }
+    if (!f) { return 2; }
+    if (f && f) { print(3); }
+    if (z || f) { print(4); }
+    while (z) { return 5; }
+    for (; f; ) { break; }
+    return 0;
+}

@@ -1,0 +1,7 @@
+class C {
+    int x;
+    public {
+        int operator()(int k) const { return k; }
+    }
+}
+int main() { C c; int n = c; return n; }

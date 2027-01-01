@@ -1,0 +1,15 @@
+// expected: run 7
+// A non-explicit conversion to bool participates in copy-initialization.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        bool operator() const { return x > 0; }
+    }
+}
+int main() {
+    C c(2);
+    bool b = c;
+    if (c) { if (b) { return 7; } }
+    return 0;
+}

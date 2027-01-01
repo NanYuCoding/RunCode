@@ -1,0 +1,8 @@
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        explicit C(int v) { x = v + 1; }
+    }
+}
+int main() { return 0; }

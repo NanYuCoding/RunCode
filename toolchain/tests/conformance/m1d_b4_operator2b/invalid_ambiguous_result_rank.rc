@@ -1,0 +1,9 @@
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        char operator() const { return 1; }
+        short operator() const { return 2; }
+    }
+}
+int main() { C c(1); int n = c; return n; }

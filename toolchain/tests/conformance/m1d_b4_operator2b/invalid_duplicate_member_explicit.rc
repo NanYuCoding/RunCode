@@ -1,0 +1,8 @@
+class C {
+    int x;
+    public {
+        explicit int operator() const { return x; }
+        int operator() const { return x + 1; }
+    }
+}
+int main() { return 0; }

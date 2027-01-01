@@ -273,6 +273,12 @@ struct Expr {
     // Call expression that invokes a function value/pointer expression instead
     // of a directly named function.
     bool indirect_call = false;
+    // RC-EXP-06 phase 2b: a checker-synthesized conversion-constructor
+    // temporary. The call has no receiver: it constructs a fresh object of
+    // `type` by invoking the selected constructor `callee` with `args`. The
+    // interpreter and every lowering path materialize it as an ordinary
+    // class temporary (destructor registered in the current scope).
+    bool ctor_call = false;
     // M1A class support: a call of a member function. The receiver is the base
     // of the Member lhs, or the implicit `this` when implicit_this is set.
     bool method_call = false;
@@ -490,6 +496,15 @@ struct FunctionDecl {
     bool is_operator = false;
     std::string operator_name;
     std::string signature_key;
+    // RC-EXP-06 phase 2b: conversion functions. A member conversion is written
+    // `R operator() const` (no parameter list after operator()); a free
+    // conversion is `R operator(S)` (one source parameter). `is_conversion`
+    // marks both forms; the target type is return_type. `explicit` on a
+    // conversion function or a constructor excludes it from implicit
+    // conversion sequences while direct initialization and explicit casts
+    // still accept it. `explicit` is not part of the signature.
+    bool is_conversion = false;
+    bool is_explicit = false;
 };
 
 struct Field {

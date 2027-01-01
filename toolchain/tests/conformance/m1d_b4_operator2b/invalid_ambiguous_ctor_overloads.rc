@@ -1,0 +1,8 @@
+class C {
+    int tag;
+    public {
+        C(int v) { tag = 1; }
+        C(long v) { tag = 2; }
+    }
+}
+int main() { short s = 3; C c = s; return 0; }

@@ -1,0 +1,16 @@
+// expected: run 4
+// A return of the class target uses a conversion function returning that class.
+class C {
+    int x;
+    public {
+        C() { x = 4; }
+        int get() const { return x; }
+    }
+}
+class D {
+    public {
+        C operator() const { C c; return c; }
+    }
+}
+C make() { D d; return d; }
+int main() { return make().get(); }

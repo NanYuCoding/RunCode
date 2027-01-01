@@ -195,6 +195,13 @@ std::string function_key(const FunctionDecl& decl) {
         key += signature_type_key(param.type);
         key.push_back('\x1e');
     }
+    // RC-EXP-06 phase 2b: the target type of a conversion function is part of
+    // its identity, so two free conversions with the same source and different
+    // targets (which the checker accepts) must not share one lowering entry.
+    if (decl.is_conversion && decl.return_type) {
+        key.push_back('\x1d');
+        key += signature_type_key(decl.return_type);
+    }
     return key;
 }
 
@@ -970,6 +977,12 @@ private:
     // temporary, register its destructor in the current scope, and leave the
     // aggregate value on the stack. This is the temporary the caller owns.
     bool materialize_class_call_result(const ExprPtr& expression);
+    // RC-EXP-06 phase 2b: construct a synthesized converting-constructor
+    // temporary in a hidden local, register its destructor, and leave its
+    // aggregate value on the stack (the same shape as a class-by-value call
+    // result). The temporary slot is recorded for class_call_temp_slots_ so a
+    // copy/move construction can bind its constructor reference to it.
+    bool lower_ctor_call(const ExprPtr& expression);
     // M1D-B2b: record a materialized class call result's temporary slot so a
     // move/copy construction can bind its constructor reference directly to
     // the temporary's actual object instead of making a second copy.
@@ -9824,6 +9837,76 @@ bool Lowerer::lower_class_argument(const ExprPtr& argument,
     return convert_to(storage_type, param_type, location);
 }
 
+bool Lowerer::lower_ctor_call(const ExprPtr& expression) {
+    if (!expression || !expression->callee ||
+        !expression->callee->is_constructor) {
+        return fail(expression ? expression->location : SourceLocation{},
+                    "conversion constructor call has no selected constructor");
+    }
+    if (!expression->type || expression->type->kind != TypeKind::Class) {
+        return fail(expression->location,
+                    "conversion constructor call has no class target type");
+    }
+    const std::string& class_name = expression->type->name;
+    const ClassDecl* cls = direct_class_decl(expression->type);
+    if (!cls) {
+        return fail(expression->location,
+                    "conversion constructor names unknown class '" +
+                        class_name + "'");
+    }
+    const TypePtr storage_type = makeClassType(class_name);
+    const std::uint64_t slot = local_count_;
+    ++local_count_;
+    AddressRoot root;
+    root.is_global = false;
+    root.slot = slot;
+    root.type = storage_type;
+    if (!emit_zero_aggregate(root, storage_type, {}, expression->location)) {
+        return false;
+    }
+    auto entry_found = member_entry_by_decl_.find(expression->callee.get());
+    if (entry_found == member_entry_by_decl_.end()) {
+        return fail(expression->location,
+                    "constructor of class '" + cls->name +
+                        "' has no lowering entry");
+    }
+    const FunctionEntry& entry = entries_[entry_found->second];
+    const FunctionDecl& ctor = *expression->callee;
+    const TypePtr pointer_type = makePointer(storage_type);
+    const std::uint64_t pointer_type_id = value_type_id(pointer_type);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrLocal, pointer_type_id,
+         {rcif::Operand::immediate(slot)});
+    if (expression->args.size() > ctor.params.size()) {
+        return fail(expression->location,
+                    "too many constructor arguments for class '" +
+                        cls->name + "'");
+    }
+    const std::string label = cls->name + "::" + cls->short_name;
+    for (std::size_t i = 0; i < ctor.params.size(); ++i) {
+        const bool present =
+            i < expression->args.size() && expression->args[i] != nullptr &&
+            !(i < expression->arg_present.size() &&
+              expression->arg_present[i] == 0);
+        if (!emit_bound_argument(present ? expression->args[i] : nullptr,
+                                 present, ctor.params[i], label, i)) {
+            return false;
+        }
+    }
+    emit(rcif::Opcode::Call, 0,
+         {rcif::Operand::symbol_id(entry.symbol_id)});
+    if (failed_) return false;
+    if (!emit_class_id_store_slot(class_name, slot, expression->location)) {
+        return false;
+    }
+    if (!register_class_temp_slot(class_name, slot, expression->location)) {
+        return false;
+    }
+    class_call_temp_slots_[expression.get()] = slot;
+    if (!emit_temp_load(slot, storage_type)) return false;
+    return !failed_;
+}
+
 bool Lowerer::materialize_class_call_result(const ExprPtr& expression) {
     if (!expression || !expression->type ||
         expression->type->kind != TypeKind::Class) {
@@ -11284,13 +11367,17 @@ bool Lowerer::emit_bound_argument(const ExprPtr& argument, bool present,
             }
             return true;
         }
-        // RC-EXP-06: a class/struct temporary binds to a const lvalue-reference
-        // parameter by materializing a temporary at the call site.
+        // RC-EXP-06: a class/struct temporary (including a conversion result or
+        // synthesized converting-constructor temporary) binds to a const
+        // lvalue-reference parameter by materializing a temporary at the call
+        // site.
         if (target && target->is_const && !is_lvalue_expression(argument)) {
             const TypeClass target_class = classify_type(target);
             const TypeClass argument_class = classify_type(argument->type);
-            if (target_class == TypeClass::Struct &&
-                argument_class == TypeClass::Struct) {
+            if ((target_class == TypeClass::Struct ||
+                 target_class == TypeClass::NominalStruct) &&
+                (argument_class == TypeClass::Struct ||
+                 argument_class == TypeClass::NominalStruct)) {
                 return emit_rvalue_reference_argument(argument, target,
                                                       argument->location);
             }
@@ -12876,6 +12963,12 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
     case ExprKind::Assign:
         return lower_assignment(expression);
     case ExprKind::Call:
+        // RC-EXP-06 phase 2b: a synthesized converting-constructor temporary
+        // is constructed directly into a hidden local; the aggregate value is
+        // left on the stack and its destructor is registered in this scope.
+        if (expression->ctor_call) {
+            return lower_ctor_call(expression);
+        }
         if (!lower_call(expression)) return false;
         if (is_reference_returning_call(expression)) {
             // The CALL pushed the target address. As a value, load the target.
@@ -14624,8 +14717,10 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
                 const TypeClass target_class = classify_type(target);
                 const TypeClass argument_class =
                     classify_type(expression->args[i]->type);
-                if (target_class == TypeClass::Struct &&
-                    argument_class == TypeClass::Struct) {
+                if ((target_class == TypeClass::Struct ||
+                     target_class == TypeClass::NominalStruct) &&
+                    (argument_class == TypeClass::Struct ||
+                     argument_class == TypeClass::NominalStruct)) {
                     if (!emit_rvalue_reference_argument(
                             expression->args[i], target,
                             expression->args[i]->location)) {
@@ -14835,8 +14930,10 @@ bool Lowerer::lower_indirect_call(const ExprPtr& expression) {
             if (target && target->is_const && !is_lvalue_expression(argument)) {
                 const TypeClass target_class = classify_type(target);
                 const TypeClass argument_class = classify_type(argument->type);
-                if (target_class == TypeClass::Struct &&
-                    argument_class == TypeClass::Struct) {
+                if ((target_class == TypeClass::Struct ||
+                     target_class == TypeClass::NominalStruct) &&
+                    (argument_class == TypeClass::Struct ||
+                     argument_class == TypeClass::NominalStruct)) {
                     if (!emit_rvalue_reference_argument(argument, target,
                                                         argument->location)) {
                         return false;

@@ -1,0 +1,18 @@
+// expected: run 33
+// A conversion function may target another class; the result is constructed in
+// its body and returned by value.
+class A {
+    int v;
+    public {
+        A(int x) { v = x; }
+        int get() const { return v; }
+    }
+}
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        A operator() const { A a(x); return a; }
+    }
+}
+int main() { C c(33); A a = c; return a.get(); }

@@ -1,0 +1,12 @@
+// expected: run 7
+// A free conversion may target a class; its result is copy-initialized.
+struct T { int v; }
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+C operator(T t) { C c(t.v); return c; }
+int main() { T t; t.v = 7; C c = t; return c.get(); }

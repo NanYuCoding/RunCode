@@ -1,0 +1,8 @@
+// A conversion function returns its target by value, not by reference.
+class C {
+    int x;
+    public {
+        int& operator() const { return x; }
+    }
+}
+int main() { return 0; }

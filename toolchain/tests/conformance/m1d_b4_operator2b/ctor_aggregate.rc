@@ -1,0 +1,11 @@
+// expected: run 55
+// A class field of an aggregate initializer uses the converting constructor.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+struct S { C c; int y; }
+int main() { S s = { 52, 3 }; return s.c.get() + s.y; }

@@ -1,0 +1,10 @@
+// expected: run 36
+// An explicit conversion function is allowed by an explicit cast.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        explicit int operator() const { return x; }
+    }
+}
+int main() { C c(36); int n = (int)c; return n; }

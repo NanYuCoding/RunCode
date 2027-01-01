@@ -1,0 +1,20 @@
+// expected: run 3
+// Module-scope class copy initialization from an object whose conversion
+// function returns the target class uses the conversion call temporary.
+class C {
+    int x;
+    public {
+        C() { x = 3; }
+        int get() const { return x; }
+    }
+}
+class D {
+    int y;
+    public {
+        D(int v) { y = v; }
+        C operator() const { C c; return c; }
+    }
+}
+D gd(1);
+C gc = gd;
+int main() { return gc.get(); }

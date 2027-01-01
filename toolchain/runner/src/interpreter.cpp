@@ -669,6 +669,9 @@ struct Interpreter::Impl {
     bool class_has_virtual_destructor(const std::string& class_name) const;
     Value eval_new(const ExprPtr& expr);
     Value eval_delete(const ExprPtr& expr);
+    // RC-EXP-06 phase 2b: evaluate a synthesized converting-constructor
+    // temporary (the checker wrote a `ctor_call` expression).
+    Value eval_ctor_call(const ExprPtr& expr);
     std::shared_ptr<Cell> global_cell(const std::string& name) const;
     std::shared_ptr<Cell> local_cell(const std::string& name) const;
 
@@ -2775,10 +2778,22 @@ void Interpreter::Impl::call_constructor_with_args(
                                             ctor->owner_class + "'");
         }
         if (param_type && param_type->kind == TypeKind::Reference) {
-            if (param_type->is_rvalue) {
-                args[i] = convert(eval(arg_exprs[i]), param_type->element);
-                arg_cells[i] = rvalue_argument_cell(args[i],
-                                                    param_type->element);
+            const TypePtr& target = param_type->element;
+            // RC-EXP-06 phase 2b: a class/struct rvalue (a conversion result,
+            // a converting-constructor temporary, or a class-by-value call
+            // result) binds to a const lvalue-reference parameter through a
+            // materialized temporary, exactly like an ordinary call argument.
+            const bool const_class_temporary =
+                !param_type->is_rvalue && target && target->is_const &&
+                arg_exprs[i] && arg_exprs[i]->type &&
+                (target->kind == TypeKind::Class ||
+                 target->kind == TypeKind::Struct) &&
+                (arg_exprs[i]->type->kind == TypeKind::Class ||
+                 arg_exprs[i]->type->kind == TypeKind::Struct) &&
+                !is_lvalue_expr(arg_exprs[i]);
+            if (param_type->is_rvalue || const_class_temporary) {
+                args[i] = convert(eval(arg_exprs[i]), target);
+                arg_cells[i] = rvalue_argument_cell(args[i], target);
             } else {
                 arg_cells[i] = eval_lvalue(arg_exprs[i]).cell;
             }
@@ -3195,6 +3210,34 @@ bool Interpreter::Impl::class_has_virtual_destructor(
         current = cls->base_name;
     }
     return false;
+}
+
+Value Interpreter::Impl::eval_ctor_call(const ExprPtr& expr) {
+    if (!expr->callee || !expr->callee->is_constructor) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "conversion constructor call has no selected constructor");
+    }
+    if (!expr->type || expr->type->kind != TypeKind::Class) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "conversion constructor call has no class target type");
+    }
+    auto class_it = classes_.find(expr->type->name);
+    if (class_it == classes_.end()) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "unknown class type '" + expr->type->name +
+                 "' for a conversion constructor");
+    }
+    const TypePtr storage_type = makeClassType(expr->type->name);
+    auto object_cell = make_cell(default_value(storage_type));
+    Value this_value;
+    this_value.type = makePointer(storage_type);
+    this_value.kind = ValueKind::Pointer;
+    this_value.cell = object_cell;
+    auto this_cell = make_cell(this_value);
+    call_constructor_with_args(expr->callee, expr->args, expr->arg_present,
+                               this_cell);
+    Value result = object_cell->value;
+    return materialize_class_temporary(result, storage_type);
 }
 
 Value Interpreter::Impl::eval_new(const ExprPtr& expr) {
@@ -4240,6 +4283,9 @@ bool Interpreter::Impl::is_host_function(const std::string& name) const {
 }
 
 Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
+    if (expr->ctor_call) {
+        return eval_ctor_call(expr);
+    }
     if (expr->method_call) {
         const FunctionDeclPtr& static_decl = expr->callee;
         if (!static_decl) {

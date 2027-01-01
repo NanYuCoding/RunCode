@@ -1,0 +1,19 @@
+// expected: run 6
+// A converting constructor whose source is another class (const reference
+// binding) participates in copy-initialization by standard binding.
+class D {
+    int y;
+    public {
+        D(int v) { y = v; }
+        int get() const { return y; }
+    }
+}
+class C {
+    int x;
+    public {
+        C(const D& d) { x = d.get() + 1; }
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+int main() { D d(5); C c = d; return c.get(); }

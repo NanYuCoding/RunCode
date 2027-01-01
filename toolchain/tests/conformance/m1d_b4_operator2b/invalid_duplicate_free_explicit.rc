@@ -1,0 +1,4 @@
+struct T { int v; }
+explicit int operator(T t) { return t.v; }
+int operator(T t) { return t.v + 1; }
+int main() { return 0; }

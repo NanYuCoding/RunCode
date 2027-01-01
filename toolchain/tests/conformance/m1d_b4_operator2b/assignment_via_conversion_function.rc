@@ -1,0 +1,17 @@
+// expected: run 5
+// A class assignment right operand converts to the target class through a
+// conversion function, then uses the user assignment operator.
+class C {
+    int x;
+    public {
+        C() { x = 5; }
+        C& operator=(const C& o) { x = o.x; return *this; }
+        int get() const { return x; }
+    }
+}
+class D {
+    public {
+        C operator() const { C c; return c; }
+    }
+}
+int main() { C c; D d; c = d; return c.get(); }

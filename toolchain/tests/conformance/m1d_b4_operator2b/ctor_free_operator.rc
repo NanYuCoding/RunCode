@@ -1,0 +1,11 @@
+// expected: run 19
+// Free operator parameters on both sides use the converting constructor.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+int operator+(const C& a, const C& b) { return a.get() + b.get(); }
+int main() { C c(4); int n = c + 5; int m = 6 + c; return n + m; }

@@ -1,0 +1,10 @@
+// expected: run 46
+// An explicit constructor is allowed by direct initialization.
+class C {
+    int x;
+    public {
+        explicit C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+int main() { C c(46); return c.get(); }

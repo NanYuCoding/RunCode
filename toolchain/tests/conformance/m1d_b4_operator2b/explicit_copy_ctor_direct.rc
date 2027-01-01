@@ -1,0 +1,11 @@
+// expected: run 105
+// Direct initialization accepts an explicit copy constructor.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        explicit C(const C& o) { x = o.x + 100; }
+        int get() const { return x; }
+    }
+}
+int main() { C a(5); C b(a); return b.get(); }

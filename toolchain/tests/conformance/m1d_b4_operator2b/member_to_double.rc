@@ -1,0 +1,10 @@
+// expected: run 37
+// Conversion function result double; the target is copied by value.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        double operator() const { return x * 0.5; }
+    }
+}
+int main() { C c(37); double d = c; return (int)(d * 2.0); }

@@ -1,0 +1,16 @@
+// expected: run 7
+// A derived class inherits its base class's conversion function; the receiver
+// is a derived object (base subobject at offset zero).
+class B {
+    int x;
+    public {
+        B(int v) { x = v; }
+        int operator() const { return x; }
+    }
+}
+class D : public B {
+    public {
+        D(int v): B(v) { }
+    }
+}
+int main() { D d(7); int n = d; return n; }

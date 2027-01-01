@@ -1,0 +1,3 @@
+struct S { int v; }
+int operator(S s = null) { return s.v; }
+int main() { return 0; }

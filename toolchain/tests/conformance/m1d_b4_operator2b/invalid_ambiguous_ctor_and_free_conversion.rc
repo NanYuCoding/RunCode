@@ -1,0 +1,11 @@
+struct S;
+class T {
+    int x;
+    public {
+        T(S& s) { x = 5; }
+        int get() const { return x; }
+    }
+}
+struct S { int v; }
+T operator(S& s) { T t(s); return t; }
+int main() { S s; T t = s; return t.get(); }

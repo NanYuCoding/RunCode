@@ -1,0 +1,10 @@
+// expected: run 55
+// An explicit converting constructor is allowed by new C(args).
+class C {
+    int x;
+    public {
+        explicit C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+int main() { C* p = new C(55); int v = p->get(); delete p; return v; }

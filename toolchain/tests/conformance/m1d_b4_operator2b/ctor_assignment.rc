@@ -1,0 +1,11 @@
+// expected: run 50
+// A class assignment right operand is built by the converting constructor and
+// then assigned through the default memberwise assignment.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+int main() { C a(0); a = 50; return a.get(); }

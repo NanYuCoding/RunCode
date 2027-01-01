@@ -1,0 +1,13 @@
+// expected: run 10
+// The built-in int parameter (identity) outranks the user-defined constructor
+// conversion to C.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+int pick(int v) { return 10; }
+int pick(C c) { return 20; }
+int main() { return pick(5); }

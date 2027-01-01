@@ -1,0 +1,11 @@
+// expected: run 41
+// Implicit function arguments use one non-explicit conversion function.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int operator() const { return x; }
+    }
+}
+int take(int v) { return v + 1; }
+int main() { C c(40); return take(c); }

@@ -1,0 +1,20 @@
+// expected: run 9
+// A class operand whose conversion returns double still participates in
+// built-in arithmetic/comparison with int operands via the usual arithmetic
+// conversions; unary minus uses the same unique numeric conversion.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        double operator() const { return x * 1.5; }
+    }
+}
+int main() {
+    C c(2);
+    double a = c + 1;
+    double b = 2 * c;
+    double d = -c;
+    double e = c / 2;
+    if (c > 2.5) { a = a + 1.0; }
+    return (int)(a + b + d + e);
+}

@@ -1,0 +1,10 @@
+class C {
+    int x;
+    private {
+        int operator() const { return x; }
+    }
+    public {
+        C(int v) { x = v; }
+    }
+}
+int main() { C c(1); int n = c; return n; }

@@ -1,0 +1,11 @@
+// expected: run 45
+// Global class array elements use the converting constructor.
+class C {
+    int x;
+    public {
+        C(int v) { x = v; }
+        int get() const { return x; }
+    }
+}
+C ga[2] = { 22, 23 };
+int main() { return ga[0].get() + ga[1].get(); }
