@@ -9,7 +9,7 @@
 > D37 pre-execution verifier；
 > D37 ISA / D17 RCIF1 / D39 RCS1 的格式编码、RCS1 发射与 loader/linker stage 1
 > 已实现；D37 VM/JIT 与 AOT 已支持 M1A-M1D-B2a 的 class/object 后端面及 M1D-B2b
-> 非 class heap/new[]、class-object globals、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、global class copy init、class-by-value params/returns（见 M1.md），
+> 非 class heap/new[]、class-object globals、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、global class copy init、class-by-value params/returns、class move construction（见 M1.md），
 > class-array parameters/returns、class-array fields in structs、class-typed struct fields、custom copy assignment、缓存与 Worker 调度尚未实现。
 > AOT 不经过 Runner；AOT stage 2C 由 Compiler 产出原生 x64。
 
