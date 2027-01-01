@@ -108,6 +108,7 @@ M0 范围、命令和限制见 MVP.md
   M1D-B3 designated initializers 测试（552 checks；`.field =`、`[index] =`、mixing/duplicate/range diagnostics）
   M1D-B4 operator overloading phase 1 测试（684 checks；binary/unary/compound/++/--、member/free、virtual、== auto !=）
   M1D-B4 operator overloading phase 2a 测试（694 checks；operator[]/()/->、member-only、virtual、defaults/arrow chain）
+  M1D-B4 operator overloading phase 2b 测试（1701 checks；conversion operators、explicit、constructor conversions）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
   RCIF1 lowering 测试（3925 项断言；M0 正例 fixture 161/161 可 emit-rcif）
   D37 后端测试（619 项断言；D17 当前全部发射 opcode 已映射）
