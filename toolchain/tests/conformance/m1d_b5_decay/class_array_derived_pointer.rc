@@ -1,0 +1,22 @@
+class B {
+    public {
+        int x;
+        B() : x(4) { }
+        virtual int f() { return 0; }
+    }
+}
+class D : public B {
+    public {
+        int y;
+        D() : y(5) { }
+        int f() override { return x + y; }
+    }
+}
+int call(B* p) { return p->f(); }
+int main() {
+    D[2] da;
+    B* bp = da;
+    D* dp = da;
+    if (bp != dp) { return 1; }
+    return call(da) + bp[1].f();
+}

@@ -1,0 +1,10 @@
+int[3] g = {2, 4, 6};
+int* gp = g;
+int* gp0 = &g[0];
+int* gfirst() { return g; }
+int main() {
+    if (gp != gp0) { return 1; }
+    if (gfirst() != g) { return 2; }
+    gp[1] = 9;
+    return g[0] + g[1] + g[2];
+}

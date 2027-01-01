@@ -1,4 +1,6 @@
-int apply(int(int[2]) f) {
+// RC-TYP-02: an array function-type parameter is adjusted to a pointer; a
+// plain-array rvalue reference remains rejected.
+int apply(int(int[2]&&) f) {
     return 0;
 }
 

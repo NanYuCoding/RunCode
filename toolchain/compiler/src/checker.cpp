@@ -205,6 +205,22 @@ bool is_plain_array_rvalue_reference(TypePtr type) {
            type->element && type->element->kind == TypeKind::Array;
 }
 
+// RC-TYP-02 array decay: `T[N]` becomes `T*` (one outer layer only). It is
+// used for value/expression contexts and for adjusting an array-typed
+// function parameter to a pointer, so `f(T[N] a)` and `f(T* a)` have the
+// same effective signature. A const array decays to a pointer to const T.
+// Nominal arrays (`type Buf T[N]`) are aggregate value types and do not
+// decay.
+TypePtr decay_array_type(TypePtr type) {
+    if (!type || type->kind != TypeKind::Array || !type->element) return type;
+    TypePtr element = type->element;
+    if (type->is_const && !element->is_const) {
+        element = std::make_shared<Type>(*element);
+        element->is_const = true;
+    }
+    return makePointer(element);
+}
+
 } // namespace
 
 Checker::Checker(Program& program, Diagnostics& diagnostics, HostTable hosts)
@@ -525,7 +541,16 @@ void Checker::check_function(FunctionDeclPtr decl) {
             error("E_SEMA_AUTO_SCOPE", param.location,
                   "auto is not allowed in parameter types");
         }
-        TypePtr resolved = resolve_type(param.type, true);
+        TypePtr resolved;
+        if (param.type && param.type->kind == TypeKind::Array) {
+            // RC-TYP-02: an array-typed parameter is adjusted to a pointer
+            // before signature matching, so `f(T[N] a)` and `f(T* a)` are the
+            // same function. The array bound is not part of the parameter
+            // type; `T[]` is accepted through the same adjustment.
+            resolved = decay_array_type(resolve_type(param.type, false));
+        } else {
+            resolved = resolve_type(param.type, true);
+        }
         param.type = resolved;
         // M1D-B2b: a single class object may be passed by value; class arrays
         // and other class-containing parameter shapes stay rejected.
@@ -4374,7 +4399,15 @@ void Checker::check_class(ClassDeclPtr decl) {
                 error("E_SEMA_AUTO_SCOPE", param.location,
                       "auto is not allowed in parameter types");
             }
-            TypePtr resolved = resolve_type(param.type, true);
+            TypePtr resolved;
+            if (param.type && param.type->kind == TypeKind::Array) {
+                // RC-TYP-02: array-typed parameters (including class arrays)
+                // are adjusted to pointers, so a method signature uses the
+                // same effective parameter type as the equivalent T* spelling.
+                resolved = decay_array_type(resolve_type(param.type, false));
+            } else {
+                resolved = resolve_type(param.type, true);
+            }
             param.type = resolved;
             if (contains_class_value(resolved) &&
                 resolved->kind != TypeKind::Class) {
@@ -4390,6 +4423,10 @@ void Checker::check_class(ClassDeclPtr decl) {
             if (resolved->kind == TypeKind::Array) {
                 error("E_SEMA_PARAM_ARRAY", param.location,
                       "array parameters are not supported in M0; use a pointer");
+            } else if (is_plain_array_rvalue_reference(resolved)) {
+                error("E_SEMA_PARAM_ARRAY", param.location,
+                      "plain-array rvalue-reference parameters are not supported "
+                      "in M0; arrays have no value ABI");
             }
             if (param.default_value) {
                 // RC-EXP-06 phase 2a: the call operator is the only member
@@ -5461,7 +5498,15 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
         }
         std::vector<TypePtr> params;
         for (const TypePtr& param : type->params) {
-            TypePtr resolved = resolve_type(param, true);
+            TypePtr resolved;
+            if (param && param->kind == TypeKind::Array) {
+                // RC-TYP-02: a function type's array parameter is adjusted to
+                // a pointer exactly like a declared function parameter, so
+                // `R(T[N])` and `R(T*)` are the same function type.
+                resolved = decay_array_type(resolve_type(param, false));
+            } else {
+                resolved = resolve_type(param, true);
+            }
             if (resolved && resolved->kind == TypeKind::Void) {
                 error("E_SEMA_FUNCTION_PARAM_VOID", SourceLocation{},
                       "a function type parameter cannot have type void");
@@ -6810,6 +6855,10 @@ TypePtr Checker::check_expr(const ExprPtr& expr, TypePtr target) {
         require_bool(expr->lhs, "ternary condition");
         TypePtr yes = check_expr(expr->rhs);
         TypePtr no = check_expr(expr->third);
+        // RC-TYP-02 / 04 conditional-operator rules: an array branch decays
+        // to a pointer to its first element before the branches are merged.
+        yes = decay_array_type(yes);
+        no = decay_array_type(no);
         const bool yes_nullptr = expr->rhs && expr->rhs->kind == ExprKind::NullLiteral &&
                                  !expr->rhs->null_value;
         const bool no_nullptr = expr->third && expr->third->kind == ExprKind::NullLiteral &&
@@ -6932,6 +6981,25 @@ int Checker::standard_conversion_rank(const ExprPtr& expr, TypePtr param) const 
         return (target->is_const && !from->is_const) ? 2 : 3;
     }
     if (same_type(expr->type, param)) return 3;
+    // RC-TYP-02: array-to-pointer decay is an exact match when the decayed
+    // pointer type equals the parameter type (so `f(int*)` beats
+    // `f(const int*)` for an int-array argument); other pointer conversions
+    // keep the ordinary qualification/base ranking.
+    if (expr->type && expr->type->kind == TypeKind::Array &&
+        expr->type->element && is_pointer(param)) {
+        TypePtr decayed = decay_array_type(expr->type);
+        if (same_type(decayed, param)) return 3;
+        if (can_standard_implicit(expr, param)) {
+            if (decayed && decayed->element && param->element &&
+                decayed->element->kind == TypeKind::Class &&
+                param->element->kind == TypeKind::Class &&
+                decayed->element->name != param->element->name) {
+                return 1;
+            }
+            return 2;
+        }
+        return 0;
+    }
     if (can_standard_implicit(expr, param)) {
         if (is_pointer(expr->type) && is_pointer(param) && expr->type->element &&
             param->element && expr->type->element->kind == TypeKind::Class &&
@@ -7084,8 +7152,15 @@ void Checker::check_single_call_argument(const ExprPtr& arg, TypePtr param,
                                          std::size_t index, const std::string& name) {
     if (!arg || !param) return;
     TypePtr argument_type = check_expr(arg, param);
+    // RC-TYP-02: a class array passed to a pointer parameter is an ordinary
+    // decayed-pointer argument; an incompatible pointer type is reported by
+    // the normal argument-type check below, not as a by-value class copy.
+    const bool class_array_to_pointer =
+        argument_type && argument_type->kind == TypeKind::Array &&
+        is_pointer(param);
     if (!is_reference(param) && param->kind != TypeKind::Class &&
-        contains_class_value(argument_type) && !can_implicit(arg, param)) {
+        contains_class_value(argument_type) && !can_implicit(arg, param) &&
+        !class_array_to_pointer) {
         // M1D-B2b keeps rejecting class objects passed by value to a
         // non-class parameter (the parameter itself would have to be a class
         // object of the same type). Phase 2b: a user-defined conversion that
@@ -8875,12 +8950,16 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
                                   !expr->lhs->null_value;
         const bool right_nullptr = expr->rhs && expr->rhs->kind == ExprKind::NullLiteral &&
                                    !expr->rhs->null_value;
-        if ((left_nullptr && is_pointer(right)) ||
-            (right_nullptr && is_pointer(left))) {
+        // RC-TYP-02: pointer equality operands that are plain arrays decay to
+        // element pointers before the object-pointer compatibility rules.
+        TypePtr left_cmp = decay_array_type(left);
+        TypePtr right_cmp = decay_array_type(right);
+        if ((left_nullptr && is_pointer(right_cmp)) ||
+            (right_nullptr && is_pointer(left_cmp))) {
             return makeScalar(TypeKind::Bool);
         }
-        if (is_pointer(left) && is_pointer(right)) {
-            if (pointer_equality_compatible(left, right)) {
+        if (is_pointer(left_cmp) && is_pointer(right_cmp)) {
+            if (pointer_equality_compatible(left_cmp, right_cmp)) {
                 return makeScalar(TypeKind::Bool);
             }
             error("E_SEMA_COMPARE_TYPE", expr->location,
@@ -9118,7 +9197,13 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
             source = expr->rhs->type;
         }
     }
-    if (contains_class_value(source)) {
+    // RC-TYP-02: a class array assigned to a pointer target decays to a class
+    // pointer before the ordinary pointer conversion check. Any other
+    // class-object value (including a whole class-array assignment target)
+    // stays rejected.
+    const bool array_decay_to_pointer =
+        source && source->kind == TypeKind::Array && is_pointer(target);
+    if (contains_class_value(source) && !array_decay_to_pointer) {
         error("E_SEMA_CLASS_ASSIGN", expr->location,
               "class objects cannot be assigned to a non-class target");
         return target;
@@ -10440,25 +10525,33 @@ bool Checker::can_standard_implicit(const ExprPtr& expr, TypePtr to) const {
 
     if (is_pointer(to)) {
         if (from->kind == TypeKind::Null) return !null_zero;
-        if (is_pointer(from)) {
-            if (same_type(from, to)) return true;
+        // RC-TYP-02: a plain array decays to a pointer to its first element
+        // before the ordinary pointer conversion (const / void* / class base).
+        TypePtr pointer_source = decay_array_type(from);
+        if (is_pointer(pointer_source)) {
+            if (same_type(pointer_source, to)) return true;
             // Function pointers only convert to/from void* explicitly.
-            if (from->element && from->element->kind == TypeKind::Function) return false;
+            if (pointer_source->element &&
+                pointer_source->element->kind == TypeKind::Function) return false;
             // M1C derived* -> base* through an accessible base edge.
-            if (from->element && to->element &&
-                from->element->kind == TypeKind::Class &&
+            if (pointer_source->element && to->element &&
+                pointer_source->element->kind == TypeKind::Class &&
                 to->element->kind == TypeKind::Class) {
-                if (from->element->is_const && !to->element->is_const) return false;
-                return class_base_relationship(from->element, to->element, false);
+                if (pointer_source->element->is_const && !to->element->is_const)
+                    return false;
+                return class_base_relationship(pointer_source->element,
+                                               to->element, false);
             }
             // Non-const T* -> void* is allowed; const T* -> void* drops const.
             if (to->element && to->element->kind == TypeKind::Void) {
-                return from->element && !from->element->is_const;
+                return pointer_source->element &&
+                       !pointer_source->element->is_const;
             }
             // T* -> const T* adds const; dropping const or changing the
             // pointee type is not an implicit conversion.
-            return from->element && to->element && !from->element->is_const &&
-                   to->element->is_const && same_type(from->element, to->element);
+            return pointer_source->element && to->element &&
+                   !pointer_source->element->is_const && to->element->is_const &&
+                   same_type(pointer_source->element, to->element);
         }
         return false;
     }
@@ -10493,6 +10586,20 @@ bool Checker::can_implicit(const ExprPtr& expr, TypePtr to) const {
 
 bool Checker::can_explicit_cast(TypePtr from, TypePtr to) const {
     if (!from || !to) return false;
+    // RC-TYP-02: an explicit cast of a plain array to an object pointer first
+    // applies the array-to-pointer decay, then the ordinary explicit pointer
+    // conversion rules. A pointer-to-array or function-pointer target is not a
+    // decay result (those are formed by `&array` or the pointer casts), so it
+    // stays outside this rule.
+    if (from->kind == TypeKind::Array && is_pointer(to)) {
+        if (!from->element) return false;
+        if (to->element &&
+            (to->element->kind == TypeKind::Array ||
+             to->element->kind == TypeKind::Function)) {
+            return false;
+        }
+        return can_explicit_cast(decay_array_type(from), to);
+    }
     if (contains_class_value(from) || contains_class_value(to)) return false;
     if (same_type(from, to)) return true;
 

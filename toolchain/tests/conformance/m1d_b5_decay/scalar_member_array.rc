@@ -1,0 +1,28 @@
+struct S {
+    int tag;
+    int[3] vals;
+}
+class C {
+    int[2] v;
+    public {
+        int* data() { return v; }
+    }
+}
+int first(int* p) { return p[0]; }
+int main() {
+    S s = { 7, {8, 9, 10} };
+    int* sp = s.vals;
+    sp[2] = 12;
+    C c;
+    c.v[0] = 3;
+    c.v[1] = 4;
+    int* cp = c.v;
+    int* mp = c.data();
+    mp[1] = 6;
+    if (sp != s.vals) { return 1; }
+    if (cp != c.v) { return 2; }
+    if (mp != c.v) { return 3; }
+    if (first(s.vals) != 8) { return 4; }
+    if (first(c.v) != 3) { return 5; }
+    return s.vals[2] + c.v[1];
+}

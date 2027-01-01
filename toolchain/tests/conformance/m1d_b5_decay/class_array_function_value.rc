@@ -1,0 +1,15 @@
+class C {
+    public {
+        int v;
+        C() : v(6) { }
+        int get() const { return v; }
+    }
+}
+int cget(C[2] a) { return a[0].get() + a[1].get(); }
+int main() {
+    C[2] arr;
+    int(C*) fv = cget;
+    int(C[2])* fp = &cget;
+    C* p = arr;
+    return fv(arr) + (*fp)(arr) + fv(p);
+}

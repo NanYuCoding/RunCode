@@ -14,9 +14,9 @@ RC-MV-13	invalid_move_assign_operator.rc	compile-error	E_PARSE_UNSUPPORTED_OPERA
 RC-MV-14	invalid_move_ctor_delete.rc	compile-error	E_SEMA_DELETED_FUNCTION
 RC-MV-15	invalid_move_ctor_default.rc	compile-error	E_PARSE_DELETED_FUNCTION
 RC-MV-16	invalid_private_move_ctor.rc	compile-error	E_SEMA_ACCESS
-RC-MV-17	invalid_class_array_param.rc	compile-error	E_SEMA_CLASS_PARAM
+RC-MV-17	invalid_class_array_param.rc	compile-error	E_SEMA_PARAM_ARRAY
 RC-MV-18	invalid_class_array_return.rc	compile-error	E_SEMA_CLASS_RETURN
-RC-MV-19	invalid_struct_class_field.rc	compile-error	E_SEMA_CLASS_PARAM
+RC-MV-19	invalid_struct_class_field.rc	compile-error	E_SEMA_PARAM_ARRAY
 RC-MV-20	invalid_struct_class_array_field.rc	compile-error	E_SEMA_CLASS_RETURN
 RC-MV-21	invalid_global_class_return_init.rc	compile-error	E_SEMA_CLASS_INIT
 RC-MV-22	move_ctor_const_rvalue.rc	run	0

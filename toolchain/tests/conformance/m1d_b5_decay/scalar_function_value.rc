@@ -1,0 +1,10 @@
+int get(int[2] a) { return a[0] * 10 + a[1]; }
+int main() {
+    int[2] v = {3, 4};
+    int(int*) fv = get;
+    int(int[2]) fv2 = get;
+    int(int[2])* fp = &get;
+    int(int*)* gp = &get;
+    int* p = v;
+    return fv(v) + fv2(v) + (*fp)(v) + (*gp)(v) + fv(p);
+}

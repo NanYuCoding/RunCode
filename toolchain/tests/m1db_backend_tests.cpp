@@ -1304,8 +1304,9 @@ int main() { return 0; }
          "E_PARSE_UNSUPPORTED_OPERATOR"},
         // M1D-B2b implements non-class new and D37 NEW_ARRAY. Class arrays are
         // now accepted as default-constructed local/global variables and
-        // new C[n] is implemented; class-array parameters/returns and class
-        // array copy initialization remain rejected.
+        // new C[n] is implemented; class-array rvalue-reference parameters,
+        // class-array returns and class-array copy initialization remain
+        // rejected.
         {"m1db_class_array_field_rejected",
          R"RC(class C { int x; } C[2] f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},
@@ -1322,16 +1323,17 @@ int main() { return 0; }
          R"RC(class C { int x; } C[2] g = { {} }; int main() { return 0; })RC",
          "E_SEMA_CLASS_INIT"},
         {"m1db_class_parameter_by_value_rejected",
-         R"RC(class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; })RC",
-         "E_SEMA_CLASS_PARAM"},
+         R"RC(class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; })RC",
+         "E_SEMA_PARAM_ARRAY"},
         {"m1db_class_return_by_value_rejected",
          R"RC(class C { int x; } C[2] f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},
         // M1D-B2b accepts class-array fields inside structs now; the former
-        // class-field rejection stays as a class-array parameter rejection.
+        // class-field rejection stays as a class-array rvalue-reference
+        // parameter rejection.
         {"m1db_class_field_by_value_rejected",
-         R"RC(class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; })RC",
-         "E_SEMA_CLASS_PARAM"},
+         R"RC(class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; })RC",
+         "E_SEMA_PARAM_ARRAY"},
         {"m1db_abstract_instantiate_rejected",
          R"RC(class B { public { virtual int f() = 0; } } int main() { B b; return 0; })RC",
          "E_SEMA_ABSTRACT_CLASS"},

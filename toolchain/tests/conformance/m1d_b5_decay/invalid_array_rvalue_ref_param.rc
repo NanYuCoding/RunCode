@@ -1,0 +1,3 @@
+// expected: E_SEMA_PARAM_ARRAY
+int f(int[2]&& a) { return 0; }
+int main() { return 0; }

@@ -694,7 +694,10 @@ int main() {
          false, 0, "E_PARSE_FUNCTION_TYPE_PARAM"},
         {"fn_param_void", "int apply(int(void) f) { return 0; } int main() { return 0; }",
          false, 0, "E_SEMA_FUNCTION_PARAM_VOID"},
-        {"fn_param_array", "int apply(int(int[2]) f) { return 0; } int main() { return 0; }",
+        // RC-TYP-02: an array parameter (also in a function type) is adjusted
+        // to a pointer; an array rvalue reference remains rejected and keeps
+        // this negative case meaningful.
+        {"fn_param_array", "int apply(int(int[2]&&) f) { return 0; } int main() { return 0; }",
          false, 0, "E_SEMA_FUNCTION_PARAM_ARRAY"},
         {"fn_assign_through_pointer", "int add(int a, int b) { return a + b; } "
                                       "int main() { int(int, int)* p = &add; int(int, int) g = add; "

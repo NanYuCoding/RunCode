@@ -1,0 +1,7 @@
+// expected: E_SEMA_ASSIGN_ARRAY
+int main() {
+    int[2] a = {1, 2};
+    int[2] b = {3, 4};
+    a = b;
+    return 0;
+}

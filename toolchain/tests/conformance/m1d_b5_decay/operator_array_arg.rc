@@ -1,0 +1,12 @@
+class C {
+    int v;
+    public {
+        C(int x) : v(x) { }
+    }
+}
+int operator+(C c, int[2] a) { return c.v + a[0] + a[1]; }
+int main() {
+    int[2] b = {2, 3};
+    C c(4);
+    return c + b;
+}

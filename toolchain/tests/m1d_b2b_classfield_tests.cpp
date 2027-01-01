@@ -835,20 +835,22 @@ int main(int argc, char** argv) {
         {"m1dcf_const_field_uninitialized_rejected",
          R"RC(class N { int x; public { N(int v) : x(v) { } } } class H { const N n; public { H() { } } } int main() { return 0; })RC",
          "E_SEMA_CONST_FIELD_INIT"},
-        // M1D-B2b accepts class-array fields inside structs now; the former
-        // class-field rejections stay as class-array parameter/return
-        // rejections so the case count is preserved.
+        // M1D-B2b accepts class-array fields inside structs now; RC-TYP-02
+        // adjusts by-value array parameters to pointers. The former
+        // class-field rejections stay as class-array rvalue-reference
+        // parameter and class-array return rejections so the case count is
+        // preserved.
         {"m1dcf_class_array_field_rejected",
-         R"RC(class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; })RC",
-         "E_SEMA_CLASS_PARAM"},
+         R"RC(class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; })RC",
+         "E_SEMA_PARAM_ARRAY"},
         {"m1dcf_struct_class_field_rejected",
          R"RC(class C { int x; } C[2] f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},
         // Class objects by value in parameters and returns remain outside the
         // slice.
         {"m1dcf_class_param_by_value_rejected",
-         R"RC(class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; })RC",
-         "E_SEMA_CLASS_PARAM"},
+         R"RC(class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; })RC",
+         "E_SEMA_PARAM_ARRAY"},
         {"m1dcf_class_return_by_value_rejected",
          R"RC(class C { int x; } C[2] f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},

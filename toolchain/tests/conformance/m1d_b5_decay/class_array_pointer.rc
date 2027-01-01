@@ -1,0 +1,18 @@
+class C {
+    int x;
+    public {
+        C() : x(1) { }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+int csum(C[2] a) { return a[0].get() + a[1].get(); }
+int main() {
+    C[2] arr;
+    C* p = arr;
+    p[1].set(9);
+    if (p != arr) { return 1; }
+    C* q = &arr[0];
+    if (q != p) { return 2; }
+    return csum(arr) + p[0].get() + q[1].get();
+}

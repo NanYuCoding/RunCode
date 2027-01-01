@@ -1,0 +1,10 @@
+int pick(int* p) { return p[0]; }
+int pick(const int* p) { return p[1]; }
+int sum(int[] a) { return a[0] + a[1] + a[2]; }
+int use(int[3] a);
+int use(int* a) { return a[0] + a[2]; }
+int main() {
+    int[3] a = {3, 5, 7};
+    int[3] b = {4, 6, 8};
+    return pick(a) + pick(b) + sum(a) + use(a) + use(b);
+}

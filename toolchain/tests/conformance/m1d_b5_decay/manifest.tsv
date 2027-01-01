@@ -1,0 +1,53 @@
+# M1D-B5 RC-TYP-02 array-to-pointer decay.
+# Columns: rule<TAB>file<TAB>mode<TAB>expected
+# Run rows are compared across the AST interpreter, D17 RCIF1 -> D37 -> RCS1,
+# the verifier, the D37 VM, the D37 JIT and the native AOT CLI; compile-error
+# rows must fail in the front end with the listed canonical diagnostic.
+# Scalar arrays: implicit decay in initializers, assignments, arguments,
+# returns, pointer equality, conditional expressions, explicit casts and
+# overload resolution; sizeof/&/reference binding stay non-decayed.
+RC-TYP-02	scalar_local_pointer.rc	run	24
+RC-TYP-02	scalar_global_pointer.rc	run	17
+RC-TYP-02	scalar_argument.rc	run	36
+RC-TYP-02	scalar_return.rc	run	6
+RC-TYP-02	scalar_pointer_compare.rc	run	5
+RC-TYP-02	scalar_decay_cast.rc	run	6
+RC-TYP-02	scalar_nondecay.rc	run	3
+RC-TYP-02	scalar_member_array.rc	run	18
+RC-TYP-02	scalar_overload_param.rc	run	44
+RC-TYP-02	scalar_function_value.rc	run	170
+RC-TYP-02	scalar_param_sizeof.rc	run	12
+RC-TYP-02	pointer_array_decay.rc	run	21
+RC-EXP-06	operator_array_arg.rc	run	9
+# Struct arrays -> struct pointers; struct array fields decay.
+RC-TYP-02	struct_array_pointer.rc	run	22
+RC-TYP-02	struct_array_field_decay.rc	run	10
+# Class arrays -> class pointers, including array parameters, methods,
+# constructors, virtual overrides, class-array fields, function values,
+# globals and derived-to-base pointer conversion.
+RC-TYP-02	class_array_pointer.rc	run	20
+RC-TYP-02	class_array_method_ctor.rc	run	15
+RC-TYP-02	class_array_virtual_param.rc	run	9
+RC-TYP-02	class_array_field_decay.rc	run	13
+RC-TYP-02	class_array_derived_pointer.rc	run	18
+RC-TYP-02	class_array_function_value.rc	run	36
+RC-TYP-02	class_array_global_pointer.rc	run	16
+# Still-rejected forms: array-to-array copy/assignment/return, multidimensional
+# arrays, array rvalue references, const dropping, pointer-to-array non-decay
+# and effect-signature duplication.
+RC-TYP-02	invalid_array_copy_init.rc	compile-error	E_SEMA_ARRAY_INIT
+RC-TYP-02	invalid_array_assign.rc	compile-error	E_SEMA_ASSIGN_ARRAY
+RC-TYP-02	invalid_array_return.rc	compile-error	E_SEMA_FUNCTION_RETURN_ARRAY
+RC-TYP-02	invalid_multidim_array.rc	compile-error	E_PARSE_MULTIDIM_ARRAY
+RC-TYP-02	invalid_array_rvalue_ref_param.rc	compile-error	E_SEMA_PARAM_ARRAY
+RC-TYP-02	invalid_class_array_return.rc	compile-error	E_SEMA_CLASS_RETURN
+RC-TYP-02	invalid_class_array_copy_init.rc	compile-error	E_SEMA_CLASS_INIT
+RC-TYP-02	invalid_class_array_assign.rc	compile-error	E_SEMA_CLASS_ASSIGN
+RC-TYP-09	invalid_const_array_drop.rc	compile-error	E_SEMA_INITIALIZER_TYPE
+RC-TYP-09	invalid_pointer_to_array_decay.rc	compile-error	E_SEMA_INITIALIZER_TYPE
+RC-DEC-04	invalid_array_param_signature_duplicate.rc	compile-error	E_SEMA_FUNCTION_REDEFINITION
+RC-TYP-02	invalid_function_type_array_rvalue_ref.rc	compile-error	E_SEMA_FUNCTION_PARAM_ARRAY
+RC-TYP-02	invalid_class_array_rvalue_ref_param.rc	compile-error	E_SEMA_PARAM_ARRAY
+RC-TYP-09	invalid_array_argument_pointer_mismatch.rc	compile-error	E_SEMA_ARGUMENT_TYPE
+RC-TYP-09	invalid_class_array_argument_pointer_mismatch.rc	compile-error	E_SEMA_ARGUMENT_TYPE
+RC-TYP-09	invalid_void_pointer_const_array.rc	compile-error	E_SEMA_INITIALIZER_TYPE

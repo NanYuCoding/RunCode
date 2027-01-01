@@ -11,7 +11,7 @@ RC-CFA-08	classarrayfield_global_teardown.rc	run	0
 RC-CFA-09	classarrayfield_const.rc	run	0
 RC-CFA-10	classarrayfield_teardown_elements_only.rc	run	0
 RC-CFA-11	classarrayfield_heap_no_own_dtor.rc	run	0
-RC-CFA-12	invalid_struct_class_array_field.rc	compile-error	E_SEMA_CLASS_PARAM
+RC-CFA-12	invalid_struct_class_array_field.rc	compile-error	E_SEMA_PARAM_ARRAY
 RC-CFA-13	invalid_array_of_abstract.rc	compile-error	E_SEMA_ABSTRACT_CLASS
 RC-CFA-14	invalid_array_no_default.rc	compile-error	E_SEMA_CLASS_DEFAULT_CTOR
 RC-CFA-15	invalid_array_member_init.rc	compile-error	E_SEMA_CLASS_INIT
@@ -19,7 +19,7 @@ RC-CFA-16	invalid_array_copy_init.rc	compile-error	E_SEMA_CLASS_INIT
 RC-CFA-17	invalid_array_assign.rc	compile-error	E_SEMA_CLASS_ASSIGN
 RC-CFA-18	invalid_array_element_const_assign.rc	compile-error	E_SEMA_ASSIGN_CONST
 RC-CFA-19	invalid_array_containing_const_assign.rc	compile-error	E_SEMA_ASSIGN_CONST
-RC-CFA-20	invalid_array_param.rc	compile-error	E_SEMA_CLASS_PARAM
+RC-CFA-20	invalid_array_param.rc	compile-error	E_SEMA_PARAM_ARRAY
 RC-CFA-21	invalid_array_return.rc	compile-error	E_SEMA_CLASS_RETURN
 RC-CFA-22	invalid_array_of_references.rc	compile-error	E_PARSE_EXPECTED_TOKEN
 RC-CFA-23	invalid_array_of_array.rc	compile-error	E_PARSE_MULTIDIM_ARRAY

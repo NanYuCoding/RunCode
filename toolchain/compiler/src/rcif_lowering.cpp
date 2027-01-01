@@ -62,6 +62,19 @@ TypePtr class_object_array_storage_type(const TypePtr& type) {
     return makeArray(std::move(element), type->array_size);
 }
 
+// RC-TYP-02: the pointer type produced by decaying a plain fixed array
+// (`T[N]` -> `T*`). A const array decays to a pointer to const T. Nominal
+// arrays are aggregate value types and keep their own type.
+TypePtr decayed_array_pointer_type(const TypePtr& type) {
+    if (!type || type->kind != TypeKind::Array || !type->element) return type;
+    TypePtr element = type->element;
+    if (type->is_const && !element->is_const) {
+        element = std::make_shared<Type>(*element);
+        element->is_const = true;
+    }
+    return makePointer(element);
+}
+
 bool is_numeric_scalar(const TypePtr& type) {
     if (!is_supported_scalar_type(type)) return false;
     return type->kind != TypeKind::Bool;
@@ -1202,6 +1215,12 @@ private:
     // falling back to lower_expression + convert_to.
     bool lower_value_as(const ExprPtr& expression, const TypePtr& target,
                         const SourceLocation& location);
+    // RC-TYP-02: emits the decayed pointer value for an array expression
+    // (`T[N]` -> `T*`, the address of element 0). The array may be an lvalue or
+    // a temporary materialized in a hidden local; the result is converted to
+    // `target` (which may add const, become void* or name a base class).
+    bool emit_array_decay(const ExprPtr& expression, const TypePtr& target,
+                          const SourceLocation& location);
     bool lower_unary(const ExprPtr& expression);
     bool lower_binary(const ExprPtr& expression);
     bool lower_pointer_comparison(const ExprPtr& expression,
@@ -11397,7 +11416,10 @@ bool Lowerer::emit_bound_argument(const ExprPtr& argument, bool present,
         return lower_struct_argument(argument, param.type,
                                      argument->location);
     }
-    if (classify_type(argument->type) == TypeClass::Array) {
+    if (classify_type(argument->type) == TypeClass::Array &&
+        (!param.type || param.type->kind != TypeKind::Pointer)) {
+        // A pointer parameter accepts the decayed array address; any other
+        // target has no whole-array ABI (RC-TYP-02).
         return fail(argument->location,
                     "plain array values cannot be passed as member function "
                     "arguments in the RCIF lowering pass (no array ABI)");
@@ -12676,6 +12698,89 @@ bool Lowerer::collect_virtual_dispatchers() {
     return true;
 }
 
+bool Lowerer::emit_array_decay(const ExprPtr& expression, const TypePtr& target,
+                               const SourceLocation& location) {
+    if (!expression || !expression->type ||
+        expression->type->kind != TypeKind::Array ||
+        !expression->type->element) {
+        return fail(location,
+                    "array decay requires an array expression in the M0 RCIF "
+                    "lowering pass");
+    }
+    const TypePtr array_type = expression->type;
+    if (!is_supported_array_type(array_type)) {
+        return fail(location,
+                    "array decay of " + describe_type(array_type) +
+                        " is not supported by the M0 RCIF lowering subset");
+    }
+    // Take the address of the array object. An lvalue (variable, member,
+    // dereference, reference-returning call, ...) has real storage; any other
+    // array value is materialized once in a hidden local so the decayed
+    // pointer names that temporary's first element.
+    if (is_lvalue_expression(expression)) {
+        if (!emit_lvalue_address(expression)) return false;
+    } else {
+        const std::uint64_t temp_slot = local_count_;
+        ++local_count_;
+        if (!lower_value_as(expression, array_type,
+                            expression->location)) {
+            return false;
+        }
+        AddressRoot temp_root;
+        temp_root.is_global = false;
+        temp_root.slot = temp_slot;
+        temp_root.type = array_type;
+        if (!emit_root_address(temp_root)) return false;
+        emit(rcif::Opcode::Store, 0);
+        if (failed_) return false;
+        if (!emit_root_address(temp_root)) return false;
+        if (failed_) return false;
+    }
+
+    // Address of element 0. Class arrays store the non-const class record
+    // (exactly like the indexing path); the visible const element type is
+    // restored with a no-op pointer CAST below.
+    TypePtr address_element_type = array_type->element;
+    if (is_class_object_array_type(array_type)) {
+        address_element_type = makeClassType(array_type->element->name);
+    }
+    const std::uint64_t element_type_id =
+        value_type_id(address_element_type);
+    if (failed_) return false;
+    const std::uint64_t pointer_type_id =
+        intern_pointer_type(element_type_id);
+    if (failed_) return false;
+    const TypePtr index_type = makeScalar(TypeKind::Int);
+    const std::uint64_t index_type_id = intern_scalar_type(index_type);
+    const std::uint64_t index_constant =
+        intern_i64_constant(index_type, 0);
+    if (failed_) return false;
+    emit(rcif::Opcode::Const, index_type_id,
+         {rcif::Operand::const_id(index_constant)});
+    emit(rcif::Opcode::AddrElem, pointer_type_id);
+    if (failed_) return false;
+
+    TypePtr produced = makePointer(array_type->element);
+    if (is_class_object_array_type(array_type) &&
+        array_type->element->is_const) {
+        const std::uint64_t visible_element_id =
+            value_type_id(array_type->element);
+        if (failed_) return false;
+        const std::uint64_t visible_pointer_id =
+            intern_pointer_type(visible_element_id);
+        if (failed_) return false;
+        emit(rcif::Opcode::Cast, visible_pointer_id);
+        if (failed_) return false;
+    }
+    if (array_type->is_const && produced->element &&
+        !produced->element->is_const) {
+        TypePtr element = std::make_shared<Type>(*produced->element);
+        element->is_const = true;
+        produced = makePointer(element);
+    }
+    return convert_to(produced, target, location);
+}
+
 bool Lowerer::lower_value_as(const ExprPtr& expression, const TypePtr& target,
                              const SourceLocation& location) {
     if (!expression) {
@@ -12713,6 +12818,13 @@ bool Lowerer::lower_value_as(const ExprPtr& expression, const TypePtr& target,
                         "pointer type in the M0 RCIF lowering pass");
         }
         return emit_null_pointer_constant(target, expression->location);
+    }
+    // RC-TYP-02: a plain array used where a pointer value is required decays
+    // to the address of its first element. `sizeof`, `&` and reference
+    // binding never reach this path (they do not ask for a pointer value).
+    if (expression->type && expression->type->kind == TypeKind::Array &&
+        target && target->kind == TypeKind::Pointer) {
+        return emit_array_decay(expression, target, expression->location);
     }
     if (!lower_expression(expression)) return false;
     return convert_to(expression->type, target, expression->location);
@@ -13135,6 +13247,23 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
                 return emit_null_pointer_constant(target_type,
                                                   expression->location);
             }
+            if (operand_type && operand_type->kind == TypeKind::Array) {
+                // RC-TYP-02: an explicit cast of a plain array first decays it
+                // to the element pointer, then applies the explicit pointer
+                // CAST (the target itself is restricted by the checker to an
+                // object pointer, never a pointer-to-array/function target).
+                const TypePtr decayed =
+                    decayed_array_pointer_type(operand_type);
+                if (failed_) return false;
+                if (!emit_array_decay(expression->lhs, decayed,
+                                      expression->lhs->location)) {
+                    return false;
+                }
+                const std::uint64_t target_type_id = value_type_id(target_type);
+                if (failed_) return false;
+                emit(rcif::Opcode::Cast, target_type_id);
+                return !failed_;
+            }
             if (operand_type && operand_type->kind == TypeKind::Pointer &&
                 classify_pointer_type(operand_type) == TypeClass::Pointer) {
                 // Pointer-to-pointer casts are no-op 8-byte value conversions.
@@ -13531,9 +13660,17 @@ bool Lowerer::lower_binary(const ExprPtr& expression) {
         left_type && classify_type(left_type) == TypeClass::Pointer;
     const bool right_pointer =
         right_type && classify_type(right_type) == TypeClass::Pointer;
+    // RC-TYP-02: an array equality operand decays to a pointer to its first
+    // element. Array ordering/arithmetic is still rejected below (the checker
+    // never produces it).
+    const bool left_array = left_type && left_type->kind == TypeKind::Array &&
+                            left_type->element;
+    const bool right_array = right_type && right_type->kind == TypeKind::Array &&
+                             right_type->element;
     const bool left_nullptr = is_nullptr_literal(expression->lhs);
     const bool right_nullptr = is_nullptr_literal(expression->rhs);
-    if (left_pointer || right_pointer || left_nullptr || right_nullptr) {
+    if (left_pointer || right_pointer || left_array || right_array ||
+        left_nullptr || right_nullptr) {
         if (op == "==" || op == "!=") {
             return lower_pointer_comparison(expression, op == "==");
         }
@@ -13619,10 +13756,14 @@ bool Lowerer::lower_pointer_comparison(const ExprPtr& expression,
         return fail(expression->location,
                     "pointer comparison is missing an operand");
     }
+    const bool left_array = lhs->type && lhs->type->kind == TypeKind::Array &&
+                            lhs->type->element;
+    const bool right_array = rhs->type && rhs->type->kind == TypeKind::Array &&
+                             rhs->type->element;
     const bool left_pointer =
-        lhs->type && classify_type(lhs->type) == TypeClass::Pointer;
+        left_array || (lhs->type && classify_type(lhs->type) == TypeClass::Pointer);
     const bool right_pointer =
-        rhs->type && classify_type(rhs->type) == TypeClass::Pointer;
+        right_array || (rhs->type && classify_type(rhs->type) == TypeClass::Pointer);
     const bool left_nullptr = is_nullptr_literal(lhs);
     const bool right_nullptr = is_nullptr_literal(rhs);
     if (left_nullptr && right_nullptr) {
@@ -13656,15 +13797,26 @@ bool Lowerer::lower_pointer_comparison(const ExprPtr& expression,
                     "this pass");
     }
     // Stack order: lhs then rhs. A nullptr operand becomes a null pointer
-    // constant of the other operand's pointer type. Two pointer operands are
+    // constant of the other operand's pointer type. A plain array operand
+    // decays to the address of its first element. Two pointer operands are
     // compared as their 8-byte values; no conversion is required.
+    const TypePtr left_pointer_type = decayed_array_pointer_type(lhs->type);
+    const TypePtr right_pointer_type = decayed_array_pointer_type(rhs->type);
     if (left_nullptr) {
-        if (!emit_null_pointer_constant(rhs->type, lhs->location)) return false;
+        if (!emit_null_pointer_constant(right_pointer_type, lhs->location))
+            return false;
+    } else if (left_array) {
+        if (!emit_array_decay(lhs, left_pointer_type, lhs->location))
+            return false;
     } else if (!lower_expression(lhs)) {
         return false;
     }
     if (right_nullptr) {
-        if (!emit_null_pointer_constant(lhs->type, rhs->location)) return false;
+        if (!emit_null_pointer_constant(left_pointer_type, rhs->location))
+            return false;
+    } else if (right_array) {
+        if (!emit_array_decay(rhs, right_pointer_type, rhs->location))
+            return false;
     } else if (!lower_expression(rhs)) {
         return false;
     }
@@ -14758,7 +14910,9 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
                 }
                 continue;
             }
-            if (classify_type(expression->args[i]->type) == TypeClass::Array) {
+            if (classify_type(expression->args[i]->type) == TypeClass::Array &&
+                (!callee.params[i].type ||
+                 callee.params[i].type->kind != TypeKind::Pointer)) {
                 return fail(expression->args[i]->location,
                             "plain array values cannot be passed as function "
                             "arguments in the M0 RCIF lowering pass (no array ABI; "
@@ -14797,7 +14951,9 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
             }
             continue;
         }
-        if (classify_type(default_value->type) == TypeClass::Array) {
+        if (classify_type(default_value->type) == TypeClass::Array &&
+            (!callee.params[i].type ||
+             callee.params[i].type->kind != TypeKind::Pointer)) {
             return fail(default_value->location,
                         "plain array values cannot be used as default function "
                         "arguments in the M0 RCIF lowering pass (no array ABI; "

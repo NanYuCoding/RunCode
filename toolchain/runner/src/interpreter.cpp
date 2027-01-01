@@ -80,6 +80,19 @@ bool is_class_object_array_type(const TypePtr& type) {
            type->element->kind == TypeKind::Class;
 }
 
+// RC-TYP-02: the pointer type produced by decaying a plain fixed array
+// (`T[N]` -> `T*`). A const array decays to a pointer to const T. Nominal
+// arrays are aggregate value types and do not decay.
+TypePtr decayed_array_pointer_type(TypePtr type) {
+    if (!type || type->kind != TypeKind::Array || !type->element) return type;
+    TypePtr element = type->element;
+    if (type->is_const && !element->is_const) {
+        element = std::make_shared<Type>(*element);
+        element->is_const = true;
+    }
+    return makePointer(element);
+}
+
 // M1D-B3: the field/element index selected by initializer element i. The
 // checker fills InitDesignator::target_index for positional and designated
 // elements alike; hand-built Programs without designator metadata keep the
@@ -525,6 +538,14 @@ struct Interpreter::Impl {
     }
 
     Value convert(Value value, TypePtr to);
+    // RC-TYP-02: in-place array-to-pointer decay for an operand value. Kept
+    // out of eval_binary's frame so the recursive interpreter's stack use
+    // stays unchanged for non-array programs.
+    void decay_array_operand(Value& value);
+    // RC-TYP-02: convert an array-valued ternary branch to the checker's
+    // pointer result type. Out-of-line so eval's stack frame stays at its
+    // pre-decay size for the recursive interpreter.
+    void decay_array_result(Value& value, const TypePtr& target);
     Value init_value(TypePtr type, const ExprPtr& init);
     Value eval(const ExprPtr& expr);
     LValue eval_lvalue(const ExprPtr& expr);
@@ -532,6 +553,10 @@ struct Interpreter::Impl {
     Value eval_call(const ExprPtr& expr);
     Value eval_binary(const ExprPtr& expr);
     Value eval_unary(const ExprPtr& expr);
+    // RC-TYP-02 / 04: ternary evaluation with array-branch decay. Out-of-line
+    // so eval()'s stack frame keeps its pre-decay size (deep recursion stack
+    // budget).
+    Value eval_ternary(const ExprPtr& expr);
     Value eval_assign(const ExprPtr& expr, LValue* target_out = nullptr);
     Value eval_index(const ExprPtr& expr);
     Value eval_member(const ExprPtr& expr);
@@ -1045,6 +1070,16 @@ Value Interpreter::Impl::convert(Value value, TypePtr to) {
     }
 
     if (to->kind == TypeKind::Pointer) {
+        if (value.kind == ValueKind::Array) {
+            // RC-TYP-02 array-to-pointer decay: the pointer names element 0 of
+            // the array storage. The storage stays shared with the array
+            // object, so writes through the pointer are observable there.
+            if (!value.array) {
+                fail("E_RUNTIME_CONVERT",
+                     "array decay requires array storage");
+            }
+            return make_pointer_to_element(to, value.array, 0);
+        }
         if (value.kind == ValueKind::Null) {
             Value result = value;
             result.type = to;
@@ -1081,6 +1116,21 @@ Value Interpreter::Impl::convert(Value value, TypePtr to) {
     }
 
     return value;
+}
+
+void Interpreter::Impl::decay_array_operand(Value& value) {
+    if (value.kind == ValueKind::Array && value.type &&
+        value.type->kind == TypeKind::Array && value.type->element) {
+        value = convert(std::move(value), decayed_array_pointer_type(value.type));
+    }
+}
+
+void Interpreter::Impl::decay_array_result(Value& value, const TypePtr& target) {
+    if (value.kind == ValueKind::Array && target &&
+        target->kind == TypeKind::Pointer && value.type &&
+        value.type->kind == TypeKind::Array) {
+        value = convert(std::move(value), target);
+    }
 }
 
 Value Interpreter::Impl::convert_argument(Value value, const TypePtr& param_type) {
@@ -3816,12 +3866,8 @@ Value Interpreter::Impl::eval(const ExprPtr& expr) {
         return eval_binary(expr);
     case ExprKind::Assign:
         return eval_assign(expr);
-    case ExprKind::Ternary: {
-        Value condition = eval(expr->lhs);
-        if (!is_bool(condition.type)) fail("E_RUNTIME_CONDITION", "ternary condition is not bool");
-        return eval_scoped_expression(condition.integer != 0 ? expr->rhs
-                                                             : expr->third);
-    }
+    case ExprKind::Ternary:
+        return eval_ternary(expr);
     case ExprKind::Call: {
         Value value = eval_call(expr);
         if (value.kind == ValueKind::Reference) return read_cell(value.cell);
@@ -3885,6 +3931,19 @@ Value Interpreter::Impl::eval_unary(const ExprPtr& expr) {
     return make_int(type, value);
 }
 
+Value Interpreter::Impl::eval_ternary(const ExprPtr& expr) {
+    Value condition = eval(expr->lhs);
+    if (!is_bool(condition.type)) {
+        fail("E_RUNTIME_CONDITION", "ternary condition is not bool");
+    }
+    condition = eval_scoped_expression(condition.integer != 0 ? expr->rhs
+                                                              : expr->third);
+    // RC-TYP-02 / 04 conditional-operator rules: an array branch decays to the
+    // checker-resolved pointer result type.
+    decay_array_result(condition, expr->type);
+    return condition;
+}
+
 Value Interpreter::Impl::eval_binary(const ExprPtr& expr) {
     if (expr->op == "&&" || expr->op == "||") {
         Value left = eval(expr->lhs);
@@ -3905,6 +3964,9 @@ Value Interpreter::Impl::eval_binary(const ExprPtr& expr) {
     Value right = eval(expr->rhs);
 
     if (expr->op == "==" || expr->op == "!=") {
+        // RC-TYP-02: array equality operands decay to element pointers.
+        decay_array_operand(left);
+        decay_array_operand(right);
         if (is_numeric(left.type) && is_numeric(right.type)) {
             TypePtr common = common_type(left.type, right.type);
             left = convert(left, common);

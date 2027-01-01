@@ -1,0 +1,11 @@
+struct S { int x; int y; }
+int sum(S[2] a) { return a[0].x + a[1].y; }
+int main() {
+    S[2] arr = { {1, 2}, {3, 4} };
+    S* p = arr;
+    p[1].y = 10;
+    if (p != arr) { return 1; }
+    S* q = &arr[0];
+    if (q != p) { return 2; }
+    return sum(arr) + p[0].x + q[1].y;
+}

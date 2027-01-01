@@ -1,0 +1,21 @@
+class C {
+    int v;
+    public {
+        C() : v(2) { }
+        int get() const { return v; }
+        void set(int x) { v = x; }
+    }
+}
+class H {
+    public {
+        int total;
+        H(C[2] a) : total(a[0].get() + a[1].get()) { }
+        int sum(C[2] a) { return a[0].get() + a[1].get(); }
+        int bump(C[2] a) { a[1].set(7); return a[1].get(); }
+    }
+}
+int main() {
+    C[2] arr;
+    H h(arr);
+    return h.total + h.sum(arr) + h.bump(arr);
+}

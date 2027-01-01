@@ -16,7 +16,8 @@
 // pointer, class and class-array fields, return-local implicit move, returning
 // parameters by copy, heap new with move, moved-from destructor safety, the
 // preserved virtual class id, and the still-rejected move-assignment operator,
-// = delete / = default, class-array parameters/returns, class-typed struct
+// = delete / = default, class-array rvalue-reference parameters and
+// class-array returns, class-typed struct
 // fields and global class initialization from a return temporary.
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/d37_verifier.hpp"

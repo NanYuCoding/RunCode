@@ -28,10 +28,10 @@ M1A-SCOPE	invalid_operator.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
 M1A-SCOPE	invalid_template.rc	compile-error	E_PARSE_UNSUPPORTED_TEMPLATE
 M1A-SCOPE	invalid_new.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
 M1A-SCOPE	invalid_delete.rc	compile-error	E_SEMA_DELETE_TYPE
-M1A-SCOPE	invalid_class_param.rc	compile-error	E_SEMA_CLASS_PARAM
+M1A-SCOPE	invalid_class_param.rc	compile-error	E_SEMA_PARAM_ARRAY
 M1A-SCOPE	invalid_class_return.rc	compile-error	E_SEMA_CLASS_RETURN
 M1A-SCOPE	invalid_class_global.rc	compile-error	E_SEMA_CLASS_INIT
-M1A-SCOPE	invalid_class_field.rc	compile-error	E_SEMA_CLASS_PARAM
+M1A-SCOPE	invalid_class_field.rc	compile-error	E_SEMA_PARAM_ARRAY
 M1A-SCOPE	invalid_class_copy.rc	compile-error	E_SEMA_CLASS_INIT
 M1A-SCOPE	invalid_class_assign.rc	compile-error	E_SEMA_CLASS_ASSIGN
 RC-CLS-02	invalid_private_field.rc	compile-error	E_SEMA_ACCESS

@@ -1,0 +1,6 @@
+// expected: E_SEMA_FUNCTION_RETURN_ARRAY
+int[2] f() {
+    int[2] a = {1, 2};
+    return a;
+}
+int main() { return 0; }

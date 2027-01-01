@@ -624,16 +624,17 @@ int run_unit_cases() {
          "class C { int x; } int main() { C c; C* p = c; return 0; }",
          false, 0, "E_SEMA_INITIALIZER_TYPE"},
         {"m1c_class_object_by_value_param",
-         "class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; }",
-         false, 0, "E_SEMA_CLASS_PARAM"},
+         "class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; }",
+         false, 0, "E_SEMA_PARAM_ARRAY"},
         {"m1c_class_object_by_value_return",
          "class C { int x; } C[2] f() { return 0; } int main() { return 0; }",
          false, 0, "E_SEMA_CLASS_RETURN"},
         // M1D-B2b accepts class-array fields inside structs now; the former
-        // class-field rejection stays as a class-array parameter rejection.
+        // class-field rejection stays as a class-array rvalue-reference
+        // parameter rejection.
         {"m1c_class_object_by_value_array_param",
-         "class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; }",
-         false, 0, "E_SEMA_CLASS_PARAM"},
+         "class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; }",
+         false, 0, "E_SEMA_PARAM_ARRAY"},
         {"m1c_class_object_global_copy_init",
          "class C { int x; } C g = { }; int main() { return 0; }",
          false, 0, "E_SEMA_CLASS_INIT"},

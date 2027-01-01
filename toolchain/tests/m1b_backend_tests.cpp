@@ -934,16 +934,17 @@ int main(int argc, char** argv) {
          "int main() { C c(1); return 0; }",
          "E_SEMA_ASSIGN_CONST"},
         {"m1b_class_param",
-         "class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; }",
-         "E_SEMA_CLASS_PARAM"},
+         "class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; }",
+         "E_SEMA_PARAM_ARRAY"},
         {"m1b_class_return",
          "class C { int x; } C[2] f() { return 0; } int main() { return 0; }",
          "E_SEMA_CLASS_RETURN"},
         // M1D-B2b accepts class-array fields inside structs now; the former
-        // class-field rejection stays as a class-array parameter rejection.
+        // class-field rejection stays as a class-array rvalue-reference
+        // parameter rejection.
         {"m1b_class_array_param",
-         "class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; }",
-         "E_SEMA_CLASS_PARAM"},
+         "class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; }",
+         "E_SEMA_PARAM_ARRAY"},
         // M1D-B2b accepts default-constructed class array globals; copy
         // initialization of a class array remains rejected.
         {"m1b_class_global_array",
