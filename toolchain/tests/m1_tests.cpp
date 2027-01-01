@@ -533,7 +533,7 @@ int run_unit_cases() {
          "class C { int x; } struct S { C[2] c; } int main() { return 0; }", false, 0,
          "E_SEMA_CLASS_FIELD"},
         {"class_struct_field_rejected",
-         "class C { int x; } struct S { C c; } int main() { return 0; }", false, 0,
+         "class C { int x; } struct S { C[2] c; } int main() { return 0; }", false, 0,
          "E_SEMA_CLASS_FIELD"},
         {"class_method_param_rejected",
          "class C { int x; } class D { public { void f(C[2] a) { } } } "

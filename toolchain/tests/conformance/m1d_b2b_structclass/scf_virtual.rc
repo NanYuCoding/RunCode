@@ -1,0 +1,26 @@
+class B {
+    public {
+        B() { print(10); }
+        virtual int id() const { return 1; }
+        virtual ~B() { print(20); }
+    }
+}
+class E : B {
+    public {
+        E() { print(11); }
+        int id() const { return 2; }
+        ~E() { print(21); }
+    }
+}
+struct S { B b; int y; }
+int main() {
+    S s;
+    print(s.b.id() + s.y);
+    B b;
+    S t = { b, 3 };
+    print(t.b.id() + t.y);
+    S* p = new S[2];
+    print(p[1].b.id());
+    delete p;
+    return 0;
+}

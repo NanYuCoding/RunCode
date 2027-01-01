@@ -291,6 +291,17 @@ struct Expr {
     bool class_assign_rvalue = false;
     bool class_assign_source_const = false;
     bool class_assign_moving = false;
+
+    // M1D-B2b: source classification for a struct copy/copy-assignment and for
+    // a class-typed field value supplied to a struct initializer. The checker
+    // records whether the source is an rvalue (a call result, an implicit
+    // return-move local, a temporary) and whether it is const, so the AST
+    // interpreter and every lowering path select the same nested class
+    // copy/move constructors and assignment operators. `value_copy_source_checked`
+    // distinguishes "source is a const lvalue" from "not analyzed yet".
+    bool value_copy_source_checked = false;
+    bool value_copy_source_const = false;
+    bool value_copy_source_rvalue = false;
 };
 
 using ExprPtr = std::shared_ptr<Expr>;

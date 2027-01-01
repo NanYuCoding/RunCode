@@ -1,0 +1,4 @@
+// expected: E_SEMA_CLASS_FIELD
+class C { int x; }
+struct S { C[2] a; }
+int main() { return 0; }

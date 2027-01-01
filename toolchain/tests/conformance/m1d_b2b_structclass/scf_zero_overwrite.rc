@@ -1,0 +1,24 @@
+int defaults = 0;
+int copies = 0;
+class C {
+    int x;
+    public {
+        C() : x(1) { defaults = defaults + 1; }
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 1) { copies = copies + 1; }
+        int get() const { return x; }
+    }
+}
+struct S { C c; int y; }
+int main() {
+    C v(5);
+    defaults = 0;
+    copies = 0;
+    S s = { v, 2 };
+    print(defaults);
+    print(copies);
+    S t;
+    print(defaults);
+    print(t.c.get());
+    return 0;
+}

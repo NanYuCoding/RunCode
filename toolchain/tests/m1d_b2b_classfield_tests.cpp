@@ -840,7 +840,7 @@ int main(int argc, char** argv) {
          R"RC(class C { int x; } struct S { C[2] c; } int main() { return 0; })RC",
          "E_SEMA_CLASS_FIELD"},
         {"m1dcf_struct_class_field_rejected",
-         R"RC(class C { int x; } struct S { C c; } int main() { return 0; })RC",
+         R"RC(class C { int x; } struct S { C[2] c; } int main() { return 0; })RC",
          "E_SEMA_CLASS_FIELD"},
         // Class objects by value in parameters and returns remain outside the
         // slice.

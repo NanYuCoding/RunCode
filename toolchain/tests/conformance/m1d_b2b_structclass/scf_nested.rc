@@ -1,0 +1,20 @@
+class C {
+    int x;
+    public {
+        C() : x(1) { print(10); }
+        C(int v) : x(v) { print(11); }
+        C(const C& o) : x(o.x + 5) { print(12); }
+        ~C() { print(13); }
+        int get() const { return x; }
+    }
+}
+struct Inner { C c; int n; }
+struct Outer { Inner in; int z; }
+int main() {
+    C v(2);
+    Outer o = { { v, 3 }, 4 };
+    print(o.in.c.get() + o.in.n + o.z);
+    Outer q = o;
+    print(q.in.c.get() + q.in.n + q.z);
+    return 0;
+}

@@ -1,0 +1,4 @@
+// expected: E_SEMA_ASSIGN_CONST
+class C { int x; }
+struct S { const C c; int y; }
+int main() { C v; S a = { v, 1 }; S b = { v, 2 }; a = b; return 0; }

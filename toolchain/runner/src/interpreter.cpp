@@ -369,6 +369,9 @@ struct Interpreter::Impl {
         // Most-derived destructor first, then each base destructor.
         std::vector<FunctionDeclPtr> destructors;
         std::string class_name;
+        // M1D-B2b: struct/array-of-struct object whose class-typed subobjects
+        // are destroyed recursively instead of a single class chain.
+        TypePtr value_type;
     };
     struct ConstructionContext {
         const Cell* object = nullptr;
@@ -575,6 +578,46 @@ struct Interpreter::Impl {
     void copy_class_value(const Value& source, Value& target,
                           const TypePtr& type, bool constructing,
                           bool source_const, bool moving = false);
+    // M1D-B2b: class-typed struct fields and implicit struct lifetime. A
+    // struct that stores class objects by value constructs/destroys/copies
+    // those class subobjects recursively; structs themselves have no user
+    // special members.
+    bool type_contains_class_value(const TypePtr& type) const;
+    bool type_needs_destruction(const TypePtr& type) const;
+    void default_construct_cell_value(const std::shared_ptr<Cell>& cell,
+                                      const TypePtr& type);
+    void destroy_struct_value(Value& value, const TypePtr& type);
+    void copy_struct_value(const Value& source, Value& target,
+                           const TypePtr& type, bool constructing,
+                           bool source_const, bool source_rvalue, bool moving);
+    void assign_struct_value(const Value& source, Value& target,
+                             const TypePtr& type, bool source_const,
+                             bool source_rvalue, bool moving);
+    void construct_class_field_value(const std::shared_ptr<Cell>& target,
+                                     const Field& field,
+                                     const ExprPtr& source);
+    // In-place struct/array initialization used by struct locals, globals,
+    // aggregate initializers, class fields and struct parameters. The target
+    // cell already holds a default_value of `type` (zero scalar fields, class
+    // fields present as empty class cells); class fields are constructed
+    // exactly once (default, copy or move) without a zero-blob overwrite.
+    void init_struct_into_cell(const std::shared_ptr<Cell>& cell,
+                               const TypePtr& type, const ExprPtr& init);
+    void init_array_into_cell(const std::shared_ptr<Cell>& cell,
+                              const TypePtr& type, const ExprPtr& init);
+    void struct_source_annotations(const ExprPtr& source, bool* source_const,
+                                   bool* source_rvalue) const;
+    // Convert an already evaluated argument to a by-value parameter type. A
+    // struct that stores class objects by value is kept as the real source
+    // object so call_user_function can copy/move-construct the parameter (no
+    // raw aggregate clone); every other type follows the ordinary conversion.
+    Value convert_argument(Value value, const TypePtr& param_type);
+    std::shared_ptr<Cell> bind_struct_parameter(const Param& param,
+                                                const Value& arg,
+                                                bool source_const,
+                                                bool source_rvalue);
+    Value make_struct_return_value(const StmtPtr& stmt);
+    Value materialize_struct_temporary(Value result, const TypePtr& type);
     std::shared_ptr<Cell> object_cell_from_this() const;
     std::shared_ptr<Cell> construct_class_object(const VariableDeclPtr& variable,
                                                  bool register_destructor = true);
@@ -596,7 +639,9 @@ struct Interpreter::Impl {
                              const std::vector<std::shared_ptr<Cell>>& arg_cells,
                              const std::shared_ptr<Cell>& this_cell = nullptr,
                              const std::vector<FunctionDeclPtr>& class_copy_ctors = {},
-                             const std::vector<unsigned char>& class_source_const = {});
+                             const std::vector<unsigned char>& class_source_const = {},
+                             const std::vector<unsigned char>& struct_source_const = {},
+                             const std::vector<unsigned char>& struct_source_rvalue = {});
     // M1D-B2b: materialize a by-value class call result as a caller-owned
     // temporary registered in the current scope. The returned Value is the raw
     // aggregate value; the hidden cell owns the temporary object whose
@@ -997,11 +1042,50 @@ Value Interpreter::Impl::convert(Value value, TypePtr to) {
     return value;
 }
 
+Value Interpreter::Impl::convert_argument(Value value, const TypePtr& param_type) {
+    if (param_type && param_type->kind == TypeKind::Struct &&
+        type_contains_class_value(param_type)) {
+        // The callee parameter is copy/move-constructed from the real source
+        // object by call_user_function (no raw aggregate clone here).
+        return value;
+    }
+    return convert(std::move(value), param_type);
+}
+
 Value Interpreter::Impl::init_value(TypePtr type, const ExprPtr& init) {
-    if (!init) return default_value(type);
+    if (!init) {
+        Value value = default_value(type);
+        if (type && type->kind != TypeKind::Class &&
+            type_contains_class_value(type)) {
+            auto cell = make_cell(value);
+            default_construct_cell_value(cell, type);
+            return cell->value;
+        }
+        return value;
+    }
 
     if (type && type->kind == TypeKind::Class) {
         fail("E_RUNTIME_INIT", "class objects cannot be initialized from an expression");
+    }
+
+    // M1D-B2b: struct/array values that store class objects by value are
+    // constructed in place: supplied class fields copy/move-construct, omitted
+    // ones default-construct, and no default constructor is followed by an
+    // overwrite.
+    if (type && type->kind == TypeKind::Struct &&
+        type_contains_class_value(type)) {
+        auto cell = make_cell(default_value(type));
+        init_struct_into_cell(cell, type, init);
+        return cell->value;
+    }
+    if (type && type->kind == TypeKind::Array && type->element &&
+        type->element->kind != TypeKind::Class &&
+        type_contains_class_value(type->element) &&
+        (init->kind == ExprKind::InitList ||
+         (init->kind == ExprKind::NullLiteral && init->null_value))) {
+        auto cell = make_cell(default_value(type));
+        init_array_into_cell(cell, type, init);
+        return cell->value;
     }
 
     if (init->kind == ExprKind::InitList) {
@@ -1292,8 +1376,601 @@ void Interpreter::Impl::copy_class_value(const Value& source, Value& target,
             }
             continue;
         }
+        // M1D-B2b: a struct field that stores class objects by value is
+        // copied/assigned recursively (its class fields use their own copy,
+        // move and assignment operators).
+        if (fields[i].type && type_contains_class_value(fields[i].type)) {
+            const bool struct_source_const =
+                source_const || fields[i].type->is_const ||
+                fields[i].is_const;
+            const bool struct_moving = moving && !struct_source_const;
+            copy_struct_value(source.fields[i]->value,
+                              target.fields[i]->value, fields[i].type,
+                              constructing, struct_source_const, struct_moving,
+                              struct_moving);
+            continue;
+        }
         target.fields[i] = make_cell(clone(source.fields[i]->value));
     }
+}
+
+bool Interpreter::Impl::type_contains_class_value(const TypePtr& type) const {
+    if (!type) return false;
+    switch (type->kind) {
+    case TypeKind::Class:
+        return true;
+    case TypeKind::Array:
+        return type_contains_class_value(type->element);
+    case TypeKind::Nominal:
+        return type->element && type_contains_class_value(type->element);
+    case TypeKind::Struct: {
+        auto it = structs_.find(type->name);
+        if (it == structs_.end() || !it->second) return false;
+        for (const Field& field : it->second->fields) {
+            if (type_contains_class_value(field.type)) return true;
+        }
+        return false;
+    }
+    default:
+        return false;
+    }
+}
+
+bool Interpreter::Impl::type_needs_destruction(const TypePtr& type) const {
+    if (!type) return false;
+    switch (type->kind) {
+    case TypeKind::Class:
+        return class_needs_destruction(type->name);
+    case TypeKind::Array:
+        return type_needs_destruction(type->element);
+    case TypeKind::Nominal:
+        return type->element && type_needs_destruction(type->element);
+    case TypeKind::Struct: {
+        auto it = structs_.find(type->name);
+        if (it == structs_.end() || !it->second) return false;
+        for (const Field& field : it->second->fields) {
+            if (type_needs_destruction(field.type)) return true;
+        }
+        return false;
+    }
+    default:
+        return false;
+    }
+}
+
+void Interpreter::Impl::default_construct_cell_value(
+    const std::shared_ptr<Cell>& cell, const TypePtr& type) {
+    if (!cell || !type) return;
+    if (type->kind == TypeKind::Class) {
+        auto class_it = classes_.find(type->name);
+        if (class_it == classes_.end() || !class_it->second) {
+            fail("E_RUNTIME_CONSTRUCT",
+                 "unknown class type '" + type->name +
+                     "' during struct default construction");
+        }
+        Value this_value = make_pointer_to(
+            makePointer(makeClassType(type->name)), cell);
+        auto this_cell = make_cell(this_value);
+        call_default_constructor(class_it->second, this_cell, type->name);
+        return;
+    }
+    if (type->kind == TypeKind::Array) {
+        if (cell->value.kind != ValueKind::Array || !cell->value.array) {
+            fail("E_RUNTIME_CONSTRUCT",
+                 "array field has no array storage during default "
+                 "construction");
+        }
+        for (const std::shared_ptr<Cell>& element :
+             cell->value.array->elements) {
+            if (type_contains_class_value(type->element)) {
+                default_construct_cell_value(element, type->element);
+            }
+        }
+        return;
+    }
+    if (type->kind == TypeKind::Nominal) {
+        default_construct_cell_value(cell, type->element);
+        return;
+    }
+    if (type->kind != TypeKind::Struct) return;
+    auto struct_it = structs_.find(type->name);
+    if (struct_it == structs_.end() || !struct_it->second) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "unknown struct type '" + type->name +
+                 "' during default construction");
+    }
+    const std::vector<Field>& fields = struct_it->second->fields;
+    if (cell->value.kind != ValueKind::Struct ||
+        cell->value.fields.size() != fields.size()) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "struct '" + type->name +
+                 "' has no field storage during default construction");
+    }
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        if (fields[i].type && type_contains_class_value(fields[i].type)) {
+            default_construct_cell_value(cell->value.fields[i],
+                                         fields[i].type);
+        }
+    }
+}
+
+void Interpreter::Impl::destroy_struct_value(Value& value,
+                                             const TypePtr& type) {
+    if (!type) return;
+    if (type->kind == TypeKind::Array) {
+        if (value.kind != ValueKind::Array || !value.array) return;
+        for (auto it = value.array->elements.rbegin();
+             it != value.array->elements.rend(); ++it) {
+            if (type->element && type->element->kind == TypeKind::Class) {
+                auto class_it = classes_.find(type->element->name);
+                if (class_it != classes_.end() && class_it->second) {
+                    destroy_class_object(class_it->second, *it);
+                }
+            } else if (type_contains_class_value(type->element)) {
+                destroy_struct_value((*it)->value, type->element);
+            }
+        }
+        return;
+    }
+    if (type->kind != TypeKind::Struct) return;
+    auto struct_it = structs_.find(type->name);
+    if (struct_it == structs_.end() || !struct_it->second) return;
+    if (value.kind != ValueKind::Struct) return;
+    const std::vector<Field>& fields = struct_it->second->fields;
+    for (std::size_t index = fields.size(); index > 0; --index) {
+        const std::size_t i = index - 1;
+        if (i >= value.fields.size()) continue;
+        const Field& field = fields[i];
+        if (!field.type) continue;
+        if (field.type->kind == TypeKind::Class) {
+            auto class_it = classes_.find(field.type->name);
+            if (class_it != classes_.end() && class_it->second) {
+                destroy_class_object(class_it->second, value.fields[i]);
+            }
+            continue;
+        }
+        if (type_contains_class_value(field.type)) {
+            destroy_struct_value(value.fields[i]->value, field.type);
+        }
+    }
+}
+
+void Interpreter::Impl::copy_struct_value(const Value& source, Value& target,
+                                          const TypePtr& type,
+                                          bool constructing, bool source_const,
+                                          bool source_rvalue, bool moving) {
+    if (!type) return;
+    if (type->kind == TypeKind::Array) {
+        if (source.kind != ValueKind::Array || !source.array ||
+            target.kind != ValueKind::Array || !target.array) {
+            fail("E_RUNTIME_ASSIGN", "struct array copy has no array storage");
+        }
+        const bool element_const =
+            source_const || (type->element && type->element->is_const);
+        const std::size_t count =
+            std::min(source.array->elements.size(),
+                     target.array->elements.size());
+        for (std::size_t i = 0; i < count; ++i) {
+            if (type->element && type->element->kind == TypeKind::Class) {
+                fail("E_RUNTIME_ASSIGN",
+                     "class-array fields are not supported in structs");
+            }
+            if (type_contains_class_value(type->element)) {
+                copy_struct_value(source.array->elements[i]->value,
+                                  target.array->elements[i]->value,
+                                  type->element, constructing, element_const,
+                                  source_rvalue, moving && !element_const);
+            } else if (constructing) {
+                target.array->elements[i] = make_cell(
+                    clone(source.array->elements[i]->value));
+            } else {
+                write_cell(target.array->elements[i],
+                           clone(source.array->elements[i]->value));
+            }
+        }
+        return;
+    }
+    if (type->kind == TypeKind::Nominal) {
+        copy_struct_value(source, target, type->element, constructing,
+                          source_const, source_rvalue, moving);
+        return;
+    }
+    if (type->kind != TypeKind::Struct) return;
+    auto struct_it = structs_.find(type->name);
+    if (struct_it == structs_.end() || !struct_it->second) {
+        fail("E_RUNTIME_ASSIGN",
+             "unknown struct type '" + type->name + "' during copy");
+    }
+    if (source.kind != ValueKind::Struct || target.kind != ValueKind::Struct) {
+        fail("E_RUNTIME_ASSIGN", "struct copy source/target is not a struct");
+    }
+    const std::vector<Field>& fields = struct_it->second->fields;
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        if (i >= source.fields.size() || i >= target.fields.size()) {
+            fail("E_RUNTIME_ASSIGN",
+                 "struct copy source or target is missing a field");
+        }
+        const Field& field = fields[i];
+        if (!field.type) continue;
+        const bool field_source_const =
+            source_const || field.type->is_const || field.is_const;
+        const bool field_moving = moving && !field_source_const;
+        if (field.type->kind == TypeKind::Class) {
+            auto field_class_it = classes_.find(field.type->name);
+            if (field_class_it == classes_.end() ||
+                !field_class_it->second) {
+                fail("E_RUNTIME_ASSIGN",
+                     "unknown class type '" + field.type->name +
+                         "' for struct field '" + field.name + "'");
+            }
+            if (constructing) {
+                FunctionDeclPtr selected;
+                if (field_moving) {
+                    selected = field.move_ctor;
+                } else if (moving) {
+                    selected = field.const_move_ctor;
+                    if (!selected) selected = field.const_copy_ctor;
+                } else {
+                    selected = field_source_const ? field.const_copy_ctor
+                                                  : field.copy_ctor;
+                }
+                const bool has_user_copy = field.copy_ctor ||
+                                           field.const_copy_ctor;
+                if (selected) {
+                    Value this_value = make_pointer_to(
+                        makePointer(makeClassType(field.type->name)),
+                        target.fields[i]);
+                    auto this_cell = make_cell(this_value);
+                    std::vector<Value> args(1, source.fields[i]->value);
+                    std::vector<std::shared_ptr<Cell>> arg_cells(
+                        1, source.fields[i]);
+                    call_user_function(selected, args, arg_cells, this_cell);
+                    continue;
+                }
+                if (has_user_copy && !field_moving) {
+                    fail("E_RUNTIME_CONSTRUCT",
+                         "class field '" + field.name +
+                             "' has no usable copy constructor for this "
+                             "struct copy construction");
+                }
+                copy_class_value(source.fields[i]->value,
+                                 target.fields[i]->value, field.type, true,
+                                 field_source_const, field_moving);
+                continue;
+            }
+            FunctionDeclPtr assignment_op;
+            bool has_user_assignment = false;
+            if (field_moving) {
+                assignment_op = field.move_assign;
+                has_user_assignment = field.has_move_assign;
+            } else {
+                assignment_op = field_source_const
+                                    ? field.const_copy_assign
+                                    : field.copy_assign;
+                has_user_assignment = field.has_copy_assign;
+            }
+            if (assignment_op) {
+                if (assignment_op->is_deleted) {
+                    fail("E_RUNTIME_ASSIGN",
+                         "use of deleted assignment operator of class '" +
+                             field.type->name + "' for struct field '" +
+                             field.name + "'");
+                }
+                Value this_value = make_pointer_to(
+                    makePointer(makeClassType(field.type->name)),
+                    target.fields[i]);
+                auto this_cell = make_cell(this_value);
+                std::vector<Value> args(1, source.fields[i]->value);
+                std::vector<std::shared_ptr<Cell>> arg_cells(
+                    1, source.fields[i]);
+                call_user_function(assignment_op, args, arg_cells, this_cell);
+                continue;
+            }
+            if (has_user_assignment) {
+                fail("E_RUNTIME_ASSIGN",
+                     "class field '" + field.name +
+                         "' has no usable assignment operator for this "
+                         "struct assignment");
+            }
+            copy_class_value(source.fields[i]->value,
+                             target.fields[i]->value, field.type, false,
+                             field_source_const, field_moving);
+            continue;
+        }
+        if (type_contains_class_value(field.type)) {
+            copy_struct_value(source.fields[i]->value,
+                              target.fields[i]->value, field.type,
+                              constructing, field_source_const, source_rvalue,
+                              field_moving);
+            continue;
+        }
+        if (constructing) {
+            target.fields[i] =
+                make_cell(clone(source.fields[i]->value));
+        } else {
+            write_cell(target.fields[i],
+                       clone(source.fields[i]->value));
+        }
+    }
+}
+
+void Interpreter::Impl::assign_struct_value(const Value& source, Value& target,
+                                            const TypePtr& type,
+                                            bool source_const,
+                                            bool source_rvalue,
+                                            bool moving) {
+    copy_struct_value(source, target, type, false, source_const, source_rvalue,
+                      moving);
+}
+
+void Interpreter::Impl::struct_source_annotations(const ExprPtr& source,
+                                                  bool* source_const,
+                                                  bool* source_rvalue) const {
+    if (source_const) *source_const = false;
+    if (source_rvalue) *source_rvalue = false;
+    if (!source) return;
+    if (source->value_copy_source_checked) {
+        if (source_const) *source_const = source->value_copy_source_const;
+        if (source_rvalue) *source_rvalue = source->value_copy_source_rvalue;
+        return;
+    }
+    if (source_const) {
+        *source_const = source->type && source->type->is_const;
+    }
+    if (source_rvalue) {
+        *source_rvalue = !is_lvalue_expr(source);
+    }
+}
+
+void Interpreter::Impl::construct_class_field_value(
+    const std::shared_ptr<Cell>& target, const Field& field,
+    const ExprPtr& source) {
+    if (!field.type || field.type->kind != TypeKind::Class) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "class field '" + field.name + "' has no class type");
+    }
+    if (!source) {
+        default_construct_cell_value(target, field.type);
+        return;
+    }
+    bool source_const = false;
+    bool source_rvalue = false;
+    struct_source_annotations(source, &source_const, &source_rvalue);
+    const bool field_source_const =
+        source_const || field.type->is_const || field.is_const;
+    const bool moving = source_rvalue && !field_source_const;
+    Value source_value;
+    std::shared_ptr<Cell> source_cell;
+    if (is_lvalue_expr(source)) {
+        LValue lvalue = eval_lvalue(source);
+        source_cell = lvalue.cell;
+        if (!source_cell) {
+            fail("E_RUNTIME_CONSTRUCT",
+                 "class field initializer source has no storage");
+        }
+        source_value = read_cell(source_cell);
+    } else {
+        source_value = eval(source);
+        source_cell = make_cell(source_value);
+    }
+    FunctionDeclPtr selected;
+    if (moving) {
+        selected = field.move_ctor;
+    } else if (source_rvalue) {
+        selected = field.const_move_ctor;
+        if (!selected) selected = field.const_copy_ctor;
+    } else {
+        selected = field_source_const ? field.const_copy_ctor
+                                      : field.copy_ctor;
+    }
+    const bool has_user_copy =
+        field.copy_ctor || field.const_copy_ctor;
+    if (selected) {
+        Value this_value = make_pointer_to(
+            makePointer(makeClassType(field.type->name)), target);
+        auto this_cell = make_cell(this_value);
+        std::vector<Value> args(1, source_value);
+        std::vector<std::shared_ptr<Cell>> arg_cells(1, source_cell);
+        call_user_function(selected, args, arg_cells, this_cell);
+        return;
+    }
+    if (has_user_copy && !moving) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "class field '" + field.name +
+                 "' has no usable copy constructor for this initializer");
+    }
+    copy_class_value(source_value, target->value, field.type, true,
+                     field_source_const, moving);
+}
+
+void Interpreter::Impl::init_struct_into_cell(const std::shared_ptr<Cell>& cell,
+                                              const TypePtr& type,
+                                              const ExprPtr& init) {
+    if (!cell || !type || type->kind != TypeKind::Struct) {
+        fail("E_RUNTIME_INIT", "struct initialization requires a struct cell");
+    }
+    auto struct_it = structs_.find(type->name);
+    if (struct_it == structs_.end() || !struct_it->second) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "unknown struct type '" + type->name + "'");
+    }
+    const std::vector<Field>& fields = struct_it->second->fields;
+    if (cell->value.kind != ValueKind::Struct) {
+        write_cell(cell, default_value(type));
+    }
+    if (cell->value.fields.size() < fields.size()) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "struct '" + type->name + "' has no field storage");
+    }
+    if (!init) {
+        default_construct_cell_value(cell, type);
+        return;
+    }
+    if (init->kind == ExprKind::InitList) {
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            const Field& field = fields[i];
+            const ExprPtr& arg =
+                i < init->args.size() ? init->args[i] : nullptr;
+            const std::shared_ptr<Cell>& field_cell = cell->value.fields[i];
+            if (field.type && field.type->kind == TypeKind::Class) {
+                if (arg) {
+                    construct_class_field_value(field_cell, field, arg);
+                } else {
+                    default_construct_cell_value(field_cell, field.type);
+                }
+                continue;
+            }
+            if (field.type && type_contains_class_value(field.type)) {
+                if (!arg) {
+                    default_construct_cell_value(field_cell, field.type);
+                } else if (field.type->kind == TypeKind::Struct) {
+                    init_struct_into_cell(field_cell, field.type, arg);
+                } else if (field.type->kind == TypeKind::Array) {
+                    init_array_into_cell(field_cell, field.type, arg);
+                } else {
+                    default_construct_cell_value(field_cell, field.type);
+                }
+                continue;
+            }
+            if (arg) {
+                Value value = init_value(field.type, arg);
+                write_cell(field_cell, value);
+            }
+        }
+        return;
+    }
+    if (init->kind == ExprKind::NullLiteral && init->null_value) {
+        default_construct_cell_value(cell, type);
+        return;
+    }
+    // Same-type struct expression: copy/move-construct the target (no
+    // default constructor runs for its class fields).
+    Value source_value;
+    if (is_lvalue_expr(init)) {
+        LValue source_lvalue = eval_lvalue(init);
+        if (!source_lvalue.cell) {
+            fail("E_RUNTIME_INIT",
+                 "struct copy source has no storage");
+        }
+        source_value = read_cell(source_lvalue.cell);
+    } else {
+        source_value = eval(init);
+    }
+    bool source_const = false;
+    bool source_rvalue = false;
+    struct_source_annotations(init, &source_const, &source_rvalue);
+    copy_struct_value(source_value, cell->value, type, true, source_const,
+                      source_rvalue, source_rvalue && !source_const);
+}
+
+void Interpreter::Impl::init_array_into_cell(const std::shared_ptr<Cell>& cell,
+                                             const TypePtr& type,
+                                             const ExprPtr& init) {
+    if (!cell || !type || type->kind != TypeKind::Array) {
+        fail("E_RUNTIME_INIT", "array initialization requires an array cell");
+    }
+    if (cell->value.kind != ValueKind::Array || !cell->value.array) {
+        write_cell(cell, default_value(type));
+    }
+    if (!type->element || !type_contains_class_value(type->element)) return;
+    const bool has_init_list =
+        init && init->kind == ExprKind::InitList;
+    if (init && !has_init_list &&
+        !(init->kind == ExprKind::NullLiteral && init->null_value)) {
+        fail("E_RUNTIME_INIT",
+             "array of structs must be initialized with an initializer list "
+             "or null");
+    }
+    const std::size_t count = cell->value.array->elements.size();
+    for (std::size_t i = 0; i < count; ++i) {
+        const ExprPtr& arg =
+            has_init_list && i < init->args.size() ? init->args[i] : nullptr;
+        const std::shared_ptr<Cell>& element = cell->value.array->elements[i];
+        if (arg) {
+            if (type->element->kind == TypeKind::Struct) {
+                init_struct_into_cell(element, type->element, arg);
+            } else if (type->element->kind == TypeKind::Class) {
+                fail("E_RUNTIME_INIT",
+                     "class arrays cannot be initialized element-wise");
+            } else {
+                write_cell(element, init_value(type->element, arg));
+            }
+        } else {
+            default_construct_cell_value(element, type->element);
+        }
+    }
+}
+
+std::shared_ptr<Cell> Interpreter::Impl::bind_struct_parameter(
+    const Param& param, const Value& arg, bool source_const,
+    bool source_rvalue) {
+    const TypePtr& param_type = param.type;
+    if (!param_type || param_type->kind != TypeKind::Struct) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "by-value parameter has no struct type");
+    }
+    auto object_cell = make_cell(default_value(param_type));
+    copy_struct_value(arg, object_cell->value, param_type, true, source_const,
+                      source_rvalue, source_rvalue && !source_const);
+    declare_local(param.name, object_cell);
+    if (type_needs_destruction(param_type)) {
+        if (destruction_scopes_.empty()) {
+            fail("E_RUNTIME_SCOPE", "no active scope for a struct parameter");
+        }
+        DestructionEntry entry;
+        entry.object = object_cell;
+        entry.value_type = param_type;
+        destruction_scopes_.back().push_back(std::move(entry));
+    }
+    return object_cell;
+}
+
+Value Interpreter::Impl::make_struct_return_value(const StmtPtr& stmt) {
+    const TypePtr storage_type =
+        makeStructType(current_return_type_->name);
+    auto object_cell = make_cell(default_value(storage_type));
+    Value source_value;
+    if (stmt->expr) {
+        if (is_lvalue_expr(stmt->expr)) {
+            LValue source_lvalue = eval_lvalue(stmt->expr);
+            if (!source_lvalue.cell) {
+                fail("E_RUNTIME_RETURN", "struct return source has no storage");
+            }
+            source_value = read_cell(source_lvalue.cell);
+        } else {
+            source_value = eval(stmt->expr);
+        }
+    }
+    bool source_const = false;
+    bool source_rvalue = false;
+    struct_source_annotations(stmt->expr, &source_const, &source_rvalue);
+    if (stmt->return_move) {
+        source_rvalue = true;
+    }
+    copy_struct_value(source_value, object_cell->value, storage_type, true,
+                      source_const, source_rvalue,
+                      source_rvalue && !source_const);
+    return object_cell->value;
+}
+
+Value Interpreter::Impl::materialize_struct_temporary(Value result,
+                                                      const TypePtr& type) {
+    if (!type || type->kind != TypeKind::Struct ||
+        !type_contains_class_value(type)) {
+        return result;
+    }
+    if (type_needs_destruction(type)) {
+        if (destruction_scopes_.empty()) {
+            fail("E_RUNTIME_SCOPE",
+                 "no active scope for a struct return temporary");
+        }
+        auto cell = make_cell(result);
+        DestructionEntry entry;
+        entry.object = cell;
+        entry.value_type = type;
+        destruction_scopes_.back().push_back(std::move(entry));
+    }
+    return result;
 }
 
 std::vector<FunctionDeclPtr> Interpreter::Impl::destructor_chain(
@@ -1336,6 +2013,12 @@ bool Interpreter::Impl::class_needs_destruction(
                     needs(element->name)) {
                     return true;
                 }
+                if (field.type->kind != TypeKind::Class &&
+                    !is_class_object_array_type(field.type) &&
+                    type_contains_class_value(field.type) &&
+                    type_needs_destruction(field.type)) {
+                    return true;
+                }
             }
             if (!cls->has_base) break;
             current = cls->base_name;
@@ -1367,7 +2050,28 @@ void Interpreter::Impl::destroy_class_object(
             if (!field.type) continue;
             const bool class_field = field.type->kind == TypeKind::Class;
             const bool class_array = is_class_object_array_type(field.type);
-            if (!class_field && !class_array) continue;
+            if (!class_field && !class_array) {
+                // M1D-B2b: a class-containing struct field is destroyed
+                // recursively in reverse declaration order.
+                if (type_contains_class_value(field.type)) {
+                    std::size_t struct_index = fields.size();
+                    for (std::size_t i = 0; i < fields.size(); ++i) {
+                        if (fields[i].name == field.name) {
+                            struct_index = i;
+                            break;
+                        }
+                    }
+                    if (struct_index >= object->value.fields.size()) {
+                        fail("E_RUNTIME_CONSTRUCT",
+                             "class object has no storage for struct field '" +
+                                 field.name + "' during destruction");
+                    }
+                    destroy_struct_value(
+                        object->value.fields[struct_index]->value,
+                        field.type);
+                }
+                continue;
+            }
             std::size_t index = fields.size();
             for (std::size_t i = 0; i < fields.size(); ++i) {
                 if (fields[i].name == field.name) {
@@ -1455,6 +2159,14 @@ FunctionDeclPtr Interpreter::Impl::virtual_target(
 
 void Interpreter::Impl::run_destructor(const DestructionEntry& entry) {
     if (!entry.object) return;
+    // M1D-B2b: struct (or struct-array) destruction recursively runs the
+    // contained class destructors in reverse field/element order.
+    if (entry.value_type &&
+        (entry.value_type->kind == TypeKind::Struct ||
+         entry.value_type->kind == TypeKind::Array)) {
+        destroy_struct_value(entry.object->value, entry.value_type);
+        return;
+    }
     auto class_it = classes_.find(entry.class_name);
     if (class_it != classes_.end() && class_it->second) {
         destroy_class_object(class_it->second, entry.object);
@@ -1633,6 +2345,21 @@ void Interpreter::Impl::apply_member_initializers(const FunctionDeclPtr& decl) {
             }
             continue;
         }
+        if (field.type && type_contains_class_value(field.type)) {
+            if (selected && selected->value) {
+                if (field.type->kind == TypeKind::Array) {
+                    init_array_into_cell(object_value.fields[index],
+                                         field.type, selected->value);
+                } else {
+                    init_struct_into_cell(object_value.fields[index],
+                                          field.type, selected->value);
+                }
+            } else {
+                default_construct_cell_value(object_value.fields[index],
+                                             field.type);
+            }
+            continue;
+        }
         if (selected && selected->value) {
             Value value = init_value(field.type, selected->value);
             write_cell(object_value.fields[index],
@@ -1669,12 +2396,21 @@ void Interpreter::Impl::call_constructor_with_args(
             } else {
                 arg_cells[i] = eval_lvalue(arg_exprs[i]).cell;
             }
+        } else if (param_type && param_type->kind == TypeKind::Struct &&
+                   type_contains_class_value(param_type)) {
+            // A struct with class fields is copy/move-constructed into the
+            // callee parameter by call_user_function; evaluate the source
+            // without a raw aggregate clone so move constructors steal from
+            // the real temporary.
+            args[i] = eval(arg_exprs[i]);
         } else {
             args[i] = convert(eval(arg_exprs[i]), param_type);
         }
     }
     std::vector<FunctionDeclPtr> class_copy_ctors(ctor->params.size());
     std::vector<unsigned char> class_source_const(ctor->params.size(), 0);
+    std::vector<unsigned char> struct_source_const(ctor->params.size(), 0);
+    std::vector<unsigned char> struct_source_rvalue(ctor->params.size(), 0);
     for (std::size_t i = 0;
          i < ctor->params.size() && i < arg_exprs.size(); ++i) {
         if (arg_exprs[i] && arg_exprs[i]->class_copy_checked) {
@@ -1684,9 +2420,20 @@ void Interpreter::Impl::call_constructor_with_args(
                     ? 1
                     : (arg_exprs[i]->class_copy_rvalue ? 2 : 0);
         }
+        if (arg_exprs[i] &&
+            (arg_exprs[i]->value_copy_source_checked ||
+             !is_lvalue_expr(arg_exprs[i]))) {
+            bool source_const = false;
+            bool source_rvalue = false;
+            struct_source_annotations(arg_exprs[i], &source_const,
+                                      &source_rvalue);
+            struct_source_const[i] = source_const ? 1 : 0;
+            struct_source_rvalue[i] = source_rvalue ? 1 : 0;
+        }
     }
     call_user_function(ctor, args, arg_cells, this_cell, class_copy_ctors,
-                       class_source_const);
+                       class_source_const, struct_source_const,
+                       struct_source_rvalue);
 }
 
 void Interpreter::Impl::call_default_constructor(
@@ -1730,7 +2477,25 @@ void Interpreter::Impl::call_default_constructor(
         if (!field.type) continue;
         const bool class_field = field.type->kind == TypeKind::Class;
         const bool class_array = is_class_object_array_type(field.type);
-        if (!class_field && !class_array) continue;
+        if (!class_field && !class_array) {
+            if (type_contains_class_value(field.type)) {
+                std::size_t struct_index = fields.size();
+                for (std::size_t i = 0; i < fields.size(); ++i) {
+                    if (fields[i].name == field.name) {
+                        struct_index = i;
+                        break;
+                    }
+                }
+                if (struct_index >= object_value.fields.size()) {
+                    fail("E_RUNTIME_CONSTRUCT",
+                         "class object has no storage for struct field '" +
+                             field.name + "'");
+                }
+                default_construct_cell_value(
+                    object_value.fields[struct_index], field.type);
+            }
+            continue;
+        }
         std::size_t index = fields.size();
         for (std::size_t i = 0; i < fields.size(); ++i) {
             if (fields[i].name == field.name) {
@@ -2011,11 +2776,24 @@ Value Interpreter::Impl::eval_new(const ExprPtr& expr) {
                 array_value.array->elements.push_back(
                     make_cell(default_value(element_type)));
             }
+            // M1D-B2b: every heap-allocated struct element default-constructs
+            // its class fields.
+            if (element_type->kind == TypeKind::Struct &&
+                type_contains_class_value(element_type)) {
+                for (const std::shared_ptr<Cell>& element :
+                     array_value.array->elements) {
+                    default_construct_cell_value(element, element_type);
+                }
+            }
             object_cell = make_cell(Value{});
             array_value.array->heap_owner = object_cell;
             object_cell->value = std::move(array_value);
         } else {
             object_cell = make_cell(default_value(element_type));
+            if (element_type->kind == TypeKind::Struct &&
+                type_contains_class_value(element_type)) {
+                default_construct_cell_value(object_cell, element_type);
+            }
         }
         object_cell->heap = true;
         object_cell->alive = true;
@@ -2180,6 +2958,14 @@ Value Interpreter::Impl::eval_delete(const ExprPtr& expr) {
                 run_destructor(entry);
             }
         }
+        // M1D-B2b: a heap struct array destroys its class fields in reverse
+        // element order before the allocation is released.
+        if (pointee_type && pointee_type->kind != TypeKind::Class &&
+            type_needs_destruction(pointee_type) &&
+            owner->value.kind == ValueKind::Array && owner->value.type &&
+            owner->value.type->kind == TypeKind::Array) {
+            destroy_struct_value(owner->value, owner->value.type);
+        }
         owner->alive = false;
         owner->heap = false;
         owner->value = Value{};
@@ -2198,9 +2984,20 @@ Value Interpreter::Impl::eval_delete(const ExprPtr& expr) {
              "delete operand has no pointee type");
     }
     if (pointee_type->kind != TypeKind::Class) {
-        // M1D-B2b: a non-class allocation has no destructor chain. Release the
-        // cell (object, array container or scalar/struct object) and leave a
+        // M1D-B2b: a non-class allocation has no destructor chain, except a
+        // struct whose class fields must be destroyed. Release the cell
+        // (object, array container or scalar/struct object) and leave a
         // non-heap tombstone so a stale delete is rejected.
+        if (type_needs_destruction(pointee_type)) {
+            if (target->value.kind == ValueKind::Array &&
+                target->value.type &&
+                target->value.type->kind == TypeKind::Array) {
+                destroy_struct_value(target->value, target->value.type);
+            } else if (target->value.kind == ValueKind::Struct &&
+                       pointee_type->kind == TypeKind::Struct) {
+                destroy_struct_value(target->value, pointee_type);
+            }
+        }
         target->alive = false;
         target->heap = false;
         target->value = Value{};
@@ -2825,6 +3622,28 @@ Value Interpreter::Impl::eval_assign(const ExprPtr& expr, LValue* target_out) {
         return read_cell(target.cell);
     }
 
+    if (target_static && target_static->kind == TypeKind::Struct &&
+        type_contains_class_value(target_static)) {
+        if (expr->op != "=") {
+            fail("E_RUNTIME_ASSIGN",
+                 "compound assignment on a struct object is not supported");
+        }
+        Value source = eval(expr->rhs);
+        LValue target = eval_lvalue(expr->lhs);
+        if (!target.cell) {
+            fail("E_RUNTIME_ASSIGN",
+                 "struct assignment target has no storage");
+        }
+        bool source_const = false;
+        bool source_rvalue = false;
+        struct_source_annotations(expr->rhs, &source_const, &source_rvalue);
+        assign_struct_value(source, target.cell->value, target_static,
+                            source_const, source_rvalue,
+                            source_rvalue && !source_const);
+        if (target_out) *target_out = target;
+        return read_cell(target.cell);
+    }
+
     Value source = eval(expr->rhs);
     LValue target = eval_lvalue(expr->lhs);
 
@@ -3067,18 +3886,24 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
                     arg_cells[i] = eval_lvalue(expr->args[i]).cell;
                 }
             } else {
-                args[i] = convert(eval(expr->args[i]), param_type);
+                args[i] = convert_argument(eval(expr->args[i]), param_type);
             }
         }
         bool has_class_param = false;
         for (const Param& param : decl->params) {
-            if (param.type && param.type->kind == TypeKind::Class) {
+            if (param.type &&
+                (param.type->kind == TypeKind::Class ||
+                 (param.type->kind == TypeKind::Struct &&
+                  type_contains_class_value(param.type)))) {
                 has_class_param = true;
                 break;
             }
         }
         const bool class_return =
-            decl->return_type && decl->return_type->kind == TypeKind::Class;
+            decl->return_type &&
+            (decl->return_type->kind == TypeKind::Class ||
+             (decl->return_type->kind == TypeKind::Struct &&
+              type_contains_class_value(decl->return_type)));
         if (has_class_param || class_return) {
             return invoke_user_function(decl, args, arg_cells,
                                         make_cell(this_value), expr->args,
@@ -3146,18 +3971,24 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
                 } else {
                     fail("E_RUNTIME_ARGUMENTS", "missing argument for '" + name + "'");
                 }
-                args[i] = convert(value, param_type);
+                args[i] = convert_argument(value, param_type);
             }
         }
         bool has_class_param = false;
         for (const Param& param : decl->params) {
-            if (param.type && param.type->kind == TypeKind::Class) {
+            if (param.type &&
+                (param.type->kind == TypeKind::Class ||
+                 (param.type->kind == TypeKind::Struct &&
+                  type_contains_class_value(param.type)))) {
                 has_class_param = true;
                 break;
             }
         }
         const bool class_return =
-            decl->return_type && decl->return_type->kind == TypeKind::Class;
+            decl->return_type &&
+            (decl->return_type->kind == TypeKind::Class ||
+             (decl->return_type->kind == TypeKind::Struct &&
+              type_contains_class_value(decl->return_type)));
         if (has_class_param || class_return) {
             return invoke_user_function(decl, args, arg_cells, nullptr,
                                         expr->args, class_return);
@@ -3201,20 +4032,25 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
                 arg_cells[i] = eval_lvalue(expr->args[i]).cell;
             }
         } else {
-            args[i] = convert(eval(expr->args[i]), param_type);
+            args[i] = convert_argument(eval(expr->args[i]), param_type);
         }
     }
 
     if (callee.function && callee.function->has_body) {
         bool has_class_param = false;
         for (const TypePtr& param : function_type->params) {
-            if (param && param->kind == TypeKind::Class) {
+            if (param && (param->kind == TypeKind::Class ||
+                          (param->kind == TypeKind::Struct &&
+                           type_contains_class_value(param)))) {
                 has_class_param = true;
                 break;
             }
         }
         const bool class_return = function_type->element &&
-                                  function_type->element->kind == TypeKind::Class;
+                                  (function_type->element->kind == TypeKind::Class ||
+                                   (function_type->element->kind == TypeKind::Struct &&
+                                    type_contains_class_value(
+                                        function_type->element)));
         if (has_class_param || class_return) {
             return invoke_user_function(callee.function, args, arg_cells,
                                         nullptr, expr->args, class_return);
@@ -3309,6 +4145,8 @@ Value Interpreter::Impl::invoke_user_function(
     const std::vector<ExprPtr>& arg_exprs, bool materialize_return) {
     std::vector<FunctionDeclPtr> class_copy_ctors(decl->params.size());
     std::vector<unsigned char> class_source_const(decl->params.size(), 0);
+    std::vector<unsigned char> struct_source_const(decl->params.size(), 0);
+    std::vector<unsigned char> struct_source_rvalue(decl->params.size(), 0);
     for (std::size_t i = 0;
          i < decl->params.size() && i < arg_exprs.size(); ++i) {
         if (arg_exprs[i] && arg_exprs[i]->class_copy_checked) {
@@ -3318,12 +4156,27 @@ Value Interpreter::Impl::invoke_user_function(
                     ? 1
                     : (arg_exprs[i]->class_copy_rvalue ? 2 : 0);
         }
+        if (arg_exprs[i]) {
+            bool source_const = false;
+            bool source_rvalue = false;
+            struct_source_annotations(arg_exprs[i], &source_const,
+                                      &source_rvalue);
+            struct_source_const[i] = source_const ? 1 : 0;
+            struct_source_rvalue[i] = source_rvalue ? 1 : 0;
+        }
     }
     Value result = call_user_function(decl, args, arg_cells, this_cell,
-                                      class_copy_ctors, class_source_const);
-    if (materialize_return && decl->return_type &&
-        decl->return_type->kind == TypeKind::Class) {
-        return materialize_class_temporary(result, decl->return_type);
+                                      class_copy_ctors, class_source_const,
+                                      struct_source_const,
+                                      struct_source_rvalue);
+    if (materialize_return && decl->return_type) {
+        if (decl->return_type->kind == TypeKind::Class) {
+            return materialize_class_temporary(result, decl->return_type);
+        }
+        if (decl->return_type->kind == TypeKind::Struct &&
+            type_contains_class_value(decl->return_type)) {
+            return materialize_struct_temporary(result, decl->return_type);
+        }
     }
     return result;
 }
@@ -3333,7 +4186,9 @@ Value Interpreter::Impl::call_user_function(
     const std::vector<std::shared_ptr<Cell>>& arg_cells,
     const std::shared_ptr<Cell>& this_cell,
     const std::vector<FunctionDeclPtr>& class_copy_ctors,
-    const std::vector<unsigned char>& class_source_const) {
+    const std::vector<unsigned char>& class_source_const,
+    const std::vector<unsigned char>& struct_source_const,
+    const std::vector<unsigned char>& struct_source_rvalue) {
     if (call_depth_ >= kMaxCallDepth) {
         fail("E_RUNTIME_RECURSION", "call depth limit exceeded");
     }
@@ -3360,6 +4215,15 @@ Value Interpreter::Impl::call_user_function(
             const bool moving = annotation == 2;
             bind_class_parameter(decl->params[i], args[i], selected,
                                  source_const, moving);
+        } else if (param_type && param_type->kind == TypeKind::Struct &&
+                   type_contains_class_value(param_type)) {
+            const bool source_const =
+                i < struct_source_const.size() && struct_source_const[i] != 0;
+            const bool source_rvalue =
+                i < struct_source_rvalue.size() ? struct_source_rvalue[i] != 0
+                                                : true;
+            bind_struct_parameter(decl->params[i], args[i], source_const,
+                                  source_rvalue);
         } else {
             declare_local(decl->params[i].name, make_cell(clone(args[i])));
         }
@@ -3533,8 +4397,20 @@ void Interpreter::Impl::eval_statement(const StmtPtr& stmt) {
             break;
         }
         Value value = init_value(stmt->var->type, stmt->var->init);
-        if (!stmt->var->init) value = default_value(stmt->var->type);
-        declare_local(stmt->var->name, make_cell(std::move(value)));
+        auto local_cell = make_cell(std::move(value));
+        if (stmt->var->type &&
+            stmt->var->type->kind != TypeKind::Class &&
+            type_needs_destruction(stmt->var->type)) {
+            if (destruction_scopes_.empty()) {
+                fail("E_RUNTIME_SCOPE",
+                     "no active local scope for struct object");
+            }
+            DestructionEntry entry;
+            entry.object = local_cell;
+            entry.value_type = stmt->var->type;
+            destruction_scopes_.back().push_back(std::move(entry));
+        }
+        declare_local(stmt->var->name, local_cell);
         break;
     }
     case StmtKind::Expr:
@@ -3604,6 +4480,11 @@ void Interpreter::Impl::eval_statement(const StmtPtr& stmt) {
         if (current_return_type_ &&
             current_return_type_->kind == TypeKind::Class) {
             throw ReturnSignal{make_class_return_value(stmt)};
+        }
+        if (current_return_type_ &&
+            current_return_type_->kind == TypeKind::Struct &&
+            type_contains_class_value(current_return_type_)) {
+            throw ReturnSignal{make_struct_return_value(stmt)};
         }
         Value value;
         if (stmt->expr) value = eval(stmt->expr);
@@ -3869,6 +4750,32 @@ void Interpreter::Impl::initialize_globals() {
                 DestructionEntry entry;
                 entry.object = cell;
                 entry.class_name = variable->type->name;
+                global_destruction_entries_.push_back(std::move(entry));
+            }
+            continue;
+        }
+        // M1D-B2b: module-scope struct (and struct-array) objects construct
+        // their class fields at their declaration point and join the module
+        // teardown list in construction order. A declaration without an
+        // initializer still default-constructs every class field.
+        if (variable->type && variable->type->kind != TypeKind::Class &&
+            type_contains_class_value(variable->type)) {
+            auto global_it = globals_.find(variable->name);
+            if (global_it == globals_.end() || !global_it->second) {
+                fail("E_RUNTIME_INIT",
+                     "global struct '" + variable->name + "' has no storage");
+            }
+            if (variable->init) {
+                Value value = init_value(variable->type, variable->init);
+                write_cell(global_it->second, value);
+            } else {
+                default_construct_cell_value(global_it->second,
+                                             variable->type);
+            }
+            if (type_needs_destruction(variable->type)) {
+                DestructionEntry entry;
+                entry.object = global_it->second;
+                entry.value_type = variable->type;
                 global_destruction_entries_.push_back(std::move(entry));
             }
             continue;
