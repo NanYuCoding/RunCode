@@ -82,7 +82,7 @@ M0 范围、命令和限制见 MVP.md
   RunCodeCLI run-jit-rcs（RCS1 loader + D37 JIT stage 2C；完整 M0 正例集可执行）
   RunCodeCLI check / run / load-rcs / verify-rcs / run-rcs / run-jit-rcs
   M0 类型检查与 AST 解释执行
-  M1A class/object 前端与 AST 解释执行；M1B class 后端 parity；M1C 继承/virtual 前端+AST 解释器；M1D-A 非虚继承后端；M1D-B1 virtual dispatch 后端；M1D-B2a class heap new/delete；M1D-B2b 非 class new/new T[n]/统一 delete、class-object globals by value、fixed class arrays、heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete
+  M1A class/object 前端与 AST 解释执行；M1B class 后端 parity；M1C 继承/virtual 前端+AST 解释器；M1D-A 非虚继承后端；M1D-B1 virtual dispatch 后端；M1D-B2a class heap new/delete；M1D-B2b 非 class new/new T[n]/统一 delete、class-object globals by value、fixed class arrays、heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete
   M0 测试（456 回归 / 317 conformance；class 拒绝负例已退役至 M1A）
   M1A 测试（86 回归 / 50 conformance；见 M1.md）
   M1B class 后端 parity 测试（656 checks；interpreter/RCIF/D37/RCS1/VM/JIT/AOT）
@@ -103,7 +103,8 @@ M0 范围、命令和限制见 MVP.md
   M1D-B2b class move construction 测试（420 checks；C(C&&)、default move、rvalue selection、return local move）
   M1D-B2b class rvalue method calls / global temp init 测试（466 checks；f().m()、virtual、return-temp global init）
   M1D-B2b assignment operators / =delete 测试（297 checks；operator=、default copy/move assignment、deleted special members）
-  M1D-B2b class-typed struct fields 测试（527 checks；implicit struct lifetime、copy/move/assign、aggregate/designated）
+  M1D-B2b class-typed struct fields 测试（527 checks；implicit struct lifetime、copy/move/assign、aggregate init）
+  M1D-B2b class-array struct fields 测试（503 checks；element-wise ctor/dtor/copy/move/assign、aggregate list）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
   RCIF1 lowering 测试（3925 项断言；M0 正例 fixture 161/161 可 emit-rcif）
   D37 后端测试（619 项断言；D17 当前全部发射 opcode 已映射）
@@ -117,7 +118,7 @@ M0 范围、命令和限制见 MVP.md
   Builder 测试（420 项断言；COFF object、link/build、原生 exe、退出码、临时文件清理）
 
 尚未实现：
-  M1D-B2b class-array parameters/returns、class-array fields in structs、完整 vtable/typeinfo
+  M1D-B2b class-array parameters/returns、完整 vtable/typeinfo
   真实 RELOCS/跨模块代码改写、RCS1 debug/异常表
   固定数组越界按 language spec 属 UB；AOT 对静态数组类型做范围诊断，
   VM/JIT 只做 enclosing-cell 范围诊断，raw T* 无 extent 信息

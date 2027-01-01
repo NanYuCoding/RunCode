@@ -1,9 +1,9 @@
 # RunCode Compiler MVP (M0)
 
-> 状态：M0 前端与语义验证已实现并冻结；M0.1 语义收尾已落地（named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、host print 函数值、AOT local 生命周期与结构化 runtime error）。D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 161/161 M0 正例；AOT stage 2C 可原生执行 160/160 M0 run。后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（161/161）；D37 后端 stage 1、RCS1 容器 stage 1、loader/linker stage 1、D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2C 已实现；AOT、JIT、VM 与 verifier 也已支持 M1A-M1D-B2a 的 class/object 后端面（见 `M1.md`）。M1D-B2b 已实现非 class 类型的 `new`/`new T[n]`/统一 `delete`、class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete（global class/array destructors）；class-array parameters/returns、class-array fields in structs、完整 vtable/typeinfo 仍未实现。
+> 状态：M0 前端与语义验证已实现并冻结；M0.1 语义收尾已落地（named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、host print 函数值、AOT local 生命周期与结构化 runtime error）。D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 161/161 M0 正例；AOT stage 2C 可原生执行 160/160 M0 run。后端格式库（ISA/RCIF1/RCS1）已实现；D17 lowering 已覆盖 M0 全部正例 fixture（161/161）；D37 后端 stage 1、RCS1 容器 stage 1、loader/linker stage 1、D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2C 已实现；AOT、JIT、VM 与 verifier 也已支持 M1A-M1D-B2a 的 class/object 后端面（见 `M1.md`）。M1D-B2b 已实现非 class 类型的 `new`/`new T[n]`/统一 `delete`、class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete（global class/array destructors）；class-array parameters/returns、完整 vtable/typeinfo 仍未实现。
 > 本文件定义 M0 实现范围；不修改 `language/` 标准，也不定义 FFI/ABI。
 > 冻结规则见 `M0-FREEZE.md`。
-> M1A/M1B/M1C/M1D-A/M1D-B1/M1D-B2a note：class/object 前端、AST 解释器、M1B 后端 parity、M1C 继承/virtual 前端+解释器、M1D-A 非虚继承后端、M1D-B1 virtual dispatch 后端、M1D-B2a class heap new/delete 已由 M1 接管（见 `M1.md`）；M1D-B2b 的非 class `new`/`new T[n]`/统一 `delete`、class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete 已实现，class-array parameters/returns、class-array fields in structs、完整 vtable/typeinfo、模块/异常/模板尚未实现。
+> M1A/M1B/M1C/M1D-A/M1D-B1/M1D-B2a note：class/object 前端、AST 解释器、M1B 后端 parity、M1C 继承/virtual 前端+解释器、M1D-A 非虚继承后端、M1D-B1 virtual dispatch 后端、M1D-B2a class heap new/delete 已由 M1 接管（见 `M1.md`）；M1D-B2b 的非 class `new`/`new T[n]`/统一 `delete`、class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete 已实现，class-array parameters/returns、完整 vtable/typeinfo、模块/异常/模板尚未实现。
 > M0 的 class 拒绝负例已退役，M0 回归/conformance 现为 456/317；M0 语义与冻结规则不变（新增 H1/H2/H3、F2、F1 fallthrough 及 M4-M18 审计回归）。
 > M0 audit validation：M4（不完整类型：引用/指针目标允许、数组/按值使用拒绝，且 opaque 指针/引用可经 D17/D37/AOT 降级；指向 never-completed 目标的 rvalue-ref return 仍 lowering 拒绝）、M5/M6（枚举比较/底层范围/++/复合赋值）、M7（整结构赋值含 const 字段 → E_SEMA_ASSIGN_CONST）、M8（零长/void 元素数组 → E_SEMA_ARRAY_SIZE/E_SEMA_ARRAY_ELEMENT）、M9-M12（float 字面量/float→int/unsigned long→float/复合赋值收窄）、M13（switch case cast/转换/重复）、M14（指针 ==/!= 类型兼容 → E_SEMA_COMPARE_TYPE）、M15（M0 Array/Struct 聚合的指针相等按规范地址；Class 布局未覆盖）、M16（UINT64_MAX 范围内 unsigned long 字面量，但仅直接目标；算术/一元不传播隐式无符号目标，负大常量为 E_SEMA_INTEGER_RANGE）、M17（auto[N] 显式上界 → E_SEMA_AUTO_DEDUCTION）、M18（局部 grouped type；未初始化的 `(int) x;` 仍为 cast）已修复到上述范围；只补诊断与测试，不新增语言特性。现为 456 回归 / 317 conformance（161 正例：160 run + 1 check）。剩余引擎级限制（F3/F4/F5 等）见 §7。
 
@@ -111,8 +111,8 @@ ctype / 任何标准库 API
 > 已另行实现 class/object 前端与 AST 解释器、方法/构造析构/`this`、单继承、
 > virtual dispatch、class-object heap `new`/`delete` 以及 D17/D37/RCS1/VM/JIT/AOT
 > 的对应后端面；这些不属于 M0 冻结面。M1D-B2b 的非 class `new`/`new T[n]`/统一
-> `delete`、class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、global class copy init
-> 已实现；class-array parameters/returns、class-array fields in structs、class 按值
+> `delete`、class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init
+> 已实现；class-array parameters/returns、class 按值
 > 参数/返回/字段/拷贝与完整 vtable/typeinfo 仍未实现。当前状态见 `M1.md`。
 
 ## 4. 构建与验证
@@ -166,7 +166,7 @@ M0 语法子集：language/grammar/m0.ebnf
 完整核心 EBNF 见 language/grammar/core.ebnf；M0 EBNF 只是其子集。
 
 尚未实现：
-  M1D-B2b：class-array parameters/returns、class-array fields in structs、完整 vtable/typeinfo
+  M1D-B2b：class-array parameters/returns、完整 vtable/typeinfo
   真实 RELOCS/跨模块代码改写；RCS1 debug/异常表
   固定数组越界按 language spec 是 UB；AOT 对静态数组类型做范围诊断，
   VM/JIT 只做 enclosing-cell 范围诊断，raw T* 无 extent/pointer provenance
@@ -203,7 +203,7 @@ M0 是标准核心的语言子集，不是完整语言版本 1：
   不支持方法值/方法指针、calling convention、C varargs、
   返回数组的函数类型、显式函数值转 void*、nominal 函数指针调用
   class 后端已支持 M1A surface、M1D-A 非虚继承/类指针引用、M1D-B1 virtual dispatch 与
-  M1D-B2a class heap new/delete；M1D-B2b non-class new/new[]/delete、class globals、fixed/heap class arrays、module teardown、local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete；class-array parameters/returns、class-array fields in structs、模板/lambda/异常仍未实现
+  M1D-B2a class heap new/delete；M1D-B2b non-class new/new[]/delete、class globals、fixed/heap class arrays、module teardown、local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete；class-array parameters/returns、模板/lambda/异常仍未实现
   RCIF1 与 RCS1 stage 1 产物链、loader/linker stage 1、D37 verifier、D37 VM stage 2、D37 JIT stage 2C 与 AOT stage 2C 已存在（emit-rcif / emit-rcs / load-rcs / verify-rcs / run-rcs / run-jit-rcs / aot）；M0 正例集可由 VM、JIT、AOT 执行
   print(int) 是宿主符号，不是标准库
 ```

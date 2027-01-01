@@ -269,8 +269,8 @@ M0 前端、类型检查与 AST 解释器已实现并冻结（见 MVP.md、M0-FR
 RCIF1/RCS1 格式库、D17 lowering、D37 backend、RCS1 loader/linker stage 1、
 D37 verifier、D37 VM/JIT、AOT、Builder object/link/build 与 M1A-M1D-B2a
 class/object 后端面均已实现。M1D-B2b 已实现非 class new/new T[n]/统一 delete、
-class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete；仍未实现：
-class-array parameters/returns、class-array fields in structs、完整 vtable/typeinfo、
+class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete；仍未实现：
+class-array parameters/returns、完整 vtable/typeinfo、
 真实 RELOCS/跨模块代码改写、Debug/异常表与真实 Debugger。
 ```
 
@@ -335,7 +335,7 @@ class-array parameters/returns、class-array fields in structs、完整 vtable/t
     enclosing-cell/负索引诊断，raw T* 无 extent/pointer provenance
     host reference returns 明确排除；host aggregate 参数/返回值不在 M0 host 面
     RCS1 真实重定位/跨模块代码改写、debug/异常表；
-    M1D-B2b class-array parameters/returns、class-array fields in structs、完整 vtable/typeinfo；
+    M1D-B2b class-array parameters/returns、完整 vtable/typeinfo；
     真实 RELOCS/跨模块代码改写；
     Debugger；
     named TypeRecord 的其余 flags/visibility 语义；TypeSymbol 等 TYPES 元数据未完成
