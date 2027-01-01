@@ -1,0 +1,41 @@
+// RC-EXP-04: a polymorphic class record carries the hidden 8-byte class-id
+// field. Pointer arithmetic and pointer difference use the physical stride
+// (B: 8 hidden + int x + trailing alignment = 16; D likewise), while sizeof
+// keeps the checker-visible logical size.
+class B {
+    public {
+        int x;
+        B() : x(4) { }
+        virtual int f() { return 1; }
+    }
+}
+class D : public B {
+    public {
+        int y;
+        D() : y(3) { }
+        int f() override { return x + y; }
+    }
+}
+int main() {
+    B[2] a;
+    B* p = &a[0];
+    B* q = p + 1;
+    if (q != &a[1]) { return 1; }
+    if (q - p != 1) { return 2; }
+    if ((char*)q - (char*)p != 16) { return 3; }
+    if ((p + 1)->x != 4) { return 4; }
+    if (p[1].f() != 1) { return 5; }
+    if (sizeof(B) != 4) { return 6; }
+    D[2] d;
+    D* dp = &d[0];
+    if (dp + 1 != &d[1]) { return 7; }
+    if ((char*)(dp + 1) - (char*)dp != 16) { return 8; }
+    if ((dp + 1)->f() != 7) { return 9; }
+    B[2] pa2;
+    B[2]* bp2 = &pa2;
+    B[2]* bq2 = bp2 + 1;
+    if (bq2 - bp2 != 1) { return 10; }
+    if ((char*)bq2 - (char*)bp2 != 32) { return 11; }
+    if ((void*)bq2 != (void*)(&pa2[0] + 2)) { return 12; }
+    return 0;
+}

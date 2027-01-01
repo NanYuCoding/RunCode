@@ -1,0 +1,25 @@
+// RC-EXP-04: struct pointer arithmetic uses the physical struct size.
+struct S { int x; int y; }
+struct T { int[3] a; int y; }
+int main() {
+    S[3] a = {{1, 2}, {3, 4}, {5, 6}};
+    S* p = &a[0];
+    S* q = p + 2;
+    if (q != &a[2]) { return 1; }
+    if (q - p != 2) { return 2; }
+    if ((p + 1)->x != 3) { return 3; }
+    if (p[2].y != 6) { return 4; }
+    q -= 1;
+    if (q->x != 3) { return 5; }
+    q++;
+    if (q != &a[2]) { return 6; }
+    if ((char*)q - (char*)p != 16) { return 7; }
+    if (!((p + 1) < q)) { return 8; }
+    T[2] ta = {{{1, 2, 3}, 4}, {{5, 6, 7}, 8}};
+    T* tp = &ta[0];
+    if (tp + 1 != &ta[1]) { return 9; }
+    if ((char*)(tp + 1) - (char*)tp != 16) { return 10; }
+    if ((tp + 1)->y != 8) { return 11; }
+    if ((tp + 1)->a[2] != 7) { return 12; }
+    return 0;
+}

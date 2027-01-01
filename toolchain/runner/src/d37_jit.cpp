@@ -252,6 +252,14 @@ struct SType {
     std::uint32_t function_module = 0;
     std::uint64_t function_type_id = 0;
 
+    // RC-EXP-04: a pointer/reference type loaded from a type id carries that
+    // type record. The pointee is resolved lazily only when pointer arithmetic
+    // needs the element stride; resolving it eagerly would misclassify a
+    // self-referential struct through a pointer as a by-value cycle.
+    bool has_pointer_record = false;
+    std::uint32_t pointer_module = 0;
+    std::uint64_t pointer_type_id = 0;
+
     static SType make_bool() {
         SType t;
         t.kind = Kind::Bool;
@@ -2143,6 +2151,9 @@ private:
             }
             result.kind = Resolved::Kind::Value;
             result.type = SType::make_address();
+            result.type.has_pointer_record = true;
+            result.type.pointer_module = module_index;
+            result.type.pointer_type_id = type_id;
             const rcif::TypeRecord* pointee =
                 m.module->types.find(record->base_type_id);
             if (pointee != nullptr &&
@@ -2413,6 +2424,110 @@ private:
             raise(D37JIT::kErrBadType, what + ": " + resolved.reason);
         }
         raise(D37JIT::kErrBadType, what + ": unusable type");
+    }
+
+    // RC-EXP-04: the physical byte stride of a pointer's pointee. A static
+    // address produced by ADDR_* already carries its pointee; a pointer loaded
+    // from a type id resolves the type record lazily here (never earlier, so a
+    // self-referential struct through a pointer is not a by-value cycle).
+    // void*, function pointers and incomplete pointees have no element stride.
+    bool pointer_element_stride(const SType& pointer, std::uint64_t& stride,
+                                std::string& why) {
+        if (pointer.kind != SType::Kind::Address) {
+            why = "pointer arithmetic requires a pointer operand";
+            return false;
+        }
+        if (pointer.has_pointee) {
+            switch (pointer.pointee_kind) {
+            case SType::Kind::Void:
+            case SType::Kind::Function:
+            case SType::Kind::Unknown:
+                why = "pointer arithmetic requires a complete object pointee";
+                return false;
+            case SType::Kind::Aggregate:
+                stride = pointer.pointee_size;
+                break;
+            case SType::Kind::Address:
+                stride = 8;
+                break;
+            default: {
+                SType pointee;
+                pointee.kind = pointer.pointee_kind;
+                pointee.width = pointer.pointee_width;
+                pointee.is_unsigned = pointer.pointee_unsigned;
+                stride = pointee.byte_size();
+                break;
+            }
+            }
+            if (stride == 0) {
+                why = "pointer arithmetic pointee has zero size";
+                return false;
+            }
+            return true;
+        }
+        if (!pointer.has_pointer_record) {
+            why = "pointer operand has no element type information";
+            return false;
+        }
+        if (pointer.pointer_module >= modules_.size()) {
+            why = "pointer type module is outside the loaded program";
+            return false;
+        }
+        const ModuleData& m = modules_[pointer.pointer_module];
+        if (m.module == nullptr) {
+            why = "pointer type module is unavailable";
+            return false;
+        }
+        const rcif::TypeRecord* record =
+            m.module->types.find(pointer.pointer_type_id);
+        if (record == nullptr ||
+            (record->kind != rcif::TypeKind::Pointer &&
+             record->kind != rcif::TypeKind::Reference &&
+             record->kind != rcif::TypeKind::RvalueReference) ||
+            record->base_type_id == 0) {
+            why = "pointer operand has no usable pointer type record";
+            return false;
+        }
+        Resolved base = resolve_type(pointer.pointer_module,
+                                     record->base_type_id);
+        if (base.kind != Resolved::Kind::Value) {
+            why = "pointer arithmetic requires a complete object pointee";
+            return false;
+        }
+        if (base.type.kind == SType::Kind::Void ||
+            base.type.kind == SType::Kind::Function ||
+            base.type.kind == SType::Kind::Unknown) {
+            why = "pointer arithmetic requires a complete object pointee";
+            return false;
+        }
+        stride = base.type.byte_size();
+        if (stride == 0) {
+            why = "pointer arithmetic pointee has zero size";
+            return false;
+        }
+        return true;
+    }
+
+    // True when a pointer value's pointee reaches a Function/Method record.
+    // Function pointers compare only for equality.
+    bool pointer_is_function(const SType& pointer) {
+        if (pointer.kind != SType::Kind::Address) return false;
+        if (pointer.has_pointee) {
+            return pointer.pointee_kind == SType::Kind::Function;
+        }
+        if (!pointer.has_pointer_record ||
+            pointer.pointer_module >= modules_.size()) {
+            return false;
+        }
+        const ModuleData& m = modules_[pointer.pointer_module];
+        if (m.module == nullptr) return false;
+        const rcif::TypeRecord* record =
+            m.module->types.find(pointer.pointer_type_id);
+        if (record == nullptr || record->base_type_id == 0) return false;
+        Resolved base = resolve_type(pointer.pointer_module,
+                                     record->base_type_id);
+        return base.kind == Resolved::Kind::Value &&
+               base.type.kind == SType::Kind::Function;
     }
 
     // The signature of a function value, recovered from the Function/Method
@@ -3338,6 +3453,79 @@ private:
             require(2);
             const SType rhs = pop_value(stack, context + " arithmetic");
             const SType lhs = pop_value(stack, context + " arithmetic");
+            // RC-EXP-04: the D37 ADD/SUB opcodes carry object pointer
+            // arithmetic too. The static operand types select the stride;
+            // p+n and n+p keep the pointer type, p-q yields signed long.
+            if (opcode == fmt::RCSOpcode::ADD ||
+                opcode == fmt::RCSOpcode::SUB) {
+                if (lhs.is_address() || rhs.is_address()) {
+                    std::string why;
+                    if (opcode == fmt::RCSOpcode::ADD) {
+                        if (lhs.is_address() && !rhs.is_address() &&
+                            rhs.is_int()) {
+                            std::uint64_t stride = 0;
+                            if (!pointer_element_stride(lhs, stride, why)) {
+                                raise(D37JIT::kErrUnsupported,
+                                      context + ": " + why);
+                            }
+                            push_value(stack, lhs);
+                            next_successor();
+                            return finish();
+                        }
+                        if (rhs.is_address() && !lhs.is_address() &&
+                            lhs.is_int()) {
+                            std::uint64_t stride = 0;
+                            if (!pointer_element_stride(rhs, stride, why)) {
+                                raise(D37JIT::kErrUnsupported,
+                                      context + ": " + why);
+                            }
+                            push_value(stack, rhs);
+                            next_successor();
+                            return finish();
+                        }
+                        raise(D37JIT::kErrBadType,
+                              context + ": pointer addition requires one "
+                                        "object pointer and one integer, got " +
+                                  describe_type(lhs) + " and " +
+                                  describe_type(rhs));
+                    }
+                    if (lhs.is_address() && !rhs.is_address() &&
+                        rhs.is_int()) {
+                        std::uint64_t stride = 0;
+                        if (!pointer_element_stride(lhs, stride, why)) {
+                            raise(D37JIT::kErrUnsupported,
+                                  context + ": " + why);
+                        }
+                        push_value(stack, lhs);
+                        next_successor();
+                        return finish();
+                    }
+                    if (lhs.is_address() && rhs.is_address()) {
+                        std::uint64_t left_stride = 0;
+                        std::uint64_t right_stride = 0;
+                        if (!pointer_element_stride(lhs, left_stride, why) ||
+                            !pointer_element_stride(rhs, right_stride, why)) {
+                            raise(D37JIT::kErrUnsupported,
+                                  context + ": " + why);
+                        }
+                        if (left_stride != right_stride) {
+                            raise(D37JIT::kErrBadType,
+                                  context + ": pointer difference requires "
+                                            "similar pointee types with the "
+                                            "same element stride");
+                        }
+                        push_value(stack, SType::make_int(64, false));
+                        next_successor();
+                        return finish();
+                    }
+                    raise(D37JIT::kErrBadType,
+                          context + ": pointer subtraction requires a pointer "
+                                    "minus an integer or two similar object "
+                                    "pointers, got " +
+                              describe_type(lhs) + " and " +
+                              describe_type(rhs));
+                }
+            }
             if (!lhs.is_numeric() || !rhs.is_numeric()) {
                 if (lhs.is_non_scalar() || rhs.is_non_scalar()) {
                     raise(D37JIT::kErrUnsupported,
@@ -3467,6 +3655,25 @@ private:
             require(2);
             const SType rhs = pop_value(stack, context + " comparison");
             const SType lhs = pop_value(stack, context + " comparison");
+            // RC-EXP-04: object pointers order by their address handles.
+            // Function pointers only compare for equality.
+            if (lhs.is_address() || rhs.is_address()) {
+                if (!lhs.is_address() || !rhs.is_address()) {
+                    raise(D37JIT::kErrBadType,
+                          context + ": pointer relational comparison requires "
+                                    "two object pointer operands, got " +
+                              describe_type(lhs) + " and " +
+                              describe_type(rhs));
+                }
+                if (pointer_is_function(lhs) || pointer_is_function(rhs)) {
+                    raise(D37JIT::kErrBadType,
+                          context + ": function pointers do not support "
+                                    "relational ordering");
+                }
+                push_value(stack, SType::make_bool());
+                next_successor();
+                return finish();
+            }
             if (!lhs.is_numeric() || !rhs.is_numeric()) {
                 raise(D37JIT::kErrBadType,
                       context + ": relational comparison requires numeric "
@@ -4784,6 +4991,78 @@ private:
                 const std::vector<SType>& in = f.stack_before[idx];
                 const SType lhs_type = in[in.size() - 2];
                 const SType rhs_type = in[in.size() - 1];
+                // RC-EXP-04: pointer arithmetic. Handles are cell-id/offset
+                // encoded, so adding n*stride to the 64-bit handle adjusts the
+                // low offset field; p-q subtracts the handles and divides by
+                // the element stride to produce the signed long difference.
+                if ((opcode == fmt::RCSOpcode::ADD ||
+                     opcode == fmt::RCSOpcode::SUB) &&
+                    (lhs_type.is_address() || rhs_type.is_address())) {
+                    std::string why;
+                    const bool lhs_pointer = lhs_type.is_address();
+                    const bool rhs_pointer = rhs_type.is_address();
+                    if (opcode == fmt::RCSOpcode::ADD) {
+                        const SType& pointer_type =
+                            lhs_pointer ? lhs_type : rhs_type;
+                        std::uint64_t stride = 0;
+                        if (!pointer_element_stride(pointer_type, stride,
+                                                    why)) {
+                            raise(D37JIT::kErrUnsupported,
+                                  context + ": " + why);
+                        }
+                        const std::uint32_t pointer_slot =
+                            lhs_pointer ? depth - 2 : depth - 1;
+                        const std::uint32_t index_slot =
+                            lhs_pointer ? depth - 1 : depth - 2;
+                        load_slot(pointer_slot);
+                        load_slot_reg(RCX, index_slot);
+                        a.mov_r64_imm64(RDX, stride);
+                        a.imul_r64_r64(RCX, RDX);
+                        a.add_r64_r64(RAX, RCX);
+                        store_slot(depth - 2);
+                        break;
+                    }
+                    if (lhs_pointer && !rhs_pointer) {
+                        std::uint64_t stride = 0;
+                        if (!pointer_element_stride(lhs_type, stride, why)) {
+                            raise(D37JIT::kErrUnsupported,
+                                  context + ": " + why);
+                        }
+                        load_slot(depth - 2);
+                        load_slot_reg(RCX, depth - 1);
+                        a.mov_r64_imm64(RDX, stride);
+                        a.imul_r64_r64(RCX, RDX);
+                        a.sub_r64_r64(RAX, RCX);
+                        store_slot(depth - 2);
+                        break;
+                    }
+                    if (!lhs_pointer || !rhs_pointer) {
+                        raise(D37JIT::kErrBadType,
+                              context + ": pointer subtraction requires a "
+                                        "pointer minus an integer or two "
+                                        "similar object pointers");
+                    }
+                    std::uint64_t left_stride = 0;
+                    std::uint64_t right_stride = 0;
+                    if (!pointer_element_stride(lhs_type, left_stride, why) ||
+                        !pointer_element_stride(rhs_type, right_stride, why)) {
+                        raise(D37JIT::kErrUnsupported, context + ": " + why);
+                    }
+                    if (left_stride != right_stride) {
+                        raise(D37JIT::kErrBadType,
+                              context + ": pointer difference requires similar "
+                                        "pointee types with the same element "
+                                        "stride");
+                    }
+                    load_slot(depth - 2);
+                    load_slot_reg(RCX, depth - 1);
+                    a.sub_r64_r64(RAX, RCX);
+                    a.cqo();
+                    a.mov_r64_imm64(RCX, left_stride);
+                    a.idiv_r64(RCX);
+                    store_slot(depth - 2);
+                    break;
+                }
                 const SType common = common_numeric(lhs_type, rhs_type);
                 if (common.is_float()) {
                     // Analysis rejects floating MOD.  Arithmetic is performed

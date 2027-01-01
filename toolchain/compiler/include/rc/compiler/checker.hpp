@@ -515,6 +515,23 @@ private:
     bool is_numeric(TypePtr type) const;
     bool is_bool(TypePtr type) const;
     bool is_pointer(TypePtr type) const;
+    // RC-TYP-02 / RC-EXP-04: object pointer arithmetic. A pointer supports
+    // built-in arithmetic only when its pointee is a complete, sized object
+    // type (not void, a function, a reference, or an incomplete/unknown-size
+    // type). The pointee may be const: arithmetic never grants write access.
+    bool pointer_arithmetic_allowed(TypePtr pointer);
+    // True when the pointee reaches a Function/Method record, including
+    // nominal aliases. Function pointers compare only for equality.
+    bool pointee_is_function(TypePtr pointee) const;
+    // Two decayed object pointer types may be ordered with < <= > >= (the
+    // same compatibility as pointer == / !=, minus function pointers).
+    bool pointer_ordering_compatible(TypePtr left, TypePtr right) const;
+    // T* - T* requires similar pointees: same type up to a first-level const
+    // difference. void*/function pointers and base/derived pairs are rejected.
+    bool pointer_difference_compatible(TypePtr left, TypePtr right);
+    // True when a type has a known, positive byte size without emitting a
+    // diagnostic. Used for pointer-stride validation.
+    bool type_has_known_size(TypePtr type) const;
     bool is_struct(TypePtr type) const;
     bool is_enum(TypePtr type) const;
     bool is_void(TypePtr type) const;

@@ -355,11 +355,12 @@
 //     statement/form-discarded use produces no result. Operators with no M0
 //     floating semantics (`%=`, bitwise and shifts on a floating common type)
 //     are rejected for hand-built Programs;
-//   * prefix/postfix `++` and `--` on numeric lvalues (scalar numeric or enum;
-//     no pointer inc/dec, because M0 pointer arithmetic is rejected). The
-//     lvalue address is evaluated once and preserved in a hidden temp; the old
-//     value is loaded, updated in the promoted/common type, converted back to
-//     the target type and stored. Prefix yields the new value, postfix yields
+//   * prefix/postfix `++` and `--` on numeric lvalues (scalar numeric or enum)
+//     and on object pointer lvalues (the pointer moves by one physical pointee
+//     element). The lvalue address is evaluated once and preserved in a hidden
+//     temp; the old value is loaded, updated in the promoted/common type (or
+//     by the pointer ADDR/ADD path), converted back to the target type and
+//     stored. Prefix yields the new value, postfix yields
 //     the old value (a hidden old-value temp is allocated only when the
 //     postfix value is actually used). Local, global, member, index, pointer-
 //     dereference and reference targets are supported through the existing
@@ -397,7 +398,16 @@
 //     and consume no slots, types or constants. exit never adds a host call or
 //     import;
 //   * if/else, while, do/while, for, switch, break, continue and return;
-//   * statements, blocks, empty statements and expression statements.
+//   * statements, blocks, empty statements and expression statements;
+//   * RC-EXP-04 object pointer arithmetic and relational ordering. `p + n`,
+//     `n + p`, `p - n`, `p - q`, `p += n`, `p -= n`, prefix/postfix `++`/`--`
+//     and `p < q` / `p <= q` / `p > q` / `p >= q` lower to the existing ADD,
+//     SUB and relational opcodes with the pointer types' physical pointee
+//     strides (class records include the hidden class-id field). Plain array
+//     operands decay to element pointers; the result of p +/- n is the same
+//     pointer type, p - q is signed long, and ordering is bool. void*,
+//     function pointers, incomplete/void pointees and non-integral offsets are
+//     rejected before an opcode is emitted.
 //
 // Explicitly rejected with E_LOWER_UNSUPPORTED:
 //   * rvalue references outside function parameters and returns. Rvalue
@@ -442,10 +452,6 @@
 //   * pointers to reference, nominal-composite or otherwise unrepresentable
 //     types (never-completed struct/enum/type targets are supported as opaque
 //     pointer targets; see "Opaque never-completed types" below);
-//   * pointer arithmetic and pointer ordering (`+`, `-`, `<`, `<=`, `>`, `>=`
-//     on pointers). `p[i]` indexing is supported and is not pointer
-//     arithmetic. A hand-built Program that supplies pointer arithmetic is
-//     rejected before any arithmetic opcode can be emitted;
 //   * dereference, member access and indexing through void* (member access is
 //     rejected by the checker; the lowerer rejects dereference and indexing,
 //     which the checker currently permits);

@@ -470,6 +470,11 @@ private:
                        std::string& out);
 
     bool type_info(U64 type_id, TypeInfo& out);
+    // RC-EXP-04: the physical byte stride of an object pointer's pointee.
+    // void*, function pointers and incomplete pointees are rejected (a class
+    // pointee uses the physical class record including the hidden class id).
+    bool pointer_element_stride(const TypeInfo& pointer, U64& stride,
+                                std::string& why);
     bool string_at(U64 index, std::string& out) const;
     const rcif::Constant* find_constant(U64 id) const;
     bool parse_function_type(U64 type_id, FunctionSig& out,
@@ -2128,6 +2133,34 @@ bool Generator::type_info(U64 type_id, TypeInfo& out) {
     return true;
 }
 
+bool Generator::pointer_element_stride(const TypeInfo& pointer, U64& stride,
+                                       std::string& why) {
+    if (!is_address_cat(pointer.cat)) {
+        why = "pointer arithmetic requires a pointer operand";
+        return false;
+    }
+    if (pointer.pointee == 0) {
+        why = "pointer operand has no pointee type";
+        return false;
+    }
+    TypeInfo pointee;
+    if (!type_info(pointer.pointee, pointee)) {
+        why = "pointer arithmetic pointee cannot be laid out";
+        return false;
+    }
+    if (pointee.cat == Cat::Void || pointee.cat == Cat::Function ||
+        pointee.cat == Cat::Opaque) {
+        why = "pointer arithmetic requires a complete object pointee";
+        return false;
+    }
+    if (pointee.size == 0) {
+        why = "pointer arithmetic pointee has zero size";
+        return false;
+    }
+    stride = pointee.size;
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // Stack-effect validation and frame analysis
 // ---------------------------------------------------------------------------
@@ -3234,6 +3267,16 @@ bool Generator::emit_function(const rcif::Function& function,
                 TypeInfo result_info;
                 bool signed_operation = false;
                 bool address_compare = false;
+                // RC-EXP-04: pointer arithmetic reuses D17 ADD/SUB. The
+                // pointer operand supplies the element stride; p+n / n+p /
+                // p-n keep the pointer type, p-q yields signed long.
+                const bool pointer_arithmetic =
+                    !comparison &&
+                    (op == rcif::Opcode::Add || op == rcif::Opcode::Sub) &&
+                    (is_address_cat(lhs_info.cat) ||
+                     is_address_cat(rhs_info.cat));
+                U64 lhs_stride = 0;
+                U64 rhs_stride = 0;
                 if (comparison) {
                     if (result_type_id == 0) {
                         return malformed(context +
@@ -3249,9 +3292,10 @@ bool Generator::emit_function(const rcif::Function& function,
                                          "bool");
                     }
                     // Pointer/reference and function values are all 8-byte
-                    // handles; the D37 VM compares them by address equality
-                    // (Function is a handle there too), and ordering is
-                    // rejected.
+                    // handles. RC-EXP-04 adds relational ordering for two
+                    // object pointers; function values and pointers to
+                    // functions remain equality-only (the handle comparison
+                    // uses unsigned conditions, matching the VM handle order).
                     const bool lhs_address = is_handle_cat(lhs_info.cat);
                     const bool rhs_address = is_handle_cat(rhs_info.cat);
                     if (lhs_address || rhs_address) {
@@ -3264,10 +3308,27 @@ bool Generator::emit_function(const rcif::Function& function,
                         }
                         if (op != rcif::Opcode::Eq &&
                             op != rcif::Opcode::Ne) {
-                            return unsupported(
-                                context +
-                                ": pointer/reference/function values can only "
-                                "be compared for equality in AOT stage 2C");
+                            const bool lhs_object_pointer =
+                                is_address_cat(lhs_info.cat);
+                            const bool rhs_object_pointer =
+                                is_address_cat(rhs_info.cat);
+                            auto targets_function = [&](const TypeInfo& info) {
+                                if (info.pointee == 0) return false;
+                                TypeInfo pointee;
+                                if (!type_info(info.pointee, pointee)) {
+                                    return true;
+                                }
+                                return pointee.cat == Cat::Function;
+                            };
+                            if (!lhs_object_pointer || !rhs_object_pointer ||
+                                targets_function(lhs_info) ||
+                                targets_function(rhs_info)) {
+                                return unsupported(
+                                    context +
+                                    ": function values and function pointers "
+                                    "can only be compared for equality in AOT "
+                                    "stage 2C");
+                            }
                         }
                         address_compare = true;
                     } else if (lhs_info.cat == Cat::Aggregate ||
@@ -3288,6 +3349,70 @@ bool Generator::emit_function(const rcif::Function& function,
                     } else {
                         signed_operation =
                             lhs_info.cat == Cat::Int && !lhs_info.is_unsigned;
+                    }
+                } else if (pointer_arithmetic) {
+                    if (result_type_id == 0 ||
+                        !value_type(result_type_id, result_info, context,
+                                    "pointer arithmetic result", false)) {
+                        return false;
+                    }
+                    std::string why;
+                    if (is_address_cat(lhs_info.cat) &&
+                        !pointer_element_stride(lhs_info, lhs_stride, why)) {
+                        return unsupported(context + ": " + why);
+                    }
+                    if (is_address_cat(rhs_info.cat) &&
+                        !pointer_element_stride(rhs_info, rhs_stride, why)) {
+                        return unsupported(context + ": " + why);
+                    }
+                    const bool lhs_pointer = is_address_cat(lhs_info.cat);
+                    const bool rhs_pointer = is_address_cat(rhs_info.cat);
+                    if (op == rcif::Opcode::Add) {
+                        if (!((lhs_pointer && rhs_info.cat == Cat::Int) ||
+                              (rhs_pointer && lhs_info.cat == Cat::Int))) {
+                            return unsupported(
+                                context +
+                                ": pointer addition requires one object pointer "
+                                "and one integer operand");
+                        }
+                        const TypeInfo& pointer_info =
+                            lhs_pointer ? lhs_info : rhs_info;
+                        if (!is_address_cat(result_info.cat) ||
+                            !same_value_type(pointer_info, result_info)) {
+                            return malformed(
+                                context +
+                                ": pointer addition result type does not match "
+                                "the pointer operand");
+                        }
+                    } else if (lhs_pointer && !rhs_pointer &&
+                               rhs_info.cat == Cat::Int) {
+                        if (!is_address_cat(result_info.cat) ||
+                            !same_value_type(lhs_info, result_info)) {
+                            return malformed(
+                                context +
+                                ": pointer subtraction result type does not "
+                                "match the pointer operand");
+                        }
+                    } else if (lhs_pointer && rhs_pointer) {
+                        if (result_info.cat != Cat::Int ||
+                            result_info.bits != 64 ||
+                            result_info.is_unsigned) {
+                            return malformed(
+                                context +
+                                ": pointer difference result must be signed "
+                                "long");
+                        }
+                        if (lhs_stride != rhs_stride) {
+                            return unsupported(
+                                context +
+                                ": pointer difference requires similar pointee "
+                                "types with the same element stride");
+                        }
+                    } else {
+                        return unsupported(
+                            context +
+                            ": pointer subtraction requires a pointer minus an "
+                            "integer or two similar object pointers");
                     }
                 } else {
                     const bool integer_operands =
@@ -3331,6 +3456,41 @@ bool Generator::emit_function(const rcif::Function& function,
 
                 line("mov rax, qword ptr " + mem_of_disp(lhs.disp));
                 line("mov rcx, qword ptr " + mem_of_disp(rhs.disp));
+                if (pointer_arithmetic) {
+                    const bool lhs_pointer_operand =
+                        is_address_cat(lhs_info.cat);
+                    if (op == rcif::Opcode::Add) {
+                        if (lhs_pointer_operand) {
+                            line("movabs rdx, 0x" + hex64(lhs_stride));
+                            line("imul rcx, rdx");
+                            line("add rax, rcx");
+                        } else {
+                            line("movabs rdx, 0x" + hex64(rhs_stride));
+                            line("imul rax, rdx");
+                            line("add rax, rcx");
+                        }
+                        push_rax(result_type_id, result_info);
+                        break;
+                    }
+                    if (lhs_pointer_operand && rhs_info.cat == Cat::Int) {
+                        line("movabs rdx, 0x" + hex64(lhs_stride));
+                        line("imul rcx, rdx");
+                        line("sub rax, rcx");
+                        push_rax(result_type_id, result_info);
+                        break;
+                    }
+                    if (lhs_pointer_operand &&
+                        is_address_cat(rhs_info.cat)) {
+                        line("sub rax, rcx");
+                        line("cqo");
+                        line("movabs rcx, 0x" + hex64(lhs_stride));
+                        line("idiv rcx");
+                        push_rax(result_type_id, result_info);
+                        break;
+                    }
+                    return malformed(context +
+                                     ": internal pointer arithmetic shape");
+                }
                 if (comparison) {
                     if (lhs_info.cat == Cat::Float && !address_compare) {
                         line("movq xmm0, rax");

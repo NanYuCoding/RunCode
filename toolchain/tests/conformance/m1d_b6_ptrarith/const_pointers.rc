@@ -1,0 +1,22 @@
+// RC-EXP-04 / RC-TYP-09: const pointees participate in arithmetic and
+// difference; arithmetic never grants write access and constness is
+// preserved in the result type.
+int main() {
+    int[3] a = {1, 2, 3};
+    const int* cp = a;
+    int* p = a;
+    if (cp + 1 != p + 1) { return 1; }
+    if (*(cp + 2) != 3) { return 2; }
+    if (p - cp != 0) { return 3; }
+    if (cp - p != 0) { return 4; }
+    if (cp + 2 - cp != 2) { return 5; }
+    const int[3] ca = {4, 5, 6};
+    const int* cq = ca;
+    if (*(cq + 1) != 5) { return 6; }
+    if (cq + 1 - cq != 1) { return 7; }
+    const int* c3 = &a[2];
+    int* e = &a[0];
+    if (c3 - e != 2) { return 8; }
+    if (e - c3 != -2) { return 9; }
+    return 0;
+}

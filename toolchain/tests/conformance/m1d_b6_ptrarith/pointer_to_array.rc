@@ -1,0 +1,18 @@
+// RC-EXP-04: pointers to arrays (T[N]*) use the physical array size as the
+// element stride. One-past pointers may be compared and subtracted but not
+// dereferenced.
+int main() {
+    int[3] a = {1, 2, 3};
+    int[3]* p = &a;
+    int[3]* q = p + 1;
+    if (q - p != 1) { return 1; }
+    if (!(p < q)) { return 2; }
+    if (q <= p) { return 3; }
+    if ((void*)q != (void*)(&a[0] + 3)) { return 4; }
+    if ((void*)q == (void*)&a[0]) { return 5; }
+    if (p + 1 != q) { return 6; }
+    if (p + 1 - p != 1) { return 7; }
+    if (p[0][2] != 3) { return 8; }
+    if ((*p)[1] != 2) { return 9; }
+    return 0;
+}

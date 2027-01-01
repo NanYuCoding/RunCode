@@ -6729,9 +6729,9 @@ void test_pointer_rejections() {
 
 void test_pointer_lowering_guards() {
     {
-        // The checker rejects pointer arithmetic, but a hand-built Program
-        // must never make the lowering emit an arithmetic opcode for a
-        // pointer operand.
+        // RC-EXP-04 supports pointer + / - with an integral offset, but a
+        // hand-built Program must never make the lowering emit an arithmetic
+        // opcode for an unsupported pointer shape (here pointer * int).
         auto pointer_type = rc::makePointer(rc::makeScalar(rc::TypeKind::Int));
         auto int_type = rc::makeScalar(rc::TypeKind::Int);
         auto name = std::make_shared<rc::Expr>();
@@ -6744,7 +6744,7 @@ void test_pointer_lowering_guards() {
         one->type = int_type;
         auto sum = std::make_shared<rc::Expr>();
         sum->kind = rc::ExprKind::Binary;
-        sum->op = "+";
+        sum->op = "*";
         sum->lhs = name;
         sum->rhs = one;
         sum->type = pointer_type; // pretend the checker permitted pointer arithmetic

@@ -40,6 +40,11 @@ struct Value {
     std::shared_ptr<Cell> cell;
     std::shared_ptr<ArrayStorage> array;
     int64_t index = 0;
+    // RC-EXP-04: byte offset of a pointer value from its base cell/array.
+    // Pointer arithmetic adds count * physical pointee size here; array-based
+    // pointers normalize the offset into index + remainder so ordinary array
+    // indexing keeps working for every stride-equal-element case.
+    int64_t byte_offset = 0;
     std::vector<std::shared_ptr<Cell>> fields;
     // Function values: the selected callee (null for host functions) and the
     // resolved function name used for host dispatch and diagnostics.
@@ -59,6 +64,11 @@ struct Cell {
 
 struct ArrayStorage {
     std::vector<std::shared_ptr<Cell>> elements;
+    // RC-EXP-04: the physical byte stride of one element. For class elements
+    // this includes the hidden class-id field, matching the D17 class record
+    // used by the VM/JIT/AOT; arrays of structs with virtual class fields use
+    // the same physical layout.
+    int64_t element_size = 0;
     // M1D-B2b: for an array created by `new T[n]`, the heap container cell that
     // owns this storage. Element addresses (&p[0]) carry the storage; delete
     // uses this back-link to recognize the allocation start (index 0) while
@@ -472,6 +482,80 @@ struct Interpreter::Impl {
         return 0;
     }
 
+    // RC-EXP-04: pointer arithmetic uses the physical D17 record sizes. A
+    // polymorphic class record carries an 8-byte hidden class-id field at
+    // offset 0; a struct that contains such a class (directly or through a
+    // fixed array) grows accordingly. The checker's sizeof stays logical and
+    // keeps its own parity rule; these helpers are used only for pointer
+    // strides and the storage stride of class/struct array elements.
+    static int64_t align_to_value(int64_t value, int64_t alignment) {
+        if (alignment <= 1) return value;
+        const int64_t remainder = value % alignment;
+        return remainder == 0 ? value : value + (alignment - remainder);
+    }
+    bool class_decl_has_virtual_surface(const ClassDecl& cls) const {
+        if (cls.is_abstract) return true;
+        for (const FunctionDeclPtr& method : cls.methods) {
+            if (!method) continue;
+            if (method->is_virtual || method->is_override ||
+                method->is_final || method->is_pure) {
+                return true;
+            }
+        }
+        for (const FunctionDeclPtr& ctor : cls.ctors) {
+            if (!ctor) continue;
+            if (ctor->is_virtual || ctor->is_override ||
+                ctor->is_final || ctor->is_pure) {
+                return true;
+            }
+        }
+        return cls.dtor && (cls.dtor->is_virtual || cls.dtor->is_override ||
+                            cls.dtor->is_final || cls.dtor->is_pure);
+    }
+    std::string class_hierarchy_root(const std::string& name) const {
+        std::string current = name;
+        for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
+            auto it = classes_.find(current);
+            if (it == classes_.end() || !it->second) break;
+            if (!it->second->has_base || it->second->base_name.empty()) {
+                return current;
+            }
+            current = it->second->base_name;
+        }
+        return current;
+    }
+    bool class_has_virtual_layout(const std::string& name) const {
+        const std::string root = class_hierarchy_root(name);
+        for (const auto& entry : classes_) {
+            if (!entry.second) continue;
+            if (class_hierarchy_root(entry.first) != root) continue;
+            if (class_decl_has_virtual_surface(*entry.second)) return true;
+        }
+        return false;
+    }
+    int64_t physical_size_of(TypePtr type) const;
+    int64_t physical_align_of(TypePtr type) const;
+    // The checker-visible alignment of a type (the logical layout used by
+    // sizeof). Pointer strides need it to reproduce the synthetic padding the
+    // D17 class record inserts to preserve the checker's field offsets.
+    int64_t logical_align_of(TypePtr type) const;
+
+    int64_t pointer_stride(const TypePtr& pointer_type) const;
+    struct PointerLocation {
+        // 0 = null/unknown, 1 = cell, 2 = array storage.
+        int kind = 0;
+        const void* base = nullptr;
+        int64_t offset = 0;
+    };
+    PointerLocation pointer_location(const Value& pointer) const;
+    bool pointer_is_null_value(const Value& pointer) const;
+    bool pointer_is_unoffset(const Value& pointer) const;
+    bool pointers_equal(const Value& left, const Value& right) const;
+    int compare_pointers(const Value& left, const Value& right) const;
+    Value offset_pointer(const Value& pointer, int64_t count,
+                         const TypePtr& result_type) const;
+    int64_t pointer_difference(const Value& left, const Value& right) const;
+
     Value default_value(TypePtr type);
     Value clone(const Value& value);
     // M1D-B2b: cell for an rvalue-reference argument. A class rvalue binds the
@@ -510,6 +594,13 @@ struct Interpreter::Impl {
             fail("E_RUNTIME_DEREF", "dereference of a non-pointer value");
         }
         if (pointer.array) {
+            // A pointer into an array element may be dereferenced only at an
+            // element boundary; a byte offset inside an element is not an
+            // element address in the interpreter's cell model.
+            if (pointer.byte_offset != 0) {
+                fail("E_RUNTIME_BOUNDS",
+                     "pointer dereference is not at an element boundary");
+            }
             if (pointer.index < 0 ||
                 static_cast<std::size_t>(pointer.index) >= pointer.array->elements.size()) {
                 fail("E_RUNTIME_BOUNDS", "pointer dereference out of bounds");
@@ -521,16 +612,36 @@ struct Interpreter::Impl {
             // `(int*)&nominal_array` or `(int*)&plain_array`) dereferences the
             // aggregate's first array element. A pointer whose declared
             // pointee is itself an array value keeps the whole aggregate cell.
-            if (!pointer_element_is_array_value(pointer.type) &&
-                pointer.cell->value.kind == ValueKind::Array &&
+            if (pointer_element_is_array_value(pointer.type)) {
+                if (pointer.byte_offset != 0) {
+                    fail("E_RUNTIME_BOUNDS",
+                         "pointer-to-array dereference is outside the object");
+                }
+                return pointer.cell;
+            }
+            if (pointer.cell->value.kind == ValueKind::Array &&
                 pointer.cell->value.array) {
-                if (pointer.index < 0 ||
-                    static_cast<std::size_t>(pointer.index) >=
+                const int64_t element_size =
+                    pointer.cell->value.array->element_size > 0
+                        ? pointer.cell->value.array->element_size
+                        : pointer_stride(pointer.type);
+                if (element_size <= 0 ||
+                    pointer.byte_offset % element_size != 0) {
+                    fail("E_RUNTIME_BOUNDS",
+                         "pointer dereference is not at an element boundary");
+                }
+                const int64_t element_index = pointer.byte_offset / element_size;
+                if (element_index < 0 ||
+                    static_cast<std::size_t>(element_index) >=
                         pointer.cell->value.array->elements.size()) {
                     fail("E_RUNTIME_BOUNDS", "pointer dereference out of bounds");
                 }
                 return pointer.cell->value.array->elements
-                    [static_cast<std::size_t>(pointer.index)];
+                    [static_cast<std::size_t>(element_index)];
+            }
+            if (pointer.byte_offset != 0) {
+                fail("E_RUNTIME_BOUNDS",
+                     "pointer dereference is outside the addressed object");
             }
             return pointer.cell;
         }
@@ -740,6 +851,310 @@ struct Interpreter::Impl {
     int run();
 };
 
+int64_t Interpreter::Impl::physical_size_of(TypePtr type) const {
+    if (!type) return 1;
+    switch (type->kind) {
+    case TypeKind::Void: return 0;
+    case TypeKind::Bool:
+    case TypeKind::Char: return 1;
+    case TypeKind::Short: return 2;
+    case TypeKind::Int:
+    case TypeKind::Float:
+    case TypeKind::Enum: return 4;
+    case TypeKind::Long:
+    case TypeKind::Double:
+    case TypeKind::Pointer:
+    case TypeKind::Reference:
+    case TypeKind::Function: return 8;
+    case TypeKind::Array:
+        if (type->array_size < 0) return 0;
+        return type->array_size * physical_size_of(type->element);
+    case TypeKind::Struct: {
+        auto it = structs_.find(type->name);
+        if (it == structs_.end() || !it->second) return 0;
+        const StructDecl& decl = *it->second;
+        if (decl.fields.empty()) return 1;
+        int64_t offset = 0;
+        int64_t max_align = 1;
+        for (const Field& field : decl.fields) {
+            const int64_t alignment = physical_align_of(field.type);
+            offset = align_to_value(offset, alignment);
+            offset += physical_size_of(field.type);
+            if (alignment > max_align) max_align = alignment;
+        }
+        return align_to_value(offset, max_align);
+    }
+    case TypeKind::Class: {
+        auto it = classes_.find(type->name);
+        if (it == classes_.end() || !it->second) return 0;
+        const ClassDecl& cls = *it->second;
+        const bool hidden = class_has_virtual_layout(type->name);
+        const std::vector<Field>& source_fields =
+            cls.all_fields.empty() ? cls.fields : cls.all_fields;
+        if (!hidden && source_fields.empty()) return 1;
+        // Mirror the lowerer's flattened class record: hidden class-id field,
+        // synthetic char[] gaps that preserve the checker field offsets, then
+        // each declared field. The D37 record lays these items out sequentially
+        // using each field's physical size (a virtual class field is larger
+        // than its checker sizeof), so the physical size can differ from the
+        // logical class size and its trailing padding.
+        int64_t logical_cursor = hidden ? 8 : 0;
+        int64_t physical_cursor = hidden ? 8 : 0;
+        int64_t max_align = hidden ? 8 : 1;
+        for (const Field& field : source_fields) {
+            int64_t logical_size = 0;
+            int64_t logical_align = 1;
+            if (field.type && (field.type->kind == TypeKind::Reference ||
+                               field.type->kind == TypeKind::Function)) {
+                logical_size = 8;
+                logical_align = 8;
+            } else {
+                logical_size = size_of(field.type);
+                logical_align = logical_align_of(field.type);
+            }
+            const int64_t aligned =
+                align_to_value(logical_cursor, logical_align);
+            const int64_t target_offset =
+                field.offset + (hidden ? 8 : 0);
+            int64_t gap = target_offset - aligned;
+            if (gap < 0) gap = 0;
+            if (gap > 0) {
+                physical_cursor += gap;
+            }
+            const int64_t field_align = physical_align_of(field.type);
+            physical_cursor = align_to_value(physical_cursor, field_align) +
+                              physical_size_of(field.type);
+            if (field_align > max_align) max_align = field_align;
+            logical_cursor = target_offset + logical_size;
+        }
+        const int64_t size = align_to_value(physical_cursor, max_align);
+        return size > 0 ? size : 1;
+    }
+    case TypeKind::Nominal:
+        return type->element ? physical_size_of(type->element) : 0;
+    default:
+        return 0;
+    }
+}
+
+int64_t Interpreter::Impl::logical_align_of(TypePtr type) const {
+    if (!type) return 1;
+    switch (type->kind) {
+    case TypeKind::Bool:
+    case TypeKind::Char: return 1;
+    case TypeKind::Short: return 2;
+    case TypeKind::Int:
+    case TypeKind::Float:
+    case TypeKind::Enum: return 4;
+    case TypeKind::Long:
+    case TypeKind::Double:
+    case TypeKind::Pointer:
+    case TypeKind::Reference:
+    case TypeKind::Function: return 8;
+    case TypeKind::Array:
+        return type->element ? logical_align_of(type->element) : 1;
+    case TypeKind::Struct: {
+        auto it = structs_.find(type->name);
+        return it == structs_.end() || !it->second ? 1 : it->second->align;
+    }
+    case TypeKind::Class: {
+        auto it = classes_.find(type->name);
+        return it == classes_.end() || !it->second ? 1 : it->second->align;
+    }
+    case TypeKind::Nominal:
+        return type->element ? logical_align_of(type->element) : 1;
+    default:
+        return 1;
+    }
+}
+
+int64_t Interpreter::Impl::physical_align_of(TypePtr type) const {
+    if (!type) return 1;
+    switch (type->kind) {
+    case TypeKind::Bool:
+    case TypeKind::Char: return 1;
+    case TypeKind::Short: return 2;
+    case TypeKind::Int:
+    case TypeKind::Float:
+    case TypeKind::Enum: return 4;
+    case TypeKind::Long:
+    case TypeKind::Double:
+    case TypeKind::Pointer:
+    case TypeKind::Reference:
+    case TypeKind::Function: return 8;
+    case TypeKind::Array:
+        return type->element ? physical_align_of(type->element) : 1;
+    case TypeKind::Struct: {
+        auto it = structs_.find(type->name);
+        if (it == structs_.end() || !it->second) return 1;
+        int64_t alignment = 1;
+        for (const Field& field : it->second->fields) {
+            const int64_t field_alignment = physical_align_of(field.type);
+            if (field_alignment > alignment) alignment = field_alignment;
+        }
+        return alignment;
+    }
+    case TypeKind::Class: {
+        auto it = classes_.find(type->name);
+        if (it == classes_.end() || !it->second) return 1;
+        int64_t alignment = it->second->align;
+        if (class_has_virtual_layout(type->name)) {
+            alignment = alignment < 8 ? 8 : alignment;
+        }
+        return alignment > 0 ? alignment : 1;
+    }
+    case TypeKind::Nominal:
+        return type->element ? physical_align_of(type->element) : 1;
+    default:
+        return 1;
+    }
+}
+
+int64_t Interpreter::Impl::pointer_stride(const TypePtr& pointer_type) const {
+    if (!pointer_type || pointer_type->kind != TypeKind::Pointer ||
+        !pointer_type->element) {
+        return 0;
+    }
+    const TypePtr pointee = pointer_type->element;
+    if (pointee->kind == TypeKind::Void ||
+        pointee->kind == TypeKind::Function ||
+        pointee->kind == TypeKind::Reference) {
+        return 0;
+    }
+    const int64_t size = physical_size_of(pointee);
+    return size > 0 ? size : 0;
+}
+
+Interpreter::Impl::PointerLocation Interpreter::Impl::pointer_location(
+    const Value& pointer) const {
+    PointerLocation location;
+    if (pointer.array) {
+        location.kind = 2;
+        location.base = pointer.array.get();
+        const int64_t element_size = pointer.array->element_size;
+        location.offset = pointer.index * element_size + pointer.byte_offset;
+        return location;
+    }
+    if (pointer.cell) {
+        if (pointer.cell->value.kind == ValueKind::Array &&
+            pointer.cell->value.array) {
+            location.kind = 2;
+            location.base = pointer.cell->value.array.get();
+            location.offset = pointer.byte_offset;
+            return location;
+        }
+        location.kind = 1;
+        location.base = pointer.cell.get();
+        location.offset = pointer.byte_offset;
+        return location;
+    }
+    location.kind = 0;
+    location.offset = pointer.byte_offset;
+    return location;
+}
+
+bool Interpreter::Impl::pointer_is_null_value(const Value& pointer) const {
+    return pointer.kind == ValueKind::Pointer && !pointer.cell &&
+           !pointer.array && pointer.byte_offset == 0;
+}
+
+bool Interpreter::Impl::pointer_is_unoffset(const Value& pointer) const {
+    if (pointer.byte_offset != 0) return false;
+    if (pointer.array) {
+        const int64_t count =
+            static_cast<int64_t>(pointer.array->elements.size());
+        return pointer.index >= 0 && pointer.index < count;
+    }
+    return true;
+}
+
+bool Interpreter::Impl::pointers_equal(const Value& left,
+                                       const Value& right) const {
+    if (pointer_is_unoffset(left) && pointer_is_unoffset(right)) {
+        return canonical_pointer_target(left) ==
+               canonical_pointer_target(right);
+    }
+    const PointerLocation a = pointer_location(left);
+    const PointerLocation b = pointer_location(right);
+    return a.kind == b.kind && a.base == b.base && a.offset == b.offset;
+}
+
+int Interpreter::Impl::compare_pointers(const Value& left,
+                                        const Value& right) const {
+    const PointerLocation a = pointer_location(left);
+    const PointerLocation b = pointer_location(right);
+    if (a.kind == b.kind && a.base == b.base) {
+        if (a.offset < b.offset) return -1;
+        if (a.offset > b.offset) return 1;
+        return 0;
+    }
+    // Address-zero aggregate subobjects (for example &s and &s.x) have the
+    // same canonical cell address even though their arithmetic bases differ.
+    if (pointer_is_unoffset(left) && pointer_is_unoffset(right)) {
+        const Cell* ca = canonical_pointer_target(left);
+        const Cell* cb = canonical_pointer_target(right);
+        if (ca == cb) return 0;
+        return std::less<const Cell*>()(ca, cb) ? -1 : 1;
+    }
+    // Pointers into different objects are undefined for ordering; use a
+    // deterministic fallback so the interpreter never crashes.
+    if (a.kind != b.kind) return a.kind < b.kind ? -1 : 1;
+    if (a.base != b.base) return std::less<const void*>()(a.base, b.base) ? -1 : 1;
+    if (a.offset < b.offset) return -1;
+    if (a.offset > b.offset) return 1;
+    return 0;
+}
+
+Value Interpreter::Impl::offset_pointer(const Value& pointer, int64_t count,
+                                        const TypePtr& result_type) const {
+    const int64_t stride = pointer_stride(pointer.type);
+    if (stride <= 0) {
+        fail("E_RUNTIME_TYPE",
+             "pointer arithmetic requires a complete object pointee");
+    }
+    const int64_t delta = count * stride;
+    Value result = pointer;
+    if (result.array) {
+        const int64_t element_size =
+            result.array->element_size > 0 ? result.array->element_size
+                                           : stride;
+        const int64_t total = result.index * element_size +
+                              result.byte_offset + delta;
+        int64_t quotient = total / element_size;
+        int64_t remainder = total % element_size;
+        if (remainder < 0) {
+            --quotient;
+            remainder += element_size;
+        }
+        result.index = quotient;
+        result.byte_offset = remainder;
+    } else {
+        result.byte_offset += delta;
+    }
+    result.type = result_type ? result_type : pointer.type;
+    return result;
+}
+
+int64_t Interpreter::Impl::pointer_difference(const Value& left,
+                                              const Value& right) const {
+    const PointerLocation a = pointer_location(left);
+    const PointerLocation b = pointer_location(right);
+    if (a.kind == b.kind && a.base == b.base) {
+        const int64_t stride = pointer_stride(left.type);
+        if (stride <= 0) {
+            fail("E_RUNTIME_TYPE",
+                 "pointer difference requires a complete object pointee");
+        }
+        return (a.offset - b.offset) / stride;
+    }
+    if (pointer_is_unoffset(left) && pointer_is_unoffset(right) &&
+        canonical_pointer_target(left) == canonical_pointer_target(right)) {
+        return 0;
+    }
+    fail("E_RUNTIME_COMPARE",
+         "pointer difference requires pointers into the same object");
+}
+
 Value Interpreter::Impl::make_int(TypePtr type, int64_t value) const {
     Value result;
     result.type = type;
@@ -861,6 +1276,7 @@ Value Interpreter::Impl::default_value(TypePtr type) {
         value.type = type;
         value.kind = ValueKind::Array;
         value.array = std::make_shared<ArrayStorage>();
+        value.array->element_size = physical_size_of(type->element);
         if (type->array_size >= 0) {
             value.array->elements.reserve(static_cast<std::size_t>(type->array_size));
             for (int64_t i = 0; i < type->array_size; ++i) {
@@ -923,6 +1339,7 @@ Value Interpreter::Impl::clone(const Value& value) {
     Value result = value;
     if (value.kind == ValueKind::Array && value.array) {
         result.array = std::make_shared<ArrayStorage>();
+        result.array->element_size = value.array->element_size;
         result.array->elements.reserve(value.array->elements.size());
         for (const std::shared_ptr<Cell>& element : value.array->elements) {
             result.array->elements.push_back(make_cell(clone(element->value)));
@@ -3324,7 +3741,7 @@ Value Interpreter::Impl::eval_new(const ExprPtr& expr) {
             // The interpreter and the D37 engines share the 24-bit address
             // offset limit: an allocation larger than this is an out-of-memory
             // runtime error, never a null pointer or a host allocation failure.
-            const int64_t element_size = size_of(element_type);
+            const int64_t element_size = physical_size_of(element_type);
             if (element_size <= 0 ||
                 count > static_cast<int64_t>(0xFFFFFF) / element_size) {
                 fail("E_RUNTIME_OUT_OF_MEMORY",
@@ -3334,6 +3751,7 @@ Value Interpreter::Impl::eval_new(const ExprPtr& expr) {
             array_value.type = makeArray(element_type, count);
             array_value.kind = ValueKind::Array;
             array_value.array = std::make_shared<ArrayStorage>();
+            array_value.array->element_size = element_size;
             array_value.array->elements.reserve(
                 static_cast<std::size_t>(count));
             for (int64_t i = 0; i < count; ++i) {
@@ -3387,7 +3805,7 @@ Value Interpreter::Impl::eval_new(const ExprPtr& expr) {
                  "new class array element count is negative");
         }
         const int64_t count = count_value.integer;
-        const int64_t element_size = size_of(class_type);
+        const int64_t element_size = physical_size_of(class_type);
         if (element_size <= 0 ||
             count > static_cast<int64_t>(0xFFFFFF) / element_size) {
             fail("E_RUNTIME_OUT_OF_MEMORY",
@@ -3397,6 +3815,7 @@ Value Interpreter::Impl::eval_new(const ExprPtr& expr) {
         array_value.type = makeArray(class_type, count);
         array_value.kind = ValueKind::Array;
         array_value.array = std::make_shared<ArrayStorage>();
+        array_value.array->element_size = element_size;
         array_value.array->elements.reserve(static_cast<std::size_t>(count));
         // Each element is default-constructed with the checker-selected
         // zero-argument constructor (or the implicit base chain); no
@@ -3477,7 +3896,8 @@ Value Interpreter::Impl::eval_delete(const ExprPtr& expr) {
             : nullptr;
     if (pointer.array) {
         std::shared_ptr<Cell> owner = pointer.array->heap_owner.lock();
-        if (!owner || pointer.index != 0 || !owner->heap || !owner->alive) {
+        if (!owner || pointer.index != 0 || pointer.byte_offset != 0 ||
+            !owner->heap || !owner->alive) {
             fail("E_RUNTIME_BAD_DELETE",
                  "delete operand is an interior pointer, not an allocation "
                  "start");
@@ -3535,7 +3955,17 @@ Value Interpreter::Impl::eval_delete(const ExprPtr& expr) {
         owner->value = Value{};
         return result;
     }
-    if (!pointer.cell) return result;
+    if (!pointer.cell) {
+        // Only an actual null pointer is a no-op; an arithmetic offset from
+        // null has no allocation start and must not be silently ignored.
+        if (pointer_is_null_value(pointer)) return result;
+        fail("E_RUNTIME_BAD_DELETE",
+             "delete operand is not a live heap object pointer");
+    }
+    if (pointer.byte_offset != 0) {
+        fail("E_RUNTIME_BAD_DELETE",
+             "delete operand is an interior pointer, not an allocation start");
+    }
     const std::shared_ptr<Cell>& target = pointer.cell;
     if (!target->heap || !target->alive || !target->value.type) {
         fail("E_RUNTIME_BAD_DELETE",
@@ -3736,8 +4166,12 @@ LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
             return result;
         }
         if (base.kind == ValueKind::Pointer) {
-            int64_t absolute = base.index + index;
             if (base.array) {
+                if (base.byte_offset != 0) {
+                    fail("E_RUNTIME_BOUNDS",
+                         "pointer index is not at an element boundary");
+                }
+                const int64_t absolute = base.index + index;
                 if (absolute < 0 ||
                     static_cast<std::size_t>(absolute) >= base.array->elements.size()) {
                     fail("E_RUNTIME_BOUNDS", "pointer index out of bounds");
@@ -3749,11 +4183,33 @@ LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
                 return result;
             }
             if (base.cell) {
-                if (!pointer_element_is_array_value(base.type) &&
-                    base.cell->value.kind == ValueKind::Array &&
+                if (pointer_element_is_array_value(base.type)) {
+                    // A pointer to an array object may index element 0 (the
+                    // array itself); any other index or byte offset leaves the
+                    // object in this cell model.
+                    if (index == 0 && base.byte_offset == 0) {
+                        LValue result;
+                        result.cell = base.cell;
+                        return result;
+                    }
+                    fail("E_RUNTIME_BOUNDS", "pointer index out of bounds");
+                }
+                if (base.cell->value.kind == ValueKind::Array &&
                     base.cell->value.array) {
                     // Pointer cast into an aggregate cell: index the
-                    // aggregate's array storage element-wise.
+                    // aggregate's array storage element-wise. Pointer
+                    // arithmetic advances the byte offset from the cell start.
+                    const int64_t element_size =
+                        base.cell->value.array->element_size > 0
+                            ? base.cell->value.array->element_size
+                            : pointer_stride(base.type);
+                    if (element_size <= 0 ||
+                        base.byte_offset % element_size != 0) {
+                        fail("E_RUNTIME_BOUNDS",
+                             "pointer index is not at an element boundary");
+                    }
+                    const int64_t absolute =
+                        base.byte_offset / element_size + index;
                     if (absolute < 0 ||
                         static_cast<std::size_t>(absolute) >=
                             base.cell->value.array->elements.size()) {
@@ -3766,7 +4222,7 @@ LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
                     result.index = absolute;
                     return result;
                 }
-                if (index == 0) {
+                if (index == 0 && base.byte_offset == 0) {
                     LValue result;
                     result.cell = base.cell;
                     return result;
@@ -3962,11 +4418,12 @@ Value Interpreter::Impl::eval_binary(const ExprPtr& expr) {
 
     Value left = eval(expr->lhs);
     Value right = eval(expr->rhs);
+    // RC-TYP-02 / RC-EXP-04: plain array operands decay to element pointers
+    // in equality, relational ordering and pointer arithmetic value contexts.
+    decay_array_operand(left);
+    decay_array_operand(right);
 
     if (expr->op == "==" || expr->op == "!=") {
-        // RC-TYP-02: array equality operands decay to element pointers.
-        decay_array_operand(left);
-        decay_array_operand(right);
         if (is_numeric(left.type) && is_numeric(right.type)) {
             TypePtr common = common_type(left.type, right.type);
             left = convert(left, common);
@@ -3985,7 +4442,7 @@ Value Interpreter::Impl::eval_binary(const ExprPtr& expr) {
         if ((left.kind == ValueKind::Null && right.kind == ValueKind::Pointer) ||
             (right.kind == ValueKind::Null && left.kind == ValueKind::Pointer)) {
             const Value& pointer = left.kind == ValueKind::Pointer ? left : right;
-            bool equal = !pointer.cell && !pointer.array;
+            bool equal = pointer_is_null_value(pointer);
             if (expr->op == "!=") equal = !equal;
             return make_bool(equal);
         }
@@ -3993,10 +4450,10 @@ Value Interpreter::Impl::eval_binary(const ExprPtr& expr) {
             return make_bool(expr->op == "==");
         }
         if (left.kind == ValueKind::Pointer && right.kind == ValueKind::Pointer) {
-            // M15: compare the canonical object address, not the stored
-            // form; cell-backed and array+index pointers denote the same
-            // address when they resolve to the same canonical cell.
-            bool equal = canonical_pointer_target(left) == canonical_pointer_target(right);
+            // M15 + RC-EXP-04: compare canonical object addresses for plain
+            // object pointers; once pointer arithmetic has produced an offset
+            // (or a one-past address), compare the computed base/offset pair.
+            bool equal = pointers_equal(left, right);
             if (expr->op == "!=") equal = !equal;
             return make_bool(equal);
         }
@@ -4004,6 +4461,22 @@ Value Interpreter::Impl::eval_binary(const ExprPtr& expr) {
     }
 
     if (expr->op == "<" || expr->op == "<=" || expr->op == ">" || expr->op == ">=") {
+        if (left.kind == ValueKind::Pointer ||
+            right.kind == ValueKind::Pointer) {
+            if (left.kind != ValueKind::Pointer ||
+                right.kind != ValueKind::Pointer) {
+                fail("E_RUNTIME_COMPARE",
+                     "pointer relational comparison requires two pointer "
+                     "operands");
+            }
+            const int comparison = compare_pointers(left, right);
+            bool result = false;
+            if (expr->op == "<") result = comparison < 0;
+            else if (expr->op == "<=") result = comparison <= 0;
+            else if (expr->op == ">") result = comparison > 0;
+            else result = comparison >= 0;
+            return make_bool(result);
+        }
         if (!is_numeric(left.type) || !is_numeric(right.type)) {
             fail("E_RUNTIME_COMPARE", "relational operands must be numeric");
         }
@@ -4032,6 +4505,31 @@ Value Interpreter::Impl::eval_binary(const ExprPtr& expr) {
             else result = a >= b;
         }
         return make_bool(result);
+    }
+
+    if (left.kind == ValueKind::Pointer ||
+        right.kind == ValueKind::Pointer) {
+        const bool left_pointer = left.kind == ValueKind::Pointer;
+        const bool right_pointer = right.kind == ValueKind::Pointer;
+        if (expr->op == "+") {
+            if (left_pointer && !right_pointer && is_integer(right.type)) {
+                return offset_pointer(left, right.integer, expr->type);
+            }
+            if (right_pointer && !left_pointer && is_integer(left.type)) {
+                return offset_pointer(right, left.integer, expr->type);
+            }
+        } else if (expr->op == "-") {
+            if (left_pointer && !right_pointer && is_integer(right.type)) {
+                return offset_pointer(left, -right.integer, expr->type);
+            }
+            if (left_pointer && right_pointer) {
+                TypePtr result_type =
+                    expr->type ? expr->type : makeScalar(TypeKind::Long);
+                return make_int(result_type, pointer_difference(left, right));
+            }
+        }
+        fail("E_RUNTIME_TYPE",
+             "unsupported pointer arithmetic operator or operand");
     }
 
     TypePtr common = common_type(left.type, right.type);
@@ -4230,6 +4728,21 @@ Value Interpreter::Impl::eval_assign(const ExprPtr& expr, LValue* target_out) {
     }
 
     Value old = read_cell(target.cell);
+    // RC-EXP-04: pointer compound assignment adds/subtracts an integral
+    // element count; the pointer value is the assignment result.
+    if (target_type && target_type->kind == TypeKind::Pointer) {
+        if (expr->op != "+=" && expr->op != "-=") {
+            fail("E_RUNTIME_TYPE",
+                 "pointer compound assignment supports only += and -=");
+        }
+        if (!is_integer(source.type)) {
+            fail("E_RUNTIME_TYPE",
+                 "pointer compound assignment requires an integral offset");
+        }
+        const int64_t count = expr->op == "+=" ? source.integer : -source.integer;
+        write_cell(target.cell, offset_pointer(old, count, target_type));
+        return read_cell(target.cell);
+    }
     std::string op = expr->op.substr(0, expr->op.size() - 1);
     Value synthetic_left = old;
     Value synthetic_right = source;
@@ -4302,6 +4815,14 @@ Value Interpreter::Impl::eval_incdec(const ExprPtr& expr) {
     LValue lvalue = eval_lvalue(expr->lhs);
     Value old = read_cell(lvalue.cell);
     TypePtr type = old.type;
+    // RC-EXP-04: pointer ++/-- moves by one element of the pointee.
+    if (type && type->kind == TypeKind::Pointer) {
+        const int64_t count = expr->op == "++" ? 1 : -1;
+        Value updated = offset_pointer(old, count,
+                                       expr->type ? expr->type : type);
+        write_cell(lvalue.cell, updated);
+        return expr->prefix ? read_cell(lvalue.cell) : old;
+    }
     if (!is_numeric(type)) fail("E_RUNTIME_TYPE", "increment/decrement requires numeric operand");
     Value one = is_floating(type) ? make_float(type, 1.0) : make_int(type, 1);
     TypePtr common = common_type(type, one.type);

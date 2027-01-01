@@ -1,0 +1,6 @@
+int main() {
+    int[2] a;
+    int* p = &a[0];
+    if (p < nullptr) { return 1; }
+    return 0;
+}

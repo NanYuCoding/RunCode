@@ -1,0 +1,7 @@
+int main() {
+    int[2] a;
+    int* p = &a[0];
+    int* q = &a[1];
+    p = p + q;
+    return 0;
+}

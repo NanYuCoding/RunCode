@@ -1,0 +1,24 @@
+// RC-EXP-04: an integral pointer offset may come from a class through its
+// unique numeric conversion function; the converted value is the element
+// count, not a pointer.
+class N {
+    public {
+        int v;
+        N() : v(2) { }
+        int operator() const { return v; }
+    }
+}
+int main() {
+    int[4] a = {1, 2, 3, 4};
+    int* p = &a[0];
+    N n;
+    if (p + n != &a[2]) { return 1; }
+    if (n + p != &a[2]) { return 2; }
+    p = p + n;
+    if (p != &a[2]) { return 3; }
+    p -= n;
+    if (p != &a[0]) { return 4; }
+    p += n;
+    if (p != &a[2]) { return 5; }
+    return 0;
+}

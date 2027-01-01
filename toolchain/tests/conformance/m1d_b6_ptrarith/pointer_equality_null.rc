@@ -1,0 +1,19 @@
+// RC-TYP-09: pointer equality and nullptr semantics remain unchanged.
+int main() {
+    int x = 1;
+    int* p = &x;
+    int* q = nullptr;
+    if (p == nullptr) { return 1; }
+    if (q != nullptr) { return 2; }
+    if (p == q) { return 3; }
+    if (p != &x) { return 4; }
+    if ((void*)p == nullptr) { return 5; }
+    void* v = (void*)p;
+    if (v != (void*)&x) { return 6; }
+    if (p + 0 != p) { return 7; }
+    if (!(p <= p)) { return 8; }
+    if (p < p) { return 9; }
+    if (!(p >= p)) { return 10; }
+    if (p > p) { return 11; }
+    return 0;
+}

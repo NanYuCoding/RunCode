@@ -47,6 +47,13 @@ struct SemType {
     std::uint8_t width = 0;      // integer width in bits (8/16/32/64)
     bool is_unsigned = false;    // applies to SemKind::Int
     std::uint64_t size = 0;      // aggregate byte size (Aggregate only)
+
+    // RC-EXP-04: an Address value carries the static pointee information it
+    // was loaded/converted with, so ADD/SUB can select the element stride.
+    // This mirrors the verifier's VType and the JIT's SType.
+    bool has_pointee = false;
+    SemKind pointee_kind = SemKind::Unknown;
+    std::uint64_t pointee_size = 0;
 };
 
 struct Value {
@@ -214,6 +221,17 @@ std::uint64_t scalar_byte_size(const SemType& type) noexcept {
 std::uint64_t value_byte_size(const SemType& type) noexcept {
     if (type.kind == SemKind::Aggregate) return type.size;
     return scalar_byte_size(type);
+}
+
+// RC-EXP-04: build an Address semantic type whose static pointee is `pointee`.
+// The pointer arithmetic stride is the pointee's physical byte size (classes
+// include the hidden class-id field because their D17 record does).
+SemType address_to(const SemType& pointee) noexcept {
+    SemType type = address_type();
+    type.has_pointee = true;
+    type.pointee_kind = pointee.kind;
+    type.pointee_size = value_byte_size(pointee);
+    return type;
 }
 
 // Number of 8-byte D37 evaluation-stack slots a value occupies.  This mirrors
@@ -411,10 +429,10 @@ std::uint64_t encode_function_handle(std::uint32_t module_index,
            (static_cast<std::uint64_t>(function_index) & kFunctionIndexMask);
 }
 
-Value make_address_value(std::uint64_t bits) noexcept {
+Value make_address_value(std::uint64_t bits, const SemType& pointee) noexcept {
     Value value;
     value.bits = bits;
-    value.type = address_type();
+    value.type = address_to(pointee);
     return value;
 }
 
@@ -879,6 +897,29 @@ struct D37VM::Impl {
             for (const rcif::TypeRecord& record :
                  program_->modules[module_index].types.types) {
                 resolve_type_meta(module_index, record.type_id, visiting);
+            }
+        }
+        // RC-EXP-04 second pass: every pointer/reference type names its
+        // pointee's physical byte size. The first pass resolves all layouts;
+        // this pass only reads them, so a pointer to a containing struct does
+        // not disturb the by-value cycle detection. ADD/SUB use this stride.
+        for (std::uint32_t module_index = 0;
+             module_index < program_->modules.size(); ++module_index) {
+            auto& cache = type_cache_[module_index];
+            for (const rcif::TypeRecord& record :
+                 program_->modules[module_index].types.types) {
+                if (record.kind != rcif::TypeKind::Pointer &&
+                    record.kind != rcif::TypeKind::Reference &&
+                    record.kind != rcif::TypeKind::RvalueReference) {
+                    continue;
+                }
+                if (record.base_type_id == 0) continue;
+                auto base = cache.find(record.base_type_id);
+                auto self = cache.find(record.type_id);
+                if (base == cache.end() || self == cache.end()) continue;
+                self->second.sem.has_pointee = true;
+                self->second.sem.pointee_kind = base->second.sem.kind;
+                self->second.sem.pointee_size = value_byte_size(base->second.sem);
             }
         }
     }
@@ -1757,8 +1798,126 @@ struct D37VM::Impl {
                               common};
     }
 
+    // RC-EXP-04: the physical element stride of an Address operand. The pointee
+    // size comes from the static pointer metadata (classes include the hidden
+    // class-id field). void*, function pointers and incomplete pointees have
+    // no valid element stride.
+    std::uint64_t pointer_stride_sem(const SemType& pointer,
+                                     const char* what) const {
+        if (pointer.kind != SemKind::Address || !pointer.has_pointee) {
+            fail(kErrRuntimeType,
+                 std::string(what) + ": pointer arithmetic requires a pointer "
+                                     "operand with a known pointee type");
+        }
+        if (pointer.pointee_kind == SemKind::Void ||
+            pointer.pointee_kind == SemKind::Function ||
+            pointer.pointee_kind == SemKind::Unknown ||
+            pointer.pointee_kind == SemKind::Unsupported) {
+            fail(kErrRuntimeType,
+                 std::string(what) + ": pointer arithmetic requires a complete "
+                                     "object pointee type");
+        }
+        if (pointer.pointee_size == 0) {
+            fail(kErrRuntimeType,
+                 std::string(what) + ": pointer arithmetic pointee has zero "
+                                     "size");
+        }
+        return pointer.pointee_size;
+    }
+
+    void execute_pointer_arithmetic(fmt::RCSOpcode opcode, const Value& lhs,
+                                    const Value& rhs) {
+        const bool lhs_pointer = lhs.type.kind == SemKind::Address;
+        const bool rhs_pointer = rhs.type.kind == SemKind::Address;
+        auto offset_by = [](std::uint64_t bits, std::uint64_t index_bits,
+                            std::uint64_t stride, bool subtract) {
+            const std::uint64_t delta =
+                static_cast<std::uint64_t>(static_cast<std::int64_t>(index_bits)) *
+                stride;
+            return subtract ? bits - delta : bits + delta;
+        };
+        if (opcode == fmt::RCSOpcode::ADD) {
+            if (lhs_pointer && !rhs_pointer && is_integer_sem(rhs.type)) {
+                const std::uint64_t stride =
+                    pointer_stride_sem(lhs.type, "pointer addition");
+                Value result = lhs;
+                result.bits = offset_by(lhs.bits, rhs.bits, stride, false);
+                push_value(result);
+                return;
+            }
+            if (rhs_pointer && !lhs_pointer && is_integer_sem(lhs.type)) {
+                const std::uint64_t stride =
+                    pointer_stride_sem(rhs.type, "pointer addition");
+                Value result = rhs;
+                result.bits = offset_by(rhs.bits, lhs.bits, stride, false);
+                push_value(result);
+                return;
+            }
+            fail(kErrRuntimeType,
+                 "pointer addition requires one object pointer and one "
+                 "integer offset");
+        }
+        if (opcode == fmt::RCSOpcode::SUB) {
+            if (lhs_pointer && !rhs_pointer && is_integer_sem(rhs.type)) {
+                const std::uint64_t stride =
+                    pointer_stride_sem(lhs.type, "pointer subtraction");
+                Value result = lhs;
+                result.bits = offset_by(lhs.bits, rhs.bits, stride, true);
+                push_value(result);
+                return;
+            }
+            if (lhs_pointer && rhs_pointer) {
+                const std::uint64_t left_stride =
+                    pointer_stride_sem(lhs.type, "pointer difference");
+                const std::uint64_t right_stride =
+                    pointer_stride_sem(rhs.type, "pointer difference");
+                if (left_stride != right_stride) {
+                    fail(kErrRuntimeType,
+                         "pointer difference requires similar pointee types "
+                         "with the same element stride");
+                }
+                const std::int64_t byte_difference =
+                    static_cast<std::int64_t>(lhs.bits - rhs.bits);
+                const std::int64_t elements =
+                    byte_difference / static_cast<std::int64_t>(left_stride);
+                push_value(make_int_value(
+                    int_type(64, false), static_cast<std::uint64_t>(elements)));
+                return;
+            }
+            fail(kErrRuntimeType,
+                 "pointer subtraction requires a pointer minus an integer or "
+                 "two similar object pointers");
+        }
+        fail(kErrUnsupported,
+             "pointer arithmetic supports only addition and subtraction");
+    }
+
     void execute_arithmetic(fmt::RCSOpcode opcode, std::uint8_t flags) {
-        BinaryOperands operands = pop_numeric_operands();
+        const Value rhs_value = pop_value();
+        const Value lhs_value = pop_value();
+        if (lhs_value.type.kind == SemKind::Address ||
+            rhs_value.type.kind == SemKind::Address) {
+            execute_pointer_arithmetic(opcode, lhs_value, rhs_value);
+            return;
+        }
+        if (is_non_scalar_kind(lhs_value.type) ||
+            is_non_scalar_kind(rhs_value.type)) {
+            fail(kErrUnsupported,
+                 "arithmetic/bit/shift on pointer/function/aggregate values is "
+                 "stage 2");
+        }
+        if (!is_numeric_sem(lhs_value.type) ||
+            !is_numeric_sem(rhs_value.type)) {
+            fail(kErrRuntimeType,
+                 "arithmetic operator requires numeric operands");
+        }
+        const SemType common = common_numeric(lhs_value.type, rhs_value.type);
+        if (!is_numeric_sem(common)) {
+            fail(kErrRuntimeType,
+                 "arithmetic operator requires numeric operands");
+        }
+        BinaryOperands operands{convert_scalar(lhs_value, common),
+                                convert_scalar(rhs_value, common), common};
         const bool is_floating = is_floating_sem(operands.common);
         if (is_floating) {
             const double a = bits_double(operands.lhs.bits);
@@ -1929,6 +2088,28 @@ struct D37VM::Impl {
                 bool equal = lhs.bits == rhs.bits;
                 if (opcode == fmt::RCSOpcode::NE) equal = !equal;
                 push_value(make_bool_value(equal));
+                return;
+            }
+            // RC-EXP-04: object pointer relational ordering compares the raw
+            // address handles as unsigned values (in-array offsets are the low
+            // bits of the handle). Function pointers only compare for equality.
+            if (!equality && lhs.type.kind == SemKind::Address &&
+                rhs.type.kind == SemKind::Address) {
+                if (lhs.type.pointee_kind == SemKind::Function ||
+                    rhs.type.pointee_kind == SemKind::Function) {
+                    fail(kErrCompare,
+                         "function pointers do not support relational ordering");
+                }
+                bool result = false;
+                switch (opcode) {
+                case fmt::RCSOpcode::LT: result = lhs.bits < rhs.bits; break;
+                case fmt::RCSOpcode::GT: result = lhs.bits > rhs.bits; break;
+                case fmt::RCSOpcode::LE: result = lhs.bits <= rhs.bits; break;
+                case fmt::RCSOpcode::GE: result = lhs.bits >= rhs.bits; break;
+                default:
+                    fail(kErrCompare, "unsupported pointer comparison");
+                }
+                push_value(make_bool_value(result));
                 return;
             }
             fail(kErrCompare,
@@ -2447,7 +2628,7 @@ struct D37VM::Impl {
             }
             cells_.push_back(cell);
             push_value(make_address_value(
-                encode_cell_address(cell->id, 0)));
+                encode_cell_address(cell->id, 0), meta->sem));
             return;
         }
 
@@ -2510,7 +2691,7 @@ struct D37VM::Impl {
             cell->value.bytes.assign(static_cast<std::size_t>(total), 0);
             cells_.push_back(cell);
             push_value(make_address_value(
-                encode_cell_address(cell->id, 0)));
+                encode_cell_address(cell->id, 0), element->sem));
             return;
         }
 
@@ -2626,7 +2807,8 @@ struct D37VM::Impl {
             const std::uint32_t cell_id =
                 promote_slot(frame.local_cells[instruction.a], current, expected,
                              "LOCAL_ADDR");
-            push_value(make_address_value(encode_cell_address(cell_id, 0)));
+            push_value(make_address_value(encode_cell_address(cell_id, 0),
+                                          expected));
             return;
         }
 
@@ -2646,7 +2828,8 @@ struct D37VM::Impl {
             const std::uint32_t cell_id = promote_slot(
                 global_cells_[module_index][instruction.a], current, expected,
                 "GLOBAL_ADDR");
-            push_value(make_address_value(encode_cell_address(cell_id, 0)));
+            push_value(make_address_value(encode_cell_address(cell_id, 0),
+                                          expected));
             return;
         }
 
@@ -2691,8 +2874,10 @@ struct D37VM::Impl {
                 fail(kErrBadAddress,
                      "FIELD_ADDR field offset is outside the addressable range");
             }
-            push_value(make_address_value(encode_cell_address(
-                base_ref.cell_id, static_cast<std::uint32_t>(new_offset))));
+            push_value(make_address_value(
+                encode_cell_address(base_ref.cell_id,
+                                    static_cast<std::uint32_t>(new_offset)),
+                field_type));
             return;
         }
 
@@ -2744,8 +2929,10 @@ struct D37VM::Impl {
                      "ELEM_ADDR element range is outside the " +
                          std::to_string(root_size) + "-byte cell");
             }
-            push_value(make_address_value(encode_cell_address(
-                base_ref.cell_id, static_cast<std::uint32_t>(new_offset))));
+            push_value(make_address_value(
+                encode_cell_address(base_ref.cell_id,
+                                    static_cast<std::uint32_t>(new_offset)),
+                element_type));
             return;
         }
 

@@ -1,0 +1,8 @@
+int main() {
+    int[2] a;
+    int* p = &a[0];
+    long x = 1;
+    long* q = &x;
+    long d = p - q;
+    return 0;
+}

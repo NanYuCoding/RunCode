@@ -1,0 +1,6 @@
+int add(int a, int b) { return a + b; }
+int main() {
+    int(int, int)* p = &add;
+    long d = p - p;
+    return 0;
+}

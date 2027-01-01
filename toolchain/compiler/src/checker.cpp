@@ -8985,6 +8985,24 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
             }
             return makeScalar(TypeKind::Bool);
         }
+        // RC-TYP-02 / RC-EXP-04: plain array operands decay to element
+        // pointers before the pointer ordering rules. Pointer ordering is
+        // defined for compatible object pointer types only (the same
+        // compatibility as ==/!=); function pointers, void* arithmetic and
+        // mixed pointer/non-pointer orderings stay rejected.
+        TypePtr left_order = decay_array_type(left);
+        TypePtr right_order = decay_array_type(right);
+        if (is_pointer(left_order) || is_pointer(right_order)) {
+            if (is_pointer(left_order) && is_pointer(right_order) &&
+                pointer_ordering_compatible(left_order, right_order)) {
+                return makeScalar(TypeKind::Bool);
+            }
+            error("E_SEMA_RELATIONAL_TYPE", expr->location,
+                  "relational comparison requires compatible object pointer "
+                  "operands; function pointers and incompatible pointer types "
+                  "are rejected");
+            return makeScalar(TypeKind::Bool);
+        }
         if (!is_numeric(left) || !is_numeric(right)) {
             error("E_SEMA_RELATIONAL_TYPE", expr->location,
                   "relational operators require numeric operands");
@@ -9007,6 +9025,42 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
     }
 
     if (expr->op == "+" || expr->op == "-" || expr->op == "*" || expr->op == "/") {
+        // RC-TYP-02 / RC-EXP-04: built-in object pointer arithmetic. Plain
+        // arrays decay to element pointers first. The pointee must be a
+        // complete, sized object type; void*, function pointers, incomplete
+        // pointees and non-integral offsets fall through to the ordinary
+        // numeric diagnostic below (E_SEMA_ARITHMETIC_TYPE). The result of
+        // p +/- n is the same pointer type (const pointee preserved), and
+        // p1 - p2 is a signed long element difference of similar pointers.
+        TypePtr left_arith = decay_array_type(left);
+        TypePtr right_arith = decay_array_type(right);
+        const bool left_pointer = is_pointer(left_arith);
+        const bool right_pointer = is_pointer(right_arith);
+        if ((expr->op == "+" || expr->op == "-") &&
+            (left_pointer || right_pointer)) {
+            if (expr->op == "+" && left_pointer && !right_pointer &&
+                is_integer(right_arith) &&
+                pointer_arithmetic_allowed(left_arith)) {
+                return makePointer(left_arith->element);
+            }
+            if (expr->op == "+" && right_pointer && !left_pointer &&
+                is_integer(left_arith) &&
+                pointer_arithmetic_allowed(right_arith)) {
+                return makePointer(right_arith->element);
+            }
+            if (expr->op == "-" && left_pointer && !right_pointer &&
+                is_integer(right_arith) &&
+                pointer_arithmetic_allowed(left_arith)) {
+                return makePointer(left_arith->element);
+            }
+            if (expr->op == "-" && left_pointer && right_pointer &&
+                pointer_difference_compatible(left_arith, right_arith)) {
+                return makeScalar(TypeKind::Long);
+            }
+            // Not a valid pointer arithmetic shape. Class operands that have
+            // already been rewritten by the operator/conversion pass do not
+            // reach here; everything else keeps the existing diagnostic.
+        }
         if (!is_numeric(left) || !is_numeric(right)) {
             error("E_SEMA_ARITHMETIC_TYPE", expr->location,
                   "arithmetic operator requires numeric operands");
@@ -9197,6 +9251,14 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
             source = expr->rhs->type;
         }
     }
+    // RC-EXP-04: pointer compound assignment (`p += n` / `p -= n`) uses an
+    // integral offset. A class right operand may supply it through its unique
+    // numeric conversion function, mirroring the built-in numeric path.
+    if (expr->op != "=" && contains_class_value(source) && is_pointer(target)) {
+        if (apply_unique_numeric_conversion(expr->rhs)) {
+            source = expr->rhs->type;
+        }
+    }
     // RC-TYP-02: a class array assigned to a pointer target decays to a class
     // pointer before the ordinary pointer conversion check. Any other
     // class-object value (including a whole class-array assignment target)
@@ -9242,7 +9304,24 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
         // M12: also check the target conversion of the binary result, not just
         // the right operand: a narrowing result (for example char += int) must
         // be rejected exactly as the equivalent explicit assignment would be.
-        if (!is_numeric(target) || is_enum(target)) {
+        if (is_pointer(target)) {
+            // RC-EXP-04: `p += n` / `p -= n` with an integral offset. The
+            // pointee must be a complete sized object type; void* and function
+            // pointers stay rejected. Other compound operators have no pointer
+            // meaning.
+            if (expr->op != "+=" && expr->op != "-=") {
+                error("E_SEMA_COMPOUND_TYPE", expr->location,
+                      "pointer compound assignment supports only += and -=");
+            } else if (!pointer_arithmetic_allowed(target)) {
+                error("E_SEMA_COMPOUND_TYPE", expr->location,
+                      "pointer compound assignment requires a complete object "
+                      "pointee type; void* and function pointers do not support "
+                      "pointer arithmetic");
+            } else if (!rhs_null_zero && !is_integer(source)) {
+                error("E_SEMA_COMPOUND_TYPE", expr->location,
+                      "pointer compound assignment requires an integral offset");
+            }
+        } else if (!is_numeric(target) || is_enum(target)) {
             error("E_SEMA_COMPOUND_TYPE", expr->location,
                   is_enum(target)
                       ? "compound assignment requires a numeric target; enum "
@@ -9409,6 +9488,18 @@ TypePtr Checker::check_incdec(const ExprPtr& expr) {
             return expr->type;
         }
         if (status == OperatorResolve::Error) return type;
+    }
+    // RC-EXP-04: ++/-- on an object pointer lvalue moves by one element
+    // (physical pointee size). void*, function pointers and incomplete
+    // pointees stay rejected.
+    if (is_pointer(type)) {
+        if (!pointer_arithmetic_allowed(type)) {
+            error("E_SEMA_INCDEC_TYPE", expr->location,
+                  "increment/decrement of a pointer requires a complete object "
+                  "pointee type; void* and function pointers do not support "
+                  "pointer arithmetic");
+        }
+        return type;
     }
     // M6: ++/-- on an enum would compute an integer and write it back to the
     // enum without the explicit integer-to-enum conversion the language
@@ -10014,6 +10105,106 @@ bool Checker::is_bool(TypePtr type) const {
 
 bool Checker::is_pointer(TypePtr type) const {
     return type && type->kind == TypeKind::Pointer;
+}
+
+// RC-TYP-02 / RC-EXP-04: pointer arithmetic needs a complete pointee with a
+// positive byte size. This check is diagnostic-free: the caller decides which
+// diagnostic to emit. A pointee may be const; arithmetic never writes through
+// the pointer.
+bool Checker::type_has_known_size(TypePtr type) const {
+    if (!type) return false;
+    switch (type->kind) {
+    case TypeKind::Void:
+    case TypeKind::Function:
+    case TypeKind::Reference:
+    case TypeKind::Auto:
+    case TypeKind::Named:
+    case TypeKind::Null:
+        return false;
+    case TypeKind::Array:
+        return type->array_size >= 0 && type->element &&
+               type_has_known_size(type->element);
+    case TypeKind::Struct: {
+        auto it = structs_.find(type->name);
+        return it != structs_.end() && it->second && it->second->complete;
+    }
+    case TypeKind::Enum: {
+        auto it = enums_.find(type->name);
+        return it != enums_.end() && it->second.complete;
+    }
+    case TypeKind::Class: {
+        auto it = classes_.find(type->name);
+        return it != classes_.end() && it->second.decl &&
+               it->second.decl->complete;
+    }
+    case TypeKind::Nominal:
+        return type->is_complete && type->element &&
+               type_has_known_size(type->element);
+    default:
+        return true;
+    }
+}
+
+bool Checker::pointee_is_function(TypePtr pointee) const {
+    TypePtr current = pointee;
+    for (int guard = 0; current && guard < 64; ++guard) {
+        if (current->kind == TypeKind::Function) return true;
+        if (current->kind == TypeKind::Nominal && current->element) {
+            current = current->element;
+            continue;
+        }
+        if (current->kind == TypeKind::Reference && current->element) {
+            current = current->element;
+            continue;
+        }
+        break;
+    }
+    return false;
+}
+
+bool Checker::pointer_arithmetic_allowed(TypePtr pointer) {
+    if (!pointer || pointer->kind != TypeKind::Pointer || !pointer->element) {
+        return false;
+    }
+    TypePtr pointee = pointer->element;
+    if (pointee->kind == TypeKind::Void ||
+        pointee->kind == TypeKind::Function ||
+        pointee->kind == TypeKind::Reference || pointee_is_function(pointee)) {
+        return false;
+    }
+    if (!type_has_known_size(pointee)) return false;
+    return size_of(pointee) > 0;
+}
+
+bool Checker::pointer_ordering_compatible(TypePtr left, TypePtr right) const {
+    if (!is_pointer(left) || !is_pointer(right) || !left->element ||
+        !right->element) {
+        return false;
+    }
+    if (pointee_is_function(left->element) ||
+        pointee_is_function(right->element)) {
+        return false;
+    }
+    return pointer_equality_compatible(left, right);
+}
+
+bool Checker::pointer_difference_compatible(TypePtr left, TypePtr right) {
+    if (!pointer_arithmetic_allowed(left) ||
+        !pointer_arithmetic_allowed(right)) {
+        return false;
+    }
+    TypePtr a = left->element;
+    TypePtr b = right->element;
+    if (!a || !b) return false;
+    if (a->is_const) {
+        a = std::make_shared<Type>(*a);
+        a->is_const = false;
+    }
+    if (b->is_const) {
+        b = std::make_shared<Type>(*b);
+        b->is_const = false;
+    }
+    return same_type(a, b);
 }
 
 bool Checker::is_reference(TypePtr type) const {
