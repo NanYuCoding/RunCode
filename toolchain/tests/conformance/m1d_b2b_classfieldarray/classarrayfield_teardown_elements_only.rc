@@ -1,0 +1,17 @@
+class I {
+    public {
+        I() { print(1); }
+        ~I() { print(2); }
+    }
+}
+class O {
+    I a[2];
+    public {
+        O() { print(3); }
+    }
+}
+O[2] g;
+int main() {
+    print(4);
+    return 0;
+}

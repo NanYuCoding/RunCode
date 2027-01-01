@@ -1,0 +1,19 @@
+class C {
+    int x;
+    public {
+        C() : x(1) { }
+        C(C& o) : x(o.x) { }
+    }
+}
+class D {
+    C a[2];
+    public {
+        D() { }
+    }
+}
+int main() {
+    D a;
+    const D& r = a;
+    D b = r;
+    return 0;
+}

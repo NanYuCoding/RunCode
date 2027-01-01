@@ -1,0 +1,7 @@
+class C { int x; public { C() : x(1) { } } }
+class D { C a[2]; public { D() { } } }
+int main() {
+    D d;
+    C[2] x = d.a;
+    return 0;
+}

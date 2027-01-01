@@ -1,0 +1,20 @@
+class I {
+    int id;
+    public {
+        I() : id(1) { print(100 + id); }
+        ~I() { print(200 + id); }
+        int get() const { return id; }
+    }
+}
+class O {
+    I a[2];
+    public {
+        O() { print(300); }
+        ~O() { print(400); }
+    }
+}
+O[2] g;
+int main() {
+    print(1);
+    return 0;
+}

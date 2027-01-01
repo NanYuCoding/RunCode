@@ -1,0 +1,43 @@
+int dtor;
+class C {
+    int x;
+    public {
+        C() : x(2) { }
+        ~C() { dtor = dtor + 1; }
+        int get() const { return x; }
+    }
+}
+class O {
+    C a[2];
+    int y;
+    public {
+        O() : y(5) { }
+        ~O() { dtor = dtor + 10; }
+        int sum() const { return a[0].get() + a[1].get() + y; }
+    }
+}
+O g;
+O[2] ga;
+int main() {
+    dtor = 0;
+    if (g.sum() != 9) { return 1; }
+    if (ga[0].sum() != 9) { return 2; }
+    if (ga[1].sum() != 9) { return 3; }
+    {
+        O[2] la;
+        if (la[0].sum() != 9) { return 4; }
+        if (la[1].sum() != 9) { return 5; }
+        if (dtor != 0) { return 6; }
+    }
+    if (dtor != 24) { return 7; }
+    O* p = new O;
+    if (p->sum() != 9) { return 8; }
+    delete p;
+    if (dtor != 36) { return 9; }
+    O* q = new O[2];
+    if (q[0].sum() != 9) { return 10; }
+    if (q[1].sum() != 9) { return 11; }
+    delete q;
+    if (dtor != 60) { return 12; }
+    return 0;
+}

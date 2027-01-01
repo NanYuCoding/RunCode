@@ -2,7 +2,7 @@ class C {
     int x;
 }
 
-class H {
+struct S {
     C[2] a;
 }
 

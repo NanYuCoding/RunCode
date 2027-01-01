@@ -1,0 +1,3 @@
+class N { int x; public { N(int v) : x(v) { } } }
+class D { N a[2]; }
+int main() { return 0; }

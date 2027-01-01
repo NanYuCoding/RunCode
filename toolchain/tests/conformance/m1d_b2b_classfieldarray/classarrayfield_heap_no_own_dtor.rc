@@ -1,0 +1,28 @@
+int dtor;
+class C {
+    public {
+        C() { }
+        ~C() { dtor = dtor + 1; }
+    }
+}
+class O {
+    C a[2];
+    public {
+        O() { }
+    }
+}
+int main() {
+    dtor = 0;
+    O* p = new O;
+    delete p;
+    if (dtor != 2) { return 1; }
+    O* q = new O[2];
+    delete q;
+    if (dtor != 6) { return 2; }
+    {
+        O[2] la;
+        if (dtor != 6) { return 3; }
+    }
+    if (dtor != 10) { return 4; }
+    return 0;
+}
