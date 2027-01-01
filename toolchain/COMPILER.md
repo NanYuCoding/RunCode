@@ -19,7 +19,7 @@
 > AOT stage 2C（4405 checks，emit-aot-obj/emit-aot-asm/aot；160/160 M0 run 原生；
 > 含 M1D-B2a class surface）与 Builder AOT object/link/build 已实现。
 > M1D-B2b 的非 class new/new T[n]/统一 delete、class-object globals by value、
-> fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b 已实现；class-array parameters/returns/
+> fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b、M1D-B5 array decay 已实现；/
 > 完整 vtable/typeinfo 尚未实现；AOT/JIT/VM/verifier 的 M1A-M1D-B2a 后端面已实现，不再作为“非 M0 功能
 > 未实现”的整体缺口。
 > M0.1 已补齐 named pointee const、struct/nominal-array T&&、nominal-array 值 ABI、
