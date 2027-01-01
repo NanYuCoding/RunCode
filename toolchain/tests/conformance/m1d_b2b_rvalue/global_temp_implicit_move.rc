@@ -1,0 +1,28 @@
+// M1D-B2b: no user move constructor on the global's class. The class-return
+// temporary is moved with the implicit memberwise move, which moves a class
+// field through that field class's user move constructor (never its copy
+// constructor). The temporary and global destructors both run once.
+class Inner {
+    int x;
+    public {
+        Inner(int v) : x(v) { print(100 + x); }
+        Inner(const Inner& o) : x(o.x + 10) { print(200 + x); }
+        Inner(Inner&& o) : x(o.x + 20) { print(300 + x); }
+        ~Inner() { print(400 + x); }
+        int get() const { return x; }
+    }
+}
+class Outer {
+    Inner i;
+    public {
+        Outer(int v) : i(v) { print(500 + v); }
+        ~Outer() { print(600); }
+        int get() const { return i.get(); }
+    }
+}
+Outer make(int v) { Outer a(v); return a; }
+Outer g = make(1);
+int main() {
+    print(g.get());
+    return 0;
+}

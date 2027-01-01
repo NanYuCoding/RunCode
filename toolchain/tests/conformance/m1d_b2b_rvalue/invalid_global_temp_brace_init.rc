@@ -1,0 +1,10 @@
+// expected: E_SEMA_CLASS_INIT
+// M1D-B2b: brace initialization of a class global stays rejected, even when
+// the braced element is a class-return temporary.
+class C { int x; }
+C make() {
+    C t;
+    return t;
+}
+C g = { make() };
+int main() { return 0; }

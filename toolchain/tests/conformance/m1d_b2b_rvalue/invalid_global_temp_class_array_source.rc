@@ -1,0 +1,6 @@
+// expected: E_SEMA_CLASS_INIT
+// M1D-B2b: a class array source still cannot initialize a single class global.
+class C { int x; }
+C[2] a;
+C g = a;
+int main() { return 0; }

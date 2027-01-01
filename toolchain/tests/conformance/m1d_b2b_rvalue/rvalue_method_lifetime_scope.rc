@@ -1,0 +1,26 @@
+// M1D-B2b RC lifetime: a class return temporary used as a method-call receiver
+// is materialized in the receiver's current scope and destroyed at the end of
+// that scope (not at the end of the full expression), exactly like a class
+// return temporary materialized by copy initialization.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        ~C() { print(300 + x); }
+        int get() const { return x; }
+    }
+}
+C make(int v) { C a(v); return a; }
+int main() {
+    {
+        print(make(1).get());
+        print(5);
+    }
+    print(6);
+    {
+        int r = make(2).get();
+        print(r);
+    }
+    print(7);
+    return 0;
+}

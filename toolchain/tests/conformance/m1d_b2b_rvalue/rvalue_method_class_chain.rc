@@ -1,0 +1,26 @@
+// M1D-B2b: nested `make().m().n()` with m returning a class by value and n
+// called on that class return temporary. Method parameters, copy/move
+// selection and every temporary lifetime/destructor count are exercised.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { print(100 + x); }
+        C(const C& o) : x(o.x + 10) { print(200 + x); }
+        C(C&& o) : x(o.x + 20) { print(300 + x); }
+        ~C() { print(400 + x); }
+        int get() const { return x; }
+    }
+}
+class D {
+    C c;
+    public {
+        D(int v) : c(v) { print(500 + v); }
+        ~D() { print(600); }
+        C add(int a, int b) const { C t(c.get() + a + b); return t; }
+    }
+}
+D makeD(int v) { D a(v); return a; }
+int main() {
+    print(makeD(1).add(2, 3).get());
+    return 0;
+}

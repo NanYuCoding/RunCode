@@ -1,0 +1,26 @@
+// M1D-B2b: a global initialized from a derived class return temporary keeps
+// the derived hidden class id, so virtual dispatch through a base pointer sees
+// the derived overrider and teardown runs the derived destructor chain once.
+class B {
+    int b;
+    public {
+        B() : b(7) { }
+        virtual int get() const { return b + 100; }
+        ~B() { print(700 + b); }
+    }
+}
+class D : public B {
+    int d;
+    public {
+        D(int v) : d(v) { }
+        virtual int get() const { return d + 200; }
+        ~D() { print(800 + d); }
+    }
+}
+D makeD(int v) { D t(v); return t; }
+D g = makeD(3);
+int main() {
+    B* p = &g;
+    print(p->get());
+    return 0;
+}

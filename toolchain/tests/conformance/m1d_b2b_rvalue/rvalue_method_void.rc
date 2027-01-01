@@ -1,0 +1,17 @@
+// M1D-B2b: a void method call on a class return temporary performs its side
+// effect on the temporary object; the destructor later observes the mutation
+// and runs exactly once.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        ~C() { print(300 + x); }
+        void set(int v) { x = v; print(200 + x); }
+    }
+}
+C make(int v) { C a(v); return a; }
+int main() {
+    make(1).set(5);
+    print(9);
+    return 0;
+}

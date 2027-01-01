@@ -1,0 +1,19 @@
+// M1D-B2b: a method call on a class return temporary. The temporary is
+// materialized for the call with the right this pointer, the scalar result is
+// returned, and the temporary is destroyed exactly once at the end of the
+// enclosing scope.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        ~C() { print(300 + x); }
+        int get() const { return x; }
+        int add(int v) const { return x + v; }
+    }
+}
+C make(int v) { C a(v); return a; }
+int main() {
+    print(make(2).get());
+    print(make(3).add(4));
+    return 0;
+}

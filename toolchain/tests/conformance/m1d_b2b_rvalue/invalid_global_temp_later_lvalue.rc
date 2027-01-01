@@ -1,0 +1,6 @@
+// expected: E_SEMA_UNDECLARED_NAME
+// M1D-B2b: a later module-scope lvalue source is still rejected.
+class C { int x; }
+C g = later;
+C later;
+int main() { return 0; }

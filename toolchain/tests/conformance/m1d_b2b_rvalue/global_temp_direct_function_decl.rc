@@ -1,0 +1,21 @@
+// M1D-B2b: `C g(make(4));` is a direct-initialized class global and
+// `C same(C v)` with a type token in the parameter list stays a function
+// declaration. Both forms coexist with the by-value class parameter return and
+// the still-supported earlier global copy initialization.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 1) { print(200 + x); }
+        ~C() { print(400 + x); }
+        int get() const { return x; }
+    }
+}
+C make(int v) { C t(v); return t; }
+C same(C v) { return v; }
+C g(make(4));
+int main() {
+    C t = same(g);
+    print(t.get());
+    return 0;
+}

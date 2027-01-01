@@ -1,0 +1,8 @@
+// expected: E_SEMA_CLASS_INIT
+// M1D-B2b: a call returning a class reference is a reference-rooted source, not
+// a return temporary, and stays rejected for module-scope class init.
+class C { int x; }
+C& pick(C& v) { return v; }
+C first;
+C g = pick(first);
+int main() { return 0; }

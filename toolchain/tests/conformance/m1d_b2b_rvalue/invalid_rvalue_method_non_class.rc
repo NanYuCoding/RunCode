@@ -1,0 +1,5 @@
+// expected: E_SEMA_MEMBER_STRUCT
+// M1D-B2b: a method-call receiver must be a class object; a scalar return
+// temporary is still rejected.
+int make() { return 1; }
+int main() { return make().m(); }

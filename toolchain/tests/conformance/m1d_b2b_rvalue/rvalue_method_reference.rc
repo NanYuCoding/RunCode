@@ -1,0 +1,21 @@
+// M1D-B2b: methods returning int& / const int& on a class return temporary.
+// The temporary lives until the end of the enclosing scope, so the reference
+// stays valid there and the destructor sees the write through the reference.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        ~C() { print(300 + x); }
+        int& ref() { return x; }
+        const int& cref() const { return x; }
+        int get() const { return x; }
+    }
+}
+C make(int v) { C a(v); return a; }
+int main() {
+    int& r = make(5).ref();
+    r = 9;
+    print(r);
+    print(make(6).cref());
+    return 0;
+}

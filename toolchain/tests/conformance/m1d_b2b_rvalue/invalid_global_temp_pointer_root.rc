@@ -1,0 +1,8 @@
+// expected: E_SEMA_CLASS_INIT
+// M1D-B2b: a pointer-rooted class source still cannot initialize a class
+// global.
+class C { int x; }
+C first;
+C* p = &first;
+C g = *p;
+int main() { return 0; }
