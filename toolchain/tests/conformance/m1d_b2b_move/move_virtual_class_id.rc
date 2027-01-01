@@ -1,0 +1,24 @@
+class B {
+    int b;
+    public {
+        B() : b(1) { }
+        virtual int get() const { return b; }
+        ~B() { print(600 + b); }
+    }
+}
+class D : public B {
+    int d;
+    public {
+        D(int v) : d(v) { }
+        virtual int get() const { return d; }
+        ~D() { print(700 + d); }
+    }
+}
+D make(int v) { D a(v); return a; }
+int main() {
+    D x = make(5);
+    B* p = &x;
+    print(p->get());
+    print(x.get());
+    return 0;
+}

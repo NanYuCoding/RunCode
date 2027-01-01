@@ -816,6 +816,121 @@ FunctionDeclPtr Checker::select_field_copy_constructor(const ClassInfo& info,
     return best;
 }
 
+bool Checker::class_has_user_move_constructor(const ClassInfo& info) const {
+    if (!info.decl) return false;
+    for (const MethodInfo& ctor : info.ctors) {
+        if (!ctor.decl || ctor.param_types.size() != 1) continue;
+        TypePtr param = ctor.param_types[0];
+        if (!param || param->kind != TypeKind::Reference || !param->is_rvalue ||
+            !param->element) {
+            continue;
+        }
+        if (param->element->kind == TypeKind::Class &&
+            param->element->name == info.decl->name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+FunctionDeclPtr Checker::select_field_move_constructor(const ClassInfo& info,
+                                                       bool source_const) const {
+    if (!info.decl) return nullptr;
+    FunctionDeclPtr best;
+    int best_rank = 0;
+    for (const MethodInfo& ctor : info.ctors) {
+        if (!ctor.decl || ctor.param_types.size() != 1) continue;
+        TypePtr param = ctor.param_types[0];
+        if (!param || param->kind != TypeKind::Reference || !param->is_rvalue ||
+            !param->element) {
+            continue;
+        }
+        if (param->element->kind != TypeKind::Class ||
+            param->element->name != info.decl->name) {
+            continue;
+        }
+        const bool param_const = param->element->is_const;
+        if (source_const && !param_const) continue;
+        // Mirror reference binding: a non-const rvalue prefers C(C&&) (rank 3)
+        // over C(const C&&) (rank 2); a const rvalue can bind only the const
+        // rvalue-reference parameter.
+        const int rank = source_const ? 3 : (param_const ? 2 : 3);
+        if (rank > best_rank) {
+            best = ctor.decl;
+            best_rank = rank;
+        }
+    }
+    return best;
+}
+
+bool Checker::implicit_field_move_constructible(const ClassInfo& info,
+                                                bool source_const) const {
+    if (!info.decl) return false;
+    const std::vector<Field>& fields = info.decl->all_fields.empty()
+                                           ? info.decl->fields
+                                           : info.decl->all_fields;
+    for (const Field& field : fields) {
+        if (!field.type) continue;
+        const bool class_field = field.type->kind == TypeKind::Class;
+        const bool class_array_field = is_class_object_array(field.type);
+        if (!class_field && !class_array_field) continue;
+        const TypePtr element = class_field ? field.type
+                                            : class_array_element(field.type);
+        if (!element) return false;
+        const ClassInfo* field_class = find_class(element->name);
+        if (!field_class || field_class->decl == info.decl) return false;
+        const bool field_source_const =
+            class_array_source_is_const(field, source_const);
+        if (!field_source_const) {
+            // Non-const rvalue: a user move constructor is selected when the
+            // field class declares one; otherwise recurse into the implicit
+            // memberwise move. A private move constructor makes the implicit
+            // move ill-formed (access checks participate like copy).
+            if (field.move_ctor) {
+                if (!access_allowed(field.move_ctor->access,
+                                    field_class->decl->name)) {
+                    return false;
+                }
+                continue;
+            }
+            if (!implicit_field_move_constructible(*field_class, false)) {
+                return false;
+            }
+            continue;
+        }
+        // Const rvalue/const field: a const rvalue-reference move constructor
+        // wins; otherwise the copy path applies.
+        if (field.const_move_ctor) {
+            if (!access_allowed(field.const_move_ctor->access,
+                                field_class->decl->name)) {
+                return false;
+            }
+            continue;
+        }
+        if (field.const_copy_ctor) continue;
+        bool has_copy_ctor = false;
+        for (const MethodInfo& ctor : field_class->ctors) {
+            if (!ctor.decl || ctor.param_types.size() != 1) continue;
+            TypePtr param = ctor.param_types[0];
+            if (!param || param->kind != TypeKind::Reference ||
+                param->is_rvalue || !param->element) {
+                continue;
+            }
+            if (param->element->kind == TypeKind::Class &&
+                param->element->name == field_class->decl->name) {
+                has_copy_ctor = true;
+                break;
+            }
+        }
+        if (has_copy_ctor) return false;
+        if (!implicit_field_copy_constructible(*field_class,
+                                               field_source_const)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool Checker::implicit_field_copy_constructible(const ClassInfo& info,
                                                 bool source_const) const {
     if (!info.decl) return false;
@@ -1260,35 +1375,104 @@ bool Checker::choose_class_copy_constructor(const ClassInfo& info,
                                             const std::string& label,
                                             const SourceLocation& location,
                                             FunctionDeclPtr* selected,
-                                            bool* source_const) {
+                                            bool* source_const,
+                                            bool* rvalue,
+                                            bool forced_rvalue) {
     if (selected) selected->reset();
     if (source_const) *source_const = false;
+    if (rvalue) *rvalue = false;
     if (!info.decl || !source || !source->type) return false;
 
-    const bool lvalue = is_class_copy_lvalue(source);
-    // An rvalue class source binds only to C(const C&). For the implicit
-    // memberwise copy it is treated as a const source, matching the const
-    // reference binding that a copy constructor would use.
-    const bool source_is_const = source->type->is_const || !lvalue;
+    const bool was_lvalue = is_class_copy_lvalue(source);
+    const bool is_rvalue_source = forced_rvalue || !was_lvalue;
+    // An rvalue class source binds only const rvalue/const lvalue references.
+    // The implicit memberwise copy/move treats an rvalue source as a const
+    // source for field-copy selection; the implicit *move* path is chosen for
+    // non-const rvalues.
+    const bool source_is_const =
+        source->type->is_const || !is_rvalue_source;
     if (source_const) *source_const = source_is_const;
+    if (rvalue) *rvalue = is_rvalue_source;
 
     // A copy constructor is a single-parameter constructor whose parameter is
-    // an lvalue reference to exactly this class (const or non-const). Only
-    // those candidates participate: other converting constructors are not
-    // copy constructors.
+    // an lvalue reference to exactly this class (const or non-const). A move
+    // constructor is the same with an rvalue-reference parameter. Other
+    // converting constructors are not special members.
     std::vector<MethodInfo> copy_ctors;
+    std::vector<MethodInfo> move_ctors;
     for (const MethodInfo& ctor : info.ctors) {
         if (!ctor.decl || ctor.param_types.size() != 1) continue;
         TypePtr param = ctor.param_types[0];
-        if (!param || param->kind != TypeKind::Reference || param->is_rvalue ||
-            !param->element) {
+        if (!param || param->kind != TypeKind::Reference || !param->element) {
             continue;
         }
         if (param->element->kind != TypeKind::Class ||
             param->element->name != info.decl->name) {
             continue;
         }
-        copy_ctors.push_back(ctor);
+        if (param->is_rvalue) {
+            move_ctors.push_back(ctor);
+        } else {
+            copy_ctors.push_back(ctor);
+        }
+    }
+
+    if (is_rvalue_source) {
+        // M1D-B2b: an rvalue class source selects a user move constructor when
+        // one is declared and viable; the non-const C(C&&) beats the const
+        // C(const C&&). A class with no user move constructor uses the
+        // implicit memberwise move (fields/class-array fields are moved, scalar
+        // and pointer fields are copied). A const rvalue source that cannot
+        // bind any move constructor falls through to the copy path.
+        if (!move_ctors.empty()) {
+            const MethodInfo* best = nullptr;
+            int best_rank = 0;
+            bool ambiguous = false;
+            for (const MethodInfo& ctor : move_ctors) {
+                TypePtr param = ctor.param_types[0];
+                const bool param_const = param->element->is_const;
+                if (source_is_const && !param_const) continue;
+                const int rank =
+                    source_is_const ? 3 : (param_const ? 2 : 3);
+                if (!best || rank > best_rank) {
+                    best = &ctor;
+                    best_rank = rank;
+                    ambiguous = false;
+                } else if (rank == best_rank) {
+                    ambiguous = true;
+                }
+            }
+            if (best) {
+                if (ambiguous) {
+                    error("E_SEMA_AMBIGUOUS_OVERLOAD", location,
+                          "ambiguous move constructor for class '" + label +
+                              "'");
+                    return false;
+                }
+                if (!access_allowed(best->access, info.decl->name)) {
+                    error("E_SEMA_ACCESS", location,
+                          "move constructor of class '" + label +
+                              "' is not accessible here");
+                    return false;
+                }
+                if (selected) *selected = best->decl;
+                return true;
+            }
+            // No viable move constructor (a const rvalue source with only a
+            // non-const C(C&&)): fall through to the copy rules below.
+        } else if (!source_is_const) {
+            // No user move constructor: implicit memberwise move. Every
+            // class/class-array field is moved with the field class's viable
+            // move constructor or recursively; scalars/pointers are copied.
+            if (!implicit_field_move_constructible(info, false)) {
+                error("E_SEMA_CLASS_INIT", location,
+                      "implicit move of class '" + label +
+                          "' cannot move a class field: no usable move "
+                          "constructor for this source");
+                return false;
+            }
+            return true;
+        }
     }
 
     if (copy_ctors.empty()) {
@@ -1307,11 +1491,11 @@ bool Checker::choose_class_copy_constructor(const ClassInfo& info,
         return true;
     }
 
-    if (!lvalue) {
-        // A class rvalue (function return value) cannot bind C(C&). A user
-        // C(const C&) is viable and selected; if the class only declares a
-        // non-const reference copy constructor it is not viable and the value
-        // is copied memberwise (no move semantics exist in this language).
+    if (is_rvalue_source) {
+        // A class rvalue that reaches the copy path can bind only C(const C&).
+        // A user C(const C&) is viable and selected; if the class only
+        // declares a non-const reference copy constructor it is not viable
+        // and the value is copied memberwise.
         const MethodInfo* best = nullptr;
         bool ambiguous = false;
         for (const MethodInfo& ctor : copy_ctors) {
@@ -1441,14 +1625,20 @@ bool Checker::check_class_copy_init(ClassInfo& info,
     variable->constructor.reset();
     FunctionDeclPtr selected;
     bool source_is_const = false;
+    bool source_rvalue = false;
     if (!choose_class_copy_constructor(info, source, label, variable->location,
-                                       &selected, &source_is_const)) {
+                                       &selected, &source_is_const,
+                                       &source_rvalue)) {
         return false;
     }
     variable->constructor = selected;
-    if (selected && is_class_copy_lvalue(source)) {
+    variable->copy_rvalue = source_rvalue;
+    variable->copy_source_const = source_is_const;
+    if (selected && (is_class_copy_lvalue(source) ||
+                     (selected->params[0].type &&
+                      selected->params[0].type->is_rvalue))) {
         // Re-run the standard reference-binding checks for the selected copy
-        // constructor (the conversion rank already proved it feasible).
+        // or move constructor (the conversion rank already proved it feasible).
         check_single_call_argument(source, selected->params[0].type, 0, label);
     }
     return true;
@@ -1479,11 +1669,13 @@ void Checker::check_class_copy_arguments(
         }
         FunctionDeclPtr selected;
         bool source_const = false;
+        bool source_rvalue = false;
         if (choose_class_copy_constructor(class_it->second, arg, param->name,
                                           arg->location, &selected,
-                                          &source_const)) {
+                                          &source_const, &source_rvalue)) {
             arg->class_copy_ctor = selected;
             arg->class_copy_source_const = source_const;
+            arg->class_copy_rvalue = source_rvalue;
         }
         arg->class_copy_checked = true;
     }
@@ -1634,13 +1826,17 @@ void Checker::check_class_copy_stmt(const StmtPtr& stmt,
             if (class_it != classes_.end() && class_it->second.decl) {
                 FunctionDeclPtr selected;
                 bool source_const = false;
+                bool source_rvalue = false;
                 if (choose_class_copy_constructor(class_it->second,
                                                   stmt->expr,
                                                   return_type->name,
                                                   stmt->expr->location,
-                                                  &selected, &source_const)) {
+                                                  &selected, &source_const,
+                                                  &source_rvalue,
+                                                  stmt->return_move)) {
                     stmt->expr->class_copy_ctor = selected;
                     stmt->expr->class_copy_source_const = source_const;
+                    stmt->expr->class_copy_rvalue = source_rvalue;
                 }
             }
             stmt->expr->class_copy_checked = true;
@@ -1759,6 +1955,9 @@ void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info
         TypePtr target = strip_reference(param.type);
         declare_local(param.name, param.type, target ? target->is_const : false,
                       param.location);
+        if (LocalInfo* binding = lookup_local_mutable(param.name)) {
+            binding->is_parameter = true;
+        }
     }
     current_return_type_ = decl->return_type;
     loop_depth_ = 0;
@@ -1821,6 +2020,33 @@ void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info
                     continue;
                 }
                 seen_base = true;
+                init.constructor.reset();
+                init.implicit_move = false;
+                // M1D-B2b: a single same-type non-const base rvalue argument
+                // uses the implicit memberwise move when the base class
+                // declares no user move constructor.
+                if (init.args.size() == 1 && init.args[0] &&
+                    (init.arg_present.empty() || init.arg_present[0] != 0) &&
+                    !class_has_user_move_constructor(*base)) {
+                    TypePtr arg_type = check_expr(init.args[0]);
+                    TypePtr arg_value = strip_reference(arg_type);
+                    if (arg_value && arg_value->kind == TypeKind::Class &&
+                        arg_value->name == base->decl->name &&
+                        !is_lvalue(init.args[0]) && !arg_value->is_const) {
+                        if (!implicit_field_move_constructible(*base, false)) {
+                            error("E_SEMA_CLASS_INIT", init.location,
+                                  "implicit move initialization of base class '" +
+                                      base->decl->short_name +
+                                      "' cannot move a class field for this "
+                                      "source");
+                        } else {
+                            init.implicit_move = true;
+                        }
+                    }
+                }
+                if (init.implicit_move) {
+                    continue;
+                }
                 auto call = std::make_shared<Expr>();
                 call->location = init.location;
                 call->args = init.args;
@@ -1892,6 +2118,7 @@ void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info
                                                      : &field_class_it->second;
                 init.constructor.reset();
                 init.implicit_copy = false;
+                init.implicit_move = false;
                 if (init.args.empty()) {
                     field_default_constructible(field_class, init.location,
                                                 field->name);
@@ -1902,6 +2129,7 @@ void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info
                     // copy constructor takes part in the ordinary overload
                     // selection below like every other constructor.
                     bool implicit_copy = false;
+                    bool implicit_move = false;
                     bool implicit_source_const = false;
                     if (field_class && init.args.size() == 1 &&
                         init.args[0] != nullptr &&
@@ -1923,18 +2151,40 @@ void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info
                                 break;
                             }
                         }
-                        if (!has_user_copy_ctor) {
-                            TypePtr arg_type = check_expr(init.args[0]);
-                            arg_type = strip_reference(arg_type);
-                            if (arg_type && arg_type->kind == TypeKind::Class &&
-                                arg_type->name == field->type->name &&
-                                is_lvalue(init.args[0])) {
+                        const bool has_user_move_ctor =
+                            class_has_user_move_constructor(*field_class);
+                        TypePtr arg_type = check_expr(init.args[0]);
+                        TypePtr arg_value = strip_reference(arg_type);
+                        if (arg_value && arg_value->kind == TypeKind::Class &&
+                            arg_value->name == field->type->name) {
+                            if (!is_lvalue(init.args[0]) &&
+                                !arg_value->is_const &&
+                                !has_user_move_ctor) {
+                                // M1D-B2b: rvalue class field initializer with
+                                // no user move constructor uses the implicit
+                                // memberwise move (even when a user copy
+                                // constructor is declared).
+                                implicit_move = true;
+                            } else if (!has_user_copy_ctor &&
+                                       is_lvalue(init.args[0])) {
                                 implicit_copy = true;
-                                implicit_source_const = arg_type->is_const;
+                                implicit_source_const = arg_value->is_const;
                             }
                         }
                     }
-                    if (implicit_copy) {
+                    if (implicit_move) {
+                        if (field_class &&
+                            !implicit_field_move_constructible(*field_class,
+                                                               false)) {
+                            error("E_SEMA_CLASS_INIT", init.location,
+                                  "implicit move initialization of class field '" +
+                                      field->name +
+                                      "' cannot move one of its class fields for "
+                                      "this source");
+                        } else {
+                            init.implicit_move = true;
+                        }
+                    } else if (implicit_copy) {
                         if (field_class &&
                             !implicit_field_copy_constructible(
                                 *field_class, implicit_source_const)) {
@@ -2176,6 +2426,10 @@ void Checker::check_class(ClassDeclPtr decl) {
                     select_field_copy_constructor(field_class_it->second, false);
                 field.const_copy_ctor =
                     select_field_copy_constructor(field_class_it->second, true);
+                field.move_ctor =
+                    select_field_move_constructor(field_class_it->second, false);
+                field.const_move_ctor =
+                    select_field_move_constructor(field_class_it->second, true);
             }
         }
         if (resolved->kind == TypeKind::Reference &&
@@ -3396,6 +3650,9 @@ void Checker::check_function_body(FunctionDeclPtr decl) {
         TypePtr target = strip_reference(param.type);
         declare_local(param.name, param.type, target ? target->is_const : false,
                       param.location);
+        if (LocalInfo* binding = lookup_local_mutable(param.name)) {
+            binding->is_parameter = true;
+        }
     }
     const std::string saved_class = current_class_;
     const bool saved_const = current_method_is_const_;
@@ -3620,6 +3877,20 @@ void Checker::check_stmt(const StmtPtr& stmt) {
                           "return type mismatch: expected " +
                               type_name(current_return_type_) + ", got " +
                               type_name(actual));
+                }
+                // M1D-B2b: returning a non-parameter automatic class local of
+                // the return type is an implicit move context. RC performs no
+                // NRVO, so the local is moved into the return object.
+                if (current_return_type_ &&
+                    current_return_type_->kind == TypeKind::Class &&
+                    stmt->expr->kind == ExprKind::Name) {
+                    LocalInfo local;
+                    if (lookup_local(stmt->expr->name, local) &&
+                        !local.is_parameter && local.type &&
+                        local.type->kind == TypeKind::Class &&
+                        local.type->name == current_return_type_->name) {
+                        stmt->return_move = true;
+                    }
                 }
             }
         }
@@ -5386,6 +5657,62 @@ TypePtr Checker::check_new(const ExprPtr& expr) {
             error("E_SEMA_INCOMPLETE_TYPE", location,
                   "class '" + target->name + "' is incomplete");
             return makePointer(makeClassType(target->name));
+        }
+        // M1D-B2b move construction: a single same-type non-const class
+        // rvalue argument to `new C(...)` uses the implicit memberwise move
+        // when the class declares no user move constructor. This mirrors the
+        // copy-initialization/parameter/return rule: user move constructor
+        // first, then default move; a const rvalue stays on the copy path.
+        if (expr->args.size() == 1 && expr->args[0] &&
+            (expr->arg_present.empty() || expr->arg_present[0] != 0) &&
+            !class_has_user_move_constructor(class_it->second)) {
+            TypePtr arg_type = check_expr(expr->args[0]);
+            TypePtr arg_value = strip_reference(arg_type);
+            if (arg_value && arg_value->kind == TypeKind::Class &&
+                arg_value->name == target->name && !arg_value->is_const &&
+                !is_lvalue(expr->args[0])) {
+                if (class_it->second.decl->is_abstract) {
+                    error("E_SEMA_ABSTRACT_CLASS", location,
+                          "cannot instantiate abstract class '" + target->name +
+                              "'");
+                    return makePointer(makeClassType(target->name));
+                }
+                if (class_it->second.decl->has_base) {
+                    if (!base_destructors_accessible_from_derived(
+                            class_it->second)) {
+                        error("E_SEMA_ACCESS", location,
+                              "a base destructor of class '" + target->name +
+                                  "' is not accessible from the derived class");
+                        return makePointer(makeClassType(target->name));
+                    }
+                    if (class_it->second.decl->dtor &&
+                        !access_allowed(class_it->second.decl->dtor->access,
+                                        class_it->second.decl->name)) {
+                        error("E_SEMA_ACCESS", location,
+                              "destructor of class '" + target->name +
+                                  "' is not accessible here");
+                        return makePointer(makeClassType(target->name));
+                    }
+                } else if (class_it->second.has_dtor &&
+                           !access_allowed(class_it->second.dtor.access,
+                                           class_it->second.decl->name)) {
+                    error("E_SEMA_ACCESS", location,
+                          "destructor of class '" + target->name +
+                              "' is not accessible here");
+                    return makePointer(makeClassType(target->name));
+                }
+                if (!implicit_field_move_constructible(class_it->second,
+                                                       false)) {
+                    error("E_SEMA_CLASS_INIT", location,
+                          "implicit move of class '" + target->name +
+                              "' cannot move a class field: no usable move "
+                              "constructor for this source");
+                    return makePointer(makeClassType(target->name));
+                }
+                expr->new_move_init = true;
+                expr->callee.reset();
+                return makePointer(makeClassType(target->name));
+            }
         }
         FunctionDeclPtr selected;
         // `new C()` and `new C` both request default construction; only

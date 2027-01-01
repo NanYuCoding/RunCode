@@ -21,6 +21,9 @@ private:
     struct LocalInfo {
         TypePtr type;
         bool is_const = false;
+        // M1D-B2b: a function parameter is a local binding but is not eligible
+        // for the implicit return move (C++ return semantics).
+        bool is_parameter = false;
     };
 
     struct FunctionInfo {
@@ -130,14 +133,27 @@ private:
     // An lvalue source keeps the existing local copy-init selection rules: a
     // class that declares user copy constructors must resolve one, while a
     // class without any copy constructor uses the implicit memberwise copy.
-    // A class rvalue (function return value) may only bind C(const C&); when no
-    // const copy constructor is viable the value is copied memberwise.
+    // A class rvalue selects C(C&&) first; with no user move constructor it is
+    // moved memberwise. A const rvalue that cannot bind a move constructor
+    // falls back to the copy rules.
+    // M1D-B2b move construction: a user move constructor is C(C&&) (single
+    // rvalue-reference parameter to the same class). Rvalue class sources
+    // select it over copy; a class with no user move constructor uses the
+    // implicit memberwise move. `rvalue` reports the source classification
+    // and `forced_rvalue` marks the return-local implicit-move context.
     bool choose_class_copy_constructor(const ClassInfo& info,
                                        const ExprPtr& source,
                                        const std::string& label,
                                        const SourceLocation& location,
                                        FunctionDeclPtr* selected,
-                                       bool* source_const);
+                                       bool* source_const,
+                                       bool* rvalue,
+                                       bool forced_rvalue = false);
+    bool class_has_user_move_constructor(const ClassInfo& info) const;
+    FunctionDeclPtr select_field_move_constructor(const ClassInfo& info,
+                                                  bool source_const) const;
+    bool implicit_field_move_constructible(const ClassInfo& info,
+                                           bool source_const) const;
     // M1D-B2b: after all declarations are checked, walk the AST and select the
     // copy constructor for every class-by-value argument and return. The
     // selected declaration is stored on the argument/return expression so the

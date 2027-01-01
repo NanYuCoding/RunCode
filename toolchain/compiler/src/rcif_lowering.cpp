@@ -802,11 +802,16 @@ private:
                                 bool constructing, bool source_const,
                                 const SourceLocation& location);
     // Recursive core of emit_class_copy_fields. Both slots hold a pointer to
-    // the non-const class record of the source/target object.
+    // the non-const class record of the source/target object. `moving`
+    // selects the implicit memberwise move for rvalue sources: a class field
+    // uses its user move constructor when viable and otherwise recurses,
+    // while scalar/pointer fields are copied. Assignment (constructing=false)
+    // is always a memberwise copy.
     bool emit_class_copy_object(const std::string& class_name,
                                 std::uint64_t source_pointer_slot,
                                 std::uint64_t target_pointer_slot,
                                 bool constructing, bool source_const,
+                                bool moving,
                                 const SourceLocation& location);
     // M1D-B2b: copy-construct a class object into `target_slot` from a class
     // source expression (an lvalue or class rvalue) using the checker-selected
@@ -820,7 +825,30 @@ private:
                                         const ExprPtr& source,
                                         const FunctionDeclPtr& selected,
                                         bool source_const,
+                                        bool source_rvalue,
                                         const SourceLocation& location);
+    // M1D-B2b: evaluate a class source expression to the address of the
+    // source object in a pointer temporary. A class lvalue is addressed in
+    // place; a class-by-value call result is the materialized caller temporary
+    // (its destructor stays registered); other rvalue forms are materialized
+    // in an unregistered carrier temporary. Returns the temporary's slot.
+    bool emit_class_source_address(const ExprPtr& source,
+                                   const TypePtr& storage_type,
+                                   std::uint64_t* source_pointer_slot,
+                                   const SourceLocation& location);
+    // M1D-B2b: construct a class object at an existing target pointer (local
+    // or heap storage that is already zeroed) from a source expression using
+    // the checker-selected copy/move constructor, the implicit memberwise
+    // move for a non-const rvalue with no user move constructor, or the
+    // implicit memberwise copy. Does not write the target class id; callers
+    // do so after this helper returns.
+    bool emit_class_construct_into_pointer(std::uint64_t target_pointer_slot,
+                                           const TypePtr& class_type,
+                                           const ExprPtr& source,
+                                           const FunctionDeclPtr& selected,
+                                           bool source_const,
+                                           bool source_rvalue,
+                                           const SourceLocation& location);
     // M1D-B2b: by-value class argument. Constructs the callee parameter's copy
     // in a hidden caller temporary (using the checker-selected copy
     // constructor or the implicit memberwise copy), then pushes that temporary
@@ -833,6 +861,12 @@ private:
     // temporary, register its destructor in the current scope, and leave the
     // aggregate value on the stack. This is the temporary the caller owns.
     bool materialize_class_call_result(const ExprPtr& expression);
+    // M1D-B2b: record a materialized class call result's temporary slot so a
+    // move/copy construction can bind its constructor reference directly to
+    // the temporary's actual object instead of making a second copy.
+    bool register_class_temp_slot(const std::string& class_name,
+                                  std::uint64_t slot,
+                                  const SourceLocation& location);
     // Construct one class-typed field of owner_class. `emit_owner` emits a
     // pointer to the owner object in the requested pointer type (the object
     // may be `this`, a local/global/array element or a heap object). When
@@ -882,6 +916,14 @@ private:
     bool emit_bound_argument(const ExprPtr& argument, bool present,
                              const Param& param, const std::string& label,
                              std::size_t index);
+    // M1D-B2b: bind an rvalue-reference argument. A class rvalue is bound to
+    // the actual source object (the caller temporary for a by-value call, the
+    // returned target value for an rvalue-reference-returning call, or a
+    // carrier for other rvalue forms) so a move constructor can steal from it;
+    // scalar/struct rvalues keep the M0 materialized-copy binding.
+    bool emit_rvalue_reference_argument(const ExprPtr& argument,
+                                        const TypePtr& target,
+                                        const SourceLocation& location);
     bool emit_this_pointer(const TypePtr& target_type,
                            const SourceLocation& location);
     bool emit_scope_destructors(std::size_t target_depth,
@@ -1237,6 +1279,9 @@ private:
     std::unordered_map<const FunctionDecl*, std::size_t> dispatch_entry_by_decl_;
     // M1D-B2a: static class name -> its deleting-destructor dispatcher entry.
     std::unordered_map<std::string, std::size_t> dtor_dispatch_entry_by_class_;
+    // Materialized class-by-value call result expression -> caller temporary
+    // slot. Used to move/copy-construct directly from the call temporary.
+    std::unordered_map<const Expr*, std::uint64_t> class_call_temp_slots_;
 
     // Function-local lowering state.
     const FunctionEntry* current_entry_ = nullptr;
@@ -5836,9 +5881,7 @@ bool Lowerer::emit_runtime_class_global_initializer(const GlobalEntry& global) {
             if (!emit_temp_store(target_address_slot, object_pointer)) {
                 return false;
             }
-            const bool source_const =
-                global.decl->copy_source && global.decl->copy_source->type &&
-                global.decl->copy_source->type->is_const;
+            const bool source_const = global.decl->copy_source_const;
             if (!emit_class_copy_fields(class_type, source_slot,
                                         target_address_slot, true,
                                         source_const, global.decl->location)) {
@@ -6299,6 +6342,9 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
                     : (statement->expr->type &&
                        (statement->expr->type->is_const ||
                         !is_lvalue_expression(statement->expr)));
+            const bool source_rvalue =
+                statement->expr->class_copy_checked &&
+                statement->expr->class_copy_rvalue;
             const std::uint64_t return_slot = local_count_;
             ++local_count_;
             if (!emit_class_copy_construct_into(
@@ -6306,7 +6352,8 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
                     statement->expr->class_copy_checked
                         ? statement->expr->class_copy_ctor
                         : nullptr,
-                    source_const, statement->expr->location)) {
+                    source_const, source_rvalue,
+                    statement->expr->location)) {
                 return false;
             }
             if (!emit_temp_load(return_slot, storage_type)) return false;
@@ -7159,7 +7206,7 @@ bool Lowerer::emit_class_copy_fields(const TypePtr& class_type,
     if (failed_) return false;
     // Normalize both object addresses to the non-const class record so the
     // recursive copy can add field offsets with the shared field layout.
-    const std::uint64_t source_pointer_slot = local_count_;
+    std::uint64_t source_pointer_slot = local_count_;
     ++local_count_;
     emit(rcif::Opcode::AddrLocal, source_value_pointer_id,
          {rcif::Operand::immediate(source_slot)});
@@ -7182,13 +7229,14 @@ bool Lowerer::emit_class_copy_fields(const TypePtr& class_type,
     }
     return emit_class_copy_object(cls->name, source_pointer_slot,
                                   target_pointer_slot, constructing,
-                                  source_const, location);
+                                  source_const, false, location);
 }
 
 bool Lowerer::emit_class_copy_object(const std::string& class_name,
                                      std::uint64_t source_pointer_slot,
                                      std::uint64_t target_pointer_slot,
                                      bool constructing, bool source_const,
+                                     bool moving,
                                      const SourceLocation& location) {
     const ClassDecl* cls = class_decl_by_name(class_name);
     if (!cls) {
@@ -7233,11 +7281,24 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
         if (failed_) return false;
         if (field.type && field.type->kind == TypeKind::Class) {
             const bool field_source_const =
-                source_const || field.type->is_const;
-            const FunctionDeclPtr selected =
-                field_source_const ? field.const_copy_ctor : field.copy_ctor;
+                source_const || field.type->is_const || field.is_const;
+            FunctionDeclPtr selected;
+            if (constructing) {
+                if (moving && !field_source_const) {
+                    selected = field.move_ctor;
+                } else if (moving) {
+                    selected = field.const_move_ctor;
+                    if (!selected) selected = field.const_copy_ctor;
+                } else {
+                    selected =
+                        field_source_const ? field.const_copy_ctor
+                                           : field.copy_ctor;
+                }
+            }
             const bool has_user_copy =
                 field.copy_ctor || field.const_copy_ctor;
+            const bool recurse_moving =
+                constructing && moving && !field_source_const;
             if (constructing && selected) {
                 auto entry_found =
                     member_entry_by_decl_.find(selected.get());
@@ -7292,7 +7353,8 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
                 if (failed_) return false;
                 continue;
             }
-            if (constructing && has_user_copy) {
+            if (constructing && has_user_copy && !selected &&
+                !recurse_moving) {
                 return fail(location,
                             "class field '" + field.name + "' of '" +
                                 class_name +
@@ -7342,7 +7404,8 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
             }
             if (!emit_class_copy_object(field.type->name, source_field_slot,
                                         target_field_slot, constructing,
-                                        field_source_const, location)) {
+                                        field_source_const, recurse_moving,
+                                        location)) {
                 return false;
             }
             if (constructing &&
@@ -7364,11 +7427,25 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
             const bool field_source_const =
                 source_const || field.type->is_const || field.is_const ||
                 (field.type->element && field.type->element->is_const);
-            const FunctionDeclPtr selected =
-                field_source_const ? field.const_copy_ctor : field.copy_ctor;
+            FunctionDeclPtr selected;
+            if (constructing) {
+                if (moving && !field_source_const) {
+                    selected = field.move_ctor;
+                } else if (moving) {
+                    selected = field.const_move_ctor;
+                    if (!selected) selected = field.const_copy_ctor;
+                } else {
+                    selected =
+                        field_source_const ? field.const_copy_ctor
+                                           : field.copy_ctor;
+                }
+            }
             const bool has_user_copy =
                 field.copy_ctor || field.const_copy_ctor;
-            if (constructing && has_user_copy && !selected) {
+            const bool recurse_moving =
+                constructing && moving && !field_source_const;
+            if (constructing && has_user_copy && !selected &&
+                !recurse_moving) {
                 return fail(location,
                             "class array field '" + field.name + "' of '" +
                                 class_name +
@@ -7494,7 +7571,8 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
                 if (!emit_class_copy_object(element_type->name,
                                             source_element_slot,
                                             target_element_slot, constructing,
-                                            field_source_const, location)) {
+                                            field_source_const, recurse_moving,
+                                            location)) {
                     return false;
                 }
                 if (constructing &&
@@ -7527,9 +7605,177 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
     return true;
 }
 
+bool Lowerer::emit_class_source_address(
+    const ExprPtr& source, const TypePtr& storage_type,
+    std::uint64_t* source_pointer_slot, const SourceLocation& location) {
+    if (!source || !storage_type || storage_type->kind != TypeKind::Class) {
+        return fail(location,
+                    "class source has no class object type in the lowering "
+                    "pass");
+    }
+    const TypePtr object_pointer = makePointer(storage_type);
+    const std::uint64_t object_pointer_id = value_type_id(object_pointer);
+    if (failed_) return false;
+    if (is_lvalue_expression(source)) {
+        // Bind in place: a return-context local is the actual object and a
+        // move constructor must be able to modify it.
+        if (!emit_reference_address(source, storage_type, source->location)) {
+            return false;
+        }
+        const std::uint64_t slot = local_count_;
+        ++local_count_;
+        if (!emit_temp_store(slot, object_pointer)) return false;
+        *source_pointer_slot = slot;
+        return true;
+    }
+    if (source->kind == ExprKind::Call && source->type &&
+        source->type->kind == TypeKind::Class) {
+        // A class-by-value call result is materialized by the normal
+        // lower_value_as path into the caller temporary whose destructor is
+        // registered in this scope; that temporary is the source object. The
+        // value left on the stack is discarded and its address is reused.
+        if (!lower_value_as(source, storage_type, source->location)) {
+            return false;
+        }
+        emit(rcif::Opcode::Pop, 0);
+        auto found = class_call_temp_slots_.find(source.get());
+        if (found == class_call_temp_slots_.end()) {
+            return fail(source->location,
+                        "class call result has no materialized caller "
+                        "temporary");
+        }
+        const std::uint64_t pointer_slot = local_count_;
+        ++local_count_;
+        emit(rcif::Opcode::AddrLocal, object_pointer_id,
+             {rcif::Operand::immediate(found->second)});
+        if (!emit_temp_store(pointer_slot, object_pointer)) return false;
+        *source_pointer_slot = pointer_slot;
+        return true;
+    }
+    // Other class rvalue forms (a ternary/conditional result, an rvalue
+    // reference-returning call value, ...) are evaluated into an unregistered
+    // carrier temporary. The value is self-contained; the carrier is not an
+    // owning temporary with a destructor of its own.
+    const std::uint64_t slot = local_count_;
+    ++local_count_;
+    if (!lower_value_as(source, storage_type, source->location)) return false;
+    if (!emit_temp_store(slot, storage_type)) return false;
+    const std::uint64_t pointer_slot = local_count_;
+    ++local_count_;
+    emit(rcif::Opcode::AddrLocal, object_pointer_id,
+         {rcif::Operand::immediate(slot)});
+    if (!emit_temp_store(pointer_slot, object_pointer)) return false;
+    *source_pointer_slot = pointer_slot;
+    return true;
+}
+
+bool Lowerer::emit_class_construct_into_pointer(
+    std::uint64_t target_pointer_slot, const TypePtr& class_type,
+    const ExprPtr& source, const FunctionDeclPtr& selected, bool source_const,
+    bool source_rvalue, const SourceLocation& location) {
+    if (!class_type || class_type->kind != TypeKind::Class) {
+        return fail(location,
+                    "class construction requires a class object type, got " +
+                        describe_type(class_type));
+    }
+    const std::string& class_name = class_type->name;
+    const TypePtr storage_type = makeClassType(class_name);
+    const TypePtr object_pointer = makePointer(storage_type);
+    const std::uint64_t object_pointer_id = value_type_id(object_pointer);
+    if (failed_) return false;
+
+    if (selected) {
+        auto entry_found = member_entry_by_decl_.find(selected.get());
+        if (entry_found == member_entry_by_decl_.end()) {
+            return fail(location,
+                        "copy/move constructor of class '" + class_name +
+                            "' has no M1D lowering entry");
+        }
+        const FunctionEntry& ctor_entry = entries_[entry_found->second];
+        const FunctionDecl& ctor = *selected;
+        if (ctor.params.size() != 1 || !ctor.params[0].type ||
+            ctor.params[0].type->kind != TypeKind::Reference ||
+            !ctor.params[0].type->element) {
+            return fail(location,
+                        "copy/move constructor of class '" + class_name +
+                            "' does not have a single reference parameter");
+        }
+        const TypePtr& reference_target = ctor.params[0].type->element;
+        const TypePtr& this_param = ctor_entry.decl->params[0].type;
+        const std::uint64_t this_type_id = value_type_id(this_param);
+        if (failed_) return false;
+        const TypePtr argument_pointer = makePointer(reference_target);
+        const std::uint64_t argument_pointer_id =
+            value_type_id(argument_pointer);
+        if (failed_) return false;
+
+        // Evaluate the source first: a class rvalue may contain CFG branches,
+        // and the target this pointer must not be left on the stack across
+        // them. The source is evaluated exactly once. For a class-by-value call
+        // this yields the address of the caller temporary itself, so a move
+        // constructor steals from (and leaves destructible) the real source.
+        std::uint64_t source_address_slot = local_count_;
+        ++local_count_;
+        if (!emit_class_source_address(source, storage_type,
+                                       &source_address_slot,
+                                       source->location)) {
+            return false;
+        }
+        if (!emit_temp_load(target_pointer_slot, object_pointer)) {
+            return false;
+        }
+        if (object_pointer_id != this_type_id) {
+            emit(rcif::Opcode::Cast, this_type_id);
+            if (failed_) return false;
+        }
+        if (!emit_temp_load(source_address_slot, object_pointer)) {
+            return false;
+        }
+        if (object_pointer_id != argument_pointer_id) {
+            emit(rcif::Opcode::Cast, argument_pointer_id);
+            if (failed_) return false;
+        }
+        emit(rcif::Opcode::Call, 0,
+             {rcif::Operand::symbol_id(ctor_entry.symbol_id)});
+        return !failed_;
+    }
+
+    const bool moving = source_rvalue && !source_const;
+    if (moving) {
+        // Implicit memberwise move: bind the source object itself. Class and
+        // class-array fields move through their user move constructors (or
+        // recurse); scalar/pointer fields copy.
+        std::uint64_t source_pointer_slot = local_count_;
+        ++local_count_;
+        if (!emit_class_source_address(source, storage_type,
+                                       &source_pointer_slot,
+                                       source->location)) {
+            return false;
+        }
+        return emit_class_copy_object(class_name, source_pointer_slot,
+                                      target_pointer_slot, true, false, true,
+                                      location);
+    }
+
+    // Implicit memberwise copy: snapshot the source class value once, then
+    // copy only the declared fields. No default constructor runs.
+    const std::uint64_t source_slot = local_count_;
+    ++local_count_;
+    if (!lower_value_as(source, storage_type, source->location)) return false;
+    if (!emit_temp_store(source_slot, storage_type)) return false;
+    std::uint64_t source_pointer_slot = local_count_;
+    ++local_count_;
+    emit(rcif::Opcode::AddrLocal, object_pointer_id,
+         {rcif::Operand::immediate(source_slot)});
+    if (!emit_temp_store(source_pointer_slot, object_pointer)) return false;
+    return emit_class_copy_object(class_name, source_pointer_slot,
+                                  target_pointer_slot, true, source_const,
+                                  false, location);
+}
+
 bool Lowerer::emit_class_copy_construct_into(
     std::uint64_t target_slot, const TypePtr& class_type, const ExprPtr& source,
-    const FunctionDeclPtr& selected, bool source_const,
+    const FunctionDeclPtr& selected, bool source_const, bool source_rvalue,
     const SourceLocation& location) {
     if (!class_type || class_type->kind != TypeKind::Class) {
         return fail(location,
@@ -7557,118 +7803,40 @@ bool Lowerer::emit_class_copy_construct_into(
     if (!emit_zero_aggregate(target_root, storage_type, {}, location)) {
         return false;
     }
-
-    if (selected) {
-        auto entry_found = member_entry_by_decl_.find(selected.get());
-        if (entry_found == member_entry_by_decl_.end()) {
-            return fail(location,
-                        "copy constructor of class '" + class_name +
-                            "' has no M1D lowering entry");
-        }
-        const FunctionEntry& ctor_entry = entries_[entry_found->second];
-        const FunctionDecl& ctor = *selected;
-        if (ctor.params.size() != 1 || !ctor.params[0].type ||
-            ctor.params[0].type->kind != TypeKind::Reference ||
-            ctor.params[0].type->is_rvalue || !ctor.params[0].type->element) {
-            return fail(location,
-                        "copy constructor of class '" + class_name +
-                            "' does not have a single lvalue-reference "
-                            "parameter");
-        }
-        const TypePtr& reference_type = ctor.params[0].type;
-        const TypePtr& reference_target = reference_type->element;
-        // The hidden constructor receives its target as the first parameter.
-        const TypePtr& this_param = ctor_entry.decl->params[0].type;
-        const std::uint64_t this_type_id = value_type_id(this_param);
-        if (failed_) return false;
-        const TypePtr object_pointer = makePointer(storage_type);
-        const std::uint64_t object_pointer_id = value_type_id(object_pointer);
-        if (failed_) return false;
-        const TypePtr argument_pointer = makePointer(reference_target);
-        const std::uint64_t argument_pointer_id =
-            value_type_id(argument_pointer);
-        if (failed_) return false;
-
-        // Evaluate the source argument first and keep its address in a temp
-        // slot. A class rvalue (ternary/logical/conditional expression) may
-        // contain CFG branches; carrying the target `this` pointer on the
-        // evaluation stack across those branches would leave a value at their
-        // terminators, so the target address is pushed only after the source
-        // has been evaluated. The source is still evaluated exactly once.
-        const std::uint64_t source_address_slot = local_count_;
-        ++local_count_;
-        if (is_lvalue_expression(source)) {
-            if (!emit_reference_address(source, reference_target,
-                                        source->location)) {
-                return false;
-            }
-            if (!emit_temp_store(source_address_slot, argument_pointer)) {
-                return false;
-            }
-        } else {
-            // A class rvalue cannot bind a non-const lvalue reference, and the
-            // checker only selects this path for a C(const C&). Materialize
-            // the returned value once, then take its address.
-            const std::uint64_t source_slot = local_count_;
-            ++local_count_;
-            if (!lower_value_as(source, storage_type, source->location)) {
-                return false;
-            }
-            if (!emit_temp_store(source_slot, storage_type)) return false;
-            const TypePtr source_pointer = makePointer(storage_type);
-            const std::uint64_t source_pointer_id =
-                value_type_id(source_pointer);
-            if (failed_) return false;
-            emit(rcif::Opcode::AddrLocal, source_pointer_id,
-                 {rcif::Operand::immediate(source_slot)});
-            if (source_pointer_id != argument_pointer_id) {
-                emit(rcif::Opcode::Cast, argument_pointer_id);
-            }
-            if (!emit_temp_store(source_address_slot, argument_pointer)) {
-                return false;
-            }
-        }
-        emit(rcif::Opcode::AddrLocal, object_pointer_id,
-             {rcif::Operand::immediate(target_slot)});
-        if (object_pointer_id != this_type_id) {
-            emit(rcif::Opcode::Cast, this_type_id);
-        }
-        if (!emit_temp_load(source_address_slot, argument_pointer)) {
-            return false;
-        }
-        emit(rcif::Opcode::Call, 0,
-             {rcif::Operand::symbol_id(ctor_entry.symbol_id)});
-        if (failed_) return false;
-    } else {
-        // Implicit memberwise copy: snapshot the source class value once, then
-        // copy only the declared fields. No default constructor runs.
-        const std::uint64_t source_slot = local_count_;
-        ++local_count_;
-        if (!lower_value_as(source, storage_type, source->location)) {
-            return false;
-        }
-        if (!emit_temp_store(source_slot, storage_type)) return false;
-        const std::uint64_t target_pointer_slot = local_count_;
-        ++local_count_;
-        const TypePtr object_pointer = makePointer(storage_type);
-        const std::uint64_t object_pointer_id = value_type_id(object_pointer);
-        if (failed_) return false;
-        emit(rcif::Opcode::AddrLocal, object_pointer_id,
-             {rcif::Operand::immediate(target_slot)});
-        if (!emit_temp_store(target_pointer_slot, object_pointer)) {
-            return false;
-        }
-        if (!emit_class_copy_fields(storage_type, source_slot,
-                                    target_pointer_slot, true, source_const,
-                                    location)) {
-            return false;
-        }
+    const TypePtr object_pointer = makePointer(storage_type);
+    const std::uint64_t object_pointer_id = value_type_id(object_pointer);
+    if (failed_) return false;
+    const std::uint64_t target_pointer_slot = local_count_;
+    ++local_count_;
+    emit(rcif::Opcode::AddrLocal, object_pointer_id,
+         {rcif::Operand::immediate(target_slot)});
+    if (!emit_temp_store(target_pointer_slot, object_pointer)) return false;
+    if (!emit_class_construct_into_pointer(target_pointer_slot, class_type,
+                                           source, selected, source_const,
+                                           source_rvalue, location)) {
+        return false;
     }
-    // Every copy-constructed object ends with its static (most-derived) class
-    // id, exactly like a constructor-initialized local.
+    // Every copy/move-constructed object ends with its static (most-derived)
+    // class id, exactly like a constructor-initialized local.
     if (!emit_class_id_store_slot(class_name, target_slot, location)) {
         return false;
     }
+    return true;
+}
+
+bool Lowerer::register_class_temp_slot(const std::string& class_name,
+                                       std::uint64_t slot,
+                                       const SourceLocation& location) {
+    if (!class_has_destructor_chain(class_name)) return true;
+    if (destruction_scopes_.empty()) {
+        return fail(location,
+                    "internal lowering error: no active scope for class "
+                    "temporary");
+    }
+    DestructionEntry entry;
+    entry.slot = slot;
+    entry.class_name = class_name;
+    destruction_scopes_.back().push_back(std::move(entry));
     return true;
 }
 
@@ -7685,6 +7853,7 @@ bool Lowerer::lower_class_argument(const ExprPtr& argument,
     if (!emit_class_copy_construct_into(target_slot, storage_type, argument,
                                         argument->class_copy_ctor,
                                         argument->class_copy_source_const,
+                                        argument->class_copy_rvalue,
                                         location)) {
         return false;
     }
@@ -7720,17 +7889,12 @@ bool Lowerer::materialize_class_call_result(const ExprPtr& expression) {
          {rcif::Operand::immediate(slot)});
     emit(rcif::Opcode::Store, 0);
     if (failed_) return false;
-    if (class_has_destructor_chain(class_name)) {
-        if (destruction_scopes_.empty()) {
-            return fail(expression->location,
-                        "internal lowering error: no active scope for class "
-                        "return temporary");
-        }
-        DestructionEntry entry;
-        entry.slot = slot;
-        entry.class_name = class_name;
-        destruction_scopes_.back().push_back(std::move(entry));
+    if (!register_class_temp_slot(class_name, slot, expression->location)) {
+        return false;
     }
+    // Remember the caller temporary so a move/copy construction from this call
+    // result can bind the constructor reference to this object, not a copy.
+    class_call_temp_slots_[expression.get()] = slot;
     if (!emit_temp_load(slot, storage_type)) return false;
     return !failed_;
 }
@@ -8067,7 +8231,22 @@ bool Lowerer::lower_new_expression(const ExprPtr& expression) {
     ++local_count_;
     if (!emit_temp_store(slot, pointer_type)) return false;
 
-    if (expression->callee) {
+    if (expression->new_move_init) {
+        // M1D-B2b: `new C(make())` with no user move constructor constructs
+        // the heap object with the implicit memberwise move; no default
+        // constructor runs and the source call temporary stays destructible.
+        if (expression->args.empty() || !expression->args[0]) {
+            return fail(expression->location,
+                        "new class move initialization has no source "
+                        "expression");
+        }
+        if (!emit_class_construct_into_pointer(slot, class_type,
+                                               expression->args[0], nullptr,
+                                               false, true,
+                                               expression->location)) {
+            return false;
+        }
+    } else if (expression->callee) {
         auto entry_found =
             member_entry_by_decl_.find(expression->callee.get());
         if (entry_found == member_entry_by_decl_.end()) {
@@ -8529,6 +8708,30 @@ bool Lowerer::emit_class_field_construct(
         emit(rcif::Opcode::Call, 0,
              {rcif::Operand::symbol_id(ctor_entry.symbol_id)});
         if (failed_) return false;
+    } else if (init && init->implicit_move) {
+        // M1D-B2b: `c(make())` with no user move constructor: implicit
+        // memberwise move construction from a non-const class rvalue source.
+        // No default constructor of the field is run.
+        if (init->args.size() != 1 || !init->args[0]) {
+            return fail(location,
+                        "implicit class-field move of '" + field.name +
+                            "' has no source expression");
+        }
+        const TypePtr field_storage_type = makeClassType(field.type->name);
+        const std::uint64_t target_field_slot = local_count_;
+        ++local_count_;
+        if (!emit_field_address(nonconst_field_pointer, location)) {
+            return false;
+        }
+        if (!emit_temp_store(target_field_slot, nonconst_field_pointer)) {
+            return false;
+        }
+        if (!emit_class_construct_into_pointer(target_field_slot,
+                                               field_storage_type,
+                                               init->args[0], nullptr, false,
+                                               true, location)) {
+            return false;
+        }
     } else if (init && init->implicit_copy) {
         // `c(other)` where the field class has no user copy constructor:
         // implicit memberwise copy construction from the same-type class
@@ -8571,7 +8774,7 @@ bool Lowerer::emit_class_field_construct(
         }
         if (!emit_class_copy_object(field.type->name, source_field_slot,
                                     target_field_slot, true, source_const,
-                                    location)) {
+                                    false, location)) {
             return false;
         }
     } else {
@@ -8717,8 +8920,60 @@ bool Lowerer::lower_this_expression(const ExprPtr& expression) {
     return emit_this_pointer(expression->type, expression->location);
 }
 
+bool Lowerer::emit_rvalue_reference_argument(const ExprPtr& argument,
+                                             const TypePtr& target,
+                                             const SourceLocation& location) {
+    if (!argument || !target) {
+        return fail(location,
+                    "rvalue-reference argument has no target type");
+    }
+    const TypePtr pointer_type = makePointer(target);
+    if (!pointer_type) {
+        return fail(location,
+                    "rvalue-reference target cannot be pointed to");
+    }
+    if (target->kind == TypeKind::Class &&
+        !is_lvalue_expression(argument)) {
+        const TypePtr storage_type = makeClassType(target->name);
+        std::uint64_t address_slot = local_count_;
+        ++local_count_;
+        if (!emit_class_source_address(argument, storage_type,
+                                       &address_slot,
+                                       argument->location)) {
+            return false;
+        }
+        const TypePtr storage_pointer = makePointer(storage_type);
+        const std::uint64_t storage_pointer_id =
+            value_type_id(storage_pointer);
+        const std::uint64_t pointer_type_id = value_type_id(pointer_type);
+        if (failed_) return false;
+        if (!emit_temp_load(address_slot, storage_pointer)) return false;
+        if (storage_pointer_id != pointer_type_id) {
+            emit(rcif::Opcode::Cast, pointer_type_id);
+            if (failed_) return false;
+        }
+        return true;
+    }
+    const std::uint64_t temp_slot = local_count_;
+    ++local_count_;
+    if (!lower_value_as(argument, target, argument->location)) return false;
+    const std::uint64_t target_type_id = value_type_id(target);
+    if (failed_) return false;
+    const std::uint64_t pointer_type_id =
+        intern_pointer_type(target_type_id);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrLocal, pointer_type_id,
+         {rcif::Operand::immediate(temp_slot)});
+    emit(rcif::Opcode::Store, 0);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrLocal, pointer_type_id,
+         {rcif::Operand::immediate(temp_slot)});
+    if (failed_) return false;
+    return true;
+}
+
 bool Lowerer::emit_bound_argument(const ExprPtr& argument, bool present,
-                                  const Param& param, const std::string& label,
+                                 const Param& param, const std::string& label,
                                   std::size_t index) {
     if (!argument || !present) {
         return fail(param.location,
@@ -8746,23 +9001,10 @@ bool Lowerer::emit_bound_argument(const ExprPtr& argument, bool present,
                                 std::to_string(index + 1) + " of '" + label +
                                 "' has no target type");
             }
-            const std::uint64_t temp_slot = local_count_;
-            ++local_count_;
-            if (!lower_value_as(argument, target, argument->location)) {
+            if (!emit_rvalue_reference_argument(argument, target,
+                                                argument->location)) {
                 return false;
             }
-            const std::uint64_t target_type_id = value_type_id(target);
-            if (failed_) return false;
-            const std::uint64_t pointer_type_id =
-                intern_pointer_type(target_type_id);
-            if (failed_) return false;
-            emit(rcif::Opcode::AddrLocal, pointer_type_id,
-                 {rcif::Operand::immediate(temp_slot)});
-            emit(rcif::Opcode::Store, 0);
-            if (failed_) return false;
-            emit(rcif::Opcode::AddrLocal, pointer_type_id,
-                 {rcif::Operand::immediate(temp_slot)});
-            if (failed_) return false;
             return true;
         }
         return emit_reference_address(argument, target, argument->location);
@@ -8968,14 +9210,11 @@ bool Lowerer::lower_class_local(const VariableDeclPtr& var) {
         // fields of the static class type. Neither path runs a default
         // constructor. The source may be a class lvalue or a class rvalue
         // (function return value), handled by the shared copy helper.
-        const bool source_const =
-            var->copy_source && var->copy_source->type &&
-            (var->copy_source->type->is_const ||
-             !is_lvalue_expression(var->copy_source));
+        const bool source_const = var->copy_source_const;
         if (!emit_class_copy_construct_into(slot, class_type,
                                             var->copy_source,
                                             var->constructor, source_const,
-                                            var->location)) {
+                                            var->copy_rvalue, var->location)) {
             return false;
         }
     } else if (var->constructor) {
@@ -9416,7 +9655,33 @@ bool Lowerer::emit_constructor_member_initializers(const FunctionDecl& decl) {
                 break;
             }
         }
-        if (base_init && base_init->constructor) {
+        if (base_init && !base_init->constructor &&
+            base_init->implicit_move) {
+            // M1D-B2b: implicit memberwise move of the base subobject from a
+            // non-const class rvalue initializer.
+            if (base_init->args.empty() || !base_init->args[0]) {
+                return fail(base_init->location,
+                            "implicit base move of class '" +
+                                cls->base_name + "' has no source expression");
+            }
+            const TypePtr base_storage_type = makeClassType(cls->base_name);
+            const TypePtr base_pointer_type = makePointer(base_storage_type);
+            const std::uint64_t target_pointer_slot = local_count_;
+            ++local_count_;
+            if (!emit_this_pointer(base_pointer_type, base_init->location)) {
+                return false;
+            }
+            if (!emit_temp_store(target_pointer_slot, base_pointer_type)) {
+                return false;
+            }
+            if (!emit_class_construct_into_pointer(target_pointer_slot,
+                                                   base_storage_type,
+                                                   base_init->args[0], nullptr,
+                                                   false, true,
+                                                   base_init->location)) {
+                return false;
+            }
+        } else if (base_init && base_init->constructor) {
             auto entry_found =
                 member_entry_by_decl_.find(base_init->constructor.get());
             if (entry_found == member_entry_by_decl_.end()) {
@@ -10844,7 +11109,7 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
             }
             if (!emit_temp_store(rhs_slot, target_type)) return false;
 
-            const std::uint64_t address_slot = local_count_;
+            std::uint64_t address_slot = local_count_;
             ++local_count_;
             if (!emit_lvalue_address(expression->lhs)) return false;
             if (!emit_temp_store(address_slot, address_type)) return false;
@@ -11277,7 +11542,7 @@ bool Lowerer::lower_compound_assignment(const ExprPtr& expression,
     if (!emit_temp_store(rhs_slot, rhs_type)) return false;
 
     // Evaluate the lvalue address chain exactly once and preserve the address.
-    const std::uint64_t address_slot = local_count_;
+    std::uint64_t address_slot = local_count_;
     ++local_count_;
     if (!emit_lvalue_address(expression->lhs)) return false;
     const TypePtr address_type = makePointer(target_type);
@@ -11345,7 +11610,7 @@ bool Lowerer::lower_incdec(const ExprPtr& expression, bool value_used) {
                         " is not supported by the M0 RCIF lowering pass");
     }
 
-    const std::uint64_t address_slot = local_count_;
+    std::uint64_t address_slot = local_count_;
     ++local_count_;
     if (!emit_lvalue_address(expression->lhs)) return false;
     const TypePtr address_type = makePointer(target_type);
@@ -11652,13 +11917,9 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
                                 "the M0 RCIF lowering subset)");
             }
             if (param.type->is_rvalue) {
-                // M0 rvalue-reference argument: evaluate the rvalue argument
-                // value and materialize it in a hidden local temporary in the
-                // caller, then pass that temporary's address. The temporary is
-                // a real local slot (no user-visible name), counts in
-                // local_count and lies at a deterministic slot allocated here.
-                // Mutations through the callee's parameter affect only this
-                // copy, never the caller's original object.
+                // M1D-B2b: an rvalue-reference argument materializes (or, for
+                // a class rvalue, directly addresses) the source object; a
+                // move constructor steals from the real source temporary.
                 if (!target) {
                     return fail(expression->args[i]->location,
                                 "rvalue-reference argument " +
@@ -11666,24 +11927,11 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
                                     "' has no target type in the M0 RCIF "
                                     "lowering pass");
                 }
-                const std::uint64_t temp_slot = local_count_;
-                ++local_count_;
-                if (!lower_value_as(expression->args[i], target,
-                                    expression->args[i]->location)) {
+                if (!emit_rvalue_reference_argument(
+                        expression->args[i], target,
+                        expression->args[i]->location)) {
                     return false;
                 }
-                const std::uint64_t target_type_id = value_type_id(target);
-                if (failed_) return false;
-                const std::uint64_t pointer_type_id =
-                    intern_pointer_type(target_type_id);
-                if (failed_) return false;
-                emit(rcif::Opcode::AddrLocal, pointer_type_id,
-                     {rcif::Operand::immediate(temp_slot)});
-                emit(rcif::Opcode::Store, 0);
-                if (failed_) return false;
-                emit(rcif::Opcode::AddrLocal, pointer_type_id,
-                     {rcif::Operand::immediate(temp_slot)});
-                if (failed_) return false;
                 continue;
             }
             if (!emit_reference_address(expression->args[i], target,
@@ -11859,23 +12107,10 @@ bool Lowerer::lower_indirect_call(const ExprPtr& expression) {
                                     std::to_string(i + 1) +
                                     " of an indirect call has no target type");
                 }
-                const std::uint64_t temp_slot = local_count_;
-                ++local_count_;
-                if (!lower_value_as(argument, target, argument->location)) {
+                if (!emit_rvalue_reference_argument(argument, target,
+                                                    argument->location)) {
                     return false;
                 }
-                const std::uint64_t target_type_id = value_type_id(target);
-                if (failed_) return false;
-                const std::uint64_t pointer_type_id =
-                    intern_pointer_type(target_type_id);
-                if (failed_) return false;
-                emit(rcif::Opcode::AddrLocal, pointer_type_id,
-                     {rcif::Operand::immediate(temp_slot)});
-                emit(rcif::Opcode::Store, 0);
-                if (failed_) return false;
-                emit(rcif::Opcode::AddrLocal, pointer_type_id,
-                     {rcif::Operand::immediate(temp_slot)});
-                if (failed_) return false;
                 continue;
             }
             if (!emit_reference_address(argument, target,

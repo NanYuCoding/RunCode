@@ -323,6 +323,36 @@ add_test(
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_classparam/manifest.tsv
 )
 
+# M1D-B2b class move construction: cross-path parity over the move
+# conformance manifest. Every run row is compared across the AST interpreter,
+# D37 verifier/VM/JIT and the native AOT CLI; every compile-error row must fail
+# with its canonical diagnostic.
+add_executable(rc_m1d_b2b_move_tests m1d_b2b_move_tests.cpp)
+target_link_libraries(
+    rc_m1d_b2b_move_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_move_tests
+    COMMAND rc_m1d_b2b_move_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_move/manifest.tsv
+)
+
+# M1D-B2b class move construction conformance (AST interpreter): user move
+# constructors, lvalue copy vs rvalue move, default memberwise move of class and
+# class-array fields, return-local implicit move, heap new, moved-from safety,
+# virtual class ids and the still-rejected diagnostics.
+add_executable(rc_m1d_b2b_move_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_m1d_b2b_move_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_move_conformance
+    COMMAND rc_m1d_b2b_move_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_move/manifest.tsv
+)
+
 add_executable(rc_isa_format_tests isa_tests.cpp)
 target_link_libraries(rc_isa_format_tests PRIVATE rc_format)
 add_test(NAME rc_isa_format_tests COMMAND rc_isa_format_tests)

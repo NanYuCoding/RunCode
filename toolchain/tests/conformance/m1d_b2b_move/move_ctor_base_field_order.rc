@@ -1,0 +1,21 @@
+class B {
+    int b;
+    public {
+        B() : b(1) { print(100 + b); }
+        ~B() { print(600 + b); }
+    }
+}
+class D : public B {
+    int d;
+    public {
+        D(int v) : d(v) { print(200 + d); }
+        D(D&& o) : B(), d(o.d + 10) { print(300 + d); }
+        ~D() { print(700 + d); }
+    }
+}
+D make(int v) { D a(v); return a; }
+int main() {
+    D x = make(3);
+    print(x.d);
+    return 0;
+}

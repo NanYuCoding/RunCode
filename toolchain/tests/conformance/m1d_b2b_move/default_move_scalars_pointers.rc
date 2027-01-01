@@ -1,0 +1,17 @@
+class P {
+    int x;
+    int* p;
+    public {
+        P(int v) { x = v; p = new int; *p = v + 100; }
+        ~P() { print(500 + x); }
+        int get() const { return x; }
+        int getp() const { return *p; }
+    }
+}
+P make(int v) { P a(v); return a; }
+int main() {
+    P a = make(4);
+    print(a.get());
+    print(a.getp());
+    return 0;
+}

@@ -263,10 +263,21 @@ struct Expr {
     // validated the copy; class_copy_ctor is the user copy constructor selected
     // for the source (C(const C&)/C(C&)), or null for the implicit memberwise
     // copy. class_copy_source_const records the source constness used for the
-    // implicit memberwise field copy (rvalue class sources are treated const).
+    // implicit memberwise copy or move; only a const rvalue takes the copy path.
     bool class_copy_checked = false;
     FunctionDeclPtr class_copy_ctor;
     bool class_copy_source_const = false;
+    // M1D-B2b move construction: the source is classified as a class rvalue
+    // (a class-by-value call result, a synthesized class rvalue, or a return
+    // statement value in an implicit-move context). A null class_copy_ctor
+    // with class_copy_rvalue means the implicit memberwise move; const rvalue
+    // sources stay on the copy path and therefore also record rvalue=true.
+    bool class_copy_rvalue = false;
+    // M1D-B2b: `new C(make())` implicitly move-constructs the heap object from
+    // its single same-type class argument when the class declares no user move
+    // constructor. The checker clears callee; the expression's args[0] is the
+    // source.
+    bool new_move_init = false;
 };
 
 using ExprPtr = std::shared_ptr<Expr>;
@@ -298,6 +309,13 @@ struct VariableDecl {
     // lvalues, so const class objects and class-array elements are allowed.
     bool copy_init = false;
     ExprPtr copy_source;
+    // M1D-B2b: the copy-initialization source is a class rvalue, so a null
+    // constructor selects the implicit memberwise move instead of the copy.
+    bool copy_rvalue = false;
+    // Checker-computed constness of the copy-initialization source; an rvalue
+    // source is not automatically const (a non-const rvalue takes the move
+    // path while a const one stays on the copy path).
+    bool copy_source_const = false;
 };
 
 using VariableDeclPtr = std::shared_ptr<VariableDecl>;
@@ -340,6 +358,11 @@ struct Stmt {
     std::shared_ptr<Stmt> else_branch;
     std::shared_ptr<Stmt> body;
     std::vector<SwitchCase> cases;
+    // M1D-B2b: `return local;` where local is a non-parameter automatic class
+    // object of the return type is an implicit-move context (the C++ return
+    // rule; NRVO is not performed by RC, so the local is moved into the
+    // return object).
+    bool return_move = false;
 };
 
 using StmtPtr = std::shared_ptr<Stmt>;
@@ -374,6 +397,10 @@ struct MemberInit {
     // no user copy constructor denotes implicit memberwise copy construction
     // (constructor stays null; args[0] is the same-type class lvalue source).
     bool implicit_copy = false;
+    // M1D-B2b: a class-field initializer `c(make())` whose field class
+    // declares no user move constructor denotes implicit memberwise move
+    // construction from a non-const class rvalue source.
+    bool implicit_move = false;
     // Checker-computed absolute field index in the flattened class layout;
     // -1 for a base initializer.
     int64_t field_index = -1;
@@ -424,6 +451,13 @@ struct Field {
     // implicit memberwise copy is used when the field's class declares none.
     FunctionDeclPtr copy_ctor;
     FunctionDeclPtr const_copy_ctor;
+    // M1D-B2b: for a class-typed field (or the element class of a class-array
+    // field), the user move constructor selected for an implicit move from a
+    // non-const rvalue source and from a const rvalue source. A null pointer
+    // means no viable user move constructor: the implicit memberwise move (for
+    // non-const sources) or the copy path (for const sources) is used.
+    FunctionDeclPtr move_ctor;
+    FunctionDeclPtr const_move_ctor;
 };
 
 struct StructDecl {
