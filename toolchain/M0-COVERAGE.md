@@ -300,7 +300,7 @@ implemented facets have no manifest row.
 | `RC-CLS-06` | No `virtual`, `override`, `final`, or pure-virtual declarations. |
 | `RC-CLS-07` | No vptr/vtable, virtual dispatch, or type descriptors. |
 | `RC-CLS-09` | No templates or field packs. |
-| `RC-MEM-02` | Class copy/move constructors and assignment were outside the M0 surface; M1D-B2b now implements same-type local class copy initialization/assignment and user copy constructors, while global class copy-init, class by-value parameters/returns/fields, user `operator=`, `= delete`/`= default` and move remain missing. |
+| `RC-MEM-02` | Class move constructors/assignment and user special-member syntax were outside the M0 surface; M1D-B2b now implements same-type local class copy initialization/assignment, user copy constructors, class fields, class-array fields and module-scope global class copy initialization, while class by-value parameters/returns, class-typed struct fields, class-array parameters/returns, user `operator=`, `= delete`/`= default` and move remain missing. |
 | `RC-MEM-03` | `new` / `delete` are explicitly rejected (`E_PARSE_UNSUPPORTED_OPERATOR`). |
 | `RC-MEM-04` | No destructors; M0 uses `shared_ptr` lifetimes (MVP §6). |
 
@@ -477,8 +477,8 @@ implemented (see `MVP.md` and `M1.md`). M1D-B2b has implemented non-class
 new/new T[n]/unified delete, class-object globals by value, fixed local/global
 class arrays, heap `new C[n]` class arrays, module teardown and local class copy
 initialization/assignment. Still outside the
-current implemented surface: class-array fields/parameters/returns, class
-by-value params/returns, class-typed struct fields, global copy-init, custom copy-assignment, a
+current implemented surface: class-array parameters/returns、class-array fields in structs, class
+by-value params/returns, class-typed struct fields and class-array params/returns, custom copy-assignment, a
 full vtable/typeinfo surface, real RELOCS/cross-module rewriting, debug/exception
 tables, and real Debugger functionality. This report measures only rule coverage,
 not those pipeline gaps.
@@ -497,7 +497,7 @@ not those pipeline gaps.
 - `toolchain/tests/CMakeLists.txt` registers the M0 tests
   (`rc_m0_tests`, `rc_m0_conformance`) plus the M1A/M1C tests,
   M1B backend parity, and the format/backend suites;
-  `ctest --test-dir toolchain/build` reports 34/34 passed.
+  `ctest --test-dir toolchain/build` reports 38/38 passed.
 - Those 317 rows are all RC-rule rows: the single original `M0-SCOPE`
   `invalid_class.rc` row was retired under M1A (classes now belong to the M1A
   surface). The 317 rows cover **36 distinct rule IDs** (299 fixture files).
@@ -512,12 +512,12 @@ not those pipeline gaps.
   `m0_tests.cpp`; the M1A/M1D counts live in `M1.md`.
 - Backend test counts at this revision: RCIF1 lowering 3925, D37 backend 619,
   D37 verifier 641 (161/161 M0 positives), D37 VM 1615 (160 run + 1 check),
-  D37 JIT 2954 (160 run + 1 check), AOT 4405 (160/160), `ctest` 34/34.
+  D37 JIT 2954 (160 run + 1 check), AOT 4405 (160/160), `ctest` 38/38.
 - `toolchain/PENDING.md` §11 is current: M0 frontend/type-check/interpreter,
   RCIF1/RCS1 lowering and formats, loader/linker stage 1, D37
   backend/verifier/VM/JIT, AOT, Builder object/link/build, and the
   M1A-M1D-B2a class backend surface and M1D-B2b non-class new/new[]/delete,
-  class-object globals, fixed/heap class arrays, module teardown and local class copy init/assignment、class-typed fields are implemented;
-  class-array fields/parameters/returns, class value/copy surfaces, full
+  class-object globals, fixed/heap class arrays, module teardown and local class copy init/assignment、class-typed fields、class-array fields、global class copy init are implemented;
+  class-array parameters/returns、class-array fields in structs, class value/copy surfaces, full
   vtable/typeinfo, real RELOCS/cross-module rewriting, and real Debugger
   functionality remain pending.

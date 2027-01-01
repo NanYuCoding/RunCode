@@ -314,7 +314,7 @@ magic suffix = 1
   toolchain/tests/{isa,rcif,rcs,rcif_lowering,d37_backend,rcs_emitter}_tests.cpp
 
 未实现：
-  M1D-B2b class-array fields/parameters/returns、class 按值参数/返回、class-typed struct fields、global class copy init、自定义 copy assignment、
+  M1D-B2b class-array parameters/returns、class-array fields in structs、class 按值参数/返回、class-typed struct fields、自定义 copy assignment、
   完整 vtable/typeinfo
   异常/static/checked/TLS；签名块、缓存布局
   RCS1 真实 RELOCS/跨模块代码改写、Debug/异常表
@@ -378,7 +378,7 @@ D17 RCIF1：
   固定数组越界按语言规范是 UB，只有部分诊断（AOT 静态数组类型、VM/JIT cell/负索引）；
   M1A-M1D-B2a 的 class/object 前端与后端 surface 已接入（class/struct 聚合、隐藏
   成员函数、class-id dispatch、class-object heap new/delete；见 M1.md）
-  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 161/161 M0 正例；AOT stage 2C 已覆盖 160/160 M0 run；M1D-B2b 的非 class new/new T[n]/统一 delete、class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields 已实现；class-array fields/parameters/returns、class 按值参数/返回、class-typed struct fields、global class copy init、自定义 copy assignment与完整 vtable/typeinfo 尚未实现
+  运行时执行链 D37 VM stage 2 与 D37 JIT stage 2C 均可执行完整 M0 正例集；D37 预执行 verifier 已覆盖 161/161 M0 正例；AOT stage 2C 已覆盖 160/160 M0 run；M1D-B2b 的非 class new/new T[n]/统一 delete、class-object globals by value、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、global class copy init 已实现；class-array parameters/returns、class-array fields in structs、class 按值参数/返回、class-typed struct fields、自定义 copy assignment与完整 vtable/typeinfo 尚未实现
   D37 backend stage 1：D17→D37Function 已实现（619 checks；JMP/JZ/JNZ target 放 a、
   CALL_INDIRECT a=求值栈函数值槽，均选 D37 §6；可达 D17 UNREACHABLE 且前一条不是
   EXIT 时发射 D37 UNREACHABLE=68，前一条是 EXIT 的结构项仍丢弃）；RCS1 stage 1 已把
@@ -388,7 +388,7 @@ D17 RCIF1：
   D37 JIT stage 2C（2954 checks；run-jit-rcs；M0 正例 160 run + 1 check 全通过；resolved Func imports）；
   D37 verifier 已实现（641 checks；161/161 M0 正例；verify-rcs；含 M1D-B2a/B2b class 与 heap 校验）；
   AOT stage 2C 已实现（4405 checks；emit-aot-asm/aot；160/160 M0 run 原生；含 M1D-B2a/B2b）；
-  AOT/JIT/VM/verifier 的 class-array fields/parameters/returns、class 按值参数/返回、class-typed struct fields、global copy init、custom copy assignment、完整 vtable/typeinfo 与异常/static/checked 仍未实现
+  AOT/JIT/VM/verifier 的 class-array parameters/returns、class-array fields in structs、class 按值参数/返回、class-typed struct fields、custom copy assignment、完整 vtable/typeinfo 与异常/static/checked 仍未实现
   D17 IR 伪指令 Pop=0x3C、Exit=0x3D、LoadFunc=0x3E（D05 允许；NewArray=0x3F 为
   M1D-B2b 附加指令，count 在栈上、type_ref 为结果指针类型；ArrayLength=0x40 为
   M1D-B2b 附加指令，弹指针、压 long 分配元素数；EXIT 后补
@@ -518,10 +518,10 @@ AOT stage 2C：
   已支持 M1D-B2a/B2b：class/struct 聚合与由 lowering 展平的继承布局、隐藏成员函数、
   class-id virtual dispatch、NEW_OBJECT/DELETE、NEW_ARRAY/ARRAY_LENGTH、fixed class arrays
   （live-heap registry + libc free）。
-  仍拒绝：class-array fields/parameters/returns、CALL_METHOD（D17 无 CALL_VIRTUAL）、Method 类型记录、D17 base_type_id
+  仍拒绝：class-array parameters/returns、class-array fields in structs、CALL_METHOD（D17 无 CALL_VIRTUAL）、Method 类型记录、D17 base_type_id
   继承记录、virtual/override/final/vtable 类型标志、CONSTRUCT/DESTRUCT、异常、
   static/TLS、checked、非 print imports 等；构造/析构由 lowering 的隐藏函数调用完成，
-  不发射 CONSTRUCT/DESTRUCT opcode；class-array fields/params/returns、
+  不发射 CONSTRUCT/DESTRUCT opcode；class-array parameters/returns、class-array fields in structs、
   按值/拷贝与完整 vtable/typeinfo 仍由 checker 拒绝或为已记录限制；arrays of nominal arrays
   按多维数组拒绝。
 ```
@@ -531,6 +531,6 @@ AOT stage 2C：
 RCS1 loader/linker stage 1 -> D37 verifier -> D37 VM stage 2 / D37 JIT stage 2C；
 另有 D17 -> AOT stage 2C 原生 x64 exe。可产 .rci/.rcs、load/verify/run-rcs、
 run-jit-rcs 执行完整 M0 正例集；AOT 也可原生执行 160/160 M0 run。上述执行链也
-适用于 M1A-M1D-B2a 的 class/object 后端面以及 M1D-B2b 的非 class heap/new[]、class-object globals、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields（见 M1.md）；class-array fields/params/returns、class 按值参数/返回、class-typed struct fields、global copy init、custom copy assignment与完整 vtable/typeinfo 仍拒绝或受限制。M0 默认
+适用于 M1A-M1D-B2a 的 class/object 后端面以及 M1D-B2b 的非 class heap/new[]、class-object globals、fixed/heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、global class copy init（见 M1.md）；class-array parameters/returns、class-array fields in structs、class 按值参数/返回、class-typed struct fields、custom copy assignment与完整 vtable/typeinfo 仍拒绝或受限制。M0 默认
 run 仍走 AST 解释器。
 ```
