@@ -1,7 +1,7 @@
 class C {
     int x;
     public {
-        C operator+(const C& other) {
+        C operator[](const C& other) {
             return *this;
         }
     }

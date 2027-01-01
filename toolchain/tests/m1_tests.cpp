@@ -487,7 +487,7 @@ int run_unit_cases() {
          "class C { int x; public { static int y; } } int main() { return 0; }", false, 0,
          "E_PARSE_UNSUPPORTED_STATIC"},
         {"class_operator_rejected",
-         "class C { int x; public { int operator+(int a) const { return x + a; } } } "
+         "class C { int x; public { int operator[](int a) const { return x + a; } } } "
          "int main() { return 0; }",
          false, 0, "E_PARSE_UNSUPPORTED_OPERATOR"},
         {"class_conversion_operator_rejected",

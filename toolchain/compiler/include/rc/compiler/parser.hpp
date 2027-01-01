@@ -43,12 +43,20 @@ private:
     void parse_class_members(ClassDeclPtr decl, Access access, bool allow_access_blocks);
     void parse_class_member(ClassDeclPtr decl, Access access);
     void parse_parameter_list(const FunctionDeclPtr& function);
+    // RC-EXP-06 phase 1: parse the operator symbol after the `operator`
+    // keyword. Accepted phase-1 symbols return their text ("+", "+=", "++"
+    // ...). Still-staged/forbidden spellings (`[]`, `()`, `->`, conversions,
+    // `&&`, `||`, `,`, `new`, `delete`) are rejected here with a stable
+    // diagnostic. `operator&` is accepted here; the checker rejects its
+    // unary-use spelling.
+    std::string parse_operator_name();
     void parse_member_init_list(const FunctionDeclPtr& function,
                                 const ClassDeclPtr& decl);
     bool out_of_line_definition_ahead() const;
     void parse_function_or_variable();
     FunctionDeclPtr parse_function(TypePtr return_type, const std::string& name,
-                                   const SourceLocation& location);
+                                   const SourceLocation& location,
+                                   const std::string& operator_name = "");
     VariableDeclPtr parse_variable(TypePtr type, const std::string& name,
                                    const SourceLocation& location, bool expect_semicolon,
                                    bool qualify_name, bool allow_direct_init);

@@ -11161,7 +11161,22 @@ bool Lowerer::emit_reference_address(const ExprPtr& expression,
                                      const TypePtr& target,
                                      const SourceLocation& location) {
     if (!emit_lvalue_address(expression)) return false;
-    if (!target || target->kind != TypeKind::Class) return true;
+    if (!target) return true;
+    // Class references always bind through a pointer CAST: derived-to-base
+    // and const-qualified bindings are no-op value casts (the base subobject
+    // is at offset 0). Struct references only need the CAST when the target
+    // adds const over the argument's source type; D37 keeps const aggregate
+    // records distinct, so a `const S&` parameter would otherwise receive an
+    // `S&` handle and fail verification.
+    if (target->kind == TypeKind::Struct) {
+        TypePtr source = expression && expression->type ? expression->type : nullptr;
+        while (source && source->kind == TypeKind::Reference) {
+            source = source->element;
+        }
+        if (!source || source->is_const == target->is_const) return true;
+    } else if (target->kind != TypeKind::Class) {
+        return true;
+    }
     const std::uint64_t target_type_id = value_type_id(target);
     if (failed_) return false;
     const std::uint64_t pointer_type_id =
@@ -11268,6 +11283,17 @@ bool Lowerer::emit_bound_argument(const ExprPtr& argument, bool present,
                 return false;
             }
             return true;
+        }
+        // RC-EXP-06: a class/struct temporary binds to a const lvalue-reference
+        // parameter by materializing a temporary at the call site.
+        if (target && target->is_const && !is_lvalue_expression(argument)) {
+            const TypeClass target_class = classify_type(target);
+            const TypeClass argument_class = classify_type(argument->type);
+            if (target_class == TypeClass::Struct &&
+                argument_class == TypeClass::Struct) {
+                return emit_rvalue_reference_argument(argument, target,
+                                                      argument->location);
+            }
         }
         return emit_reference_address(argument, target, argument->location);
     }
@@ -14589,6 +14615,25 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
                 }
                 continue;
             }
+            // RC-EXP-06: a class/struct temporary (for example a chained
+            // operator result) binds to a const lvalue-reference parameter by
+            // materializing a temporary at the call site, exactly like the
+            // rvalue-reference argument path above.
+            if (!is_lvalue_expression(expression->args[i]) && target &&
+                target->is_const) {
+                const TypeClass target_class = classify_type(target);
+                const TypeClass argument_class =
+                    classify_type(expression->args[i]->type);
+                if (target_class == TypeClass::Struct &&
+                    argument_class == TypeClass::Struct) {
+                    if (!emit_rvalue_reference_argument(
+                            expression->args[i], target,
+                            expression->args[i]->location)) {
+                        return false;
+                    }
+                    continue;
+                }
+            }
             if (!emit_reference_address(expression->args[i], target,
                                         expression->args[i]->location)) {
                 return false;
@@ -14786,6 +14831,18 @@ bool Lowerer::lower_indirect_call(const ExprPtr& expression) {
                     return false;
                 }
                 continue;
+            }
+            if (target && target->is_const && !is_lvalue_expression(argument)) {
+                const TypeClass target_class = classify_type(target);
+                const TypeClass argument_class = classify_type(argument->type);
+                if (target_class == TypeClass::Struct &&
+                    argument_class == TypeClass::Struct) {
+                    if (!emit_rvalue_reference_argument(argument, target,
+                                                        argument->location)) {
+                        return false;
+                    }
+                    continue;
+                }
             }
             if (!emit_reference_address(argument, target,
                                         argument->location)) {

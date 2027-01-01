@@ -1,0 +1,27 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+    }
+}
+C& operator++(C& a) { C t(a.get() + 1); a = t; return a; }
+C operator++(C& a, int) { C old = a; C t(a.get() + 1); a = t; return old; }
+C& operator--(C& a) { C t(a.get() - 1); a = t; return a; }
+C operator--(C& a, int) { C old = a; C t(a.get() - 1); a = t; return old; }
+int main() {
+    C a(1);
+    C b = ++a;
+    print(a.get());
+    print(b.get());
+    C c = a++;
+    print(a.get());
+    print(c.get());
+    C d = --a;
+    print(a.get());
+    print(d.get());
+    C e = a--;
+    print(a.get());
+    print(e.get());
+    return 0;
+}

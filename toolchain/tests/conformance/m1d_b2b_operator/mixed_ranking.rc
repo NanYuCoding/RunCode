@@ -1,0 +1,29 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+        C operator+(const C& o) const { C r(x + o.x + 100); return r; }
+    }
+}
+C operator+(C a, C b) { C r(a.get() + b.get()); return r; }
+class D {
+    int x;
+    public {
+        D(int v) : x(v) { }
+        int get() const { return x; }
+        D operator+(D o) { D r(x + o.x + 100); return r; }
+    }
+}
+D operator+(const D& a, const D& b) { D r(a.get() + b.get()); return r; }
+int main() {
+    C a(1);
+    C b(2);
+    C c = a + b;
+    print(c.get());
+    D p(1);
+    D q(2);
+    D s = p + q;
+    print(s.get());
+    return 0;
+}

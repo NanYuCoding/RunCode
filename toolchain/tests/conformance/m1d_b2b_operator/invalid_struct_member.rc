@@ -1,0 +1,2 @@
+struct S { int x; int operator+(const S& o) { return x; } }
+int main() { return 0; }

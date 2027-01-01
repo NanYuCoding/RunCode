@@ -1,0 +1,8 @@
+class C {
+    int x;
+    public {
+        C operator+(const C& o) const { return *this; }
+        int operator+(const C& o) const { return x; }
+    }
+}
+int main() { return 0; }

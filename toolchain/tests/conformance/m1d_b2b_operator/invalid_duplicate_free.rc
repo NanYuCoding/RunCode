@@ -1,0 +1,4 @@
+class C { int x; }
+C operator+(const C& a, const C& b) { return a; }
+C operator+(const C& a, const C& b) { return b; }
+int main() { return 0; }

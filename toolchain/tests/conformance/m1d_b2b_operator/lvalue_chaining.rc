@@ -1,0 +1,27 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+        C& operator+=(const C& o) { x = x + o.x; return *this; }
+        C& operator++() { x = x + 1; return *this; }
+    }
+}
+C& operator-=(C& a, const C& b) { C t(a.get() - b.get()); a = t; return a; }
+int main() {
+    C a(1);
+    C b(2);
+    C c(3);
+    C d(4);
+    (a += b) += c;
+    print(a.get());
+    (a -= d) -= b;
+    print(a.get());
+    ++(++a);
+    print(a.get());
+    C& r = (a += d);
+    print(a.get());
+    r = c;
+    print(a.get());
+    return 0;
+}

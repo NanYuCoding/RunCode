@@ -1,0 +1,21 @@
+struct S { int x; }
+S operator+(const S& a, const S& b) { S r = { a.x + b.x }; return r; }
+S operator-(S a, S b) { S r = { a.x - b.x }; return r; }
+int operator%(const S& a, const S& b) { return a.x % b.x; }
+S operator~(S a) { S r = { -a.x }; return r; }
+bool operator==(const S& a, const S& b) { return a.x == b.x; }
+bool operator<(const S& a, const S& b) { return a.x < b.x; }
+int main() {
+    S a = { 17 };
+    S b = { 5 };
+    S c = a + b;
+    print(c.x);
+    c = a - b;
+    print(c.x);
+    print(a % b);
+    if (a == a) { print(1); } else { print(0); }
+    if (b < a) { print(1); } else { print(0); }
+    c = ~b;
+    print(c.x);
+    return 0;
+}

@@ -1,0 +1,7 @@
+class C {
+    int x;
+    public {
+        C operator+(const C& a, const C& b) const { return a; }
+    }
+}
+int main() { return 0; }

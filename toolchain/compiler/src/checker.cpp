@@ -13,6 +13,36 @@ namespace rc {
 
 namespace {
 
+// RC-EXP-06 phase 1 operator surface. These helpers classify the source
+// symbols that may be overloaded; declaration validation and expression
+// checking share them so an operator is accepted by exactly the same set of
+// paths everywhere.
+bool is_overloadable_binary_operator_symbol(const std::string& op) {
+    return op == "+" || op == "-" || op == "*" || op == "/" || op == "%" ||
+           op == "<<" || op == ">>" || op == "<" || op == "<=" || op == ">" ||
+           op == ">=" || op == "==" || op == "!=" || op == "&" || op == "|" ||
+           op == "^";
+}
+
+bool is_overloadable_unary_operator_symbol(const std::string& op) {
+    return op == "+" || op == "-" || op == "!" || op == "~";
+}
+
+bool is_compound_assignment_operator_symbol(const std::string& op) {
+    return op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" ||
+           op == "<<=" || op == ">>=" || op == "&=" || op == "|=" || op == "^=";
+}
+
+bool is_increment_operator_symbol(const std::string& op) {
+    return op == "++" || op == "--";
+}
+
+// The postfix operator++/operator-- dummy parameter is `int` by value.
+bool is_plain_int_parameter(const TypePtr& type) {
+    return type && type->kind == TypeKind::Int && !type->is_unsigned &&
+           !type->is_const;
+}
+
 // M1D-B2b: a fixed-size array whose elements are class objects. Such arrays
 // are supported as local and module-scope variables and as class-array fields
 // of classes and structs; class arrays as parameters and returns stay rejected
@@ -532,6 +562,10 @@ void Checker::check_function(FunctionDeclPtr decl) {
                   "default argument type does not match parameter type");
         }
     }
+
+    // RC-EXP-06 phase 1: free operator declarations are checked here (member
+    // operators are checked in check_class once their signature is resolved).
+    validate_operator_declaration(decl, param_types, false);
 
     auto& list = functions_[decl->name];
     for (const FunctionInfo& info : list) {
@@ -4305,6 +4339,13 @@ void Checker::check_class(ClassDeclPtr decl) {
         method->signature_key =
             method_signature_key(info_entry.param_types, info_entry.is_const);
 
+        // RC-EXP-06 phase 1: member operator signatures (arity, forbidden
+        // unary spellings, postfix int parameter). operator= has its own
+        // special-member rules below.
+        if (method->is_operator) {
+            validate_operator_declaration(method, info_entry.param_types, true);
+        }
+
         if (method->is_operator_assign) {
             // M1D-B2b: the special assignment operator must be a non-const
             // member returning C& and taking exactly one reference to C:
@@ -5249,7 +5290,12 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
         }
         auto class_it = classes_.find(type->name);
         if (class_it != classes_.end()) {
-            if (require_complete && !class_it->second.decl->complete) {
+            // A class's own member signatures may use the class by value
+            // (operator+, C f(C), ...) while its body is still being checked.
+            // The class is incomplete only to unrelated code; inside its own
+            // check_class pass it is usable in signatures.
+            if (require_complete && !class_it->second.decl->complete &&
+                !class_it->second.checking) {
                 error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
                       "class '" + type->name + "' is incomplete");
             }
@@ -5282,7 +5328,8 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
                   "unknown class '" + type->name + "'");
             return makeScalar(TypeKind::Int);
         }
-        if (require_complete && !it->second.decl->complete) {
+        if (require_complete && !it->second.decl->complete &&
+            !it->second.checking) {
             error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
                   "class '" + type->name + "' is incomplete");
         }
@@ -6519,17 +6566,34 @@ int Checker::conversion_rank(const ExprPtr& expr, TypePtr param) const {
     if (is_reference(param)) {
         TypePtr target = param->element;
         if (!target) return 0;
-        if (is_rvalue_reference(param)) {
-            if (is_lvalue(expr)) return 0;
-        } else {
-            if (!is_lvalue(expr)) return 0;
-        }
         TypePtr from = strip_reference(expr->type);
         const bool exact = same_type(from, target);
         const bool class_base =
             !exact && from && target && from->kind == TypeKind::Class &&
             target->kind == TypeKind::Class &&
             class_base_relationship(from, target, false);
+        if (is_rvalue_reference(param)) {
+            if (is_lvalue(expr)) return 0;
+        } else if (!is_lvalue(expr)) {
+            // RC-EXP-06: a class/struct temporary (for example an operator
+            // result) may bind to a const reference parameter. The temporary is
+            // materialized at the call site; scalars and non-const references
+            // keep the M0 lvalue-only rule.
+            const bool class_or_struct =
+                from && target &&
+                (from->kind == TypeKind::Class ||
+                 from->kind == TypeKind::Struct) &&
+                (target->kind == TypeKind::Class ||
+                 target->kind == TypeKind::Struct);
+            if (!target->is_const || !class_or_struct ||
+                (!exact && !class_base)) {
+                return 0;
+            }
+            // Same rank as adding const to an lvalue binds the rvalue to the
+            // const reference; by-value and rvalue-reference candidates keep
+            // their existing ranks.
+            return class_base ? 1 : 2;
+        }
         if (!exact && !class_base) return 0;
         if (!target->is_const && from->is_const) return 0;
         if (!exact) return 1;
@@ -6686,7 +6750,21 @@ void Checker::check_single_call_argument(const ExprPtr& arg, TypePtr param,
                       "a non-const rvalue reference cannot bind to a const object");
             }
         } else {
-            can_bind_reference(arg, param->element);
+            const TypePtr target = param->element;
+            TypePtr source = strip_reference(argument_type);
+            bool const_class_temporary = false;
+            if (target && target->is_const && source && !is_lvalue(arg)) {
+                if (source->kind == TypeKind::Struct &&
+                    target->kind == TypeKind::Struct &&
+                    source->name == target->name) {
+                    const_class_temporary = true;
+                } else if (source->kind == TypeKind::Class &&
+                           target->kind == TypeKind::Class &&
+                           class_base_relationship(source, target, false)) {
+                    const_class_temporary = true;
+                }
+            }
+            if (!const_class_temporary) can_bind_reference(arg, target);
         }
         return;
     }
@@ -7130,6 +7208,437 @@ TypePtr Checker::check_index(const ExprPtr& expr) {
     return makeScalar(TypeKind::Int);
 }
 
+bool Checker::is_operator_operand_type(const TypePtr& type) const {
+    TypePtr value = strip_reference(type);
+    return value &&
+           (value->kind == TypeKind::Class || value->kind == TypeKind::Struct);
+}
+
+int Checker::operator_receiver_rank(const ExprPtr& receiver,
+                                    const MethodInfo& method) const {
+    if (!receiver || !receiver->type || !method.decl) return 0;
+    TypePtr from = strip_reference(receiver->type);
+    if (!from || from->kind != TypeKind::Class) return 0;
+    const std::string owner = method.owner_class.empty()
+                                  ? method.decl->owner_class
+                                  : method.owner_class;
+    if (owner.empty()) return 0;
+    const bool exact = from->name == owner;
+    const bool base = !exact && class_derives_from(from->name, owner);
+    if (!exact && !base) return 0;
+    const bool source_const = from->is_const || is_const_lvalue(receiver);
+    if (!method.is_const && source_const) return 0;
+    if (!exact) return 1;
+    if (method.is_const && !source_const) return 2;
+    return 3;
+}
+
+void Checker::collect_operator_candidates(
+    const ExprPtr& lhs, const std::string& op,
+    const std::vector<ExprPtr>& explicit_args, bool postfix_incdec,
+    std::vector<OperatorCandidate>* out) const {
+    out->clear();
+    const std::string name = "operator" + op;
+    const std::size_t explicit_arg_count = explicit_args.size();
+    TypePtr lhs_type = lhs ? strip_reference(lhs->type) : nullptr;
+
+    // Member candidates come only from the left operand's class (structs have
+    // no member functions). The arity filter distinguishes prefix/postfix
+    // increment/decrement and unary/binary spellings of the same symbol.
+    if (lhs_type && lhs_type->kind == TypeKind::Class) {
+        auto class_it = classes_.find(lhs_type->name);
+        if (class_it != classes_.end()) {
+            const std::vector<MethodInfo>* methods =
+                find_class_methods(class_it->second, name);
+            if (methods) {
+                for (const MethodInfo& method : *methods) {
+                    if (!method.decl || !method.decl->is_operator) continue;
+                    if (method.param_types.size() != explicit_arg_count) continue;
+                    if (postfix_incdec &&
+                        (method.param_types.size() != 1 ||
+                         !is_plain_int_parameter(method.param_types[0]))) {
+                        continue;
+                    }
+                    OperatorCandidate candidate;
+                    candidate.is_member = true;
+                    candidate.method = &method;
+                    out->push_back(std::move(candidate));
+                }
+            }
+        }
+    }
+
+    std::unordered_set<const FunctionDecl*> seen;
+    auto add_free_list = [&](const std::vector<FunctionInfo>* list) {
+        if (!list) return;
+        for (const FunctionInfo& function : *list) {
+            if (!function.decl || function.host) continue;
+            if (function.param_types.size() != explicit_arg_count + 1) continue;
+            if (postfix_incdec &&
+                (function.param_types.size() != 2 ||
+                 !is_plain_int_parameter(function.param_types[1]))) {
+                continue;
+            }
+            if (!seen.insert(function.decl.get()).second) continue;
+            OperatorCandidate candidate;
+            candidate.is_member = false;
+            candidate.function = &function;
+            out->push_back(std::move(candidate));
+        }
+    };
+
+    // Ordinary unqualified lookup of the operator name.
+    add_free_list(find_functions(name));
+
+    // Operator lookup also considers the namespaces associated with class and
+    // struct operands (the nearest equivalent of ADL): a free operator
+    // declared next to its class/struct is found from unrelated scopes.
+    auto add_associated = [&](const TypePtr& operand_type) {
+        TypePtr value = strip_reference(operand_type);
+        if (!value) return;
+        std::vector<std::string> type_names;
+        if (value->kind == TypeKind::Class) {
+            std::string current = value->name;
+            for (int guard = 0; guard < 64; ++guard) {
+                type_names.push_back(current);
+                auto class_it = classes_.find(current);
+                if (class_it == classes_.end() || !class_it->second.decl ||
+                    !class_it->second.decl->has_base) {
+                    break;
+                }
+                current = class_it->second.decl->base_name;
+            }
+        } else if (value->kind == TypeKind::Struct) {
+            type_names.push_back(value->name);
+        } else {
+            return;
+        }
+        for (const std::string& qualified : type_names) {
+            std::string current = qualified;
+            std::size_t separator = current.rfind("::");
+            if (separator == std::string::npos) {
+                // A class/struct declared in the global namespace has the
+                // global namespace as its associated namespace.
+                auto found = functions_.find(name);
+                if (found != functions_.end()) add_free_list(&found->second);
+                continue;
+            }
+            while (separator != std::string::npos) {
+                current = current.substr(0, separator);
+                auto found = functions_.find(current + "::" + name);
+                if (found != functions_.end()) add_free_list(&found->second);
+                separator = current.rfind("::");
+            }
+        }
+    };
+    add_associated(lhs_type);
+    for (const ExprPtr& arg : explicit_args) {
+        if (arg) add_associated(arg->type);
+    }
+}
+
+Checker::OperatorResolve Checker::resolve_operator_overload(
+    const ExprPtr& lhs, const std::vector<ExprPtr>& explicit_args,
+    const std::string& op, bool postfix_incdec, OperatorCandidate* selected,
+    TypePtr* result_type, const SourceLocation& location) {
+    std::vector<OperatorCandidate> candidates;
+    collect_operator_candidates(lhs, op, explicit_args, postfix_incdec,
+                                &candidates);
+    if (candidates.empty()) return OperatorResolve::None;
+
+    TypePtr lhs_type = lhs ? strip_reference(lhs->type) : nullptr;
+    std::vector<OperatorCandidate> feasible;
+    bool const_blocked = false;
+    bool access_blocked = false;
+    for (OperatorCandidate candidate : candidates) {
+        candidate.ranks.clear();
+        bool ok = true;
+        if (candidate.is_member) {
+            const MethodInfo& method = *candidate.method;
+            const int receiver_rank = operator_receiver_rank(lhs, method);
+            if (receiver_rank == 0) {
+                if (!method.is_const && lhs_type &&
+                    lhs_type->kind == TypeKind::Class &&
+                    (lhs_type->is_const || is_const_lvalue(lhs))) {
+                    const std::string owner =
+                        method.owner_class.empty() ? method.decl->owner_class
+                                                   : method.owner_class;
+                    if (lhs_type->name == owner ||
+                        class_derives_from(lhs_type->name, owner)) {
+                        const_blocked = true;
+                    }
+                }
+                continue;
+            }
+            candidate.ranks.push_back(receiver_rank);
+            for (std::size_t i = 0; i < explicit_args.size(); ++i) {
+                const int rank =
+                    conversion_rank(explicit_args[i], method.param_types[i]);
+                if (rank == 0) {
+                    ok = false;
+                    break;
+                }
+                candidate.ranks.push_back(rank);
+            }
+        } else {
+            const FunctionInfo& function = *candidate.function;
+            const int left_rank = conversion_rank(lhs, function.param_types[0]);
+            if (left_rank == 0) continue;
+            candidate.ranks.push_back(left_rank);
+            for (std::size_t i = 0; i < explicit_args.size(); ++i) {
+                const int rank = conversion_rank(
+                    explicit_args[i], function.param_types[i + 1]);
+                if (rank == 0) {
+                    ok = false;
+                    break;
+                }
+                candidate.ranks.push_back(rank);
+            }
+        }
+        if (ok && candidate.is_member) {
+            // Access control filters member candidates before ranking (the
+            // spec's access-first rule); a blocked candidate never hides an
+            // accessible overload. If nothing accessible remains, the blocked
+            // candidate is reported as an access error rather than "no match".
+            const MethodInfo& method = *candidate.method;
+            const std::string object_class = lhs_type ? lhs_type->name : "";
+            if (!member_access_allowed(method.access, method.owner_class,
+                                       object_class)) {
+                access_blocked = true;
+                continue;
+            }
+        }
+        if (ok) feasible.push_back(std::move(candidate));
+    }
+
+    if (feasible.empty()) {
+        if (const_blocked) {
+            error("E_SEMA_CONST_METHOD", location,
+                  "cannot call non-const member operator" + op +
+                      " on a const object");
+        } else if (access_blocked) {
+            error("E_SEMA_ACCESS", location,
+                  "member operator" + op + " is not accessible here");
+        } else {
+            error("E_SEMA_OVERLOAD_UNRESOLVED", location,
+                  "no matching overload for operator" + op);
+        }
+        return OperatorResolve::Error;
+    }
+
+    auto better = [](const OperatorCandidate& a, const OperatorCandidate& b) {
+        bool any_better = false;
+        for (std::size_t i = 0; i < a.ranks.size() && i < b.ranks.size(); ++i) {
+            if (a.ranks[i] < b.ranks[i]) return false;
+            if (a.ranks[i] > b.ranks[i]) any_better = true;
+        }
+        return any_better;
+    };
+
+    std::size_t best = 0;
+    bool ambiguous = false;
+    for (std::size_t i = 1; i < feasible.size(); ++i) {
+        if (better(feasible[i], feasible[best])) {
+            best = i;
+            ambiguous = false;
+        } else if (!better(feasible[best], feasible[i])) {
+            ambiguous = true;
+        }
+    }
+    if (ambiguous) {
+        error("E_SEMA_AMBIGUOUS_OVERLOAD", location,
+              "ambiguous overload for operator" + op);
+        return OperatorResolve::Error;
+    }
+
+    *selected = feasible[best];
+    TypePtr return_type = selected->is_member
+                              ? selected->method->return_type
+                              : selected->function->return_type;
+    *result_type = strip_reference(return_type);
+    if (!*result_type) *result_type = makeScalar(TypeKind::Int);
+
+    const std::string label = "operator" + op;
+    if (selected->is_member) {
+        const MethodInfo& method = *selected->method;
+        for (std::size_t i = 0; i < explicit_args.size(); ++i) {
+            check_single_call_argument(explicit_args[i], method.param_types[i],
+                                       i, label);
+        }
+    } else {
+        const FunctionInfo& function = *selected->function;
+        check_single_call_argument(lhs, function.param_types[0], 0, label);
+        for (std::size_t i = 0; i < explicit_args.size(); ++i) {
+            check_single_call_argument(explicit_args[i],
+                                       function.param_types[i + 1], i + 1, label);
+        }
+    }
+    return OperatorResolve::Selected;
+}
+
+void Checker::build_operator_call(const ExprPtr& expr,
+                                  const OperatorCandidate& selected,
+                                  const std::vector<ExprPtr>& explicit_args,
+                                  const std::string& op,
+                                  const TypePtr& result_type) {
+    ExprPtr receiver = expr->lhs;
+    auto call = std::make_shared<Expr>();
+    call->kind = ExprKind::Call;
+    call->location = expr->location;
+    if (selected.is_member) {
+        call->method_call = true;
+        call->callee = selected.method->decl;
+        auto member = std::make_shared<Expr>();
+        member->kind = ExprKind::Member;
+        member->location = expr->location;
+        member->lhs = receiver;
+        member->name = "operator" + op;
+        member->type = receiver ? receiver->type : nullptr;
+        call->lhs = member;
+        call->args = explicit_args;
+    } else {
+        call->callee = selected.function->decl;
+        auto name = std::make_shared<Expr>();
+        name->kind = ExprKind::Name;
+        name->location = expr->location;
+        name->name = "operator" + op;
+        name->resolved_name = selected.function->decl->name;
+        call->lhs = name;
+        call->args.reserve(explicit_args.size() + 1);
+        call->args.push_back(receiver);
+        for (const ExprPtr& arg : explicit_args) call->args.push_back(arg);
+    }
+    call->type = result_type;
+    *expr = *call;
+}
+
+void Checker::validate_operator_declaration(
+    const FunctionDeclPtr& decl, const std::vector<TypePtr>& param_types,
+    bool member) {
+    if (!decl || !decl->is_operator) return;
+    const std::string& op = decl->operator_name;
+    if (op.empty() || op == "=") return;  // operator= has its own special rules
+    const std::string label = "operator" + op;
+    const std::size_t count = param_types.size();
+    auto signature_error = [&](const std::string& message) {
+        error("E_SEMA_OPERATOR_SIGNATURE", decl->location,
+              label + ": " + message);
+    };
+    auto operand_error = [&]() {
+        error("E_SEMA_OPERATOR_OPERAND", decl->location,
+              label + " must have at least one class or struct operand");
+    };
+
+    if (is_compound_assignment_operator_symbol(op)) {
+        const std::size_t expected = member ? 1 : 2;
+        if (count != expected) {
+            signature_error("a compound assignment operator takes " +
+                            std::to_string(expected) + " parameter(s)");
+            return;
+        }
+    } else if (is_increment_operator_symbol(op)) {
+        if (member) {
+            if (count != 0 &&
+                !(count == 1 && is_plain_int_parameter(param_types[0]))) {
+                signature_error(
+                    "a member increment/decrement operator is either prefix "
+                    "(no parameters) or postfix (one int parameter)");
+                return;
+            }
+        } else {
+            if (count != 1 &&
+                !(count == 2 && is_plain_int_parameter(param_types[1]))) {
+                signature_error(
+                    "a free increment/decrement operator is either prefix "
+                    "(one operand) or postfix (operand, int)");
+                return;
+            }
+        }
+    } else if (op == "&") {
+        if (member) {
+            if (count == 0) {
+                error("E_SEMA_OPERATOR_FORBIDDEN", decl->location,
+                      "unary operator& cannot be overloaded; address-of is "
+                      "built in");
+                return;
+            }
+            if (count != 1) {
+                signature_error("binary operator& takes one parameter as a "
+                                "member");
+                return;
+            }
+        } else {
+            if (count == 1) {
+                error("E_SEMA_OPERATOR_FORBIDDEN", decl->location,
+                      "unary operator& cannot be overloaded; address-of is "
+                      "built in");
+                return;
+            }
+            if (count != 2) {
+                signature_error("binary operator& takes two parameters as a "
+                                "free function");
+                return;
+            }
+        }
+    } else if (op == "*") {
+        const std::size_t expected = member ? 1 : 2;
+        if (count != expected) {
+            signature_error("operator* can only be binary (unary * is the "
+                            "built-in dereference)");
+            return;
+        }
+    } else if (is_overloadable_unary_operator_symbol(op)) {
+        if (member) {
+            if (op == "+" || op == "-") {
+                if (count != 0 && count != 1) {
+                    signature_error("operator" + op +
+                                    " takes zero parameters (unary) or one "
+                                    "(binary) as a member");
+                    return;
+                }
+            } else if (count != 0) {
+                signature_error("unary operator" + op +
+                                " takes no parameters as a member");
+                return;
+            }
+        } else {
+            if (op == "+" || op == "-") {
+                if (count != 1 && count != 2) {
+                    signature_error("operator" + op +
+                                    " takes one parameter (unary) or two "
+                                    "(binary) as a free function");
+                    return;
+                }
+            } else if (count != 1) {
+                signature_error("unary operator" + op +
+                                " takes one parameter as a free function");
+                return;
+            }
+        }
+    } else if (is_overloadable_binary_operator_symbol(op)) {
+        const std::size_t expected = member ? 1 : 2;
+        if (count != expected) {
+            signature_error("binary operator" + op + " takes " +
+                            std::to_string(expected) + " parameter(s)");
+            return;
+        }
+    } else {
+        signature_error("unsupported operator symbol");
+        return;
+    }
+
+    if (!member) {
+        bool has_class_or_struct_operand = false;
+        for (const TypePtr& type : param_types) {
+            if (is_operator_operand_type(type)) {
+                has_class_or_struct_operand = true;
+                break;
+            }
+        }
+        if (!has_class_or_struct_operand) operand_error();
+    }
+}
+
 TypePtr Checker::check_unary(const ExprPtr& expr, TypePtr target) {
     if (expr->op == "&") {
         // The target of '&' may be a function name; propagate the target so an
@@ -7167,6 +7676,22 @@ TypePtr Checker::check_unary(const ExprPtr& expr, TypePtr target) {
         return type->element;
     }
     if (expr->op == "!") {
+        // RC-EXP-06 phase 1: a user operator! is tried before the built-in
+        // bool rule, so a class/struct operand may define logical not.
+        TypePtr operand_type = check_expr(expr->lhs);
+        if (is_operator_operand_type(operand_type)) {
+            OperatorCandidate chosen;
+            TypePtr result;
+            const OperatorResolve status = resolve_operator_overload(
+                expr->lhs, {}, "!", false, &chosen, &result, expr->location);
+            if (status == OperatorResolve::Selected) {
+                build_operator_call(expr, chosen, {}, "!", result);
+                return expr->type;
+            }
+            if (status == OperatorResolve::Error) {
+                return makeScalar(TypeKind::Bool);
+            }
+        }
         require_bool(expr->lhs, "logical not");
         return makeScalar(TypeKind::Bool);
     }
@@ -7192,6 +7717,20 @@ TypePtr Checker::check_unary(const ExprPtr& expr, TypePtr target) {
                                          expr->lhs->kind == ExprKind::FloatLiteral)
                                             ? target
                                             : nullptr);
+    // RC-EXP-06 phase 1: unary + - ~ ! may be overloaded. A class/struct
+    // operand tries the user candidates first; no candidate falls through to
+    // the existing built-in diagnostics.
+    if (is_operator_operand_type(type)) {
+        OperatorCandidate chosen;
+        TypePtr result;
+        const OperatorResolve status = resolve_operator_overload(
+            expr->lhs, {}, expr->op, false, &chosen, &result, expr->location);
+        if (status == OperatorResolve::Selected) {
+            build_operator_call(expr, chosen, {}, expr->op, result);
+            return expr->type;
+        }
+        if (status == OperatorResolve::Error) return makeScalar(TypeKind::Int);
+    }
     if (expr->op == "~") {
         if (!is_integer(type) || is_bool(type)) {
             error("E_SEMA_UNARY_TYPE", expr->location,
@@ -7224,8 +7763,86 @@ TypePtr Checker::check_unary(const ExprPtr& expr, TypePtr target) {
 }
 
 TypePtr Checker::check_binary(const ExprPtr& expr) {
-    TypePtr left = check_expr(expr->lhs);
-    TypePtr right = check_expr(expr->rhs);
+    TypePtr left;
+    TypePtr right;
+    // RC-EXP-06: a floating literal operand of an overloaded operator keeps
+    // its target-propagation rule. When the other operand is a class/struct,
+    // the operator candidate set is inspected first; if every candidate agrees
+    // on the literal's parameter type, the literal is checked with that target
+    // (so `c + 1.5f` can select an `operator+(C, float)` overload). A
+    // disagreement or no candidate leaves the literal's ordinary default type.
+    const bool left_float_literal =
+        expr->lhs && expr->lhs->kind == ExprKind::FloatLiteral;
+    const bool right_float_literal =
+        expr->rhs && expr->rhs->kind == ExprKind::FloatLiteral;
+    if (is_overloadable_binary_operator_symbol(expr->op) &&
+        left_float_literal != right_float_literal) {
+        auto common_operand_target =
+            [&](const std::vector<OperatorCandidate>& candidates,
+                bool literal_is_right, const ExprPtr& non_literal) -> TypePtr {
+            TypePtr target;
+            for (const OperatorCandidate& candidate : candidates) {
+                TypePtr current;
+                if (candidate.is_member) {
+                    if (!literal_is_right ||
+                        candidate.method->param_types.size() != 1) {
+                        continue;
+                    }
+                    if (operator_receiver_rank(non_literal,
+                                               *candidate.method) == 0) {
+                        continue;
+                    }
+                    current = candidate.method->param_types[0];
+                } else {
+                    if (candidate.function->param_types.size() != 2) {
+                        continue;
+                    }
+                    const std::size_t other_index = literal_is_right ? 0 : 1;
+                    if (conversion_rank(
+                            non_literal,
+                            candidate.function->param_types[other_index]) == 0) {
+                        continue;
+                    }
+                    current = candidate.function->param_types[
+                        literal_is_right ? 1 : 0];
+                }
+                if (!current) return nullptr;
+                if (!target) {
+                    target = current;
+                } else if (!same_signature_type(target, current)) {
+                    return nullptr;
+                }
+            }
+            return target;
+        };
+        if (right_float_literal) {
+            left = check_expr(expr->lhs);
+            TypePtr hint;
+            if (is_operator_operand_type(left)) {
+                std::vector<ExprPtr> dummy_args(1);
+                std::vector<OperatorCandidate> candidates;
+                collect_operator_candidates(expr->lhs, expr->op, dummy_args,
+                                            false, &candidates);
+                hint = common_operand_target(candidates, true, expr->lhs);
+            }
+            right = check_expr(expr->rhs, hint);
+        } else {
+            right = check_expr(expr->rhs);
+            TypePtr hint;
+            if (is_operator_operand_type(right)) {
+                auto dummy_left = std::make_shared<Expr>();
+                std::vector<ExprPtr> args{expr->rhs};
+                std::vector<OperatorCandidate> candidates;
+                collect_operator_candidates(dummy_left, expr->op, args, false,
+                                            &candidates);
+                hint = common_operand_target(candidates, false, expr->rhs);
+            }
+            left = check_expr(expr->lhs, hint);
+        }
+    } else {
+        left = check_expr(expr->lhs);
+        right = check_expr(expr->rhs);
+    }
 
     if (expr->op == "&&" || expr->op == "||") {
         const bool left_null_zero = expr->lhs && expr->lhs->kind == ExprKind::NullLiteral &&
@@ -7240,6 +7857,51 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
         if (left_null_zero) expr->lhs->type = makeScalar(TypeKind::Bool);
         if (right_null_zero) expr->rhs->type = makeScalar(TypeKind::Bool);
         return makeScalar(TypeKind::Bool);
+    }
+
+    // RC-EXP-06 phase 1: a class/struct operand tries user operator candidates
+    // before the built-in rules. No candidate at all falls through to the
+    // pre-existing built-in diagnostics, so scalar behavior is unchanged.
+    if (is_overloadable_binary_operator_symbol(expr->op) &&
+        (is_operator_operand_type(left) || is_operator_operand_type(right))) {
+        const std::vector<ExprPtr> args{expr->rhs};
+        OperatorCandidate chosen;
+        TypePtr result;
+        const OperatorResolve status = resolve_operator_overload(
+            expr->lhs, args, expr->op, false, &chosen, &result, expr->location);
+        if (status == OperatorResolve::Selected) {
+            build_operator_call(expr, chosen, args, expr->op, result);
+            return expr->type;
+        }
+        if (status == OperatorResolve::Error) return makeScalar(TypeKind::Int);
+
+        // No user operator!= is declared: `a != b` is the logical negation of
+        // the user operator== when one is available. A declared but unusable
+        // user operator!= is an error above, never a silent fallback.
+        if (expr->op == "!=") {
+            const OperatorResolve equal_status = resolve_operator_overload(
+                expr->lhs, args, "==", false, &chosen, &result, expr->location);
+            if (equal_status == OperatorResolve::Selected) {
+                auto equal = std::make_shared<Expr>();
+                equal->kind = ExprKind::Binary;
+                equal->location = expr->location;
+                equal->op = "==";
+                equal->lhs = expr->lhs;
+                equal->rhs = expr->rhs;
+                build_operator_call(equal, chosen, args, "==", result);
+                auto negated = std::make_shared<Expr>();
+                negated->kind = ExprKind::Unary;
+                negated->location = expr->location;
+                negated->op = "!";
+                negated->lhs = equal;
+                negated->type = check_unary(negated, nullptr);
+                *expr = *negated;
+                return expr->type;
+            }
+            if (equal_status == OperatorResolve::Error) {
+                return makeScalar(TypeKind::Bool);
+            }
+        }
     }
 
     if (expr->op == "==" || expr->op == "!=") {
@@ -7354,6 +8016,29 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
     if (const_target) {
         error("E_SEMA_ASSIGN_CONST", expr->location,
               "cannot assign to a const object");
+    }
+    // RC-EXP-06 phase 1: `a += b` (and the other compound assignments) uses a
+    // user operator+= when a class/struct operand is involved. The right
+    // operand is checked once here (without a target, exactly like the
+    // built-in compound path below); no candidate falls through to the
+    // existing built-in compound checks.
+    if (!const_target && expr->op != "=" &&
+        is_compound_assignment_operator_symbol(expr->op)) {
+        TypePtr rhs_type = check_expr(expr->rhs);
+        if (is_operator_operand_type(target) ||
+            is_operator_operand_type(rhs_type)) {
+            const std::vector<ExprPtr> args{expr->rhs};
+            OperatorCandidate chosen;
+            TypePtr result;
+            const OperatorResolve status = resolve_operator_overload(
+                expr->lhs, args, expr->op, false, &chosen, &result,
+                expr->location);
+            if (status == OperatorResolve::Selected) {
+                build_operator_call(expr, chosen, args, expr->op, result);
+                return expr->type;
+            }
+            if (status == OperatorResolve::Error) return target;
+        }
     }
     // M1D-B2b: same-type class assignment. A user-declared copy assignment
     // operator (C& / const C& parameter) is selected for lvalue sources; a
@@ -7620,6 +8305,32 @@ TypePtr Checker::check_incdec(const ExprPtr& expr) {
     if (is_const_lvalue(expr->lhs)) {
         error("E_SEMA_INCDEC_CONST", expr->location,
               "cannot modify a const object");
+    }
+    // RC-EXP-06 phase 1: prefix/postfix ++ and -- may be overloaded. The
+    // postfix spelling supplies the checked dummy `int` argument; it is
+    // appended here so the shared candidate set and the rewritten call use
+    // the same argument list.
+    if (is_operator_operand_type(type)) {
+        const bool postfix = !expr->prefix;
+        std::vector<ExprPtr> args;
+        if (postfix) {
+            auto dummy = std::make_shared<Expr>();
+            dummy->kind = ExprKind::IntLiteral;
+            dummy->location = expr->location;
+            dummy->int_value = 0;
+            dummy->type = makeScalar(TypeKind::Int);
+            args.push_back(dummy);
+        }
+        OperatorCandidate chosen;
+        TypePtr result;
+        const OperatorResolve status = resolve_operator_overload(
+            expr->lhs, args, expr->op, postfix, &chosen, &result,
+            expr->location);
+        if (status == OperatorResolve::Selected) {
+            build_operator_call(expr, chosen, args, expr->op, result);
+            return expr->type;
+        }
+        if (status == OperatorResolve::Error) return type;
     }
     // M6: ++/-- on an enum would compute an integer and write it back to the
     // enum without the explicit integer-to-enum conversion the language

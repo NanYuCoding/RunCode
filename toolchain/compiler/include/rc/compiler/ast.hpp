@@ -483,6 +483,12 @@ struct FunctionDecl {
     // overload spelling is parsed; the checker validates that it is the
     // special copy/move assignment signature.
     bool is_operator_assign = false;
+    // RC-EXP-06 phase 1: every declaration spelled `operator@` (member or
+    // free) carries its operator symbol in operator_name ("+", "+=", "++",
+    // "&", "=" ...). `is_operator` distinguishes operator declarations from
+    // ordinary functions for declaration validation and overload lookup.
+    bool is_operator = false;
+    std::string operator_name;
     std::string signature_key;
 };
 

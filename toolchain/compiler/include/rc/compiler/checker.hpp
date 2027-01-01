@@ -65,6 +65,19 @@ private:
         bool checking = false;
     };
 
+    // RC-EXP-06 phase 1 operator overload resolution. Member candidates carry
+    // the implicit receiver rank first in `ranks`; free candidates rank the
+    // left operand first. Both forms share one candidate list and the ordinary
+    // conversion ranks (no member priority; a tie is an ambiguity error).
+    struct OperatorCandidate {
+        bool is_member = false;
+        const MethodInfo* method = nullptr;
+        const FunctionInfo* function = nullptr;
+        std::vector<int> ranks;
+    };
+
+    enum class OperatorResolve { None, Selected, Error };
+
     void check_top(const TopDecl& top);
     void check_struct(StructDeclPtr decl);
     void check_enum(EnumDeclPtr decl);
@@ -327,6 +340,42 @@ private:
     TypePtr check_incdec(const ExprPtr& expr);
     TypePtr check_new(const ExprPtr& expr);
     TypePtr check_delete(const ExprPtr& expr);
+
+    // RC-EXP-06 phase 1 operator overloading helpers.
+    // True for a class or struct object type (references unwrapped), the
+    // operand shapes that may participate in a user operator overload.
+    bool is_operator_operand_type(const TypePtr& type) const;
+    // Rank the implicit receiver of a member operator against the candidate
+    // method (class/base identity, const addition, const receiver rule).
+    int operator_receiver_rank(const ExprPtr& receiver,
+                               const MethodInfo& method) const;
+    // Collect member candidates from the left operand's class (classes only)
+    // and free candidates visible by ordinary lookup plus the namespaces
+    // associated with class/struct operands. Arity filters member to
+    // explicit_arg_count parameters and free to explicit_arg_count + 1.
+    void collect_operator_candidates(const ExprPtr& lhs, const std::string& op,
+                                     const std::vector<ExprPtr>& explicit_args,
+                                     bool postfix_incdec,
+                                     std::vector<OperatorCandidate>* out) const;
+    // Resolve and validate one operator use. None means no candidate was
+    // declared at all (built-in handling continues); Error means candidates
+    // existed but selection failed (a diagnostic was emitted); Selected means
+    // the use must be rewritten through build_operator_call.
+    OperatorResolve resolve_operator_overload(
+        const ExprPtr& lhs, const std::vector<ExprPtr>& explicit_args,
+        const std::string& op, bool postfix_incdec,
+        OperatorCandidate* selected, TypePtr* result_type,
+        const SourceLocation& location);
+    void build_operator_call(const ExprPtr& expr,
+                             const OperatorCandidate& selected,
+                             const std::vector<ExprPtr>& explicit_args,
+                             const std::string& op, const TypePtr& result_type);
+    // Declaration rules for `operator@` (arity, forbidden unary spellings,
+    // class/struct operand requirement, postfix int parameter). Emits a
+    // diagnostic and leaves the already-registered entry unused on failure.
+    void validate_operator_declaration(const FunctionDeclPtr& decl,
+                                       const std::vector<TypePtr>& param_types,
+                                       bool member);
 
     bool is_lvalue(const ExprPtr& expr) const;
     bool is_const_lvalue(const ExprPtr& expr) const;
