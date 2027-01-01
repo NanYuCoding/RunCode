@@ -475,8 +475,9 @@ Since that baseline, RCIF1/RCS1, the loader/linker, verifier, D37 VM/JIT, AOT,
 Builder object/link/build, and the M1A-M1D-B2a class backend surface have been
 implemented (see `MVP.md` and `M1.md`). M1D-B2b has implemented non-class
 new/new T[n]/unified delete, class-object globals by value, fixed local/global
-class arrays and module teardown. Still outside the current implemented surface:
-class-array fields/parameters/returns/new C[n], class by-value/copy surfaces, a
+class arrays, heap `new C[n]` class arrays and module teardown. Still outside the
+current implemented surface: class-array fields/parameters/returns, class
+by-value/copy surfaces, a
 full vtable/typeinfo surface, real RELOCS/cross-module rewriting, debug/exception
 tables, and real Debugger functionality. This report measures only rule coverage,
 not those pipeline gaps.
@@ -495,7 +496,7 @@ not those pipeline gaps.
 - `toolchain/tests/CMakeLists.txt` registers the M0 tests
   (`rc_m0_tests`, `rc_m0_conformance`) plus the M1A/M1C tests,
   M1B backend parity, and the format/backend suites;
-  `ctest --test-dir toolchain/build` reports 28/28 passed.
+  `ctest --test-dir toolchain/build` reports 30/30 passed.
 - Those 317 rows are all RC-rule rows: the single original `M0-SCOPE`
   `invalid_class.rc` row was retired under M1A (classes now belong to the M1A
   surface). The 317 rows cover **36 distinct rule IDs** (299 fixture files).
@@ -510,12 +511,12 @@ not those pipeline gaps.
   `m0_tests.cpp`; the M1A/M1D counts live in `M1.md`.
 - Backend test counts at this revision: RCIF1 lowering 3925, D37 backend 619,
   D37 verifier 641 (161/161 M0 positives), D37 VM 1615 (160 run + 1 check),
-  D37 JIT 2954 (160 run + 1 check), AOT 4405 (160/160), `ctest` 28/28.
+  D37 JIT 2954 (160 run + 1 check), AOT 4405 (160/160), `ctest` 30/30.
 - `toolchain/PENDING.md` §11 is current: M0 frontend/type-check/interpreter,
   RCIF1/RCS1 lowering and formats, loader/linker stage 1, D37
   backend/verifier/VM/JIT, AOT, Builder object/link/build, and the
   M1A-M1D-B2a class backend surface and M1D-B2b non-class new/new[]/delete,
-  class-object globals, fixed class arrays and module teardown are implemented;
-  class-array fields/parameters/returns/new C[n], class value/copy surfaces, full
+  class-object globals, fixed/heap class arrays and module teardown are implemented;
+  class-array fields/parameters/returns, class value/copy surfaces, full
   vtable/typeinfo, real RELOCS/cross-module rewriting, and real Debugger
   functionality remain pending.
