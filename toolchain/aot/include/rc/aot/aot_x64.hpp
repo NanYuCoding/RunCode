@@ -77,9 +77,13 @@
 //     member functions called as ordinary functions, generated class-id
 //     virtual dispatchers, and D17 New/Delete (D37 NEW_OBJECT/DELETE) plus D17
 //     NewArray (D37 NEW_ARRAY: element type id, count on the stack) backed by
-//     libc calloc/free and a generated live-heap registry.  Non-class new for
-//     scalar/pointer/struct/nominal objects and non-class new[] arrays use the
-//     same helpers.  Source-level
+//     libc calloc/free and a generated live-heap registry.  NewArray accepts
+//     scalar/pointer/struct/nominal and class element types; class elements
+//     use the physical D17 class record.  The registry stores one length per
+//     allocation (NEW_OBJECT 1, NEW_ARRAY the runtime count) and D17
+//     ArrayLength lowers to D37 ARRAY_LENGTH, which reads that length only for
+//     a live allocation start and otherwise reports E_RUNTIME_BAD_DELETE.
+//     Source-level
 //     methods, constructors/destructors, single inheritance and virtual
 //     dispatch are therefore covered through the lowered form; a materialized
 //     vtable/typeinfo slot and D17 Method records are still rejected.  Class

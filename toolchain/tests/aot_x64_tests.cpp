@@ -2657,9 +2657,10 @@ void test_unsupported_opcodes() {
         static_cast<std::uint16_t>(rcif::Opcode::CallMethod),
         static_cast<std::uint16_t>(rcif::Opcode::Land),
         static_cast<std::uint16_t>(rcif::Opcode::Lor),
-        // M1D-B2a implements NEW/DELETE and M1D-B2b adds D17 NEW_ARRAY, so
-        // these two slots pin still-unknown D17 opcodes (same check count).
-        static_cast<std::uint16_t>(0x40),
+        // M1D-B2a implements NEW/DELETE, M1D-B2b adds D17 NEW_ARRAY and the
+        // M1D-B2b new-class-array slice adds ARRAY_LENGTH (0x40), so these
+        // two slots pin still-unknown D17 opcodes (same check count).
+        static_cast<std::uint16_t>(0x42),
         static_cast<std::uint16_t>(0x41),
         static_cast<std::uint16_t>(rcif::Opcode::Construct),
         static_cast<std::uint16_t>(rcif::Opcode::Destruct),

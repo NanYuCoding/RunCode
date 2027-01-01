@@ -71,9 +71,11 @@
 // Still rejected (E_D37_JIT_UNSUPPORTED): CALL_METHOD/CALL_VIRTUAL and
 // COPY/MOVE/DESTROY/TEMP_ADDR/CHECK_NULL/SIZE_OF; M1D-B2a adds NEW_OBJECT/
 // DELETE for class/struct objects, M1D-B2b extends NEW_OBJECT to scalar/pointer
-// objects and adds NEW_ARRAY (a = element type id, b = 0, count on the stack),
-// and M1D source-level methods, constructors/destructors and virtual dispatch
-// execute through hidden member functions and generated class-id dispatchers.
+// objects and adds NEW_ARRAY (a = element type id, b = 0, count on the stack)
+// plus ARRAY_LENGTH (a = b = 0, live-allocation element count as a 64-bit
+// integer), including class element arrays; and M1D source-level methods,
+// constructors/destructors and virtual dispatch execute through hidden member
+// functions and generated class-id dispatchers.
 // Static/TLS storage, exceptions, checked arithmetic, unresolved host imports
 // other than host::print and resolved cross-module function imports also
 // remain rejected.
@@ -103,7 +105,8 @@
 // zero, aggregate null is the all-zero aggregate), PUSH_CONST (I64/U64 scalar
 // constants, Null for any value type, F64 for float/double), LOAD_LOCAL,
 // STORE_LOCAL, LOAD_GLOBAL, STORE_GLOBAL, DUP, POP, SWAP (single-slot values),
-// LOCAL_ADDR, GLOBAL_ADDR, FIELD_ADDR, ELEM_ADDR, NEW_OBJECT, NEW_ARRAY, DELETE,
+// LOCAL_ADDR, GLOBAL_ADDR, FIELD_ADDR, ELEM_ADDR, NEW_OBJECT, NEW_ARRAY,
+// ARRAY_LENGTH, DELETE,
 // LOAD_IND, STORE_IND, ADD,
 // SUB, MUL, DIV, MOD, NEG, BAND, BOR, BXOR, BNOT, SHL, SHR, USHR, EQ, NE, LT,
 // GT, LE, GE, NOT, CONVERT (scalar conversions and pointer/function/aggregate

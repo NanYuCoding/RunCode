@@ -1054,12 +1054,12 @@ int main(int argc, char** argv) {
          R"RC(int main() { int* p = new int[2](1); return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
         // M1D-B2b implements non-class new and D37 NEW_ARRAY. Class arrays are
-        // now supported as local/global variables, but new C[n] stays rejected
-        // (E_SEMA_CLASS_TYPE) and class array copy initialization stays
-        // rejected (E_SEMA_CLASS_INIT).
-        {"m1d_reject_new_class_array",
-         R"RC(class C { int x; public { C() : x(1) { } } } int main() { C* p = new C[2]; return 0; })RC",
-         "E_SEMA_CLASS_TYPE"},
+        // now supported as local/global variables and new C[n] is implemented;
+        // class array fields stay rejected (E_SEMA_CLASS_FIELD) and class array
+        // copy initialization stays rejected (E_SEMA_CLASS_INIT).
+        {"m1d_reject_class_array_field",
+         R"RC(class C { int x; } class H { C[2] a; } int main() { return 0; })RC",
+         "E_SEMA_CLASS_FIELD"},
         {"m1d_reject_delete_array_expression",
          R"RC(int main() { int* p = nullptr; delete[] p; return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},

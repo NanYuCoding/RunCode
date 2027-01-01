@@ -1,0 +1,14 @@
+class C {
+    int x;
+    public {
+        C() : x(3) { }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+
+int main() {
+    C* p = new C[3];
+    p[1].set(8);
+    return p[0].get() + p[1].get() + p[2].get();
+}

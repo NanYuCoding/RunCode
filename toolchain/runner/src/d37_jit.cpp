@@ -1395,6 +1395,9 @@ struct JitCell {
     // cross-engine E_RUNTIME_BAD_DELETE instead of double-freeing.
     bool heap = false;
     bool released = false;
+    // M1D-B2b new-class-array metadata: NEW_OBJECT=1, NEW_ARRAY=runtime count.
+    // ARRAY_LENGTH returns it after proving this is the live allocation start.
+    std::uint64_t heap_length = 0;
 };
 
 // The first field is the local cell data-pointer array read by generated code.
@@ -1650,7 +1653,8 @@ extern "C" std::uint64_t rc_d37jit_global_address(JitRuntime* rt,
 // M1D-B2a heap allocation. Allocates one zeroed VM-style cell of `size` bytes
 // and returns its address handle; 0 means the allocation failed and the OOM
 // trap was recorded. Heap cells live in the same run-scoped CellStore as
-// promoted locals/globals, so NEW_OBJECT addresses are ordinary handles.
+// promoted locals/globals, so NEW_OBJECT addresses are ordinary handles. Every
+// NEW_OBJECT allocation has element length 1 for ARRAY_LENGTH.
 extern "C" std::uint64_t rc_d37jit_new_object(JitRuntime* rt,
                                               std::uint64_t size) {
     if (rt == nullptr || rt->stop != 0) return 0;
@@ -1671,6 +1675,7 @@ extern "C" std::uint64_t rc_d37jit_new_object(JitRuntime* rt,
     }
     cell->heap = true;
     cell->released = false;
+    cell->heap_length = 1;
     return encode_cell_address(cell->id, 0);
 }
 
@@ -1679,7 +1684,9 @@ extern "C" std::uint64_t rc_d37jit_new_object(JitRuntime* rt,
 // value and fails the multiplication check), element_size is the D37 element
 // type's byte width. The allocation is one ordinary heap cell of exactly
 // count*element_size bytes, so ELEM_ADDR/LOAD_IND bounds checks use the cell's
-// root size and DELETE uses the same registry as NEW_OBJECT.
+// root size and DELETE uses the same registry as NEW_OBJECT. The element count
+// (including 0) is stored as the cell's ARRAY_LENGTH value; class element types
+// use their physical D17 record size like any other element type.
 extern "C" std::uint64_t rc_d37jit_new_array(JitRuntime* rt,
                                              std::uint64_t count,
                                              std::uint64_t element_size) {
@@ -1711,7 +1718,36 @@ extern "C" std::uint64_t rc_d37jit_new_array(JitRuntime* rt,
     }
     cell->heap = true;
     cell->released = false;
+    cell->heap_length = count;
     return encode_cell_address(cell->id, 0);
+}
+
+// M1D-B2b new-class-array ARRAY_LENGTH. Returns the allocation's element count
+// encoded as length+1 (0 means "not a live allocation start", with the
+// E_RUNTIME_BAD_DELETE trap recorded) so a valid 0-length array is still a
+// success. The pointer must name the live heap cell at offset 0; a null,
+// local/global, stale, interior or foreign handle fails.
+extern "C" std::uint64_t rc_d37jit_array_length(JitRuntime* rt,
+                                                std::uint64_t handle) {
+    if (rt == nullptr || rt->stop != 0) return 0;
+    if (handle == 0) {
+        set_stop_trap(rt,
+                      rt->context != nullptr ? rt->context->bad_delete_trap : -1);
+        return 0;
+    }
+    ResolvedAddress address;
+    if (!resolve_address(rt, handle, address)) {
+        set_stop_trap(rt,
+                      rt->context != nullptr ? rt->context->bad_delete_trap : -1);
+        return 0;
+    }
+    JitCell* cell = address.cell;
+    if (!cell->heap || cell->released || address.offset != 0) {
+        set_stop_trap(rt,
+                      rt->context != nullptr ? rt->context->bad_delete_trap : -1);
+        return 0;
+    }
+    return cell->heap_length + 1;
 }
 
 // M1D-B2a DELETE. A null pointer is a no-op (returns 1). A live heap cell at
@@ -4057,6 +4093,20 @@ private:
             return finish();
         }
 
+        case fmt::RCSOpcode::ARRAY_LENGTH: {
+            require(1);
+            const SType operand = pop_value(stack, context + " ARRAY_LENGTH");
+            if (!operand.is_address()) {
+                raise(D37JIT::kErrBadType,
+                      context + ": ARRAY_LENGTH operand is " +
+                          describe_type(operand) +
+                          ", not a heap object pointer");
+            }
+            push_value(stack, SType::make_int(64, false));
+            next_successor();
+            return finish();
+        }
+
         case fmt::RCSOpcode::CALL_METHOD:
         case fmt::RCSOpcode::CALL_VIRTUAL:
         case fmt::RCSOpcode::TEMP_ADDR:
@@ -5353,6 +5403,25 @@ private:
                 a.call_r64(RAX);
                 a.test_r64_r64(RAX, RAX);
                 jcc_label(0x84, bail_label);  // je: not a live heap object
+                break;
+            }
+
+            case fmt::RCSOpcode::ARRAY_LENGTH: {
+                // The helper returns length+1 on success and 0 (with the
+                // E_RUNTIME_BAD_DELETE trap recorded) for a null/local/stale/
+                // interior/foreign pointer. The operand and result occupy the
+                // same 8-byte evaluation-stack slot.
+                load_slot_reg(kAbiArg2, depth - 1);
+                a.mov_r64_r64(kAbiArg1, RBX);
+                a.mov_r64_imm64(
+                    RAX, static_cast<std::uint64_t>(
+                             reinterpret_cast<std::uintptr_t>(
+                                 &rc_d37jit_array_length)));
+                a.call_r64(RAX);
+                a.test_r64_r64(RAX, RAX);
+                jcc_label(0x84, bail_label);  // je: not a live heap object
+                a.sub_r64_imm32(RAX, 1);
+                store_slot(depth - 1);
                 break;
             }
 

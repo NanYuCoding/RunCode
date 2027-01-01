@@ -1,0 +1,16 @@
+int seq = 0;
+
+class C {
+    int id;
+    public {
+        C() { id = seq; seq = seq + 1; }
+        ~C() { print(id); }
+    }
+}
+
+int main() {
+    int n = 3;
+    C* p = new C[n];
+    delete p;
+    return 0;
+}

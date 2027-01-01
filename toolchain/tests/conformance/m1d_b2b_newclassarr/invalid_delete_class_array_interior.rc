@@ -1,0 +1,13 @@
+class C {
+    int x;
+    public {
+        ~C() { print(77); }
+    }
+}
+
+int main() {
+    C* p = new C[3];
+    C* q = &p[1];
+    delete q;
+    return 0;
+}

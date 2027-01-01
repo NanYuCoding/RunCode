@@ -8,8 +8,8 @@
 // "rcs_isa.h"; in this C++ toolchain the frozen registry lives here
 // (rc/format/isa.hpp).  The numbering below is the implementation freeze:
 // contiguous 0..67 in D37 §5 group and listing order, plus the additive
-// UNREACHABLE=68 described below.  Do not renumber existing entries;
-// D37 requires an ISA major-version bump for any reordering.
+// UNREACHABLE=68 and ARRAY_LENGTH=69 described below.  Do not renumber
+// existing entries; D37 requires an ISA major-version bump for any reordering.
 //
 // M0 F1 repair: UNREACHABLE (68) is appended after the D37 §5 set.  It is an
 // unconditional runtime trap used for a non-void function that reaches its
@@ -146,6 +146,17 @@ enum class RCSOpcode : std::uint8_t {
     // non-void function reaching its implicit end; raises
     // E_RUNTIME_NO_RETURN.  a = b = 0, no flags, no stack effect, no successor.
     UNREACHABLE = 68,
+
+    // M1D-B2b new-class-array extension (additive, after UNREACHABLE): pop a
+    // pointer/reference to a live NEW_OBJECT/NEW_ARRAY allocation and push its
+    // element count as an unsigned-normalized 64-bit integer (D17 long).  A
+    // NEW_OBJECT allocation has length 1, a NEW_ARRAY allocation has the
+    // runtime element count (0 is a valid length).  a = b = 0.  A null, local,
+    // stale, interior or foreign pointer is rejected with
+    // E_RUNTIME_BAD_DELETE; D17 delete lowering calls this before running any
+    // destructor so an invalid class-pointer delete never observes a
+    // destructor.  See D17 ARRAY_LENGTH for the matching typed instruction.
+    ARRAY_LENGTH = 69,
 };
 
 #ifdef RC_FORMAT_ISA_RESTORE_DELETE
@@ -153,13 +164,15 @@ enum class RCSOpcode : std::uint8_t {
 #undef RC_FORMAT_ISA_RESTORE_DELETE
 #endif
 
-constexpr std::uint8_t kRcsOpcodeCount = 69;
+constexpr std::uint8_t kRcsOpcodeCount = 70;
 
 static_assert(static_cast<std::uint8_t>(RCSOpcode::NOP) == 0,
               "D37 opcode registry must start at 0");
-static_assert(static_cast<unsigned>(RCSOpcode::UNREACHABLE) + 1u ==
+static_assert(static_cast<unsigned>(RCSOpcode::UNREACHABLE) + 1u == 69,
+              "UNREACHABLE stays at 68 in the D37 opcode registry");
+static_assert(static_cast<unsigned>(RCSOpcode::ARRAY_LENGTH) + 1u ==
                   kRcsOpcodeCount,
-              "D37 opcode registry must remain contiguous through UNREACHABLE");
+              "D37 opcode registry must remain contiguous through ARRAY_LENGTH");
 
 // D37 §3 flags.  v1 uses only bit0/bit1; bit2 (wide), bit3 (tail) and
 // bits 4..7 are reserved in v1, so verification accepts only these two bits.

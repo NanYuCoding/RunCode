@@ -4140,16 +4140,59 @@ TypePtr Checker::check_new(const ExprPtr& expr) {
         error("E_SEMA_NEW_TYPE", location, "new has no target type");
         return makePointer(makeScalar(TypeKind::Int));
     }
-    // Class targets keep the M1D-B2a object-construction surface. Class arrays
-    // exist only as local/module-scope variables: `new C[n]` is still a
-    // semantic error, not an array allocation.
+    // Class targets keep the M1D-B2a object-construction surface. M1D-B2b adds
+    // `new C[n]`: the count is an integral runtime expression, every element is
+    // default-constructed (no constructor argument list), the class must be
+    // complete, non-const, non-abstract and default-constructible, and the
+    // result is a pointer to one element of the physical class record.
     if (target->kind == TypeKind::Class) {
         if (expr->is_array_new) {
-            error("E_SEMA_CLASS_TYPE", location,
-                  "class arrays are not supported for new in M1D-B2b: new " +
-                      type_name(target) + "[n] (use a class pointer or "
-                      "reference, new C for one object, or a fixed class "
-                      "array variable)");
+            if (target->is_const) {
+                error("E_SEMA_NEW_TYPE", location,
+                      "new of a const class type is not supported; new returns a "
+                      "non-const class pointer");
+                return makePointer(makeClassType(target->name));
+            }
+            if (!expr->array_count) {
+                error("E_SEMA_ARRAY_SIZE", location,
+                      "new[] requires an element count expression");
+            } else {
+                TypePtr count = check_expr(expr->array_count);
+                if (!is_integer(count) || is_bool(count)) {
+                    error("E_SEMA_ARRAY_SIZE", expr->array_count->location,
+                          "new[] element count must have an integer type, got " +
+                              type_name(count));
+                }
+            }
+            if (!expr->args.empty()) {
+                error("E_SEMA_NEW_TYPE", location,
+                      "new " + type_name(target) +
+                          "[n] does not take constructor arguments");
+            }
+            auto class_it = classes_.find(target->name);
+            if (class_it == classes_.end() || !class_it->second.checked) {
+                error("E_SEMA_INCOMPLETE_TYPE", location,
+                      "class '" + target->name + "' is incomplete");
+                return makePointer(makeClassType(target->name));
+            }
+            // `new C[n]` default-constructs every element; a constructor that
+            // is only callable with default arguments is not a default
+            // constructor for class arrays (same rule as local/global class
+            // arrays and the physical D17 lowering).
+            if (!class_default_constructible(class_it->second)) {
+                error("E_SEMA_CLASS_DEFAULT_CTOR", location,
+                      "class '" + target->name +
+                          "' has no usable default constructor for array "
+                          "elements");
+                return makePointer(makeClassType(target->name));
+            }
+            FunctionDeclPtr selected;
+            if (!check_class_construction(class_it->second, location, {},
+                                          {}, target->name, false,
+                                          &selected)) {
+                return makePointer(makeClassType(target->name));
+            }
+            expr->callee = selected;
             return makePointer(makeClassType(target->name));
         }
         if (target->is_const) {

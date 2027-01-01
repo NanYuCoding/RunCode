@@ -1,0 +1,22 @@
+class B {
+    public {
+        virtual int f() const { return 1; }
+        virtual ~B() { print(10); }
+    }
+}
+
+class D : public B {
+    public {
+        int f() const override { return 2; }
+        ~D() override { print(20); }
+    }
+}
+
+int main() {
+    D* d = new D[2];
+    B* p = d;
+    int r = p[0].f() + p[1].f();
+    delete p;
+    print(r);
+    return 0;
+}

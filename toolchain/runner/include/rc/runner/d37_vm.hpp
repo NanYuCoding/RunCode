@@ -65,7 +65,12 @@
 //   * M1D-B2a adds NEW_OBJECT/DELETE for class/struct objects (heap-owned
 //     cells); M1D-B2b extends NEW_OBJECT to scalar/pointer objects and adds
 //     NEW_ARRAY (a = element type id, b = 0, count on the stack) for arrays of
-//     trivial non-class elements.  DESTROY, COPY, MOVE, CHECK_NULL, SIZE_OF,
+//     scalar/struct/class elements; class elements use the physical class
+//     record (including the hidden virtual class-id). ARRAY_LENGTH
+//     (a = b = 0) pops a live allocation-start pointer and pushes its 64-bit
+//     element count (NEW_OBJECT length 1, NEW_ARRAY its runtime count); null,
+//     local, stale, interior and foreign pointers fail with
+//     E_RUNTIME_BAD_DELETE.  DESTROY, COPY, MOVE, CHECK_NULL, SIZE_OF,
 //     static locals/globals and the direct
 //     LOAD_FIELD/STORE_FIELD/LOAD_ELEM/STORE_ELEM/TEMP_ADDR forms are not
 //     implemented.  The M0 D17 lowering uses field/element *addresses* plus

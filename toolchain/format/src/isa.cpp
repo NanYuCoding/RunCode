@@ -35,6 +35,8 @@ const char* const kRcsOpcodeNames[] = {
     "STORE_IND", "DELETE", "SIZE_OF",
     // M0 F1 additive trap (outside the D37 §5 v1.1 set)
     "UNREACHABLE",
+    // M1D-B2b additive heap-length query (after UNREACHABLE)
+    "ARRAY_LENGTH",
 };
 
 static_assert(sizeof(kRcsOpcodeNames) / sizeof(kRcsOpcodeNames[0]) == kRcsOpcodeCount,

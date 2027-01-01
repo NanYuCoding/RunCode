@@ -1,0 +1,10 @@
+class C {
+    public {
+        C(int x) { }
+    }
+}
+
+int main() {
+    C* p = new C[2];
+    return 0;
+}

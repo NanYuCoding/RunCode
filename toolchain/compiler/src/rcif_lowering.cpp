@@ -781,10 +781,11 @@ private:
                                      std::uint64_t slot,
                                      const TypePtr& pointer_type,
                                      const SourceLocation& location);
-    bool emit_destructor_chain_via_pointer(const std::string& class_name,
-                                           std::uint64_t slot,
-                                           const TypePtr& pointer_type,
-                                           const SourceLocation& location);
+    bool emit_destructor_chain_via_address(
+        const std::string& class_name,
+        const std::function<bool(const TypePtr&, const SourceLocation&)>&
+            emit_pointer,
+        const SourceLocation& location);
     bool lower_new_expression(const ExprPtr& expression);
     bool lower_delete_expression(const ExprPtr& expression);
     bool emit_pure_virtual_trap(const SourceLocation& location);
@@ -6835,9 +6836,11 @@ bool Lowerer::emit_class_id_store_pointer(const std::string& class_name,
 
 // M1D-B2a: emit the static destruction chain (most-derived body first, then
 // each base body) for an object whose address is held in a pointer temp slot.
-bool Lowerer::emit_destructor_chain_via_pointer(
-    const std::string& class_name, std::uint64_t slot,
-    const TypePtr& pointer_type, const SourceLocation& location) {
+bool Lowerer::emit_destructor_chain_via_address(
+    const std::string& class_name,
+    const std::function<bool(const TypePtr&, const SourceLocation&)>&
+        emit_pointer,
+    const SourceLocation& location) {
     std::string current = class_name;
     for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
         const ClassDecl* cls = class_decl_by_name(current);
@@ -6854,14 +6857,8 @@ bool Lowerer::emit_destructor_chain_via_pointer(
                                 "' has no M1D lowering entry");
             }
             const FunctionEntry& dtor_entry = entries_[entry_found->second];
-            if (!emit_temp_load(slot, pointer_type)) return false;
             const TypePtr& target_this = dtor_entry.decl->params[0].type;
-            if (!same_value_type(pointer_type, target_this)) {
-                const std::uint64_t target_type_id = value_type_id(target_this);
-                if (failed_) return false;
-                emit(rcif::Opcode::Cast, target_type_id);
-                if (failed_) return false;
-            }
+            if (!emit_pointer(target_this, location)) return false;
             emit(rcif::Opcode::Call, 0,
                  {rcif::Operand::symbol_id(dtor_entry.symbol_id)});
             if (failed_) return false;
@@ -6906,11 +6903,6 @@ bool Lowerer::lower_new_expression(const ExprPtr& expression) {
         }
         return !failed_;
     }
-    if (expression->is_array_new) {
-        return fail(expression->location,
-                    "class array new expressions are not supported in "
-                    "M1D-B2b");
-    }
     const ClassDecl* cls = direct_class_decl(expression->target_type);
     if (!cls) {
         return fail(expression->location,
@@ -6921,6 +6913,134 @@ bool Lowerer::lower_new_expression(const ExprPtr& expression) {
     const TypePtr pointer_type = makePointer(class_type);
     const std::uint64_t pointer_type_id = value_type_id(pointer_type);
     if (failed_) return false;
+
+    if (expression->is_array_new) {
+        // M1D-B2b: `new C[n]`. Evaluate the count once, allocate n physical
+        // class records (D17 NewArray), then default-construct each element in
+        // index order and write the most-derived class id. The count is kept in
+        // a long temp so the loop can use it after NewArray consumes the stack
+        // value; the pointer temp yields the C* expression result.
+        if (!expression->array_count) {
+            return fail(expression->location,
+                        "new class array expression has no element count");
+        }
+        if (!lower_expression(expression->array_count)) return false;
+        const TypePtr long_type = makeScalar(TypeKind::Long);
+        const std::uint64_t long_type_id = intern_scalar_type(long_type);
+        if (failed_) return false;
+        const TypePtr bool_type = makeScalar(TypeKind::Bool);
+        const std::uint64_t bool_type_id = intern_scalar_type(bool_type);
+        if (failed_) return false;
+        if (!expression->array_count->type) {
+            return fail(expression->location,
+                        "new class array count has no type");
+        }
+        if (!convert_to(expression->array_count->type, long_type,
+                        expression->array_count->location)) {
+            return false;
+        }
+        const std::uint64_t count_slot = local_count_;
+        ++local_count_;
+        if (!emit_temp_store(count_slot, long_type)) return false;
+        if (!emit_temp_load(count_slot, long_type)) return false;
+        emit(rcif::Opcode::NewArray, pointer_type_id);
+        const std::uint64_t pointer_slot = local_count_;
+        ++local_count_;
+        if (!emit_temp_store(pointer_slot, pointer_type)) return false;
+        const std::uint64_t index_slot = local_count_;
+        ++local_count_;
+
+        auto emit_long_constant = [&](std::int64_t value) -> bool {
+            const std::uint64_t constant_id =
+                intern_i64_constant(long_type, value);
+            if (failed_) return false;
+            emit(rcif::Opcode::Const, long_type_id,
+                 {rcif::Operand::const_id(constant_id)});
+            return !failed_;
+        };
+        // index = 0; construct in index order, matching the AST interpreter and
+        // the fixed class-array element order.
+        if (!emit_long_constant(0)) return false;
+        if (!emit_temp_store(index_slot, long_type)) return false;
+
+        const std::uint64_t cond_block = allocate_block();
+        const std::uint64_t body_block = allocate_block();
+        const std::uint64_t end_block = allocate_block();
+        emit_br(cond_block);
+        begin_block(cond_block);
+        if (!emit_temp_load(index_slot, long_type)) return false;
+        if (!emit_temp_load(count_slot, long_type)) return false;
+        emit(rcif::Opcode::Lt, bool_type_id);
+        emit_cond_br(body_block, end_block);
+
+        begin_block(body_block);
+        auto emit_element_pointer =
+            [&](const TypePtr& target,
+                const SourceLocation& target_location) -> bool {
+            if (!emit_temp_load(pointer_slot, pointer_type)) return false;
+            if (!emit_temp_load(index_slot, long_type)) return false;
+            emit(rcif::Opcode::AddrElem, pointer_type_id);
+            if (failed_) return false;
+            if (target && !same_value_type(pointer_type, target)) {
+                if (!convert_to(pointer_type, target, target_location)) {
+                    return false;
+                }
+            }
+            return !failed_;
+        };
+        if (expression->callee) {
+            auto entry_found =
+                member_entry_by_decl_.find(expression->callee.get());
+            if (entry_found == member_entry_by_decl_.end()) {
+                return fail(expression->location,
+                            "constructor of class '" + cls->name +
+                                "' has no M1D lowering entry");
+            }
+            const FunctionEntry& ctor_entry = entries_[entry_found->second];
+            const FunctionDecl& ctor = *expression->callee;
+            if (!ctor.params.empty() || !expression->args.empty()) {
+                return fail(expression->location,
+                            "new class array constructor must be a zero-argument "
+                            "default constructor");
+            }
+            if (!emit_element_pointer(
+                    class_this_type(cls->name, false), expression->location)) {
+                return false;
+            }
+            emit(rcif::Opcode::Call, 0,
+                 {rcif::Operand::symbol_id(ctor_entry.symbol_id)});
+            if (failed_) return false;
+        } else {
+            if (!emit_default_constructor_call(cls->name, emit_element_pointer,
+                                               expression->location)) {
+                return false;
+            }
+        }
+        if (class_has_virtual_layout(cls->name)) {
+            if (!emit_long_constant(
+                    static_cast<std::int64_t>(class_id_of(cls->name)))) {
+                return false;
+            }
+            if (!emit_temp_load(pointer_slot, pointer_type)) return false;
+            if (!emit_temp_load(index_slot, long_type)) return false;
+            emit(rcif::Opcode::AddrElem, pointer_type_id);
+            const std::uint64_t pointer_long_id =
+                intern_pointer_type(long_type_id);
+            if (failed_) return false;
+            emit(rcif::Opcode::AddrField, pointer_long_id,
+                 {rcif::Operand::immediate(0)});
+            emit(rcif::Opcode::Store, 0);
+            if (failed_) return false;
+        }
+        // index = index + 1; loop while index < count.
+        if (!emit_temp_load(index_slot, long_type)) return false;
+        if (!emit_long_constant(1)) return false;
+        emit(rcif::Opcode::Add, long_type_id);
+        if (!emit_temp_store(index_slot, long_type)) return false;
+        emit_br(cond_block);
+        begin_block(end_block);
+        return emit_temp_load(pointer_slot, pointer_type);
+    }
 
     emit(rcif::Opcode::New, pointer_type_id);
     const std::uint64_t slot = local_count_;
@@ -7026,6 +7146,8 @@ bool Lowerer::lower_delete_expression(const ExprPtr& expression) {
     const std::uint64_t slot = local_count_;
     ++local_count_;
     if (!emit_temp_store(slot, pointer_type)) return false;
+    const std::uint64_t pointer_type_id = value_type_id(pointer_type);
+    if (failed_) return false;
 
     const TypePtr bool_type = makeScalar(TypeKind::Bool);
     const std::uint64_t bool_type_id = intern_scalar_type(bool_type);
@@ -7042,31 +7164,169 @@ bool Lowerer::lower_delete_expression(const ExprPtr& expression) {
     emit_cond_br(skip_block, destroy_block);
 
     begin_block(destroy_block);
-    if (class_has_virtual_destructor(static_class)) {
-        auto found = dtor_dispatch_entry_by_class_.find(static_class);
-        if (found == dtor_dispatch_entry_by_class_.end()) {
-            return fail(expression->location,
-                        "virtual destructor of class '" + static_class +
-                            "' has no deleting-destructor dispatcher");
-        }
-        const FunctionEntry& dispatcher = entries_[found->second];
-        if (!emit_temp_load(slot, pointer_type)) return false;
-        const TypePtr& dispatcher_this = dispatcher.decl->params[0].type;
-        if (!same_value_type(pointer_type, dispatcher_this)) {
-            const std::uint64_t target_type_id =
-                value_type_id(dispatcher_this);
+    // M1D-B2b: `delete p` where p is C* may name a single `new C` allocation
+    // (length 1) or a `new C[n]` allocation (length n). The length is read from
+    // the live allocation before any destructor runs, so an invalid delete
+    // (local/stale/interior pointer) fails without an observable destructor.
+    // Elements are then destroyed from n-1 down to 0, each element running the
+    // same static/dynamic destructor semantics as a single object; DELETE frees
+    // the whole allocation afterwards.
+    const TypePtr long_type = makeScalar(TypeKind::Long);
+    const std::uint64_t long_type_id = intern_scalar_type(long_type);
+    if (failed_) return false;
+    const std::uint64_t length_slot = local_count_;
+    ++local_count_;
+    if (!emit_temp_load(slot, pointer_type)) return false;
+    emit(rcif::Opcode::ArrayLength, long_type_id);
+    if (failed_) return false;
+    if (!emit_temp_store(length_slot, long_type)) return false;
+    const bool needs_element_loop =
+        class_has_virtual_destructor(static_class) ||
+        class_has_destructor_chain(static_class);
+    if (needs_element_loop) {
+        const std::uint64_t index_slot = local_count_;
+        ++local_count_;
+        auto emit_long_constant = [&](std::int64_t value) -> bool {
+            const std::uint64_t constant_id =
+                intern_i64_constant(long_type, value);
             if (failed_) return false;
-            emit(rcif::Opcode::Cast, target_type_id);
+            emit(rcif::Opcode::Const, long_type_id,
+                 {rcif::Operand::const_id(constant_id)});
+            return !failed_;
+        };
+        // Emit one reverse destruction loop for elements whose dynamic class is
+        // `dynamic_class`. The static pointer is cast (offset 0) to that
+        // class's pointer type before ADDR_ELEM, so the stride is the physical
+        // record size of the dynamic class; a base-pointer delete of
+        // `new Derived[n]` therefore walks Derived elements, not Base ones.
+        auto emit_loop_for =
+            [&](const std::string& dynamic_class,
+                const TypePtr& dynamic_pointer_type) -> bool {
+            const std::uint64_t dynamic_pointer_type_id =
+                value_type_id(dynamic_pointer_type);
             if (failed_) return false;
-        }
-        emit(rcif::Opcode::Call, 0,
-             {rcif::Operand::symbol_id(dispatcher.symbol_id)});
-        if (failed_) return false;
-        // The dispatcher returns void.
-    } else {
-        if (!emit_destructor_chain_via_pointer(static_class, slot, pointer_type,
-                                              expression->location)) {
-            return false;
+            if (!emit_temp_load(length_slot, long_type)) return false;
+            if (!emit_long_constant(1)) return false;
+            emit(rcif::Opcode::Sub, long_type_id);
+            if (!emit_temp_store(index_slot, long_type)) return false;
+            const std::uint64_t cond_block = allocate_block();
+            const std::uint64_t body_block = allocate_block();
+            const std::uint64_t loop_end_block = allocate_block();
+            emit_br(cond_block);
+            begin_block(cond_block);
+            if (!emit_temp_load(index_slot, long_type)) return false;
+            if (!emit_long_constant(0)) return false;
+            emit(rcif::Opcode::Ge, bool_type_id);
+            emit_cond_br(body_block, loop_end_block);
+
+            begin_block(body_block);
+            auto emit_element_pointer =
+                [&](const TypePtr& target,
+                    const SourceLocation& target_location) -> bool {
+                if (!emit_temp_load(slot, pointer_type)) return false;
+                if (!same_value_type(pointer_type, dynamic_pointer_type)) {
+                    emit(rcif::Opcode::Cast, dynamic_pointer_type_id);
+                    if (failed_) return false;
+                }
+                if (!emit_temp_load(index_slot, long_type)) return false;
+                emit(rcif::Opcode::AddrElem, dynamic_pointer_type_id);
+                if (failed_) return false;
+                if (target && !same_value_type(dynamic_pointer_type, target)) {
+                    if (!convert_to(dynamic_pointer_type, target,
+                                    target_location)) {
+                        return false;
+                    }
+                }
+                return !failed_;
+            };
+            if (!emit_destructor_chain_via_address(dynamic_class,
+                                                   emit_element_pointer,
+                                                   expression->location)) {
+                return false;
+            }
+            if (!emit_temp_load(index_slot, long_type)) return false;
+            if (!emit_long_constant(1)) return false;
+            emit(rcif::Opcode::Sub, long_type_id);
+            if (!emit_temp_store(index_slot, long_type)) return false;
+            emit_br(cond_block);
+            begin_block(loop_end_block);
+            return !failed_;
+        };
+        if (class_has_virtual_destructor(static_class)) {
+            // A virtual destructor makes the dynamic element class (and thus
+            // its physical stride and destruction chain) a runtime property.
+            // Every class in the static class's hierarchy has a generated
+            // class id; branch on the first element's id and run the loop for
+            // that concrete class. Alloc-created arrays have one dynamic
+            // element class, so the first id selects the whole array. An
+            // unknown id reaches the same deterministic division-by-zero trap
+            // as the deleting-destructor dispatchers.
+            std::vector<std::string> candidates;
+            for (const std::string& name : named_order_) {
+                const NamedTypeEntry& entry = named_types_.at(name);
+                if (entry.kind != NamedTypeEntry::Kind::Class ||
+                    !entry.class_decl || !entry.complete) {
+                    continue;
+                }
+                if (!class_derives_from(name, static_class)) continue;
+                if (!class_has_virtual_layout(name)) continue;
+                if (class_id_of(name) == 0) continue;
+                candidates.push_back(name);
+            }
+            if (candidates.empty()) {
+                return fail(expression->location,
+                            "delete of class '" + static_class +
+                                "' has no dynamic class candidates");
+            }
+            const std::uint64_t dispatch_block = allocate_block();
+            const std::uint64_t loop_end_block = allocate_block();
+            if (!emit_temp_load(length_slot, long_type)) return false;
+            if (!emit_long_constant(0)) return false;
+            emit(rcif::Opcode::Gt, bool_type_id);
+            emit_cond_br(dispatch_block, loop_end_block);
+            begin_block(dispatch_block);
+            const std::uint64_t id_slot = local_count_;
+            ++local_count_;
+            if (!emit_temp_load(slot, pointer_type)) return false;
+            const std::uint64_t pointer_long_id =
+                intern_pointer_type(long_type_id);
+            if (failed_) return false;
+            emit(rcif::Opcode::AddrField, pointer_long_id,
+                 {rcif::Operand::immediate(0)});
+            emit(rcif::Opcode::Load, long_type_id);
+            if (!emit_temp_store(id_slot, long_type)) return false;
+            std::vector<std::uint64_t> loop_blocks;
+            for (std::size_t i = 0; i < candidates.size(); ++i) {
+                loop_blocks.push_back(allocate_block());
+            }
+            const std::uint64_t trap_block = allocate_block();
+            for (std::size_t i = 0; i < candidates.size(); ++i) {
+                if (!emit_temp_load(id_slot, long_type)) return false;
+                if (!emit_long_constant(
+                        static_cast<std::int64_t>(class_id_of(candidates[i])))) {
+                    return false;
+                }
+                emit(rcif::Opcode::Eq, bool_type_id);
+                const bool has_next = i + 1 < candidates.size();
+                const std::uint64_t next_block =
+                    has_next ? allocate_block() : trap_block;
+                emit_cond_br(loop_blocks[i], next_block);
+                if (has_next) begin_block(next_block);
+            }
+            begin_block(trap_block);
+            if (!emit_pure_virtual_trap(expression->location)) return false;
+            for (std::size_t i = 0; i < candidates.size(); ++i) {
+                begin_block(loop_blocks[i]);
+                if (!emit_loop_for(
+                        candidates[i],
+                        makePointer(makeClassType(candidates[i])))) {
+                    return false;
+                }
+                emit_br(loop_end_block);
+            }
+            begin_block(loop_end_block);
+        } else {
+            if (!emit_loop_for(static_class, pointer_type)) return false;
         }
     }
     emit_br(end_block);
@@ -7076,8 +7336,6 @@ bool Lowerer::lower_delete_expression(const ExprPtr& expression) {
 
     begin_block(end_block);
     if (!emit_temp_load(slot, pointer_type)) return false;
-    const std::uint64_t pointer_type_id = value_type_id(pointer_type);
-    if (failed_) return false;
     emit(rcif::Opcode::Delete, pointer_type_id);
     return !failed_;
 }
