@@ -1,0 +1,16 @@
+// expected: run
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+    }
+}
+C g1(5);
+C g2 = g1;
+C g3(g1);
+int main() {
+    print(g2.get());
+    print(g3.get());
+    return 0;
+}

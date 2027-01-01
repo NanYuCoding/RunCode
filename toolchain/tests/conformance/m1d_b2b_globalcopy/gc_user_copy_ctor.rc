@@ -1,0 +1,21 @@
+// expected: run
+int copy_calls = 0;
+int default_calls = 0;
+class C {
+    int x;
+    public {
+        C() : x(1) { default_calls = default_calls + 1; }
+        C(const C& o) : x(o.x + 100) { copy_calls = copy_calls + 1; }
+        int get() const { return x; }
+    }
+}
+C g1;
+C g2 = g1;
+C g3(g1);
+int main() {
+    print(default_calls);
+    print(copy_calls);
+    print(g2.get());
+    print(g3.get());
+    return 0;
+}

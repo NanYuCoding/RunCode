@@ -1,0 +1,5 @@
+// expected: E_SEMA_OVERLOAD_UNRESOLVED
+class C { int x; }
+int h;
+C g(h);
+int main() { return 0; }

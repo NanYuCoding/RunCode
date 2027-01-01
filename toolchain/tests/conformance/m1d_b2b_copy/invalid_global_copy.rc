@@ -1,5 +1,6 @@
 // expected: E_SEMA_CLASS_INIT
+// Module-scope class copy initialization is supported for a same-type class
+// lvalue; an initializer list is still rejected for a class global.
 class C { int x; }
-C g1;
-C g2 = g1;
+C g2 = { };
 int main() { return 0; }

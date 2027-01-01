@@ -1,0 +1,22 @@
+// expected: run
+class Inner {
+    int x;
+    public {
+        Inner(int v) : x(v) { }
+        Inner(const Inner& o) : x(o.x + 1) { }
+        int get() const { return x; }
+    }
+}
+class Outer {
+    Inner i;
+    public {
+        Outer() : i(5) { }
+        int get() const { return i.get(); }
+    }
+}
+const Outer g1;
+Outer g2 = g1;
+int main() {
+    print(g2.get());
+    return 0;
+}

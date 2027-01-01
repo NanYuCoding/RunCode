@@ -18,8 +18,9 @@
 // virtual class ids, base/derived field chains, const-field copy
 // initialization, pointer shallow copy, aggregate fields and self-assignment
 // are covered. Class fields/parameters/returns, whole class-array copies,
-// global class copy initialization, different-type/slicing copies and user
-// operator= remain outside the slice.
+// different-type/slicing copies and user operator= remain outside the slice;
+// module-scope class copy initialization is covered by
+// rc_m1d_b2b_globalcopy_tests.
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/d37_verifier.hpp"
 #include "rc/backend/rcs_emitter.hpp"
@@ -805,12 +806,16 @@ int main(int argc, char** argv) {
         {"m1dbc_class_array_assign_rejected",
          R"RC(class C { int x; public { C() : x(1) { } } } int main() { C[2] a; C[2] b; b = a; return 0; })RC",
          "E_SEMA_CLASS_ASSIGN"},
-        // Global class copy initialization stays rejected in both spellings.
-        {"m1dbc_global_equal_copy_init_rejected",
-         R"RC(class C { int x; } C g1; C g2 = g1; int main() { return 0; })RC",
+        // Global class copy initialization is supported only for a same-type
+        // source object that is already constructed at module scope. These
+        // two cases pin the still-rejected global forms: a different-type
+        // (slicing) source and a pointer-rooted source whose target has no
+        // declaration order guarantee.
+        {"m1dbc_global_slicing_copy_init_rejected",
+         R"RC(class B { int x; } class D : public B { int y; } D gd; B gb = gd; int main() { return 0; })RC",
          "E_SEMA_CLASS_INIT"},
-        {"m1dbc_global_direct_copy_init_rejected",
-         R"RC(class C { int x; public { C() : x(1) { } C(const C& o) : x(o.x) { } } } C g1; C g2(g1); int main() { return 0; })RC",
+        {"m1dbc_global_pointer_source_copy_init_rejected",
+         R"RC(class C { int x; } C g1; C* p = &g1; C g2(*p); int main() { return 0; })RC",
          "E_SEMA_CLASS_INIT"},
         // Class objects by value in parameters/returns/fields are still
         // outside this slice.

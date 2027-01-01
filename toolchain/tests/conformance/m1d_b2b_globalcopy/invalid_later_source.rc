@@ -1,0 +1,5 @@
+// expected: E_SEMA_UNDECLARED_NAME
+class C { int x; }
+C g2 = g1;
+C g1;
+int main() { return 0; }

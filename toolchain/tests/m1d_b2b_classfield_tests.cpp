@@ -18,8 +18,9 @@
 // declared; assignment stays memberwise), const class fields, class fields in
 // globals, fixed arrays, heap objects and class arrays, and the still-rejected
 // forms (class-array fields, struct class fields, class by-value
-// parameters/returns, no-default field classes, const-field assignment and
-// global class copy initialization).
+// parameters/returns, no-default field classes, const-field assignment and a
+// module-scope copy whose const source cannot bind a class field's non-const
+// user copy constructor).
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/d37_verifier.hpp"
 #include "rc/backend/rcs_emitter.hpp"
@@ -863,9 +864,12 @@ int main(int argc, char** argv) {
         {"m1dcf_const_source_copy_ctor_mismatch_rejected",
          R"RC(class N { int x; public { N(int v) : x(v) { } N(N& o) : x(o.x) { } } } class H { N n; public { H() : n(1) { } } } int main() { H a; const H& r = a; H b = r; return 0; })RC",
          "E_SEMA_CLASS_INIT"},
-        // Global class copy initialization stays rejected.
-        {"m1dcf_global_copy_init_rejected",
-         R"RC(class C { int x; } C g1; C g2 = g1; int main() { return 0; })RC",
+        // Module-scope class copy initialization is supported for a same-type
+        // class lvalue, but an implicit copy of a containing class still
+        // rejects a const source when a class field's only user copy
+        // constructor takes a non-const reference.
+        {"m1dcf_global_const_source_copy_ctor_mismatch_rejected",
+         R"RC(class N { int x; public { N(int v) : x(v) { } N(N& o) : x(o.x) { } } } class H { N n; public { H() : n(1) { } } } const H g1; H g2 = g1; int main() { return 0; })RC",
          "E_SEMA_CLASS_INIT"},
     };
     for (const CompileErrorCase& test : compile_errors) {

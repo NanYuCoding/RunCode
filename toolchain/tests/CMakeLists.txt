@@ -201,6 +201,37 @@ add_test(
             ${CMAKE_CXX_COMPILER}
 )
 
+# M1D-B2b module-scope class copy initialization (`C g = h;` / `C g(h);`)
+# parity: D17 RCIF1 -> D37 -> RCS1 -> verifier/VM/JIT and the native AOT CLI,
+# compared with the AST interpreter on exit codes and printed sequences.
+# Covers implicit/user copy construction, earlier-source ordering, class
+# fields, class-array element sources, const sources, virtual class ids,
+# module teardown order, existing global copy assignment and the still-rejected
+# forms.
+add_executable(rc_m1d_b2b_globalcopy_tests m1d_b2b_globalcopy_tests.cpp)
+target_link_libraries(
+    rc_m1d_b2b_globalcopy_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_globalcopy_tests
+    COMMAND rc_m1d_b2b_globalcopy_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+)
+
+# M1D-B2b module-scope class copy initialization conformance (AST
+# interpreter): copy construction, ordering, teardown, const/virtual sources,
+# existing global copy assignment and the still-rejected diagnostics.
+add_executable(rc_m1d_b2b_globalcopy_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_m1d_b2b_globalcopy_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_globalcopy_conformance
+    COMMAND rc_m1d_b2b_globalcopy_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_globalcopy/manifest.tsv
+)
+
 # M1D-B2b heap class arrays (`new C[n]` + unified class-pointer delete)
 # backend parity: D17 RCIF1 -> D37 -> RCS1 -> verifier/VM/JIT and the native
 # AOT CLI, compared with the AST interpreter, plus runtime-error and

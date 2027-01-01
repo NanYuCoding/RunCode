@@ -1,0 +1,27 @@
+// expected: run
+class C {
+    int x;
+    public {
+        C() : x(4) { }
+        C(const C& o) : x(o.x + 1) { }
+        int get() const { return x; }
+    }
+}
+class T {
+    int x;
+    public {
+        T() : x(6) { }
+        int get() const { return x; }
+    }
+}
+const C g1;
+C g2 = g1;
+C g3(g1);
+const T t1;
+T t2 = t1;
+int main() {
+    print(g2.get());
+    print(g3.get());
+    print(t2.get());
+    return 0;
+}

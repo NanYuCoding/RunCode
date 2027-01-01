@@ -1,0 +1,25 @@
+// expected: run
+class C {
+    int x;
+    public {
+        C() : x(1) { }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+class H {
+    C* p;
+    public {
+        H(C* q) : p(q) { }
+        C* getp() const { return p; }
+    }
+}
+C g1;
+H g2(&g1);
+H g3 = g2;
+int main() {
+    if (g3.getp() != g2.getp()) { return 1; }
+    g3.getp()->set(9);
+    print(g1.get());
+    return 0;
+}

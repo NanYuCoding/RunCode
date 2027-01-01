@@ -1,0 +1,21 @@
+// expected: run
+class C {
+    int x;
+    public {
+        C() : x(4) { }
+        int get() const { return x; }
+    }
+}
+class H {
+    C c;
+    public {
+        H() : c() { }
+        int getc() const { return c.get(); }
+    }
+}
+H g1;
+C g2 = g1.c;
+int main() {
+    print(g2.get());
+    return 0;
+}

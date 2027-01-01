@@ -1,0 +1,4 @@
+// expected: E_SEMA_CLASS_RETURN
+class C { int x; }
+C f(int v) { return 0; }
+int main() { return 0; }

@@ -1,0 +1,22 @@
+// expected: run
+class C {
+    int x;
+    int y;
+    public {
+        C() : x(1), y(2) { }
+        int getx() const { return x; }
+        int gety() const { return y; }
+        void setx(int v) { x = v; }
+    }
+}
+C g1;
+C g2 = g1;
+int main() {
+    if (g2.getx() != 1) { return 1; }
+    if (g2.gety() != 2) { return 2; }
+    g1.setx(9);
+    if (g2.getx() != 1) { return 3; }
+    g2.setx(7);
+    if (g1.getx() != 9) { return 4; }
+    return 0;
+}

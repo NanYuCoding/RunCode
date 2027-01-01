@@ -1,0 +1,19 @@
+// expected: run
+int next_id = 0;
+class C {
+    int id;
+    public {
+        C() {
+            next_id = next_id + 1;
+            id = next_id;
+        }
+        int get() const { return id; }
+    }
+}
+C garr[2];
+C gcopy = garr[1];
+int main() {
+    print(gcopy.get());
+    print(garr[0].get());
+    return 0;
+}

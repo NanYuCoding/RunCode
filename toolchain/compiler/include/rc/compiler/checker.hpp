@@ -168,6 +168,13 @@ private:
 
     bool is_lvalue(const ExprPtr& expr) const;
     bool is_const_lvalue(const ExprPtr& expr) const;
+    // M1D-B2b: module-scope class copy initialization. The source object must
+    // already be constructed when the hidden module init function reaches the
+    // copying global: it must be a previously declared module-scope class
+    // object, or a class-typed field / class-array element of one. Pointer and
+    // reference roots are rejected because their target's construction order
+    // is not encoded by the declaration.
+    bool global_copy_source_constructed(const ExprPtr& expr) const;
     bool lookup_local(const std::string& name, LocalInfo& out) const;
     LocalInfo* lookup_local_mutable(const std::string& name);
     bool declare_local(const std::string& name, TypePtr type, bool is_const,
