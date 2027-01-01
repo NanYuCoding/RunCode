@@ -845,10 +845,10 @@ int main(int argc, char** argv) {
         // Class objects by value in parameters and returns remain outside the
         // slice.
         {"m1dcf_class_param_by_value_rejected",
-         R"RC(class C { int x; } int f(C c) { return 0; } int main() { return 0; })RC",
+         R"RC(class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_PARAM"},
         {"m1dcf_class_return_by_value_rejected",
-         R"RC(class C { int x; } C f() { return 0; } int main() { return 0; })RC",
+         R"RC(class C { int x; } C[2] f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},
         // Copy assignment of a containing class with a const field (nested at
         // any depth) is ill-formed, including a const class field itself.

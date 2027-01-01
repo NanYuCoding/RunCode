@@ -291,6 +291,38 @@ add_test(
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_newclassarr/manifest.tsv
 )
 
+# M1D-B2b by-value class function parameters and class-by-value returns:
+# cross-path parity over the class-parameter conformance manifest. Every run
+# row is compared across the AST interpreter, D37 verifier/VM/JIT and the
+# native AOT CLI; every compile-error row must fail with its canonical
+# diagnostic.
+add_executable(rc_m1d_b2b_classparam_tests m1d_b2b_classparam_tests.cpp)
+target_link_libraries(
+    rc_m1d_b2b_classparam_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_classparam_tests
+    COMMAND rc_m1d_b2b_classparam_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_classparam/manifest.tsv
+)
+
+# M1D-B2b by-value class parameter/return conformance (AST interpreter):
+# user/implicit parameter copies, destructor order, return copy construction,
+# caller return-temporary lifetime, methods/constructors, class fields and
+# class-array fields, recursion, pointer shallow copy, virtual ids, const
+# qualifiers, function values and the still-rejected diagnostics.
+add_executable(rc_m1d_b2b_classparam_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_m1d_b2b_classparam_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_classparam_conformance
+    COMMAND rc_m1d_b2b_classparam_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_classparam/manifest.tsv
+)
+
 add_executable(rc_isa_format_tests isa_tests.cpp)
 target_link_libraries(rc_isa_format_tests PRIVATE rc_format)
 add_test(NAME rc_isa_format_tests COMMAND rc_isa_format_tests)

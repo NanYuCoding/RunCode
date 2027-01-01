@@ -933,10 +933,10 @@ int main(int argc, char** argv) {
         // `C f(int)` keep their class-by-value return rejection instead of
         // being reinterpreted as direct-initialized class globals.
         {"m1dbgc_function_decl_pointer_param_preserved",
-         R"RC(class C { int x; } C f(C* p) { return *p; } int main() { return 0; })RC",
+         R"RC(class C { int x; } C[2] f(C* p) { return *p; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},
         {"m1dbgc_function_decl_int_param_preserved",
-         R"RC(class C { int x; } C f(int v) { return 0; } int main() { return 0; })RC",
+         R"RC(class C { int x; } C[2] f(int v) { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},
     };
     for (const CompileErrorCase& test : compile_errors) {

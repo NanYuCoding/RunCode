@@ -521,10 +521,10 @@ int run_unit_cases() {
 
         // --- M1A exclusions: class values across the language surface ------------
         {"class_param_rejected",
-         "class C { int x; } int f(C c) { return 0; } int main() { return 0; }", false, 0,
+         "class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; }", false, 0,
          "E_SEMA_CLASS_PARAM"},
         {"class_return_rejected",
-         "class C { int x; } C f() { return 0; } int main() { return 0; }", false, 0,
+         "class C { int x; } C[2] f() { return 0; } int main() { return 0; }", false, 0,
          "E_SEMA_CLASS_RETURN"},
         {"class_global_init_rejected",
          "class C { int x; } C g = { }; int main() { return 0; }", false, 0,
@@ -536,11 +536,11 @@ int run_unit_cases() {
          "class C { int x; } struct S { C c; } int main() { return 0; }", false, 0,
          "E_SEMA_CLASS_FIELD"},
         {"class_method_param_rejected",
-         "class C { int x; } class D { public { void f(C c) { } } } "
+         "class C { int x; } class D { public { void f(C[2] a) { } } } "
          "int main() { return 0; }",
          false, 0, "E_SEMA_CLASS_PARAM"},
         {"class_method_return_rejected",
-         "class C { int x; } class D { public { C f() { } } } int main() { return 0; }",
+         "class C { int x; } class D { public { C[2] f() { } } } int main() { return 0; }",
          false, 0, "E_SEMA_CLASS_RETURN"},
         {"class_reference_init_rejected",
          "class C { int x; } int main() { C& r = 1; return 0; }", false, 0,

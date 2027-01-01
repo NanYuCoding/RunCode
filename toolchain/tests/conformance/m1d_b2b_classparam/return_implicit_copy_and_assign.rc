@@ -1,0 +1,17 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        ~C() { print(300 + x); }
+        int get() const { return x; }
+    }
+}
+C make(int v) { C a(v); return a; }
+int main() {
+    C b = make(3);
+    print(b.get());
+    b = make(4);
+    print(b.get());
+    print(9);
+    return 0;
+}

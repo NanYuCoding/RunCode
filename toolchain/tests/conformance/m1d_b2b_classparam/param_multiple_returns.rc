@@ -1,0 +1,21 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        ~C() { print(300 + x); }
+        int get() const { return x; }
+    }
+}
+int f(int n, C c) {
+    if (n == 0) { print(1); return c.get(); }
+    if (n == 1) { print(2); return c.get() + 10; }
+    print(3);
+    return c.get() + 20;
+}
+int main() {
+    C a(7);
+    print(f(0, a));
+    print(f(1, a));
+    print(f(2, a));
+    return 0;
+}

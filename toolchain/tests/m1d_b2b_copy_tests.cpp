@@ -820,10 +820,10 @@ int main(int argc, char** argv) {
         // Class objects by value in parameters/returns/fields are still
         // outside this slice.
         {"m1dbc_class_param_by_value_rejected",
-         R"RC(class C { int x; } int f(C c) { return 0; } int main() { return 0; })RC",
+         R"RC(class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_PARAM"},
         {"m1dbc_class_return_by_value_rejected",
-         R"RC(class C { int x; } C f() { return 0; } int main() { return 0; })RC",
+         R"RC(class C { int x; } C[2] f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},
         {"m1dbc_class_field_by_value_rejected",
          R"RC(class C { int x; } struct S { C[2] c; } int main() { return 0; })RC",

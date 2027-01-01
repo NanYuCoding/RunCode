@@ -222,6 +222,12 @@ bool Checker::check(bool require_main) {
         check_top(top);
     }
 
+    // M1D-B2b: by-value class parameters/returns are copied with a user copy
+    // constructor when one is viable, otherwise memberwise. The selection is
+    // recorded on the argument/return expression after the whole program has
+    // been type-checked so the interpreter and every lowering path agree.
+    check_class_value_copies();
+
     auto main_it = functions_.find("main");
     if (main_it != functions_.end() && !main_it->second.empty()) {
         if (main_it->second.size() > 1) {
@@ -414,10 +420,13 @@ void Checker::check_function(FunctionDeclPtr decl) {
     if (!return_type) {
         return;
     }
-    if (contains_class_value(return_type)) {
+    // M1D-B2b: a single class object may be returned by value. Class arrays
+    // still have no value ABI and keep the M1C rejection.
+    if (contains_class_value(return_type) &&
+        return_type->kind != TypeKind::Class) {
         error("E_SEMA_CLASS_RETURN", decl->location,
-              "class objects cannot be returned by value in M1C: " + decl->name +
-                  " (return a class pointer or reference)");
+              "class arrays cannot be returned by value in M1C: " + decl->name +
+                  " (return a class pointer, reference or single class object)");
     }
     if (return_type->kind == TypeKind::Array) {
         // The function-type path (resolve_type TypeKind::Function) already
@@ -443,9 +452,12 @@ void Checker::check_function(FunctionDeclPtr decl) {
         }
         TypePtr resolved = resolve_type(param.type, true);
         param.type = resolved;
-        if (contains_class_value(resolved)) {
+        // M1D-B2b: a single class object may be passed by value; class arrays
+        // and other class-containing parameter shapes stay rejected.
+        if (contains_class_value(resolved) &&
+            resolved->kind != TypeKind::Class) {
             error("E_SEMA_CLASS_PARAM", param.location,
-                  "class objects cannot be passed by value in M1C: " + decl->name +
+                  "class arrays cannot be passed by value in M1C: " + decl->name +
                       " (pass a class pointer or reference)");
         }
         if (resolved->kind == TypeKind::Void) {
@@ -897,10 +909,10 @@ bool Checker::contains_class_value(TypePtr type) const {
     case TypeKind::Array:
         return contains_class_value(type->element);
     case TypeKind::Function:
-        if (contains_class_value(type->element)) return true;
-        for (const TypePtr& param : type->params) {
-            if (contains_class_value(param)) return true;
-        }
+        // M1D-B2b: a function value is an 8-byte handle. A class-by-value
+        // parameter or return in its signature does not store a class object
+        // in the value itself, so function values and function pointers with
+        // class-by-value signatures remain storable locals/params/fields.
         return false;
     default:
         return false;
@@ -982,12 +994,7 @@ const Checker::MethodInfo* Checker::resolve_method_call(
             }
         }
         if (!same_target) target.reset();
-        TypePtr argument_type = check_expr(call->args[i], target);
-        if (!(target && is_reference(target)) && contains_class_value(argument_type)) {
-            error("E_SEMA_CLASS_COPY", call->args[i]->location,
-                  "class objects cannot be copied or passed by value in M1C");
-            return nullptr;
-        }
+        check_expr(call->args[i], target);
     }
 
     struct Candidate {
@@ -1248,6 +1255,139 @@ bool Checker::check_class_construction(ClassInfo& info,
     return true;
 }
 
+bool Checker::choose_class_copy_constructor(const ClassInfo& info,
+                                            const ExprPtr& source,
+                                            const std::string& label,
+                                            const SourceLocation& location,
+                                            FunctionDeclPtr* selected,
+                                            bool* source_const) {
+    if (selected) selected->reset();
+    if (source_const) *source_const = false;
+    if (!info.decl || !source || !source->type) return false;
+
+    const bool lvalue = is_class_copy_lvalue(source);
+    // An rvalue class source binds only to C(const C&). For the implicit
+    // memberwise copy it is treated as a const source, matching the const
+    // reference binding that a copy constructor would use.
+    const bool source_is_const = source->type->is_const || !lvalue;
+    if (source_const) *source_const = source_is_const;
+
+    // A copy constructor is a single-parameter constructor whose parameter is
+    // an lvalue reference to exactly this class (const or non-const). Only
+    // those candidates participate: other converting constructors are not
+    // copy constructors.
+    std::vector<MethodInfo> copy_ctors;
+    for (const MethodInfo& ctor : info.ctors) {
+        if (!ctor.decl || ctor.param_types.size() != 1) continue;
+        TypePtr param = ctor.param_types[0];
+        if (!param || param->kind != TypeKind::Reference || param->is_rvalue ||
+            !param->element) {
+            continue;
+        }
+        if (param->element->kind != TypeKind::Class ||
+            param->element->name != info.decl->name) {
+            continue;
+        }
+        copy_ctors.push_back(ctor);
+    }
+
+    if (copy_ctors.empty()) {
+        // No user copy constructor: implicit memberwise copy. No default
+        // constructor is selected or run. Every class-typed field is copied
+        // through its own copy constructor when it has a viable one for this
+        // source constness; a field whose user copy constructor cannot bind
+        // the source makes the implicit copy ill-formed.
+        if (!implicit_field_copy_constructible(info, source_is_const)) {
+            error("E_SEMA_CLASS_INIT", location,
+                  "implicit copy of class '" + label +
+                      "' cannot copy a class field: no usable copy constructor "
+                      "for a const source");
+            return false;
+        }
+        return true;
+    }
+
+    if (!lvalue) {
+        // A class rvalue (function return value) cannot bind C(C&). A user
+        // C(const C&) is viable and selected; if the class only declares a
+        // non-const reference copy constructor it is not viable and the value
+        // is copied memberwise (no move semantics exist in this language).
+        const MethodInfo* best = nullptr;
+        bool ambiguous = false;
+        for (const MethodInfo& ctor : copy_ctors) {
+            TypePtr param = ctor.param_types[0];
+            if (!param->element->is_const) continue;
+            if (!best) {
+                best = &ctor;
+            } else {
+                ambiguous = true;
+            }
+        }
+        if (ambiguous) {
+            error("E_SEMA_AMBIGUOUS_OVERLOAD", location,
+                  "ambiguous copy constructor for class '" + label + "'");
+            return false;
+        }
+        if (best) {
+            if (!access_allowed(best->access, info.decl->name)) {
+                error("E_SEMA_ACCESS", location,
+                      "copy constructor of class '" + label +
+                          "' is not accessible here");
+                return false;
+            }
+            if (selected) *selected = best->decl;
+            return true;
+        }
+        if (!implicit_field_copy_constructible(info, true)) {
+            error("E_SEMA_CLASS_INIT", location,
+                  "implicit copy of class '" + label +
+                      "' cannot copy a class field: no usable copy constructor "
+                      "for a const source");
+            return false;
+        }
+        return true;
+    }
+
+    const MethodInfo* best = nullptr;
+    int best_rank = 0;
+    bool ambiguous = false;
+    for (const MethodInfo& ctor : copy_ctors) {
+        const bool param_const =
+            ctor.param_types[0]->element &&
+            ctor.param_types[0]->element->is_const;
+        if (source->type->is_const && !param_const) continue;
+        // A non-const source prefers C(C&) (rank 3) over C(const C&) (rank 2);
+        // a const or rvalue source can only bind C(const C&). This mirrors the
+        // existing reference conversion_rank without relying on the local
+        // scopes that the post-check pass no longer has.
+        const int rank = source->type->is_const ? 3 : (param_const ? 2 : 3);
+        if (!best || rank > best_rank) {
+            best = &ctor;
+            best_rank = rank;
+            ambiguous = false;
+        } else if (rank == best_rank) {
+            ambiguous = true;
+        }
+    }
+    if (!best) {
+        error("E_SEMA_OVERLOAD_UNRESOLVED", location,
+              "no matching copy constructor for class '" + label + "'");
+        return false;
+    }
+    if (ambiguous) {
+        error("E_SEMA_AMBIGUOUS_OVERLOAD", location,
+              "ambiguous copy constructor for class '" + label + "'");
+        return false;
+    }
+    if (!access_allowed(best->access, info.decl->name)) {
+        error("E_SEMA_ACCESS", location,
+              "copy constructor of class '" + label + "' is not accessible here");
+        return false;
+    }
+    if (selected) *selected = best->decl;
+    return true;
+}
+
 bool Checker::check_class_copy_init(ClassInfo& info,
                                     const VariableDeclPtr& variable,
                                     const ExprPtr& source,
@@ -1288,87 +1428,321 @@ bool Checker::check_class_copy_init(ClassInfo& info,
 
     TypePtr source_type = source ? strip_reference(source->type) : nullptr;
     if (!source || !source_type || source_type->kind != TypeKind::Class ||
-        source_type->name != info.decl->name || !is_lvalue(source)) {
+        source_type->name != info.decl->name) {
         error("E_SEMA_CLASS_INIT", variable->location,
               "class copy initialization of '" + variable->name +
-                  "' requires a same-type class lvalue; use '" + label +
-                  " name;' for default construction");
+                  "' requires a same-type class source (class '" + label +
+                  "'); use '" + label + " name;' for default construction");
         return false;
-    }
-
-    // A copy constructor is a single-parameter constructor whose parameter is
-    // an lvalue reference to exactly this class (const or non-const). Only
-    // those candidates participate: other converting constructors are not
-    // copy constructors and class objects are not copied by value.
-    std::vector<MethodInfo> copy_ctors;
-    for (const MethodInfo& ctor : info.ctors) {
-        if (!ctor.decl || ctor.param_types.size() != 1) continue;
-        TypePtr param = ctor.param_types[0];
-        if (!param || param->kind != TypeKind::Reference || param->is_rvalue ||
-            !param->element) {
-            continue;
-        }
-        if (param->element->kind != TypeKind::Class ||
-            param->element->name != info.decl->name) {
-            continue;
-        }
-        copy_ctors.push_back(ctor);
     }
 
     variable->copy_init = true;
     variable->copy_source = source;
     variable->constructor.reset();
-    if (copy_ctors.empty()) {
-        // No user copy constructor: implicit memberwise copy. No default
-        // constructor is selected or run. M1D-B2b: every class-typed field is
-        // copied through its own copy constructor when it has a viable one
-        // for this source constness; a field whose user copy constructor
-        // cannot bind the source makes the implicit copy ill-formed.
-        if (!implicit_field_copy_constructible(info, source_type->is_const)) {
-            error("E_SEMA_CLASS_INIT", variable->location,
-                  "implicit copy of class '" + label +
-                      "' cannot copy a class field: no usable copy constructor "
-                      "for a const source");
-            return false;
-        }
-        return true;
-    }
-
-    const MethodInfo* best = nullptr;
-    int best_rank = 0;
-    bool ambiguous = false;
-    for (const MethodInfo& ctor : copy_ctors) {
-        const int rank = conversion_rank(source, ctor.param_types[0]);
-        if (rank == 0) continue;
-        if (!best || rank > best_rank) {
-            best = &ctor;
-            best_rank = rank;
-            ambiguous = false;
-        } else if (rank == best_rank) {
-            ambiguous = true;
-        }
-    }
-    if (!best) {
-        error("E_SEMA_OVERLOAD_UNRESOLVED", variable->location,
-              "no matching copy constructor for class '" + label + "'");
+    FunctionDeclPtr selected;
+    bool source_is_const = false;
+    if (!choose_class_copy_constructor(info, source, label, variable->location,
+                                       &selected, &source_is_const)) {
         return false;
     }
-    if (ambiguous) {
-        error("E_SEMA_AMBIGUOUS_OVERLOAD", variable->location,
-              "ambiguous copy constructor for class '" + label + "'");
-        return false;
+    variable->constructor = selected;
+    if (selected && is_class_copy_lvalue(source)) {
+        // Re-run the standard reference-binding checks for the selected copy
+        // constructor (the conversion rank already proved it feasible).
+        check_single_call_argument(source, selected->params[0].type, 0, label);
     }
-    if (!access_allowed(best->access, info.decl->name)) {
-        error("E_SEMA_ACCESS", variable->location,
-              "copy constructor of class '" + label + "' is not accessible here");
-        return false;
-    }
-    // Re-run the standard argument checks for the selected candidate (reference
-    // binding, const rules). The rank computation above already proved it is
-    // feasible, so this normally emits nothing.
-    check_single_call_argument(source, best->param_types[0], 0, label);
-    variable->constructor = best->decl;
     return true;
+}
+
+void Checker::check_class_copy_arguments(
+    const std::vector<ExprPtr>& args,
+    const std::vector<unsigned char>& arg_present,
+    const std::vector<TypePtr>& param_types,
+    const std::string& label) {
+    for (std::size_t i = 0; i < args.size() && i < param_types.size(); ++i) {
+        const ExprPtr& arg = args[i];
+        if (!arg) continue;
+        if (i < arg_present.size() && arg_present[i] == 0) continue;
+        const TypePtr& param = param_types[i];
+        if (!param || param->kind != TypeKind::Class) continue;
+        if (!arg->type || arg->type->kind != TypeKind::Class ||
+            arg->type->name != param->name) {
+            // The ordinary conversion check already diagnosed every other
+            // argument shape; only same-type class values reach the copy.
+            continue;
+        }
+        if (arg->class_copy_checked) continue;
+        auto class_it = classes_.find(param->name);
+        if (class_it == classes_.end() || !class_it->second.decl) {
+            arg->class_copy_checked = true;
+            continue;
+        }
+        FunctionDeclPtr selected;
+        bool source_const = false;
+        if (choose_class_copy_constructor(class_it->second, arg, param->name,
+                                          arg->location, &selected,
+                                          &source_const)) {
+            arg->class_copy_ctor = selected;
+            arg->class_copy_source_const = source_const;
+        }
+        arg->class_copy_checked = true;
+    }
+}
+
+void Checker::check_class_copy_expr(const ExprPtr& expr) {
+    if (!expr) return;
+    switch (expr->kind) {
+    case ExprKind::IntLiteral:
+    case ExprKind::FloatLiteral:
+    case ExprKind::BoolLiteral:
+    case ExprKind::CharLiteral:
+    case ExprKind::NullLiteral:
+    case ExprKind::Name:
+    case ExprKind::This:
+    case ExprKind::Sizeof:
+        break;
+    case ExprKind::InitList:
+        for (const ExprPtr& arg : expr->args) check_class_copy_expr(arg);
+        break;
+    case ExprKind::Unary:
+    case ExprKind::Cast:
+    case ExprKind::IncDec:
+    case ExprKind::Delete:
+        check_class_copy_expr(expr->lhs);
+        break;
+    case ExprKind::Binary:
+    case ExprKind::Assign:
+    case ExprKind::Index:
+        check_class_copy_expr(expr->lhs);
+        check_class_copy_expr(expr->rhs);
+        break;
+    case ExprKind::Ternary:
+        check_class_copy_expr(expr->lhs);
+        check_class_copy_expr(expr->rhs);
+        check_class_copy_expr(expr->third);
+        break;
+    case ExprKind::Member:
+        check_class_copy_expr(expr->lhs);
+        break;
+    case ExprKind::Call: {
+        check_class_copy_expr(expr->lhs);
+        for (const ExprPtr& arg : expr->args) check_class_copy_expr(arg);
+        if (expr->indirect_call) {
+            TypePtr function_type = expr->lhs ? expr->lhs->type : nullptr;
+            if (function_type &&
+                function_type->kind == TypeKind::Function) {
+                check_class_copy_arguments(expr->args, expr->arg_present,
+                                           function_type->params,
+                                           "<function value>");
+            }
+        } else if (expr->callee) {
+            std::vector<TypePtr> param_types;
+            param_types.reserve(expr->callee->params.size());
+            for (const Param& param : expr->callee->params) {
+                param_types.push_back(param.type);
+            }
+            check_class_copy_arguments(expr->args, expr->arg_present,
+                                       param_types, expr->callee->name);
+        }
+        break;
+    }
+    case ExprKind::New: {
+        check_class_copy_expr(expr->lhs);
+        check_class_copy_expr(expr->array_count);
+        for (const ExprPtr& arg : expr->args) check_class_copy_expr(arg);
+        if (expr->callee) {
+            std::vector<TypePtr> param_types;
+            param_types.reserve(expr->callee->params.size());
+            for (const Param& param : expr->callee->params) {
+                param_types.push_back(param.type);
+            }
+            check_class_copy_arguments(expr->args, expr->arg_present,
+                                       param_types, expr->callee->name);
+        }
+        break;
+    }
+    }
+}
+
+void Checker::check_class_copy_stmt(const StmtPtr& stmt,
+                                    const TypePtr& return_type) {
+    if (!stmt) return;
+    switch (stmt->kind) {
+    case StmtKind::Block:
+        for (const StmtPtr& child : stmt->statements) {
+            check_class_copy_stmt(child, return_type);
+        }
+        break;
+    case StmtKind::VarDecl: {
+        const VariableDeclPtr& var = stmt->var;
+        if (!var) break;
+        check_class_copy_expr(var->init);
+        check_class_copy_expr(var->copy_source);
+        for (const ExprPtr& arg : var->ctor_args) {
+            check_class_copy_expr(arg);
+        }
+        if (var->constructor) {
+            std::vector<TypePtr> param_types;
+            param_types.reserve(var->constructor->params.size());
+            for (const Param& param : var->constructor->params) {
+                param_types.push_back(param.type);
+            }
+            check_class_copy_arguments(var->ctor_args, var->ctor_arg_present,
+                                       param_types, var->constructor->name);
+        }
+        break;
+    }
+    case StmtKind::Expr:
+        check_class_copy_expr(stmt->expr);
+        break;
+    case StmtKind::If:
+        check_class_copy_expr(stmt->cond);
+        check_class_copy_stmt(stmt->then_branch, return_type);
+        check_class_copy_stmt(stmt->else_branch, return_type);
+        break;
+    case StmtKind::While:
+        check_class_copy_expr(stmt->cond);
+        check_class_copy_stmt(stmt->body, return_type);
+        break;
+    case StmtKind::DoWhile:
+        check_class_copy_stmt(stmt->body, return_type);
+        check_class_copy_expr(stmt->cond);
+        break;
+    case StmtKind::For:
+        check_class_copy_stmt(stmt->init, return_type);
+        check_class_copy_expr(stmt->cond);
+        check_class_copy_expr(stmt->step);
+        check_class_copy_stmt(stmt->body, return_type);
+        break;
+    case StmtKind::Switch:
+        check_class_copy_expr(stmt->expr);
+        for (SwitchCase& entry : stmt->cases) {
+            check_class_copy_expr(entry.label);
+            for (const StmtPtr& child : entry.statements) {
+                check_class_copy_stmt(child, return_type);
+            }
+        }
+        break;
+    case StmtKind::Return:
+        check_class_copy_expr(stmt->expr);
+        if (return_type && return_type->kind == TypeKind::Class &&
+            stmt->expr && stmt->expr->type &&
+            stmt->expr->type->kind == TypeKind::Class &&
+            stmt->expr->type->name == return_type->name &&
+            !stmt->expr->class_copy_checked) {
+            auto class_it = classes_.find(return_type->name);
+            if (class_it != classes_.end() && class_it->second.decl) {
+                FunctionDeclPtr selected;
+                bool source_const = false;
+                if (choose_class_copy_constructor(class_it->second,
+                                                  stmt->expr,
+                                                  return_type->name,
+                                                  stmt->expr->location,
+                                                  &selected, &source_const)) {
+                    stmt->expr->class_copy_ctor = selected;
+                    stmt->expr->class_copy_source_const = source_const;
+                }
+            }
+            stmt->expr->class_copy_checked = true;
+        }
+        break;
+    case StmtKind::Exit:
+        check_class_copy_expr(stmt->expr);
+        break;
+    case StmtKind::Break:
+    case StmtKind::Continue:
+    case StmtKind::Empty:
+        break;
+    }
+}
+
+void Checker::check_class_copy_function(const FunctionDeclPtr& decl) {
+    if (!decl) return;
+    for (const Param& param : decl->params) {
+        check_class_copy_expr(param.default_value);
+    }
+    for (const StmtPtr& stmt : decl->body) {
+        check_class_copy_stmt(stmt, decl->return_type);
+    }
+    for (const MemberInit& init : decl->member_inits) {
+        check_class_copy_expr(init.value);
+        for (const ExprPtr& arg : init.args) {
+            check_class_copy_expr(arg);
+        }
+        if (init.constructor) {
+            std::vector<TypePtr> param_types;
+            param_types.reserve(init.constructor->params.size());
+            for (const Param& param : init.constructor->params) {
+                param_types.push_back(param.type);
+            }
+            check_class_copy_arguments(init.args, init.arg_present,
+                                       param_types, init.constructor->name);
+        }
+    }
+}
+
+void Checker::check_class_copy_class(const ClassDeclPtr& decl) {
+    if (!decl) return;
+    const std::string saved_class = current_class_;
+    const bool saved_const = current_method_is_const_;
+    current_class_ = decl->name;
+    for (const FunctionDeclPtr& method : decl->methods) {
+        current_method_is_const_ = method && method->is_const_method;
+        check_class_copy_function(method);
+    }
+    for (const FunctionDeclPtr& ctor : decl->ctors) {
+        current_method_is_const_ = false;
+        check_class_copy_function(ctor);
+    }
+    current_method_is_const_ = false;
+    check_class_copy_function(decl->dtor);
+    current_class_ = saved_class;
+    current_method_is_const_ = saved_const;
+}
+
+void Checker::check_class_value_copies() {
+    if (diagnostics_.has_errors()) return;
+    const std::string saved_class = current_class_;
+    const bool saved_const = current_method_is_const_;
+    for (const TopDecl& top : program_.declarations) {
+        switch (top.kind) {
+        case TopKind::Class:
+            check_class_copy_class(top.class_decl);
+            break;
+        case TopKind::Function:
+            current_class_.clear();
+            current_method_is_const_ = false;
+            check_class_copy_function(top.function);
+            break;
+        case TopKind::Variable: {
+            const VariableDeclPtr& var = top.variable;
+            if (!var) break;
+            current_class_.clear();
+            current_method_is_const_ = false;
+            check_class_copy_expr(var->init);
+            check_class_copy_expr(var->copy_source);
+            for (const ExprPtr& arg : var->ctor_args) {
+                check_class_copy_expr(arg);
+            }
+            if (var->constructor) {
+                std::vector<TypePtr> param_types;
+                param_types.reserve(var->constructor->params.size());
+                for (const Param& param : var->constructor->params) {
+                    param_types.push_back(param.type);
+                }
+                check_class_copy_arguments(var->ctor_args,
+                                           var->ctor_arg_present,
+                                           param_types,
+                                           var->constructor->name);
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    current_class_ = saved_class;
+    current_method_is_const_ = saved_const;
 }
 
 void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info,
@@ -1900,10 +2274,12 @@ void Checker::check_class(ClassDeclPtr decl) {
             TypePtr return_type = resolve_type(member->return_type, true);
             member->return_type = return_type;
             out.return_type = return_type;
-            if (contains_class_value(return_type)) {
+            if (contains_class_value(return_type) &&
+                return_type->kind != TypeKind::Class) {
                 error("E_SEMA_CLASS_RETURN", member->location,
-                      "class objects cannot be returned by value in M1C: " +
-                          member->name + " (return a class pointer or reference)");
+                      "class arrays cannot be returned by value in M1C: " +
+                          member->name +
+                          " (return a class pointer, reference or single class object)");
             }
             if (return_type->kind == TypeKind::Array) {
                 error("E_SEMA_FUNCTION_RETURN_ARRAY", member->location,
@@ -1921,10 +2297,12 @@ void Checker::check_class(ClassDeclPtr decl) {
             }
             TypePtr resolved = resolve_type(param.type, true);
             param.type = resolved;
-            if (contains_class_value(resolved)) {
+            if (contains_class_value(resolved) &&
+                resolved->kind != TypeKind::Class) {
                 error("E_SEMA_CLASS_PARAM", param.location,
-                      "class objects cannot be passed by value in M1C: " +
-                          member->name + " (pass a class pointer or reference)");
+                      "class arrays cannot be passed by value in M1C: " +
+                          member->name +
+                          " (pass a class pointer or reference)");
             }
             if (resolved->kind == TypeKind::Void) {
                 error("E_SEMA_PARAM_VOID", param.location,
@@ -2304,7 +2682,7 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
                 TypeKind::Class &&
             variable->constructor->params[0].type->element->name ==
                 type->name) {
-            error("E_SEMA_CLASS_INIT", variable->location,
+            error("E_SEMA_CLASS_COPY", variable->location,
                   "class copy initialization from a different class type "
                   "(slicing) is not supported: " + variable->name);
             return;
@@ -3343,7 +3721,7 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
                 source_type->name != type->name) {
                 error("E_SEMA_CLASS_INIT", decl->location,
                       "class copy initialization of '" + decl->name +
-                          "' requires a same-type class lvalue (class '" +
+                          "' requires a same-type class source (class '" +
                           type->name + "')");
                 return;
             }
@@ -3374,12 +3752,6 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
                 if (!class_ready) {
                     error("E_SEMA_INCOMPLETE_TYPE", decl->location,
                           "class '" + type->name + "' is incomplete");
-                    return;
-                }
-                if (!is_lvalue(copy_arg)) {
-                    error("E_SEMA_CLASS_INIT", decl->location,
-                          "class copy initialization of '" + decl->name +
-                              "' requires a same-type class lvalue");
                     return;
                 }
                 if (!check_class_copy_init(class_it->second, decl, copy_arg,
@@ -3417,7 +3789,7 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
             single_ctor_arg_type->kind == TypeKind::Class &&
             single_ctor_arg_type->name != type->name &&
             is_copy_constructor_decl(decl->constructor)) {
-            error("E_SEMA_CLASS_INIT", decl->location,
+            error("E_SEMA_CLASS_COPY", decl->location,
                   "class copy initialization from a different class type "
                   "(slicing) is not supported: " + decl->name);
             return;
@@ -4024,9 +4396,13 @@ void Checker::check_single_call_argument(const ExprPtr& arg, TypePtr param,
                                          std::size_t index, const std::string& name) {
     if (!arg || !param) return;
     TypePtr argument_type = check_expr(arg, param);
-    if (!is_reference(param) && contains_class_value(argument_type)) {
+    if (!is_reference(param) && param->kind != TypeKind::Class &&
+        contains_class_value(argument_type)) {
+        // M1D-B2b keeps rejecting class objects passed by value to a
+        // non-class parameter (the parameter itself would have to be a class
+        // object of the same type).
         error("E_SEMA_CLASS_COPY", arg->location,
-              "class objects cannot be copied or passed by value in M1C");
+              "class objects cannot be passed by value to a non-class parameter");
         return;
     }
     if (is_reference(param)) {
@@ -4721,11 +5097,10 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
             }
             return target;
         }
-        if (!is_lvalue(expr->rhs)) {
-            error("E_SEMA_CLASS_ASSIGN", expr->location,
-                  "class assignment requires a class lvalue source");
-            return target;
-        }
+        // M1D-B2b: a class rvalue (function return value) is a valid
+        // assignment source. Assignment is always memberwise and never invokes
+        // a copy constructor; the rvalue temporary is materialized by the
+        // interpreter/lowering and destroyed at its defined scope end.
         auto class_it = classes_.find(target->name);
         if (class_it != classes_.end() && class_it->second.decl) {
             const std::vector<Field>& fields =
@@ -5166,6 +5541,43 @@ bool Checker::is_lvalue(const ExprPtr& expr) const {
         if (expr->indirect_call) {
             TypePtr function = expr->lhs ? expr->lhs->type : nullptr;
             return function && function->kind == TypeKind::Function && function->element &&
+                   function->element->kind == TypeKind::Reference &&
+                   !function->element->is_rvalue;
+        }
+        return expr->callee && expr->callee->return_type &&
+               expr->callee->return_type->kind == TypeKind::Reference &&
+               !expr->callee->return_type->is_rvalue;
+    case ExprKind::Unary:
+        return expr->op == "*";
+    default:
+        return false;
+    }
+}
+
+bool Checker::is_class_copy_lvalue(const ExprPtr& expr) const {
+    if (!expr) return false;
+    switch (expr->kind) {
+    case ExprKind::Name: {
+        LocalInfo local;
+        if (lookup_local(expr->name, local)) return true;
+        if (expr->function_ref) return false;
+        const std::string& name =
+            expr->resolved_name.empty() ? expr->name : expr->resolved_name;
+        if (globals_.count(name) != 0) return true;
+        // Post-check selection has no local scopes. A class-typed Name can
+        // only be an object variable (a function value has Function type and
+        // an enum constant has Enum type), so it is an lvalue source.
+        return expr->type && expr->type->kind == TypeKind::Class;
+    }
+    case ExprKind::Index:
+        return true;
+    case ExprKind::Member:
+        return expr->arrow || is_class_copy_lvalue(expr->lhs);
+    case ExprKind::Call:
+        if (expr->indirect_call) {
+            TypePtr function = expr->lhs ? expr->lhs->type : nullptr;
+            return function && function->kind == TypeKind::Function &&
+                   function->element &&
                    function->element->kind == TypeKind::Reference &&
                    !function->element->is_rvalue;
         }

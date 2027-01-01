@@ -1,0 +1,20 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        ~C() { print(300 + x); }
+        int get() const { return x; }
+    }
+}
+C make(int v) {
+    C a(v);
+    return a;
+}
+bool any(C c) { return c.get() > 0; }
+int main() {
+    bool f = false;
+    if (f && any(make(3))) { print(1); } else { print(2); }
+    bool t = true;
+    if (t && any(make(4))) { print(3); } else { print(4); }
+    return 0;
+}

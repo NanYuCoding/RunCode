@@ -257,6 +257,16 @@ struct Expr {
     // of the Member lhs, or the implicit `this` when implicit_this is set.
     bool method_call = false;
     bool implicit_this = false;
+
+    // M1D-B2b: by-value class copy construction selected for an argument or
+    // return expression. class_copy_checked is set once the checker has
+    // validated the copy; class_copy_ctor is the user copy constructor selected
+    // for the source (C(const C&)/C(C&)), or null for the implicit memberwise
+    // copy. class_copy_source_const records the source constness used for the
+    // implicit memberwise field copy (rvalue class sources are treated const).
+    bool class_copy_checked = false;
+    FunctionDeclPtr class_copy_ctor;
+    bool class_copy_source_const = false;
 };
 
 using ExprPtr = std::shared_ptr<Expr>;

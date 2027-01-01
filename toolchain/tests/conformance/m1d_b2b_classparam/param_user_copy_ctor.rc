@@ -1,0 +1,25 @@
+int copies;
+class C {
+    int x;
+    public {
+        C() : x(1) { }
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 10) {
+            copies = copies + 1;
+            print(x);
+        }
+        ~C() { print(x + 100); }
+        int get() const { return x; }
+    }
+}
+int use(C c) {
+    print(c.get());
+    return c.get();
+}
+int main() {
+    C a(2);
+    print(use(a));
+    print(a.get());
+    print(copies);
+    return 0;
+}

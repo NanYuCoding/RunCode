@@ -1,4 +1,4 @@
 // expected: E_SEMA_CLASS_RETURN
 class C { int x; }
-C f(C* p) { return *p; }
+C[2] f(C* p) { return *p; }
 int main() { return 0; }

@@ -1,0 +1,34 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 10) { print(200 + x); }
+        ~C() { print(300 + x); }
+        int get() const { return x; }
+    }
+}
+class B {
+    int b;
+    public {
+        B() : b(1) { }
+        virtual int take(C c) { return c.get() + b; }
+        virtual C make() { C t(10); return t; }
+    }
+}
+class D : public B {
+    int d;
+    public {
+        D() : d(2) { }
+        virtual int take(C c) { return c.get() + d; }
+        virtual C make() { C t(20); return t; }
+    }
+}
+int main() {
+    C a(7);
+    D obj;
+    B* p = &obj;
+    print(p->take(a));
+    C r = p->make();
+    print(r.get());
+    return 0;
+}
