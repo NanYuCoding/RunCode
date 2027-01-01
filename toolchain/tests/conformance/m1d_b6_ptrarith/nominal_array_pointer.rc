@@ -1,0 +1,13 @@
+// RC-EXP-04: a pointer to a nominal array uses the underlying array's physical
+// size as its element stride; &nominal_array does not decay.
+type A3 int[3]
+int main() {
+    A3 x = {1, 2, 3};
+    A3* p = &x;
+    A3* q = p + 1;
+    if (q - p != 1) { return 1; }
+    if ((char*)q - (char*)p != 12) { return 2; }
+    if (!(p < q)) { return 3; }
+    if ((void*)q != (void*)((int*)&x + 3)) { return 4; }
+    return 0;
+}

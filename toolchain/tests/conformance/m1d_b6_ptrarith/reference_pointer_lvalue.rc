@@ -1,0 +1,16 @@
+// RC-EXP-04: compound assignment and ++/-- operate on pointer lvalues reached
+// through a reference to pointer.
+int main() {
+    int[3] a = {1, 2, 3};
+    int* p = &a[0];
+    int*& r = p;
+    r += 1;
+    if (p != &a[1]) { return 1; }
+    r++;
+    if (p != &a[2]) { return 2; }
+    r -= 2;
+    if (p != &a[0]) { return 3; }
+    int* q = r + 1;
+    if (q != &a[1]) { return 4; }
+    return 0;
+}

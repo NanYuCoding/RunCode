@@ -1,0 +1,11 @@
+// RC-EXP-04: pointer arithmetic over a module-scope array from a function.
+int[3] ga = {7, 8, 9};
+int* gp;
+int main() {
+    gp = ga + 1;
+    if (gp != &ga[1]) { return 1; }
+    if (*(gp + 1) != 9) { return 2; }
+    if (gp - ga != 1) { return 3; }
+    if (!(ga + 1 < ga + 2)) { return 4; }
+    return 0;
+}

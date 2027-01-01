@@ -1,0 +1,34 @@
+// RC-EXP-04: element stride follows each scalar pointee's physical width.
+enum E { EA, EB, EC }
+int main() {
+    long[2] la = {100, 200};
+    long* lp = &la[0];
+    if (lp + 1 != &la[1]) { return 1; }
+    if ((char*)(lp + 1) - (char*)lp != 8) { return 2; }
+    short[2] sa = {1, 2};
+    short* sp = &sa[0];
+    if (sp + 1 != &sa[1]) { return 3; }
+    if ((char*)(sp + 1) - (char*)sp != 2) { return 4; }
+    char[3] ca = {1, 2, 3};
+    char* cp = &ca[0];
+    if (cp + 2 != &ca[2]) { return 5; }
+    if (cp + 2 - cp != 2) { return 6; }
+    double[2] da = {1.0, 2.0};
+    double* dp = &da[0];
+    if (dp + 1 != &da[1]) { return 7; }
+    if ((char*)(dp + 1) - (char*)dp != 8) { return 8; }
+    E[2] ea = {E::EA, E::EB};
+    E* ep = &ea[0];
+    if (ep + 1 != &ea[1]) { return 9; }
+    if ((char*)(ep + 1) - (char*)ep != 4) { return 10; }
+    if (ep + 2 - ep != 2) { return 11; }
+    bool[2] ba = {true, false};
+    bool* bp = &ba[0];
+    if (bp + 1 != &ba[1]) { return 12; }
+    if ((char*)(bp + 1) - (char*)bp != 1) { return 13; }
+    float[2] fa = {1.0, 2.0};
+    float* fp = &fa[0];
+    if (fp + 1 != &fa[1]) { return 14; }
+    if ((char*)(fp + 1) - (char*)fp != 4) { return 15; }
+    return 0;
+}

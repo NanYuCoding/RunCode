@@ -1,0 +1,28 @@
+// RC-EXP-04: a struct or class that contains a polymorphic class by value uses
+// the physical nested class record (hidden class id included) when pointer
+// arithmetic advances over it; sizeof keeps the checker-visible logical size.
+class B {
+    public {
+        int x;
+        B() : x(4) { }
+        virtual int f() { return 1; }
+    }
+}
+struct S { B b; int z; }
+class C { public { int a; B b; int c; } }
+int main() {
+    S[2] arr;
+    S* p = &arr[0];
+    S* q = p + 1;
+    if (q != &arr[1]) { return 1; }
+    if ((char*)q - (char*)p != 24) { return 2; }
+    if (q - p != 1) { return 3; }
+    C[2] ca;
+    C* cp = &ca[0];
+    if ((cp + 1) != &ca[1]) { return 4; }
+    if ((char*)(cp + 1) - (char*)cp != 32) { return 5; }
+    if (cp + 1 - cp != 1) { return 6; }
+    if (sizeof(S) != 8) { return 7; }
+    if (sizeof(C) != 12) { return 8; }
+    return 0;
+}

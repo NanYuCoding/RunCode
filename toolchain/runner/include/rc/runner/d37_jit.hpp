@@ -44,7 +44,9 @@
 //     &, *, ->, p[i], pointer casts (including void* round trips), pointer
 //     equality, reference parameters/locals/returns, and rvalue-reference
 //     returns as value returns (the RET type is the target value type, as in
-//     the D37 VM).  Pointer arithmetic beyond ELEM_ADDR indexing is rejected.
+//     the D37 VM). Object pointer arithmetic (`+`, `-`, pointer difference,
+//     relational ordering) uses the physical pointee stride; void* and
+//     function pointers stay rejected.
 //   * Function values (stage 2C): Function/Method types and
 //     Pointer/Reference/RvalueReference-to-Function types are 8-byte values
 //     (native code addresses), including a nominal over a function pointer.

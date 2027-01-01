@@ -1,0 +1,13 @@
+// RC-EXP-04: an enum value is an integral pointer offset; the element count is
+// the enum's underlying integer value.
+enum E { E0, E1, E2 }
+int main() {
+    int[3] a = {1, 2, 3};
+    int* p = &a[0];
+    int* q = p + E::E2;
+    if (q != &a[2]) { return 1; }
+    if (q - p != (long)E::E2) { return 2; }
+    p += E::E1;
+    if (p != &a[1]) { return 3; }
+    return 0;
+}

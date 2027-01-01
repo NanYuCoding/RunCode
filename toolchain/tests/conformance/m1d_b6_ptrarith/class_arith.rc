@@ -1,0 +1,24 @@
+// RC-EXP-04: class pointer arithmetic and element stride for a class without
+// a virtual layout.
+class C {
+    public {
+        int v;
+        C() : v(5) { }
+        int get() { return v; }
+    }
+}
+int main() {
+    C[3] a;
+    C* p = &a[0];
+    C* q = p + 2;
+    if (q != &a[2]) { return 1; }
+    if (q - p != 2) { return 2; }
+    if ((p + 1)->v != 5) { return 3; }
+    if (p[2].get() != 5) { return 4; }
+    q -= 1;
+    if (q->v != 5) { return 5; }
+    q--;
+    if (q != p) { return 6; }
+    if ((char*)(p + 1) - (char*)p != 4) { return 7; }
+    return 0;
+}

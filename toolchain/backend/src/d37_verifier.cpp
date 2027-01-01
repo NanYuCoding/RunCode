@@ -328,6 +328,11 @@ private:
                                   const std::string& what);
     std::uint64_t load_func_signature_id(ModuleState& st, std::uint64_t type_id,
                                          const std::string& what);
+    // RC-EXP-04: the byte stride of an object pointer's pointee, resolved from
+    // the address value's statically known pointee. Fails for void*, function
+    // pointers, opaque/incomplete pointees and zero-sized pointees.
+    std::uint64_t pointer_stride(const VType& address,
+                                 const std::string& what);
 
     bool deep_agree(const VType& a, const VType& b, int depth);
     bool types_agree(const VType& a, const VType& b);
@@ -774,6 +779,30 @@ VType Verifier::type_from_id(ModuleState& st, std::uint64_t type_id,
     type.type_id = type_id;
     type.module = st.index;
     return type;
+}
+
+std::uint64_t Verifier::pointer_stride(const VType& address,
+                                       const std::string& what) {
+    if (address.kind != VKind::Address) {
+        fail(what + ": pointer arithmetic requires a pointer/address operand, "
+                   "got " + describe(address));
+    }
+    if (!address.has_pointee) {
+        fail(what + ": pointer arithmetic operand has no statically known "
+                   "pointee type");
+    }
+    VType pointee = type_from_id(state(address.pointee_module),
+                                 address.pointee_type_id,
+                                 what + " pointee");
+    if (pointee.kind == VKind::Void || pointee.kind == VKind::Function ||
+        pointee.kind == VKind::Opaque) {
+        fail(what + ": pointer arithmetic requires a complete object pointee, "
+                   "got " + describe(pointee));
+    }
+    if (pointee.size == 0) {
+        fail(what + ": pointer arithmetic pointee has zero size");
+    }
+    return pointee.size;
 }
 
 std::uint64_t Verifier::nominal_root_id(ModuleState& st, std::uint64_t type_id,
@@ -2291,6 +2320,67 @@ Verifier::SimResult Verifier::simulate(ModuleState& st, const LoadedFunction& fn
     case fmt::RCSOpcode::MOD: {
         const StackValue rhs = pop(stack, context);
         const StackValue lhs = pop(stack, context);
+        // RC-EXP-04: built-in object pointer arithmetic reuses the D37
+        // ADD/SUB opcodes. The pointer operand supplies the element stride;
+        // p+n, n+p and p-n keep the pointer type, p-q produces a signed long
+        // element difference. void*, function pointers and non-integral
+        // offsets are rejected here and by the front end.
+        if (opcode == fmt::RCSOpcode::ADD ||
+            opcode == fmt::RCSOpcode::SUB) {
+            const bool lhs_address = lhs.type.kind == VKind::Address;
+            const bool rhs_address = rhs.type.kind == VKind::Address;
+            if (lhs_address || rhs_address) {
+                if (opcode == fmt::RCSOpcode::ADD) {
+                    if (lhs_address && !rhs_address && is_int(rhs.type)) {
+                        (void)pointer_stride(lhs.type,
+                                             context + " pointer addition");
+                        require_signed(false, "pointer addition");
+                        push(stack, lhs.type, false, fn.max_stack, context);
+                        next();
+                        return result;
+                    }
+                    if (rhs_address && !lhs_address && is_int(lhs.type)) {
+                        (void)pointer_stride(rhs.type,
+                                             context + " pointer addition");
+                        require_signed(false, "pointer addition");
+                        push(stack, rhs.type, false, fn.max_stack, context);
+                        next();
+                        return result;
+                    }
+                    fail(context + ": pointer addition requires one object "
+                                   "pointer and one integer operand, got " +
+                         describe(lhs.type) + " and " + describe(rhs.type));
+                }
+                if (lhs_address && !rhs_address && is_int(rhs.type)) {
+                    (void)pointer_stride(lhs.type,
+                                         context + " pointer subtraction");
+                    require_signed(false,
+                                   "pointer minus integer subtraction");
+                    push(stack, lhs.type, false, fn.max_stack, context);
+                    next();
+                    return result;
+                }
+                if (lhs_address && rhs_address) {
+                    const std::uint64_t left_stride = pointer_stride(
+                        lhs.type, context + " pointer difference");
+                    const std::uint64_t right_stride = pointer_stride(
+                        rhs.type, context + " pointer difference");
+                    if (left_stride != right_stride) {
+                        fail(context + ": pointer difference requires similar "
+                                       "pointee types with the same element "
+                                       "stride");
+                    }
+                    require_signed(true, "pointer difference");
+                    push(stack, make_int(st.index, 64, false), false,
+                         fn.max_stack, context);
+                    next();
+                    return result;
+                }
+                fail(context + ": pointer subtraction requires a pointer minus "
+                               "an integer or two similar object pointers, got " +
+                     describe(lhs.type) + " and " + describe(rhs.type));
+            }
+        }
         if (!is_numeric(lhs.type) || !is_numeric(rhs.type)) {
             fail(context + ": arithmetic requires numeric operands, got " +
                  describe(lhs.type) + " and " + describe(rhs.type));
@@ -2398,6 +2488,36 @@ Verifier::SimResult Verifier::simulate(ModuleState& st, const LoadedFunction& fn
     case fmt::RCSOpcode::GE: {
         const StackValue rhs = pop(stack, context);
         const StackValue lhs = pop(stack, context);
+        // RC-EXP-04: relational ordering of two object pointers. Function
+        // pointers only compare for equality; void*/incomplete pointees are
+        // address values and may be ordered. The raw handle comparison is
+        // defined only inside one array/object (front-end checked); the
+        // verifier only proves both operands are object pointer values.
+        const bool lhs_address = lhs.type.kind == VKind::Address;
+        const bool rhs_address = rhs.type.kind == VKind::Address;
+        if (lhs_address || rhs_address) {
+            if (!lhs_address || !rhs_address) {
+                fail(context + ": pointer relational comparison requires two "
+                               "object pointer operands, got " +
+                     describe(lhs.type) + " and " + describe(rhs.type));
+            }
+            auto reject_function_pointer = [&](const VType& pointer) {
+                if (!pointer.has_pointee) return;
+                VType pointee = type_from_id(
+                    state(pointer.pointee_module), pointer.pointee_type_id,
+                    context + " pointer relational pointee");
+                if (pointee.kind == VKind::Function) {
+                    fail(context + ": function pointers do not support "
+                                   "relational ordering");
+                }
+            };
+            reject_function_pointer(lhs.type);
+            reject_function_pointer(rhs.type);
+            require_signed(false, "pointer relational comparison");
+            push(stack, make_bool(st.index), false, fn.max_stack, context);
+            next();
+            return result;
+        }
         if (!is_numeric(lhs.type) || !is_numeric(rhs.type)) {
             fail(context + ": relational comparison requires numeric operands, "
                  "got " + describe(lhs.type) + " and " +

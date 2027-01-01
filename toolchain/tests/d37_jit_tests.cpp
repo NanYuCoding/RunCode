@@ -4568,8 +4568,8 @@ void test_hand_built_rejections() {
                        "pointer-to-function arithmetic");
     }
     {
-        // A pointer value passed as an argument is pointer arithmetic, not a
-        // supported operation.
+        // RC-EXP-04: object pointer ADD/SUB is supported, but other
+        // arithmetic (here pointer * integer) remains rejected.
         ModuleBuilder builder(0);
         const std::uint32_t int_type = builder.add_int_type();
         const std::uint32_t ptr_type = builder.add_pointer_type(int_type);
@@ -4577,14 +4577,14 @@ void test_hand_built_rejections() {
             {instr(RCSOpcode::PUSH_NULL, 0, ptr_type),
              instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 1),
                    int_type),
-             signed_instr(RCSOpcode::ADD),
+             signed_instr(RCSOpcode::MUL),
              instr(RCSOpcode::POP),
              instr(RCSOpcode::PUSH_CONST, builder.add_const_i64(int_type, 0),
                    int_type),
              instr(RCSOpcode::RET, int_type, 0)},
             int_type, 0, 0, 2, "main");
         reject_program(builder, rc::D37JIT::kErrUnsupported,
-                       "pointer arithmetic");
+                       "pointer multiplication");
     }
     {
         // An aggregate argument needs a declared/recovered parameter type for

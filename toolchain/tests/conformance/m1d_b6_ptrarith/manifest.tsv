@@ -1,0 +1,52 @@
+# M1D-B6 RC-EXP-04 object pointer arithmetic and relational ordering.
+# Columns: rule<TAB>file<TAB>mode<TAB>expected
+# Run rows are compared across the AST interpreter, D17 RCIF1 -> D37 -> RCS1,
+# the verifier, the D37 VM, the D37 JIT and the native AOT CLI; compile-error
+# rows must fail in the front end with the listed canonical diagnostic.
+# Scalar / struct / class / pointer-to-pointer / pointer-to-array arithmetic,
+# pointer difference, compound assignment, prefix/postfix ++/--, relational
+# ordering, array-decay operands, physical class-record strides and globals.
+RC-EXP-04	scalar_arith.rc	run	0
+RC-EXP-04	struct_arith.rc	run	0
+RC-EXP-04	class_arith.rc	run	0
+RC-EXP-04	class_virtual_stride.rc	run	0
+RC-EXP-04	class_conversion_offset.rc	run	0
+RC-EXP-04	enum_offset.rc	run	0
+RC-EXP-04	nominal_array_pointer.rc	run	0
+RC-EXP-04	global_pointer_init.rc	run	0
+RC-EXP-04	reference_pointer_lvalue.rc	run	0
+RC-EXP-04	member_pointer_lvalue.rc	run	0
+RC-EXP-04	heap_array_pointer.rc	run	0
+RC-EXP-04	class_field_virtual_stride.rc	run	0
+RC-EXP-04	pointer_to_pointer.rc	run	0
+RC-EXP-04	pointer_to_array.rc	run	0
+RC-EXP-04	array_decay_operands.rc	run	0
+RC-TYP-09	scalar_widths.rc	run	0
+RC-TYP-09	const_pointers.rc	run	0
+RC-TYP-09	pointer_equality_null.rc	run	0
+RC-EXP-04	global_array_arith.rc	run	0
+# Rejected pointer arithmetic / ordering / bool contexts (void*, function
+# pointers, incomplete/void pointees, non-integral offsets, incompatible types,
+# nullptr arithmetic, pointer conditions, array+array and bad compound forms).
+RC-EXP-04	invalid_void_arithmetic.rc	compile-error	E_SEMA_ARITHMETIC_TYPE
+RC-EXP-04	invalid_void_increment.rc	compile-error	E_SEMA_INCDEC_TYPE
+RC-EXP-04	invalid_function_pointer_arithmetic.rc	compile-error	E_SEMA_ARITHMETIC_TYPE
+RC-EXP-04	invalid_function_pointer_ordering.rc	compile-error	E_SEMA_RELATIONAL_TYPE
+RC-EXP-04	invalid_function_pointer_difference.rc	compile-error	E_SEMA_ARITHMETIC_TYPE
+RC-EXP-04	invalid_bool_offset.rc	compile-error	E_SEMA_ARITHMETIC_TYPE
+RC-EXP-04	invalid_floating_offset.rc	compile-error	E_SEMA_ARITHMETIC_TYPE
+RC-EXP-04	invalid_pointer_plus_pointer.rc	compile-error	E_SEMA_ARITHMETIC_TYPE
+RC-EXP-04	invalid_pointer_difference_mismatch.rc	compile-error	E_SEMA_ARITHMETIC_TYPE
+RC-EXP-04	invalid_void_difference.rc	compile-error	E_SEMA_ARITHMETIC_TYPE
+RC-EXP-04	invalid_compound_floating_offset.rc	compile-error	E_SEMA_COMPOUND_TYPE
+RC-EXP-04	invalid_compound_multiplication.rc	compile-error	E_SEMA_COMPOUND_TYPE
+RC-EXP-04	invalid_compound_pointer_offset.rc	compile-error	E_SEMA_COMPOUND_TYPE
+RC-EXP-04	invalid_increment_function_pointer.rc	compile-error	E_SEMA_INCDEC_TYPE
+RC-EXP-04	invalid_ordering_mismatch.rc	compile-error	E_SEMA_RELATIONAL_TYPE
+RC-EXP-04	invalid_nullptr_arithmetic.rc	compile-error	E_SEMA_ARITHMETIC_TYPE
+RC-EXP-04	invalid_nullptr_ordering.rc	compile-error	E_SEMA_RELATIONAL_TYPE
+RC-EXP-04	invalid_pointer_condition.rc	compile-error	E_SEMA_CONDITION_TYPE
+RC-EXP-04	invalid_pointer_logical_not.rc	compile-error	E_SEMA_CONDITION_TYPE
+RC-EXP-04	invalid_incomplete_pointer_arithmetic.rc	compile-error	E_SEMA_ARITHMETIC_TYPE
+RC-EXP-04	invalid_class_offset.rc	compile-error	E_SEMA_ARITHMETIC_TYPE
+RC-EXP-04	invalid_array_plus_array.rc	compile-error	E_SEMA_ARITHMETIC_TYPE

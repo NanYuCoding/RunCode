@@ -1,0 +1,38 @@
+// RC-EXP-04 / RC-TYP-02: plain array operands decay to element pointers in
+// pointer arithmetic and relational ordering; &array stays a pointer to the
+// whole array object.
+class C {
+    public {
+        int v;
+        C() : v(5) { }
+    }
+}
+struct S { int x; int y; }
+int sum(int* p, int n) {
+    int total = 0;
+    int* end = p + n;
+    while (p < end) { total += *p; p++; }
+    return total;
+}
+int main() {
+    int[4] a = {1, 2, 3, 4};
+    int* e = a + 4;
+    if (e - a != 4) { return 1; }
+    if (a + 4 != e) { return 2; }
+    if (4 + a != e) { return 3; }
+    if (!(a < e)) { return 4; }
+    if (e <= a) { return 5; }
+    if (sum(a, 4) != 10) { return 6; }
+    int* q = a;
+    if (q + 1 != &a[1]) { return 7; }
+    if ((void*)(&a + 1) != (void*)(a + 4)) { return 8; }
+    C[2] ca;
+    C* cp = ca;
+    if (cp + 1 != &ca[1]) { return 9; }
+    if ((cp + 1)->v != 5) { return 10; }
+    S[2] sa = {{1, 2}, {3, 4}};
+    S* sp = sa;
+    if (sp + 1 != &sa[1]) { return 11; }
+    if ((sp + 1)->y != 4) { return 12; }
+    return 0;
+}

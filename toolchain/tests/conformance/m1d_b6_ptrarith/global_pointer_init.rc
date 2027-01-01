@@ -1,0 +1,9 @@
+// RC-EXP-04: pointer arithmetic in a module-scope pointer initializer runs in
+// the hidden init function and yields the same address on every engine.
+int[3] ga = {1, 2, 3};
+int* gp = ga + 1;
+int main() {
+    if (gp != &ga[1]) { return 1; }
+    if (*gp != 2) { return 2; }
+    return 0;
+}

@@ -1,0 +1,6 @@
+int main() {
+    int[2] a;
+    int[2] b;
+    int* p = a + b;
+    return 0;
+}

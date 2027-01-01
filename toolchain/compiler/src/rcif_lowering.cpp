@@ -1225,6 +1225,21 @@ private:
     bool lower_binary(const ExprPtr& expression);
     bool lower_pointer_comparison(const ExprPtr& expression,
                                   bool is_equal);
+    // RC-EXP-04: built-in object pointer arithmetic (p+n / n+p / p-n / p-q)
+    // and relational ordering (p<q, ...). Pointer operands may be plain
+    // arrays, which decay to element pointers here. The value's checker type
+    // selects the result kind: a pointer for p +/- n, a signed long for p-q,
+    // and bool for relational ordering.
+    bool lower_pointer_arithmetic(const ExprPtr& expression);
+    bool lower_pointer_relational(const ExprPtr& expression);
+    // Validates an object pointer pointee for pointer arithmetic. The returned
+    // checker-visible size is only a completeness guard; every engine derives
+    // the physical stride from the D17 type record (a class record includes
+    // the hidden class-id field). void*, function pointers and references are
+    // rejected for hand-built Programs.
+    bool pointer_arithmetic_stride(const TypePtr& pointer_type,
+                                   const SourceLocation& location,
+                                   std::int64_t& stride);
     bool lower_assignment(const ExprPtr& expression, bool value_used = true,
                           bool lvalue_result = false);
     bool lower_call(const ExprPtr& expression);
@@ -13674,12 +13689,22 @@ bool Lowerer::lower_binary(const ExprPtr& expression) {
         if (op == "==" || op == "!=") {
             return lower_pointer_comparison(expression, op == "==");
         }
-        // The checker rejects pointer arithmetic and pointer ordering; guard a
-        // hand-built Program so no arithmetic opcode is ever produced for a
-        // pointer operand.
+        // RC-EXP-04: built-in object pointer arithmetic and relational
+        // ordering. `nullptr` is never an arithmetic operand, so a null
+        // literal still falls through to the guard below.
+        if ((op == "+" || op == "-") && !left_nullptr && !right_nullptr) {
+            return lower_pointer_arithmetic(expression);
+        }
+        if ((op == "<" || op == "<=" || op == ">" || op == ">=") &&
+            !left_nullptr && !right_nullptr) {
+            return lower_pointer_relational(expression);
+        }
+        // The checker rejects every other pointer/array operator; guard a
+        // hand-built Program so no unsupported opcode is produced.
         return fail(expression->location,
-                    "pointer arithmetic or pointer ordering with operator '" + op +
-                        "' is not supported by the M0 RCIF lowering subset");
+                    "operator '" + op +
+                        "' is not supported for pointer or array operands by "
+                        "the M0 RCIF lowering subset");
     }
 
     rcif::Opcode opcode = rcif::Opcode::Nop;
@@ -13825,6 +13850,167 @@ bool Lowerer::lower_pointer_comparison(const ExprPtr& expression,
                     "pointer comparison result is expected to be bool in this pass");
     }
     emit(is_equal ? rcif::Opcode::Eq : rcif::Opcode::Ne,
+         intern_scalar_type(makeScalar(TypeKind::Bool)));
+    return !failed_;
+}
+
+bool Lowerer::pointer_arithmetic_stride(const TypePtr& pointer_type,
+                                        const SourceLocation& location,
+                                        std::int64_t& stride) {
+    if (!pointer_type || pointer_type->kind != TypeKind::Pointer ||
+        !pointer_type->element) {
+        return fail(location,
+                    "pointer arithmetic requires an object pointer operand");
+    }
+    TypePtr pointee = pointer_type->element;
+    // RC-EXP-04: void*, function pointers and references have no element
+    // stride. The checker rejects them; a hand-built Program is guarded here.
+    if (pointee->kind == TypeKind::Void ||
+        pointee->kind == TypeKind::Function ||
+        pointee->kind == TypeKind::Reference) {
+        return fail(location,
+                    "pointer arithmetic on " + describe_type(pointer_type) +
+                        " has no sized object pointee");
+    }
+    // Validate that the pointee is complete and has a positive physical
+    // layout. The actual stride used by every engine comes from the D17 type
+    // record (a class record includes the hidden class-id field), so this
+    // helper only guards hand-built Programs here. The logical sizeof value
+    // is sufficient to prove the type is sized; virtual class records are
+    // physically larger by their hidden class id.
+    std::int64_t size = 0;
+    if (!compute_sizeof_type(pointee, location, size)) return false;
+    if (size <= 0) {
+        return fail(location,
+                    "pointer arithmetic on " + describe_type(pointer_type) +
+                        " has a zero-sized pointee");
+    }
+    stride = size;
+    return true;
+}
+
+bool Lowerer::lower_pointer_arithmetic(const ExprPtr& expression) {
+    if (!expression->lhs || !expression->rhs) {
+        return fail(expression->location,
+                    "pointer arithmetic is missing an operand");
+    }
+    const std::string& op = expression->op;
+    const TypePtr lhs_type = expression->lhs->type;
+    const TypePtr rhs_type = expression->rhs->type;
+    const TypePtr lhs_pointer_type = decayed_array_pointer_type(lhs_type);
+    const TypePtr rhs_pointer_type = decayed_array_pointer_type(rhs_type);
+    const bool lhs_pointer =
+        classify_type(lhs_pointer_type) == TypeClass::Pointer;
+    const bool rhs_pointer =
+        classify_type(rhs_pointer_type) == TypeClass::Pointer;
+    const bool lhs_integral = is_integral_value_type(lhs_type);
+    const bool rhs_integral = is_integral_value_type(rhs_type);
+
+    std::int64_t lhs_stride = 0;
+    std::int64_t rhs_stride = 0;
+    if (lhs_pointer &&
+        !pointer_arithmetic_stride(lhs_pointer_type, expression->location,
+                                   lhs_stride)) {
+        return false;
+    }
+    if (rhs_pointer &&
+        !pointer_arithmetic_stride(rhs_pointer_type, expression->location,
+                                   rhs_stride)) {
+        return false;
+    }
+
+    // The checker selects the result type: a pointer for p +/- n, long for
+    // p - q. Guard the hand-built shapes before emitting anything.
+    const bool pointer_result =
+        !expression->type || expression->type->kind == TypeKind::Pointer;
+    if (op == "+") {
+        if (!((lhs_pointer && rhs_integral && !rhs_pointer) ||
+              (rhs_pointer && lhs_integral && !lhs_pointer)) ||
+            !pointer_result) {
+            return fail(expression->location,
+                        "operator '+' with a pointer operand requires one "
+                        "object pointer and one integral offset");
+        }
+    } else if (op == "-") {
+        const bool pointer_minus_integral =
+            lhs_pointer && rhs_integral && !rhs_pointer && pointer_result;
+        const bool pointer_difference =
+            lhs_pointer && rhs_pointer && expression->type &&
+            expression->type->kind == TypeKind::Long &&
+            !expression->type->is_unsigned;
+        if (!pointer_minus_integral && !pointer_difference) {
+            return fail(expression->location,
+                        "operator '-' with a pointer operand requires a "
+                        "pointer minus an integral offset or two compatible "
+                        "object pointers");
+        }
+    } else {
+        return fail(expression->location,
+                    "operator '" + op +
+                        "' is not a pointer arithmetic operator");
+    }
+
+    // Lower operands in source order. A plain array operand decays to its
+    // element pointer first, exactly like the checker's value conversion.
+    auto lower_operand = [&](const ExprPtr& operand,
+                             const TypePtr& pointer_type) -> bool {
+        if (operand->type && operand->type->kind == TypeKind::Array &&
+            operand->type->element) {
+            return emit_array_decay(operand, pointer_type, operand->location);
+        }
+        return lower_expression(operand);
+    };
+    if (!lower_operand(expression->lhs, lhs_pointer_type)) return false;
+    if (!lower_operand(expression->rhs, rhs_pointer_type)) return false;
+
+    const std::uint64_t result_type_id = value_type_id(expression->type);
+    if (failed_) return false;
+    emit(op == "+" ? rcif::Opcode::Add : rcif::Opcode::Sub, result_type_id);
+    return !failed_;
+}
+
+bool Lowerer::lower_pointer_relational(const ExprPtr& expression) {
+    if (!expression->lhs || !expression->rhs) {
+        return fail(expression->location,
+                    "pointer relational comparison is missing an operand");
+    }
+    const TypePtr lhs_type = expression->lhs->type;
+    const TypePtr rhs_type = expression->rhs->type;
+    const TypePtr lhs_pointer_type = decayed_array_pointer_type(lhs_type);
+    const TypePtr rhs_pointer_type = decayed_array_pointer_type(rhs_type);
+    if (classify_type(lhs_pointer_type) != TypeClass::Pointer ||
+        classify_type(rhs_pointer_type) != TypeClass::Pointer) {
+        return fail(expression->location,
+                    "pointer relational comparison requires two object "
+                    "pointer operands");
+    }
+    if (!expression->type || expression->type->kind != TypeKind::Bool) {
+        return fail(expression->location,
+                    "pointer relational comparison result is expected to be "
+                    "bool in this pass");
+    }
+    // Lower operands in source order, decaying plain arrays to pointers.
+    uint64_t opcode = 0;
+    if (expression->op == "<") opcode = static_cast<uint64_t>(rcif::Opcode::Lt);
+    else if (expression->op == "<=") opcode = static_cast<uint64_t>(rcif::Opcode::Le);
+    else if (expression->op == ">") opcode = static_cast<uint64_t>(rcif::Opcode::Gt);
+    else if (expression->op == ">=") opcode = static_cast<uint64_t>(rcif::Opcode::Ge);
+    else {
+        return fail(expression->location,
+                    "operator '" + expression->op +
+                        "' is not a pointer relational operator");
+    }
+    auto lower_operand = [&](const ExprPtr& operand,
+                             const TypePtr& pointer_type) -> bool {
+        if (operand->type && operand->type->kind == TypeKind::Array &&
+            operand->type->element) {
+            return emit_array_decay(operand, pointer_type, operand->location);
+        }
+        return lower_expression(operand);
+    };
+    if (!lower_operand(expression->lhs, lhs_pointer_type)) return false;
+    if (!lower_operand(expression->rhs, rhs_pointer_type)) return false;
+    emit(static_cast<rcif::Opcode>(opcode),
          intern_scalar_type(makeScalar(TypeKind::Bool)));
     return !failed_;
 }
@@ -14395,12 +14581,15 @@ bool Lowerer::lower_compound_assignment(const ExprPtr& expression,
                     "expression");
     }
     const TypePtr& target_type = expression->lhs->type;
-    if (!target_type || !is_numeric_operand_type(target_type)) {
+    const bool pointer_target =
+        target_type && target_type->kind == TypeKind::Pointer;
+    if (!target_type ||
+        (!is_numeric_operand_type(target_type) && !pointer_target)) {
         return fail(expression->lhs->location,
                     "compound assignment target has type " +
                         describe_type(target_type) +
-                        "; the checker only permits a numeric target, and "
-                        "pointer arithmetic is not part of M0");
+                        "; the checker only permits a numeric or object "
+                        "pointer target");
     }
     if (target_type->is_const) {
         return fail(expression->lhs->location,
@@ -14427,6 +14616,54 @@ bool Lowerer::lower_compound_assignment(const ExprPtr& expression,
         return fail(expression->location,
                     "compound assignment operator '" + op_text +
                         "' is not supported by the M0 RCIF lowering pass");
+    }
+
+    // RC-EXP-04: pointer compound assignment (`p += n` / `p -= n`). The
+    // offset is evaluated first, the pointer lvalue address chain exactly once,
+    // and the element step is the physical pointee stride selected by the
+    // pointer type. The stored pointer value is the assignment result.
+    if (pointer_target) {
+        if (op != "+" && op != "-") {
+            return fail(expression->location,
+                        "pointer compound assignment supports only += and -=");
+        }
+        std::int64_t stride = 0;
+        if (!pointer_arithmetic_stride(target_type, expression->lhs->location,
+                                       stride)) {
+            return false;
+        }
+        TypePtr offset_type = expression->rhs->type;
+        if (!offset_type || !is_integral_value_type(offset_type)) {
+            return fail(expression->rhs->location,
+                        "pointer compound assignment requires an integral "
+                        "offset");
+        }
+        const std::uint64_t rhs_slot = local_count_;
+        ++local_count_;
+        if (!lower_expression(expression->rhs)) return false;
+        if (!emit_temp_store(rhs_slot, offset_type)) return false;
+
+        std::uint64_t address_slot = local_count_;
+        ++local_count_;
+        if (!emit_lvalue_address(expression->lhs)) return false;
+        const TypePtr address_type = makePointer(target_type);
+        if (!emit_temp_store(address_slot, address_type)) return false;
+        const std::uint64_t target_type_id = value_type_id(target_type);
+        if (failed_) return false;
+
+        if (!emit_temp_load(address_slot, address_type)) return false;
+        emit(rcif::Opcode::Load, target_type_id);
+        if (!emit_temp_load(rhs_slot, offset_type)) return false;
+        emit(op == "+" ? rcif::Opcode::Add : rcif::Opcode::Sub,
+             target_type_id);
+        if (failed_) return false;
+        if (!emit_temp_load(address_slot, address_type)) return false;
+        emit(rcif::Opcode::Store, 0);
+        if (failed_) return false;
+        if (!value_used) return true;
+        if (!emit_temp_load(address_slot, address_type)) return false;
+        emit(rcif::Opcode::Load, target_type_id);
+        return !failed_;
     }
 
     TypePtr rhs_type = expression->rhs->type;
@@ -14518,16 +14755,63 @@ bool Lowerer::lower_incdec(const ExprPtr& expression, bool value_used) {
                         expression->op + "'");
     }
     const TypePtr& target_type = expression->lhs->type;
-    if (!target_type || !is_numeric_operand_type(target_type)) {
+    const bool pointer_target =
+        target_type && target_type->kind == TypeKind::Pointer;
+    if (!target_type ||
+        (!is_numeric_operand_type(target_type) && !pointer_target)) {
         return fail(expression->lhs->location,
                     "increment/decrement operand has type " +
                         describe_type(target_type) +
-                        "; the checker only permits a numeric lvalue, and "
-                        "pointer arithmetic is not part of M0");
+                        "; the checker only permits a numeric or object "
+                        "pointer lvalue");
     }
     if (target_type->is_const) {
         return fail(expression->lhs->location,
                     "increment/decrement of a const object is not supported");
+    }
+    // RC-EXP-04: pointer ++/-- moves by one physical element. The address is
+    // evaluated once and preserved; the old pointer value is the postfix
+    // result and the stored pointer value is the prefix result.
+    if (pointer_target) {
+        std::int64_t stride = 0;
+        if (!pointer_arithmetic_stride(target_type, expression->lhs->location,
+                                       stride)) {
+            return false;
+        }
+        std::uint64_t address_slot = local_count_;
+        ++local_count_;
+        if (!emit_lvalue_address(expression->lhs)) return false;
+        const TypePtr address_type = makePointer(target_type);
+        if (!emit_temp_store(address_slot, address_type)) return false;
+        const std::uint64_t target_type_id = value_type_id(target_type);
+        if (failed_) return false;
+
+        std::uint64_t old_slot = 0;
+        const bool need_old = !expression->prefix && value_used;
+        if (need_old) {
+            old_slot = local_count_;
+            ++local_count_;
+            if (!emit_temp_load(address_slot, address_type)) return false;
+            emit(rcif::Opcode::Load, target_type_id);
+            if (!emit_temp_store(old_slot, target_type)) return false;
+        }
+        if (!emit_temp_load(address_slot, address_type)) return false;
+        emit(rcif::Opcode::Load, target_type_id);
+        if (!emit_numeric_one(makeScalar(TypeKind::Long),
+                              expression->location)) {
+            return false;
+        }
+        emit(expression->op == "++" ? rcif::Opcode::Add : rcif::Opcode::Sub,
+             target_type_id);
+        if (failed_) return false;
+        if (!emit_temp_load(address_slot, address_type)) return false;
+        emit(rcif::Opcode::Store, 0);
+        if (failed_) return false;
+        if (!value_used) return true;
+        if (need_old) return emit_temp_load(old_slot, target_type);
+        if (!emit_temp_load(address_slot, address_type)) return false;
+        emit(rcif::Opcode::Load, target_type_id);
+        return !failed_;
     }
     const TypePtr common = common_scalar_type(target_type, target_type);
     if (!common) {
