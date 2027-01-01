@@ -82,7 +82,7 @@ M0 范围、命令和限制见 MVP.md
   RunCodeCLI run-jit-rcs（RCS1 loader + D37 JIT stage 2C；完整 M0 正例集可执行）
   RunCodeCLI check / run / load-rcs / verify-rcs / run-rcs / run-jit-rcs
   M0 类型检查与 AST 解释执行
-  M1A class/object 前端与 AST 解释执行；M1B class 后端 parity；M1C 继承/virtual 前端+AST 解释器；M1D-A 非虚继承后端；M1D-B1 virtual dispatch 后端；M1D-B2a class heap new/delete；M1D-B2b 非 class new/new T[n]/统一 delete、class-object globals by value、fixed class arrays、heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、global class copy init、class-by-value params/returns、class move construction
+  M1A class/object 前端与 AST 解释执行；M1B class 后端 parity；M1C 继承/virtual 前端+AST 解释器；M1D-A 非虚继承后端；M1D-B1 virtual dispatch 后端；M1D-B2a class heap new/delete；M1D-B2b 非 class new/new T[n]/统一 delete、class-object globals by value、fixed class arrays、heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init
   M0 测试（456 回归 / 317 conformance；class 拒绝负例已退役至 M1A）
   M1A 测试（86 回归 / 50 conformance；见 M1.md）
   M1B class 后端 parity 测试（656 checks；interpreter/RCIF/D37/RCS1/VM/JIT/AOT）
@@ -101,6 +101,7 @@ M0 范围、命令和限制见 MVP.md
   M1D-B2b global class copy init 测试（443 checks；C g = h/C g(h)、source order、teardown）
   M1D-B2b class-by-value params/returns 测试（700 checks；copy ctor、param/return 生命周期、methods/virtual）
   M1D-B2b class move construction 测试（420 checks；C(C&&)、default move、rvalue selection、return local move）
+  M1D-B2b class rvalue method calls / global temp init 测试（466 checks；f().m()、virtual、return-temp global init）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
   RCIF1 lowering 测试（3925 项断言；M0 正例 fixture 161/161 可 emit-rcif）
   D37 后端测试（619 项断言；D17 当前全部发射 opcode 已映射）
