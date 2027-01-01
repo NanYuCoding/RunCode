@@ -659,10 +659,10 @@ int run_unit_cases() {
         // array copy initialization stays rejected (there is no whole-array
         // value/copy ABI).
         {"m1c_class_array_still_rejected",
-         "class C { int x; } int main() { C[2] a = { }; return 0; }",
+         "class C { int x; } int main() { C[2] a = { {} }; return 0; }",
          false, 0, "E_SEMA_CLASS_INIT"},
         {"m1c_class_global_array_still_rejected",
-         "class C { int x; } C[2] g = { }; int main() { return 0; }",
+         "class C { int x; } C[2] g = { {} }; int main() { return 0; }",
          false, 0, "E_SEMA_CLASS_INIT"},
     };
 

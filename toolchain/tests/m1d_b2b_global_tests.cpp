@@ -647,7 +647,7 @@ int main(int argc, char** argv) {
          R"RC(class C { int x; } C g = { }; int main() { return 0; })RC",
          "E_SEMA_CLASS_INIT"},
         {"m1dbg_class_global_array_rejected",
-         R"RC(class C { int x; } C[2] g = { }; int main() { return 0; })RC",
+         R"RC(class C { int x; } C[2] g = { {} }; int main() { return 0; })RC",
          "E_SEMA_CLASS_INIT"},
         {"m1dbg_class_parameter_by_value_rejected",
          R"RC(class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; })RC",
@@ -664,7 +664,7 @@ int main(int argc, char** argv) {
          R"RC(class B { int x; } class D : public B { int y; } int main() { D d; B b = d; return 0; })RC",
          "E_SEMA_CLASS_INIT"},
         {"m1dbg_class_local_array_rejected",
-         R"RC(class C { int x; } int main() { C[2] a = { }; return 0; })RC",
+         R"RC(class C { int x; } int main() { C[2] a = { {} }; return 0; })RC",
          "E_SEMA_CLASS_INIT"},
     };
     for (const CompileErrorCase& test : compile_errors) {

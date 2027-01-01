@@ -553,7 +553,7 @@ int run_unit_cases() {
         // whole class-array copy initialization, different-type/slicing copy
         // initialization and whole class-array assignment.
         {"class_array_copy_init_rejected",
-         "class C { int x; } int main() { C[2] a = { }; return 0; }", false, 0,
+         "class C { int x; } int main() { C[2] a = { {} }; return 0; }", false, 0,
          "E_SEMA_CLASS_INIT"},
         {"class_slicing_copy_init_rejected",
          "class B { int x; } class D : public B { int y; } "

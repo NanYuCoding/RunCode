@@ -1,0 +1,16 @@
+class C {
+    int id;
+    public {
+        C() : id(0) { }
+        C(int v) : id(v) { }
+        C(const C& o) : id(o.id + 10) { }
+        ~C() { print(100 + id); }
+    }
+}
+int main() {
+    C a(1);
+    C b(2);
+    C[3] arr = { [2] = a, [0] = b };
+    if (arr[0].id + arr[2].id != 23) { return 1; }
+    return 0;
+}

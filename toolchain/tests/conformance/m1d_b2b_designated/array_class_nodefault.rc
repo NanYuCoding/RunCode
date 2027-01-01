@@ -1,0 +1,18 @@
+int copies;
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 10) { copies = copies + 1; }
+        int get() const { return x; }
+    }
+}
+int main() {
+    copies = 0;
+    C a(1);
+    C b(2);
+    C[3] arr = { [2] = a, [0] = b, [1] = a };
+    if (copies != 3) { return 1; }
+    if (arr[0].get() != 12 || arr[1].get() != 11 || arr[2].get() != 11) { return 2; }
+    return 0;
+}

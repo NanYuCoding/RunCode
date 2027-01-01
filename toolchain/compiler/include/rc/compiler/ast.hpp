@@ -204,6 +204,24 @@ enum class ExprKind {
     Delete,
 };
 
+struct Expr;
+
+// M1D-B3 aggregate initializer designator (`{ .field = value }` /
+// `{ [index] = value }`). One entry is stored per initializer-list element,
+// aligned with Expr::args. The checker fills target_index (the field/element
+// index selected by positional progression or the explicit designator) and,
+// for an index designator, index_value after constant evaluation.
+struct InitDesignator {
+    enum class Kind { Positional, Field, Index };
+    Kind kind = Kind::Positional;
+    std::string field;
+    std::shared_ptr<Expr> index;
+    int64_t index_value = 0;
+    bool index_resolved = false;
+    int64_t target_index = -1;
+    SourceLocation location;
+};
+
 struct Expr {
     ExprKind kind = ExprKind::IntLiteral;
     SourceLocation location;
@@ -240,6 +258,8 @@ struct Expr {
     std::shared_ptr<Expr> rhs;
     std::shared_ptr<Expr> third;
     std::vector<std::shared_ptr<Expr>> args;
+    // InitList only: one designator per element of args, in source order.
+    std::vector<InitDesignator> designators;
     TypePtr target_type;
     // M1D-B2b: `new T[n]` stores its element-count expression here and marks
     // is_array_new; the element type is target_type.

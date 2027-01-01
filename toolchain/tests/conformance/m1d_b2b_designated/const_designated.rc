@@ -1,0 +1,12 @@
+struct P { int x; int y; }
+const int[3] gc = { [2] = 9, [0] = 1 };
+const P gp = { .y = 6, .x = 4 };
+int main() {
+    const int[3] lc = { [1] = 5 };
+    const P lp = { .y = 8 };
+    if (gc[0] != 1 || gc[1] != 0 || gc[2] != 9) { return 1; }
+    if (gp.x != 4 || gp.y != 6) { return 2; }
+    if (lc[0] != 0 || lc[1] != 5 || lc[2] != 0) { return 3; }
+    if (lp.x != 0 || lp.y != 8) { return 4; }
+    return 0;
+}

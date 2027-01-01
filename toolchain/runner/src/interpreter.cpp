@@ -8,6 +8,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace rc {
@@ -77,6 +78,19 @@ struct LValue {
 bool is_class_object_array_type(const TypePtr& type) {
     return type && type->kind == TypeKind::Array && type->element &&
            type->element->kind == TypeKind::Class;
+}
+
+// M1D-B3: the field/element index selected by initializer element i. The
+// checker fills InitDesignator::target_index for positional and designated
+// elements alike; hand-built Programs without designator metadata keep the
+// historical positional interpretation.
+int64_t initializer_target_index(const ExprPtr& init, std::size_t i) {
+    if (init && init->kind == ExprKind::InitList &&
+        i < init->designators.size() &&
+        init->designators[i].target_index >= 0) {
+        return init->designators[i].target_index;
+    }
+    return static_cast<int64_t>(i);
 }
 
 // M15: canonical object address for pointer equality. The interpreter stores
@@ -609,6 +623,12 @@ struct Interpreter::Impl {
     void construct_class_array_element_value(
         const std::shared_ptr<Cell>& target, const Field& field,
         const ExprPtr& source);
+    // M1D-B3: copy/move-construct one element of a direct class-array variable
+    // (local or module-scope) from a supplied aggregate-list value. The
+    // checker records the selected special member on the expression.
+    void construct_class_array_variable_element_value(
+        const std::shared_ptr<Cell>& target, const TypePtr& element_type,
+        const ExprPtr& source);
     // In-place struct/array initialization used by struct locals, globals,
     // aggregate initializers, class fields and struct parameters. The target
     // cell already holds a default_value of `type` (zero scalar fields, class
@@ -640,6 +660,11 @@ struct Interpreter::Impl {
     std::shared_ptr<Cell> construct_class_array_element(
         TypePtr element_type, const FunctionDeclPtr& selected_ctor,
         bool register_destructor);
+    // M1D-B3: build the value of a direct local class-array variable declaration
+    // (default construction, or supplied aggregate elements and omitted
+    // default construction). Kept out of eval_statement so that function's
+    // stack frame does not grow with aggregate-initializer temporaries.
+    Value construct_class_array_local_value(const VariableDeclPtr& variable);
     // M1D-B2a heap new/delete.
     bool class_has_virtual_destructor(const std::string& class_name) const;
     Value eval_new(const ExprPtr& expr);
@@ -1110,17 +1135,38 @@ Value Interpreter::Impl::init_value(TypePtr type, const ExprPtr& init) {
             array_type = nominal_array_base(type);
         }
         if (array_type && array_type->kind == TypeKind::Array) {
-            for (std::size_t i = 0; i < init->args.size() && i < value.array->elements.size(); ++i) {
-                value.array->elements[i] =
+            for (std::size_t i = 0; i < init->args.size(); ++i) {
+                const int64_t target = initializer_target_index(init, i);
+                if (target < 0 ||
+                    static_cast<std::size_t>(target) >=
+                        value.array->elements.size()) {
+                    fail("E_RUNTIME_INIT",
+                         "initializer target is out of range for array");
+                }
+                value.array->elements[static_cast<std::size_t>(target)] =
                     make_cell(init_value(array_type->element, init->args[i]));
             }
             return value;
         }
         if (type->kind == TypeKind::Struct) {
-            for (std::size_t i = 0; i < init->args.size() && i < value.fields.size(); ++i) {
-                auto it = structs_.find(type->name);
-                if (it == structs_.end()) break;
-                value.fields[i] = make_cell(init_value(it->second->fields[i].type, init->args[i]));
+            auto it = structs_.find(type->name);
+            if (it == structs_.end()) {
+                fail("E_RUNTIME_CONSTRUCT",
+                     "unknown struct type '" + type->name + "'");
+            }
+            for (std::size_t i = 0; i < init->args.size(); ++i) {
+                const int64_t target = initializer_target_index(init, i);
+                if (target < 0 ||
+                    static_cast<std::size_t>(target) >= value.fields.size()) {
+                    fail("E_RUNTIME_INIT",
+                         "initializer target is out of range for struct '" +
+                             type->name + "'");
+                }
+                value.fields[static_cast<std::size_t>(target)] = make_cell(
+                    init_value(it->second->fields[static_cast<std::size_t>(
+                                   target)]
+                                   .type,
+                               init->args[i]));
             }
             return value;
         }
@@ -1865,6 +1911,50 @@ void Interpreter::Impl::construct_class_array_element_value(
                      field_source_const, moving);
 }
 
+void Interpreter::Impl::construct_class_array_variable_element_value(
+    const std::shared_ptr<Cell>& target, const TypePtr& element_type,
+    const ExprPtr& source) {
+    if (!element_type || element_type->kind != TypeKind::Class) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "class array element has no class type");
+    }
+    if (!source) {
+        default_construct_cell_value(target, element_type);
+        return;
+    }
+    bool source_const = false;
+    bool source_rvalue = false;
+    struct_source_annotations(source, &source_const, &source_rvalue);
+    const bool element_source_const = source_const || element_type->is_const;
+    const bool moving = source_rvalue && !element_source_const;
+    Value source_value;
+    std::shared_ptr<Cell> source_cell;
+    if (is_lvalue_expr(source)) {
+        LValue lvalue = eval_lvalue(source);
+        source_cell = lvalue.cell;
+        if (!source_cell) {
+            fail("E_RUNTIME_CONSTRUCT",
+                 "class array element initializer source has no storage");
+        }
+        source_value = read_cell(source_cell);
+    } else {
+        source_value = eval(source);
+        source_cell = make_cell(source_value);
+    }
+    const FunctionDeclPtr& selected = source->class_copy_ctor;
+    if (selected) {
+        Value this_value = make_pointer_to(
+            makePointer(makeClassType(element_type->name)), target);
+        auto this_cell = make_cell(this_value);
+        std::vector<Value> args(1, source_value);
+        std::vector<std::shared_ptr<Cell>> arg_cells(1, source_cell);
+        call_user_function(selected, args, arg_cells, this_cell);
+        return;
+    }
+    copy_class_value(source_value, target->value, element_type, true,
+                     element_source_const, moving);
+}
+
 void Interpreter::Impl::init_class_array_field_into_cell(
     const std::shared_ptr<Cell>& cell, const Field& field,
     const ExprPtr& init) {
@@ -1889,18 +1979,37 @@ void Interpreter::Impl::init_class_array_field_into_cell(
              "class array field '" + field.name +
                  "' must be initialized with an initializer list");
     }
-    if (init->args.size() > elements.size()) {
-        fail("E_RUNTIME_INIT",
-             "too many elements in initializer for class array field '" +
-                 field.name + "'");
+    std::vector<bool> supplied(elements.size(), false);
+    std::vector<std::size_t> arg_targets(init->args.size(), 0);
+    for (std::size_t i = 0; i < init->args.size(); ++i) {
+        const int64_t target = initializer_target_index(init, i);
+        if (target < 0 ||
+            static_cast<std::size_t>(target) >= elements.size()) {
+            fail("E_RUNTIME_INIT",
+                 "initializer target is out of range for class array field '" +
+                     field.name + "'");
+        }
+        arg_targets[i] = static_cast<std::size_t>(target);
+        supplied[arg_targets[i]] = true;
+    }
+    // Supplied elements construct in source order; omitted elements
+    // default-construct in index order.
+    std::vector<std::pair<std::size_t, ExprPtr>> element_order;
+    element_order.reserve(elements.size());
+    for (std::size_t i = 0; i < init->args.size(); ++i) {
+        element_order.emplace_back(arg_targets[i], init->args[i]);
     }
     for (std::size_t i = 0; i < elements.size(); ++i) {
-        const ExprPtr& arg = i < init->args.size() ? init->args[i] : nullptr;
+        if (!supplied[i]) element_order.emplace_back(i, nullptr);
+    }
+    for (const auto& order_item : element_order) {
+        const std::size_t index = order_item.first;
+        const ExprPtr& arg = order_item.second;
         if (arg &&
             !(arg->kind == ExprKind::NullLiteral && arg->null_value)) {
-            construct_class_array_element_value(elements[i], field, arg);
+            construct_class_array_element_value(elements[index], field, arg);
         } else {
-            default_construct_cell_value(elements[i], field.type->element);
+            default_construct_cell_value(elements[index], field.type->element);
         }
     }
 }
@@ -2032,10 +2141,33 @@ void Interpreter::Impl::init_struct_into_cell(const std::shared_ptr<Cell>& cell,
         return;
     }
     if (init->kind == ExprKind::InitList) {
+        std::vector<bool> supplied(fields.size(), false);
+        std::vector<std::size_t> arg_targets(init->args.size(), 0);
+        for (std::size_t i = 0; i < init->args.size(); ++i) {
+            const int64_t target = initializer_target_index(init, i);
+            if (target < 0 ||
+                target >= static_cast<int64_t>(fields.size())) {
+                fail("E_RUNTIME_INIT",
+                     "initializer target is out of range for struct '" +
+                         type->name + "'");
+            }
+            arg_targets[i] = static_cast<std::size_t>(target);
+            supplied[arg_targets[i]] = true;
+        }
+        // Supplied field expressions evaluate in source order; omitted fields
+        // default-construct in declaration order.
+        std::vector<std::pair<std::size_t, ExprPtr>> field_order;
+        field_order.reserve(fields.size());
+        for (std::size_t i = 0; i < init->args.size(); ++i) {
+            field_order.emplace_back(arg_targets[i], init->args[i]);
+        }
         for (std::size_t i = 0; i < fields.size(); ++i) {
+            if (!supplied[i]) field_order.emplace_back(i, nullptr);
+        }
+        for (const auto& order_item : field_order) {
+            const std::size_t i = order_item.first;
             const Field& field = fields[i];
-            const ExprPtr& arg =
-                i < init->args.size() ? init->args[i] : nullptr;
+            const ExprPtr& arg = order_item.second;
             const std::shared_ptr<Cell>& field_cell = cell->value.fields[i];
             if (field.type && field.type->kind == TypeKind::Class) {
                 if (arg) {
@@ -2111,9 +2243,34 @@ void Interpreter::Impl::init_array_into_cell(const std::shared_ptr<Cell>& cell,
              "or null");
     }
     const std::size_t count = cell->value.array->elements.size();
+    std::vector<bool> supplied(count, false);
+    std::vector<std::size_t> arg_targets(
+        has_init_list ? init->args.size() : 0, 0);
+    if (has_init_list) {
+        for (std::size_t i = 0; i < init->args.size(); ++i) {
+            const int64_t target = initializer_target_index(init, i);
+            if (target < 0 || static_cast<std::size_t>(target) >= count) {
+                fail("E_RUNTIME_INIT",
+                     "initializer target is out of range for array type '" +
+                         type->name + "'");
+            }
+            arg_targets[i] = static_cast<std::size_t>(target);
+            supplied[arg_targets[i]] = true;
+        }
+    }
+    std::vector<std::pair<std::size_t, ExprPtr>> element_order;
+    element_order.reserve(count);
+    if (has_init_list) {
+        for (std::size_t i = 0; i < init->args.size(); ++i) {
+            element_order.emplace_back(arg_targets[i], init->args[i]);
+        }
+    }
     for (std::size_t i = 0; i < count; ++i) {
-        const ExprPtr& arg =
-            has_init_list && i < init->args.size() ? init->args[i] : nullptr;
+        if (!supplied[i]) element_order.emplace_back(i, nullptr);
+    }
+    for (const auto& order_item : element_order) {
+        const std::size_t i = order_item.first;
+        const ExprPtr& arg = order_item.second;
         const std::shared_ptr<Cell>& element = cell->value.array->elements[i];
         if (arg) {
             if (type->element->kind == TypeKind::Struct) {
@@ -2890,6 +3047,91 @@ std::shared_ptr<Cell> Interpreter::Impl::construct_class_object(
         destruction_scopes_.back().push_back(std::move(entry));
     }
     return object_cell;
+}
+
+Value Interpreter::Impl::construct_class_array_local_value(
+    const VariableDeclPtr& variable) {
+    if (!variable || !variable->type ||
+        variable->type->kind != TypeKind::Array || !variable->type->element ||
+        variable->type->element->kind != TypeKind::Class) {
+        fail("E_RUNTIME_INIT",
+             "class array declaration has no class array type");
+    }
+    if (variable->has_ctor_init) {
+        fail("E_RUNTIME_INIT",
+             "class arrays do not take constructor arguments");
+    }
+    if (variable->init && variable->init->kind != ExprKind::InitList) {
+        fail("E_RUNTIME_INIT",
+             "class arrays must be initialized with an aggregate "
+             "initializer list");
+    }
+    // Supplied elements construct in source order; omitted elements
+    // default-construct in index order. Destructor entries are registered
+    // afterwards in index order so scope exit destroys the array in reverse
+    // index order (matching the lowered program).
+    Value value = default_value(variable->type);
+    if (value.kind == ValueKind::Array && value.array) {
+        const TypePtr& element_type = variable->type->element;
+        if (variable->init) {
+            std::vector<bool> supplied(value.array->elements.size(), false);
+            std::vector<std::size_t> arg_targets(
+                variable->init->args.size(), 0);
+            for (std::size_t i = 0; i < variable->init->args.size(); ++i) {
+                const int64_t target =
+                    initializer_target_index(variable->init, i);
+                if (target < 0 ||
+                    static_cast<std::size_t>(target) >=
+                        value.array->elements.size()) {
+                    fail("E_RUNTIME_INIT",
+                         "initializer target is out of range for class array '" +
+                             variable->name + "'");
+                }
+                arg_targets[i] = static_cast<std::size_t>(target);
+                supplied[arg_targets[i]] = true;
+            }
+            for (std::size_t i = 0; i < variable->init->args.size(); ++i) {
+                const ExprPtr& arg = variable->init->args[i];
+                const std::size_t target = arg_targets[i];
+                if (arg &&
+                    !(arg->kind == ExprKind::NullLiteral &&
+                      arg->null_value)) {
+                    auto element_cell = make_cell(default_value(element_type));
+                    construct_class_array_variable_element_value(
+                        element_cell, element_type, arg);
+                    value.array->elements[target] = element_cell;
+                } else {
+                    value.array->elements[target] =
+                        construct_class_array_element(
+                            element_type, variable->constructor, false);
+                }
+            }
+            for (std::size_t i = 0; i < value.array->elements.size(); ++i) {
+                if (supplied[i]) continue;
+                value.array->elements[i] = construct_class_array_element(
+                    element_type, variable->constructor, false);
+            }
+            if (class_needs_destruction(element_type->name)) {
+                if (destruction_scopes_.empty()) {
+                    fail("E_RUNTIME_SCOPE",
+                         "no active local scope for class array");
+                }
+                for (const std::shared_ptr<Cell>& element :
+                     value.array->elements) {
+                    DestructionEntry entry;
+                    entry.object = element;
+                    entry.class_name = element_type->name;
+                    destruction_scopes_.back().push_back(std::move(entry));
+                }
+            }
+        } else {
+            for (std::size_t i = 0; i < value.array->elements.size(); ++i) {
+                value.array->elements[i] = construct_class_array_element(
+                    element_type, variable->constructor, true);
+            }
+        }
+    }
+    return value;
 }
 
 std::shared_ptr<Cell> Interpreter::Impl::construct_class_array_element(
@@ -4598,22 +4840,7 @@ void Interpreter::Impl::eval_statement(const StmtPtr& stmt) {
         if (stmt->var->type && stmt->var->type->kind == TypeKind::Array &&
             stmt->var->type->element &&
             stmt->var->type->element->kind == TypeKind::Class) {
-            if (stmt->var->init || stmt->var->has_ctor_init) {
-                fail("E_RUNTIME_INIT",
-                     "class arrays cannot be copy-initialized with '=' or "
-                     "given constructor arguments");
-            }
-            // Construct every element in declaration (index) order. Each
-            // element registers its own destructor entry, so pop_scope's
-            // reverse walk destroys the array in reverse index order.
-            Value value = default_value(stmt->var->type);
-            if (value.kind == ValueKind::Array && value.array) {
-                const TypePtr& element_type = stmt->var->type->element;
-                for (std::size_t i = 0; i < value.array->elements.size(); ++i) {
-                    value.array->elements[i] = construct_class_array_element(
-                        element_type, stmt->var->constructor, true);
-                }
-            }
+            Value value = construct_class_array_local_value(stmt->var);
             declare_local(stmt->var->name, make_cell(std::move(value)));
             break;
         }
@@ -4936,13 +5163,19 @@ void Interpreter::Impl::initialize_globals() {
         if (variable->type && variable->type->kind == TypeKind::Array &&
             variable->type->element &&
             variable->type->element->kind == TypeKind::Class) {
-            // Module-scope class arrays: default-construct every element in
-            // index order at the declaration point and register each element
-            // with the module teardown list in construction order.
-            if (variable->init || variable->has_ctor_init) {
+            // Module-scope class arrays: supplied elements copy/move-construct
+            // in source order, omitted elements default-construct in index
+            // order, and every element joins the teardown list in index order
+            // (teardown itself walks the list in reverse).
+            if (variable->has_ctor_init) {
                 fail("E_RUNTIME_INIT",
-                     "class arrays cannot be copy-initialized with '=' or "
-                     "given constructor arguments");
+                     "class arrays do not take constructor arguments");
+            }
+            if (variable->init &&
+                variable->init->kind != ExprKind::InitList) {
+                fail("E_RUNTIME_INIT",
+                     "class arrays must be initialized with an aggregate "
+                     "initializer list");
             }
             auto global_it = globals_.find(variable->name);
             if (global_it != globals_.end() && global_it->second &&
@@ -4952,12 +5185,61 @@ void Interpreter::Impl::initialize_globals() {
                 const TypePtr& element_type = variable->type->element;
                 const bool destroyable =
                     class_needs_destruction(element_type->name);
-                for (std::size_t i = 0; i < value.array->elements.size(); ++i) {
-                    std::shared_ptr<Cell> element =
-                        construct_class_array_element(
+                if (variable->init) {
+                    std::vector<bool> supplied(value.array->elements.size(),
+                                               false);
+                    std::vector<std::size_t> arg_targets(
+                        variable->init->args.size(), 0);
+                    for (std::size_t i = 0;
+                         i < variable->init->args.size(); ++i) {
+                        const int64_t target = initializer_target_index(
+                            variable->init, i);
+                        if (target < 0 ||
+                            static_cast<std::size_t>(target) >=
+                                value.array->elements.size()) {
+                            fail("E_RUNTIME_INIT",
+                                 "initializer target is out of range for "
+                                 "global class array '" + variable->name +
+                                     "'");
+                        }
+                        arg_targets[i] = static_cast<std::size_t>(target);
+                        supplied[arg_targets[i]] = true;
+                    }
+                    for (std::size_t i = 0;
+                         i < variable->init->args.size(); ++i) {
+                        const ExprPtr& arg = variable->init->args[i];
+                        const std::size_t target = arg_targets[i];
+                        if (arg &&
+                            !(arg->kind == ExprKind::NullLiteral &&
+                              arg->null_value)) {
+                            auto element_cell =
+                                make_cell(default_value(element_type));
+                            construct_class_array_variable_element_value(
+                                element_cell, element_type, arg);
+                            value.array->elements[target] = element_cell;
+                        } else {
+                            value.array->elements[target] =
+                                construct_class_array_element(
+                                    element_type, variable->constructor,
+                                    false);
+                        }
+                    }
+                    for (std::size_t i = 0;
+                         i < value.array->elements.size(); ++i) {
+                        if (supplied[i]) continue;
+                        value.array->elements[i] = construct_class_array_element(
                             element_type, variable->constructor, false);
-                    value.array->elements[i] = element;
-                    if (destroyable) {
+                    }
+                } else {
+                    for (std::size_t i = 0;
+                         i < value.array->elements.size(); ++i) {
+                        value.array->elements[i] = construct_class_array_element(
+                            element_type, variable->constructor, false);
+                    }
+                }
+                if (destroyable) {
+                    for (const std::shared_ptr<Cell>& element :
+                         value.array->elements) {
                         DestructionEntry entry;
                         entry.object = element;
                         entry.class_name = element_type->name;

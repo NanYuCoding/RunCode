@@ -1,0 +1,36 @@
+int defs;
+int copies;
+int moves;
+class C {
+    int x;
+    public {
+        C() : x(1) { defs = defs + 1; }
+        C(int v) : x(v) { defs = defs + 1; }
+        C(const C& o) : x(o.x + 10) { copies = copies + 1; }
+        C(C&& o) : x(o.x + 100) { o.x = -1; moves = moves + 1; }
+        int get() const { return x; }
+    }
+}
+C makeC() {
+    C c(7);
+    return c;
+}
+int main() {
+    defs = 0;
+    copies = 0;
+    moves = 0;
+    C a(1);
+    C b(2);
+    C[3] arr = { [2] = a, [0] = b };
+    if (defs != 3 || copies != 2 || moves != 0) { return 1; }
+    if (arr[0].get() != 12 || arr[1].get() != 1 || arr[2].get() != 11) { return 2; }
+    C[2] mv = { [0] = makeC() };
+    if (defs != 5 || copies != 2 || moves < 2) { return 3; }
+    if (mv[0].get() < 107 || mv[1].get() != 1) { return 4; }
+    C[2] pre = { a, [1] = b };
+    if (pre[0].get() != 11 || pre[1].get() != 12) { return 5; }
+    C[2] empty = { };
+    if (empty[0].get() != 1 || empty[1].get() != 1) { return 6; }
+    if (defs != 7) { return 7; }
+    return 0;
+}

@@ -1,0 +1,11 @@
+struct Inner { int a; int b; }
+struct Outer { Inner i; int[3] arr; int tail; }
+int main() {
+    Outer o = { .arr = { [2] = 7, [0] = 5 }, .i = { .b = 4, .a = 3 }, .tail = 9 };
+    if (o.i.a != 3 || o.i.b != 4 || o.arr[0] != 5 || o.arr[1] != 0 || o.arr[2] != 7 || o.tail != 9) { return 1; }
+    Outer p = { { .a = 8 }, .tail = 2 };
+    if (p.i.a != 8 || p.i.b != 0 || p.arr[0] != 0 || p.arr[1] != 0 || p.arr[2] != 0 || p.tail != 2) { return 2; }
+    Outer q = { { 1, 2 }, { 3, 4, 5 }, 6 };
+    if (q.i.a != 1 || q.i.b != 2 || q.arr[0] != 3 || q.arr[2] != 5 || q.tail != 6) { return 3; }
+    return 0;
+}

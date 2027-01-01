@@ -1,0 +1,2 @@
+class C { int x; public { C(int v) : x(v) { } } }
+int main() { C a(1); C[2] arr = { [0] = a }; return 0; }

@@ -1,0 +1,17 @@
+int copies;
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 10) { copies = copies + 1; }
+        int get() const { return x; }
+    }
+}
+C g1(1);
+C g2(2);
+C[3] ga = { [2] = g2, [0] = g1, [1] = g1 };
+int main() {
+    if (ga[0].get() != 11 || ga[1].get() != 11 || ga[2].get() != 12) { return 1; }
+    if (copies != 3) { return 2; }
+    return 0;
+}

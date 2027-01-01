@@ -1194,7 +1194,62 @@ ExprPtr Parser::parse_initializer() {
         list->location = location;
         if (!check(TokenKind::RBrace)) {
             while (true) {
-                list->args.push_back(parse_initializer());
+                InitDesignator designator;
+                designator.location = current().location;
+                ExprPtr value;
+                if (match(TokenKind::Dot)) {
+                    designator.kind = InitDesignator::Kind::Field;
+                    if (check(TokenKind::Dot) || check(TokenKind::LBracket)) {
+                        fail(current().location, "E_PARSE_DESIGNATOR_CHAIN",
+                             "chained designators are not supported; use one "
+                             "'.field = value' per initializer element");
+                    }
+                    const Token& field =
+                        expect(TokenKind::Identifier, "expected field name");
+                    designator.field = field.text;
+                    if (check(TokenKind::Dot) || check(TokenKind::LBracket)) {
+                        fail(current().location, "E_PARSE_DESIGNATOR_CHAIN",
+                             "chained designators are not supported; use one "
+                             "'.field = value' per initializer element");
+                    }
+                    if (check(TokenKind::Colon)) {
+                        fail(current().location, "E_PARSE_INIT_COLON",
+                             "designated initializers use '.field = value'; "
+                             "'name: value' is not supported");
+                    }
+                    expect(TokenKind::Assign,
+                           "expected '=' after field designator");
+                    value = parse_initializer();
+                } else if (match(TokenKind::LBracket)) {
+                    designator.kind = InitDesignator::Kind::Index;
+                    designator.index = parse_expression();
+                    expect(TokenKind::RBracket,
+                           "expected ']' after array designator");
+                    if (check(TokenKind::Dot) || check(TokenKind::LBracket)) {
+                        fail(current().location, "E_PARSE_DESIGNATOR_CHAIN",
+                             "chained designators are not supported; use one "
+                             "'[index] = value' per initializer element");
+                    }
+                    if (check(TokenKind::Colon)) {
+                        fail(current().location, "E_PARSE_INIT_COLON",
+                             "designated initializers use '[index] = value'; "
+                             "'name: value' is not supported");
+                    }
+                    expect(TokenKind::Assign,
+                           "expected '=' after array designator");
+                    value = parse_initializer();
+                } else {
+                    designator.kind = InitDesignator::Kind::Positional;
+                    value = parse_initializer();
+                    if (check(TokenKind::Colon)) {
+                        fail(current().location, "E_PARSE_INIT_COLON",
+                             "designated initializers use '.field = value' or "
+                             "'[index] = value'; 'name: value' is not "
+                             "supported");
+                    }
+                }
+                list->args.push_back(value);
+                list->designators.push_back(designator);
                 if (!match(TokenKind::Comma)) break;
                 if (check(TokenKind::RBrace)) break;
             }

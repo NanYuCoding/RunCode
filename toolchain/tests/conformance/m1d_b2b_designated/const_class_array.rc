@@ -1,0 +1,20 @@
+int copies;
+class C {
+    int x;
+    public {
+        C() : x(1) { }
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 10) { copies = copies + 1; }
+        int get() const { return x; }
+    }
+}
+C g1(1);
+C g2(2);
+const C[2] gc = { [1] = g2, [0] = g1 };
+int main() {
+    const C[2] lc = { [1] = g2, [0] = g1 };
+    if (gc[0].get() != 11 || gc[1].get() != 12) { return 1; }
+    if (lc[0].get() != 11 || lc[1].get() != 12) { return 2; }
+    if (copies != 4) { return 3; }
+    return 0;
+}

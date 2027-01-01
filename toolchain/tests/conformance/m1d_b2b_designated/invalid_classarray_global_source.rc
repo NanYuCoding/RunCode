@@ -1,0 +1,4 @@
+class C { int x; public { C() : x(1) { } C(int v) : x(v) { } C(const C& o) : x(o.x) { } } }
+C* gp;
+C[2] ga = { [0] = *gp };
+int main() { return 0; }

@@ -1,0 +1,23 @@
+struct P { int x; int y; int z; }
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { print(100 + v); }
+        C(const C& o) : x(o.x) { print(200 + o.x); }
+        int get() const { return x; }
+    }
+}
+struct S { C a; C b; }
+int f(int v) {
+    print(v);
+    return v;
+}
+int main() {
+    C c1(1);
+    C c2(2);
+    S s = { .b = c2, .a = c1 };
+    P p = { .z = f(3), .x = f(1), .y = f(2) };
+    int[3] arr = { [2] = f(6), [0] = f(4) };
+    if (s.a.get() + s.b.get() + p.x + p.y + p.z + arr[0] + arr[1] + arr[2] != 19) { return 1; }
+    return 0;
+}

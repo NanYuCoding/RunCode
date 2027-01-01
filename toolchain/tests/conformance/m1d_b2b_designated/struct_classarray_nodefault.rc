@@ -1,0 +1,21 @@
+int copies;
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 10) { copies = copies + 1; }
+        int get() const { return x; }
+    }
+}
+struct S { C a[2]; int y; }
+int main() {
+    copies = 0;
+    C c(3);
+    S s = { .a = { [1] = c, [0] = c }, .y = 5 };
+    if (s.a[0].get() != 13 || s.a[1].get() != 13 || s.y != 5) { return 1; }
+    if (copies != 2) { return 2; }
+    S t = { { c, c }, 6 };
+    if (t.a[0].get() != 13 || t.a[1].get() != 13 || t.y != 6) { return 3; }
+    if (copies != 4) { return 4; }
+    return 0;
+}

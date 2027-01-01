@@ -1,0 +1,32 @@
+int defs;
+int copies;
+int moves;
+class C {
+    int x;
+    public {
+        C() : x(1) { defs = defs + 1; }
+        C(int v) : x(v) { defs = defs + 1; }
+        C(const C& o) : x(o.x + 10) { copies = copies + 1; }
+        C(C&& o) : x(o.x + 100) { o.x = -1; moves = moves + 1; }
+        int get() const { return x; }
+    }
+}
+struct S { C a; C[2] arr; int y; }
+C makeC() {
+    C c(7);
+    return c;
+}
+C g(3);
+C[2] ga = { [1] = g, [0] = g };
+S gs = { .arr = { [1] = g }, .y = 4, .a = g };
+S[2] gsa = { [1] = { .a = g, .y = 8 } };
+C[2] gt = { [1] = makeC() };
+int main() {
+    if (g.get() != 3 || ga[0].get() != 13 || ga[1].get() != 13) { return 1; }
+    if (gs.a.get() != 13 || gs.arr[0].get() != 1 || gs.arr[1].get() != 13 || gs.y != 4) { return 2; }
+    if (gsa[0].a.get() != 1 || gsa[0].arr[0].get() != 1 || gsa[0].y != 0) { return 3; }
+    if (gsa[1].a.get() != 13 || gsa[1].arr[0].get() != 1 || gsa[1].y != 8) { return 4; }
+    if (gt[0].get() != 1 || gt[1].get() < 107) { return 5; }
+    if (defs != 9 || copies != 5 || moves != 2) { return 6; }
+    return 0;
+}

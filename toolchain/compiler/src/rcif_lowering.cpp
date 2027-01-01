@@ -245,6 +245,19 @@ bool same_signature_type(const TypePtr& a, const TypePtr& b) {
     }
 }
 
+// M1D-B3: the field/element index selected by initializer element i. The
+// checker fills InitDesignator::target_index for positional and designated
+// elements alike; hand-built Programs without designator metadata keep the
+// historical positional interpretation.
+int64_t initializer_target_index(const ExprPtr& init, std::size_t i) {
+    if (init && init->kind == ExprKind::InitList &&
+        i < init->designators.size() &&
+        init->designators[i].target_index >= 0) {
+        return init->designators[i].target_index;
+    }
+    return static_cast<int64_t>(i);
+}
+
 // Syntactic zero initializer check used for global arrays, which are stored as
 // GlobalInitKind::Zero and never evaluated at runtime. Only literal zeros
 // (and nested lists of them) are recognized; any other initializer is rejected
@@ -2801,11 +2814,6 @@ bool Lowerer::emit_class_array_field_initializer(
                         "' must be initialized with an initializer list or "
                         "null");
     }
-    if (static_cast<int64_t>(value->args.size()) > field_type->array_size) {
-        return fail(value->location,
-                    "too many elements in initializer for class array field '" +
-                        field.name + "'");
-    }
     const TypePtr element_type = storage_type->element;
     if (!element_type || element_type->kind != TypeKind::Class) {
         return fail(location,
@@ -2816,11 +2824,32 @@ bool Lowerer::emit_class_array_field_initializer(
     if (failed_) return false;
     const std::uint64_t count =
         static_cast<std::uint64_t>(field_type->array_size);
-    for (std::uint64_t i = 0; i < count; ++i) {
-        const ExprPtr arg =
-            i < value->args.size()
-                ? value->args[static_cast<std::size_t>(i)]
-                : nullptr;
+    std::vector<bool> supplied(static_cast<std::size_t>(count), false);
+    std::vector<std::size_t> arg_targets(value->args.size(), 0);
+    for (std::size_t i = 0; i < value->args.size(); ++i) {
+        const int64_t target = initializer_target_index(value, i);
+        if (target < 0 || target >= field_type->array_size) {
+            return fail(value->args[i] ? value->args[i]->location
+                                       : location,
+                        "initializer target is out of range for class array "
+                        "field '" + field.name + "'");
+        }
+        arg_targets[i] = static_cast<std::size_t>(target);
+        supplied[arg_targets[i]] = true;
+    }
+    // Supplied elements evaluate in source order; omitted elements are
+    // default-constructed in index order. Positional lists keep index order.
+    std::vector<std::pair<std::size_t, ExprPtr>> element_order;
+    element_order.reserve(static_cast<std::size_t>(count));
+    for (std::size_t i = 0; i < value->args.size(); ++i) {
+        element_order.emplace_back(arg_targets[i], value->args[i]);
+    }
+    for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
+        if (!supplied[i]) element_order.emplace_back(i, nullptr);
+    }
+    for (const auto& order_item : element_order) {
+        const std::size_t i = order_item.first;
+        const ExprPtr& arg = order_item.second;
         AddressStep step;
         step.kind = AddressStep::Kind::Element;
         step.index = i;
@@ -2900,6 +2929,32 @@ bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
         return fail(init->location,
                     "initializer list has more fields than struct '" + type->name + "'");
     }
+    std::vector<bool> supplied(fields->size(), false);
+    std::vector<std::size_t> arg_targets(init->args.size(), 0);
+    for (std::size_t i = 0; i < init->args.size(); ++i) {
+        const int64_t target = initializer_target_index(init, i);
+        if (target < 0 ||
+            target >= static_cast<int64_t>(fields->size())) {
+            return fail(init->args[i] ? init->args[i]->location
+                                      : init->location,
+                        "initializer target is out of range for struct '" +
+                            type->name + "'");
+        }
+        arg_targets[i] = static_cast<std::size_t>(target);
+        supplied[arg_targets[i]] = true;
+    }
+    // Supplied field expressions are evaluated in source order (designated
+    // fields may appear in any order); omitted fields are then default/zero
+    // initialized in declaration order. Positional-only lists reduce exactly
+    // to the historical declaration-order walk.
+    std::vector<std::pair<std::size_t, ExprPtr>> field_order;
+    field_order.reserve(fields->size());
+    for (std::size_t i = 0; i < init->args.size(); ++i) {
+        field_order.emplace_back(arg_targets[i], init->args[i]);
+    }
+    for (std::size_t i = 0; i < fields->size(); ++i) {
+        if (!supplied[i]) field_order.emplace_back(i, nullptr);
+    }
     // M1D-B2b: a struct that stores class objects by value zeroes only its
     // scalar storage first; each class field is then constructed exactly once
     // (copy/move from a supplied value or default construction when omitted).
@@ -2908,9 +2963,10 @@ bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
             return false;
         }
     }
-    for (std::size_t i = 0; i < fields->size(); ++i) {
+    for (const auto& item : field_order) {
+        const std::size_t i = item.first;
         const TypePtr& field_type = (*fields)[i].type;
-        const ExprPtr value = i < init->args.size() ? init->args[i] : nullptr;
+        const ExprPtr& value = item.second;
         std::vector<AddressStep> field_path = path;
         AddressStep step;
         step.kind = AddressStep::Kind::Field;
@@ -3189,10 +3245,38 @@ bool Lowerer::emit_array_initializer_list(const AddressRoot& root,
                     "initializer list has more elements than array type " +
                         describe_type(type));
     }
+    std::vector<bool> supplied(static_cast<std::size_t>(type->array_size),
+                               false);
+    std::vector<std::size_t> arg_targets(init->args.size(), 0);
+    for (std::size_t i = 0; i < init->args.size(); ++i) {
+        const int64_t target = initializer_target_index(init, i);
+        if (target < 0 || target >= type->array_size) {
+            return fail(init->args[i] ? init->args[i]->location
+                                      : init->location,
+                        "initializer target is out of range for " +
+                            describe_type(type));
+        }
+        arg_targets[i] = static_cast<std::size_t>(target);
+        supplied[arg_targets[i]] = true;
+    }
 
     // M0 initializer semantics: zero every element first, then store the
     // provided elements in source order. Missing elements stay zero.
     if (!emit_zero_aggregate(root, type, path, init->location)) return false;
+
+    // Supplied elements are evaluated in source order (designated array
+    // elements may appear in any order); omitted elements follow in index
+    // order. Positional-only lists reduce to the historical index walk.
+    std::vector<std::pair<std::size_t, ExprPtr>> element_order;
+    element_order.reserve(static_cast<std::size_t>(type->array_size));
+    for (std::size_t i = 0; i < init->args.size(); ++i) {
+        element_order.emplace_back(arg_targets[i], init->args[i]);
+    }
+    for (int64_t k = 0; k < type->array_size; ++k) {
+        if (!supplied[static_cast<std::size_t>(k)]) {
+            element_order.emplace_back(static_cast<std::size_t>(k), nullptr);
+        }
+    }
 
     // M1D-B2b: an array of structs that store class objects constructs each
     // element exactly once: a supplied element initializer copy/move-constructs
@@ -3203,16 +3287,14 @@ bool Lowerer::emit_array_initializer_list(const AddressRoot& root,
     if (class_element_type &&
         class_element_type->kind == TypeKind::Struct &&
         type_contains_class_value(class_element_type)) {
-        for (std::int64_t i = 0; i < type->array_size; ++i) {
+        for (const auto& order_item : element_order) {
+            const std::size_t i = order_item.first;
+            const ExprPtr& value = order_item.second;
             std::vector<AddressStep> element_path = path;
             AddressStep step;
             step.kind = AddressStep::Kind::Element;
             step.index = static_cast<std::uint64_t>(i);
             element_path.push_back(step);
-            const ExprPtr value =
-                static_cast<std::size_t>(i) < init->args.size()
-                    ? init->args[static_cast<std::size_t>(i)]
-                    : nullptr;
             if (value && value->kind == ExprKind::InitList) {
                 if (!emit_struct_initializer_list(
                         root, class_element_type, value, element_path)) {
@@ -3270,10 +3352,77 @@ bool Lowerer::emit_array_initializer_list(const AddressRoot& root,
         return true;
     }
 
+    const TypePtr& element_type = type->element;
+    if (element_type && element_type->kind == TypeKind::Class) {
+        const TypePtr storage_class_type = makeClassType(element_type->name);
+        const TypePtr element_pointer_type =
+            makePointer(storage_class_type);
+        const std::uint64_t element_pointer_type_id =
+            value_type_id(element_pointer_type);
+        if (failed_) return false;
+        for (const auto& order_item : element_order) {
+            const std::size_t i = order_item.first;
+            const ExprPtr& value = order_item.second;
+            std::vector<AddressStep> element_path = path;
+            AddressStep step;
+            step.kind = AddressStep::Kind::Element;
+            step.index = static_cast<std::uint64_t>(i);
+            element_path.push_back(step);
+            const std::uint64_t target_slot = local_count_;
+            ++local_count_;
+            if (!emit_path_address(root, element_path)) return false;
+            if (element_type->is_const) {
+                emit(rcif::Opcode::Cast, element_pointer_type_id);
+                if (failed_) return false;
+            }
+            if (!emit_temp_store(target_slot, element_pointer_type)) {
+                return false;
+            }
+            auto emit_element_pointer =
+                [&](const TypePtr& target,
+                    const SourceLocation& element_location) -> bool {
+                if (!emit_temp_load(target_slot, element_pointer_type)) {
+                    return false;
+                }
+                if (failed_) return false;
+                if (!same_value_type(element_pointer_type, target)) {
+                    const std::uint64_t target_id = value_type_id(target);
+                    if (failed_) return false;
+                    emit(rcif::Opcode::Cast, target_id);
+                    if (failed_) return false;
+                }
+                return !failed_;
+            };
+            if (value &&
+                !(value->kind == ExprKind::NullLiteral && value->null_value)) {
+                bool source_const = false;
+                bool source_rvalue = false;
+                classify_struct_source(value, &source_const, &source_rvalue);
+                if (!emit_class_construct_into_pointer(
+                        target_slot, storage_class_type, value,
+                        value->class_copy_ctor, source_const, source_rvalue,
+                        value->location)) {
+                    return false;
+                }
+                if (class_has_virtual_layout(element_type->name)) {
+                    if (!emit_class_id_store_pointer(
+                            element_type->name, target_slot,
+                            element_pointer_type, value->location)) {
+                        return false;
+                    }
+                }
+            } else if (!emit_default_construct_aggregate(
+                           element_type, emit_element_pointer,
+                           init->location)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     for (std::size_t i = 0; i < init->args.size(); ++i) {
         const ExprPtr& value = init->args[i];
         if (!value) continue;
-        const TypePtr& element_type = type->element;
         const TypeClass element_class = classify_type(element_type);
         if (value->kind == ExprKind::NullLiteral && value->null_value &&
             element_class != TypeClass::Pointer) {
@@ -3285,7 +3434,7 @@ bool Lowerer::emit_array_initializer_list(const AddressRoot& root,
         std::vector<AddressStep> element_path = path;
         AddressStep step;
         step.kind = AddressStep::Kind::Element;
-        step.index = static_cast<std::uint64_t>(i);
+        step.index = static_cast<std::uint64_t>(arg_targets[i]);
         element_path.push_back(step);
         if (element_class == TypeClass::Struct ||
             element_class == TypeClass::NominalStruct) {
@@ -5512,16 +5661,18 @@ bool Lowerer::build_tables() {
         }
         if (!global.reference &&
             is_class_object_array_type(global.decl->type)) {
-            // M1D-B2b: every element of a module-scope class array is
+            // M1D-B2b/M1D-B3: every element of a module-scope class array is
             // default-constructed by the hidden init function in source
-            // (index) order. The array is always runtime-initialized even with
-            // no initializer expression.
-            if (global.decl->init) {
+            // (index) order, or copy/move-constructed from a supplied
+            // aggregate element. The array is always runtime-initialized even
+            // with no initializer expression.
+            if (global.decl->init &&
+                global.decl->init->kind != ExprKind::InitList) {
                 return fail(global.decl->location,
                             "class array global '" + global.name +
-                                "' has an initializer expression; class arrays "
-                                "support only default construction of every "
-                                "element");
+                                "' must be initialized with an aggregate "
+                                "initializer list or default-constructed "
+                                "without an initializer");
             }
             if (global.decl->has_ctor_init) {
                 return fail(global.decl->location,
@@ -6484,11 +6635,12 @@ bool Lowerer::emit_runtime_class_array_global_initializer(
                         "' has unknown class type " +
                         describe_type(global.decl->type->element));
     }
-    if (global.decl->init) {
+    if (global.decl->init &&
+        global.decl->init->kind != ExprKind::InitList) {
         return fail(global.decl->location,
                     "class array global '" + global.name +
-                        "' has an initializer expression; class arrays support "
-                        "only default construction of every element");
+                        "' must be initialized with an aggregate initializer "
+                        "list or default-constructed without an initializer");
     }
     if (global.decl->has_ctor_init) {
         return fail(global.decl->location,
@@ -6507,14 +6659,96 @@ bool Lowerer::emit_runtime_class_array_global_initializer(
     root.type = class_object_array_storage_type(global.decl->type);
     const std::uint64_t count =
         static_cast<std::uint64_t>(global.decl->type->array_size);
-    for (std::uint64_t i = 0; i < count; ++i) {
-        if (!emit_class_array_element_constructor(global.decl, cls->name, root,
-                                                  i, global.decl->location)) {
-            return false;
+    if (global.decl->init) {
+        std::vector<bool> supplied(static_cast<std::size_t>(count), false);
+        std::vector<std::size_t> arg_targets(
+            global.decl->init->args.size(), 0);
+        for (std::size_t i = 0; i < global.decl->init->args.size(); ++i) {
+            const int64_t target =
+                initializer_target_index(global.decl->init, i);
+            if (target < 0 || target >= global.decl->type->array_size) {
+                return fail(global.decl->location,
+                            "initializer target is out of range for class "
+                            "array global '" + global.name + "'");
+            }
+            arg_targets[i] = static_cast<std::size_t>(target);
+            supplied[arg_targets[i]] = true;
         }
-        if (!emit_class_id_store_array_element(cls->name, root, i,
-                                               global.decl->location)) {
-            return false;
+        const TypePtr element_pointer_type =
+            makePointer(makeClassType(cls->name));
+        // The hidden module init function zeroes the whole global in its first
+        // pass; supplied elements are then copy/move-constructed directly in
+        // source order, and omitted elements default-construct in index order.
+        for (std::size_t i = 0; i < global.decl->init->args.size(); ++i) {
+            const ExprPtr& arg = global.decl->init->args[i];
+            const std::size_t target = arg_targets[i];
+            AddressStep step;
+            step.kind = AddressStep::Kind::Element;
+            step.index = static_cast<std::uint64_t>(target);
+            std::vector<AddressStep> element_path{step};
+            if (!arg ||
+                (arg->kind == ExprKind::NullLiteral &&
+                 arg->null_value)) {
+                if (!emit_class_array_element_constructor(
+                        global.decl, cls->name, root,
+                        static_cast<std::uint64_t>(target),
+                        global.decl->location)) {
+                    return false;
+                }
+                if (!emit_class_id_store_array_element(
+                        cls->name, root,
+                        static_cast<std::uint64_t>(target),
+                        global.decl->location)) {
+                    return false;
+                }
+                continue;
+            }
+            const std::uint64_t target_slot = local_count_;
+            ++local_count_;
+            if (!emit_path_address(root, element_path)) return false;
+            if (!emit_temp_store(target_slot, element_pointer_type)) {
+                return false;
+            }
+            bool source_const = false;
+            bool source_rvalue = false;
+            classify_struct_source(arg, &source_const, &source_rvalue);
+            if (!emit_class_construct_into_pointer(
+                    target_slot, makeClassType(cls->name), arg,
+                    arg->class_copy_ctor, source_const, source_rvalue,
+                    arg->location)) {
+                return false;
+            }
+            if (class_has_virtual_layout(cls->name)) {
+                if (!emit_class_id_store_pointer(cls->name, target_slot,
+                                                 element_pointer_type,
+                                                 arg->location)) {
+                    return false;
+                }
+            }
+        }
+        for (std::uint64_t i = 0; i < count; ++i) {
+            if (supplied[static_cast<std::size_t>(i)]) continue;
+            if (!emit_class_array_element_constructor(global.decl, cls->name,
+                                                      root, i,
+                                                      global.decl->location)) {
+                return false;
+            }
+            if (!emit_class_id_store_array_element(cls->name, root, i,
+                                                   global.decl->location)) {
+                return false;
+            }
+        }
+    } else {
+        for (std::uint64_t i = 0; i < count; ++i) {
+            if (!emit_class_array_element_constructor(global.decl, cls->name,
+                                                      root, i,
+                                                      global.decl->location)) {
+                return false;
+            }
+            if (!emit_class_id_store_array_element(cls->name, root, i,
+                                                   global.decl->location)) {
+                return false;
+            }
         }
     }
     return !failed_;
@@ -11489,11 +11723,11 @@ bool Lowerer::lower_class_array_local(const VariableDeclPtr& var) {
                         "' has unknown class type " +
                         describe_type(var->type->element));
     }
-    if (var->init) {
+    if (var->init && var->init->kind != ExprKind::InitList) {
         return fail(var->location,
                     "class array local '" + var->name +
-                        "' has an initializer expression; class arrays support "
-                        "only default construction of every element");
+                        "' must be initialized with an aggregate initializer "
+                        "list or default-constructed without an initializer");
     }
     if (var->has_ctor_init) {
         return fail(var->location,
@@ -11520,14 +11754,91 @@ bool Lowerer::lower_class_array_local(const VariableDeclPtr& var) {
     }
     const std::uint64_t count =
         static_cast<std::uint64_t>(var->type->array_size);
-    for (std::uint64_t i = 0; i < count; ++i) {
-        if (!emit_class_array_element_constructor(var, cls->name, root, i,
-                                                  var->location)) {
-            return false;
+    if (var->init) {
+        std::vector<bool> supplied(static_cast<std::size_t>(count), false);
+        std::vector<std::size_t> arg_targets(var->init->args.size(), 0);
+        for (std::size_t i = 0; i < var->init->args.size(); ++i) {
+            const int64_t target = initializer_target_index(var->init, i);
+            if (target < 0 || target >= var->type->array_size) {
+                return fail(var->location,
+                            "initializer target is out of range for class "
+                            "array '" + var->name + "'");
+            }
+            arg_targets[i] = static_cast<std::size_t>(target);
+            supplied[arg_targets[i]] = true;
         }
-        if (!emit_class_id_store_array_element(cls->name, root, i,
-                                               var->location)) {
-            return false;
+        const TypePtr element_pointer_type =
+            makePointer(makeClassType(cls->name));
+        // Supplied elements evaluate in source order.
+        for (std::size_t i = 0; i < var->init->args.size(); ++i) {
+            const ExprPtr& arg = var->init->args[i];
+            const std::size_t target = arg_targets[i];
+            AddressStep step;
+            step.kind = AddressStep::Kind::Element;
+            step.index = static_cast<std::uint64_t>(target);
+            std::vector<AddressStep> element_path{step};
+            if (!arg ||
+                (arg->kind == ExprKind::NullLiteral &&
+                 arg->null_value)) {
+                if (!emit_class_array_element_constructor(
+                        var, cls->name, root,
+                        static_cast<std::uint64_t>(target),
+                        var->location)) {
+                    return false;
+                }
+                if (!emit_class_id_store_array_element(
+                        cls->name, root,
+                        static_cast<std::uint64_t>(target),
+                        var->location)) {
+                    return false;
+                }
+                continue;
+            }
+            const std::uint64_t target_slot = local_count_;
+            ++local_count_;
+            if (!emit_path_address(root, element_path)) return false;
+            if (!emit_temp_store(target_slot, element_pointer_type)) {
+                return false;
+            }
+            bool source_const = false;
+            bool source_rvalue = false;
+            classify_struct_source(arg, &source_const, &source_rvalue);
+            if (!emit_class_construct_into_pointer(
+                    target_slot, makeClassType(cls->name), arg,
+                    arg->class_copy_ctor, source_const, source_rvalue,
+                    arg->location)) {
+                return false;
+            }
+            if (class_has_virtual_layout(cls->name)) {
+                if (!emit_class_id_store_pointer(cls->name, target_slot,
+                                                 element_pointer_type,
+                                                 arg->location)) {
+                    return false;
+                }
+            }
+        }
+        // Omitted elements default-construct in index order.
+        for (std::uint64_t i = 0; i < count; ++i) {
+            if (supplied[static_cast<std::size_t>(i)]) continue;
+            if (!emit_class_array_element_constructor(var, cls->name, root, i,
+                                                      var->location)) {
+                return false;
+            }
+            if (!emit_class_id_store_array_element(cls->name, root, i,
+                                                   var->location)) {
+                return false;
+            }
+        }
+    } else {
+        for (std::uint64_t i = 0; i < count; ++i) {
+            if (!emit_class_array_element_constructor(var, cls->name, root, i,
+                                                      var->location)) {
+                return false;
+            }
+            if (!emit_class_id_store_array_element(cls->name, root, i,
+                                                   var->location)) {
+                return false;
+            }
         }
     }
 
