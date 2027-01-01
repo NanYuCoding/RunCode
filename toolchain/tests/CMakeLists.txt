@@ -385,6 +385,37 @@ add_test(
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_rvalue/manifest.tsv
 )
 
+# M1D-B2b class copy/move assignment operators and = delete special members:
+# cross-path parity over the assignment conformance manifest. Every run row is
+# compared across the AST interpreter, D37 verifier/VM/JIT and the native AOT
+# CLI; every compile-error row must fail with its canonical diagnostic.
+add_executable(rc_m1d_b2b_assign_tests m1d_b2b_assign_tests.cpp)
+target_link_libraries(
+    rc_m1d_b2b_assign_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_assign_tests
+    COMMAND rc_m1d_b2b_assign_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_assign/manifest.tsv
+)
+
+# M1D-B2b class copy/move assignment conformance (AST interpreter): user copy
+# and move assignment selection, default memberwise copy/move assignment,
+# class/class-array field assignment, chaining/lvalue results, virtual
+# class-id preservation, base-reference targets, deleted special-member
+# selection errors and the still-rejected general operator/=default forms.
+add_executable(rc_m1d_b2b_assign_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_m1d_b2b_assign_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_assign_conformance
+    COMMAND rc_m1d_b2b_assign_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_assign/manifest.tsv
+)
+
 add_executable(rc_isa_format_tests isa_tests.cpp)
 target_link_libraries(rc_isa_format_tests PRIVATE rc_format)
 add_test(NAME rc_isa_format_tests COMMAND rc_isa_format_tests)

@@ -323,6 +323,19 @@ void Parser::parse_top_level() {
 
     const SourceLocation location = current().location;
     TypePtr type = parse_type();
+    if (check(TokenKind::KwOperator)) {
+        // M1D-B2b: the only overload spelling recognized so far is the
+        // special member `operator=`, and it must be declared in a class
+        // body. A free (namespace-scope) `C& operator=(...)` stays rejected.
+        const bool is_assign =
+            index_ + 1 < tokens_.size() &&
+            tokens_[index_ + 1].kind == TokenKind::Assign;
+        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+             is_assign
+                 ? "operator= must be declared as a member function"
+                 : "operator overloads and conversion operators are not "
+                   "supported in M1A");
+    }
     const Token& name = expect(TokenKind::Identifier, "expected declaration name");
     if (check(TokenKind::Scope)) {
         fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
@@ -906,8 +919,40 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
         }
         if (check(TokenKind::Colon)) parse_member_init_list(function, decl);
         if (check(TokenKind::Assign)) {
+            // M1D-B2b: only the copy and move constructors (a single
+            // reference parameter to this class) may be defined `= delete`.
+            // `= default` remains unsupported, as does deleting any other
+            // constructor.
+            if (peek(1).kind == TokenKind::KwDelete) {
+                bool special = false;
+                if (function->params.size() == 1 &&
+                    function->params[0].type &&
+                    function->params[0].type->kind == TypeKind::Reference &&
+                    function->params[0].type->element &&
+                    function->params[0].type->element->kind ==
+                        TypeKind::Named) {
+                    const std::string& name =
+                        function->params[0].type->element->name;
+                    special = name == decl->short_name || name == decl->name;
+                }
+                if (!special) {
+                    fail(current().location, "E_PARSE_DELETED_FUNCTION",
+                         "= delete is only supported for the copy/move "
+                         "constructor, copy/move assignment operator of a "
+                         "class");
+                }
+                consume();
+                consume();
+                if (!match(TokenKind::Semicolon)) {
+                    fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                         "a deleted constructor declaration ends with ';'");
+                }
+                function->is_deleted = true;
+                decl->ctors.push_back(std::move(function));
+                return;
+            }
             fail(current().location, "E_PARSE_DELETED_FUNCTION",
-                 "= delete / = default / = 0 member declarations are not supported in M1C");
+                 "= default / = 0 member declarations are not supported in M1C");
         }
         if (check(TokenKind::Semicolon)) {
             fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
@@ -925,18 +970,39 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
     }
 
     TypePtr type = parse_type();
+    bool operator_assign = false;
+    std::string member_name;
     if (check(TokenKind::KwOperator)) {
-        fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
-             "operator overloads and conversion operators are not supported in M1A");
+        // M1D-B2b: the only member operator overload spelling recognized is
+        // the special assignment operator `operator=`. Every other operator
+        // (and conversion operators, which have no leading type here) stays
+        // rejected exactly as before.
+        consume();
+        if (!check(TokenKind::Assign)) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "operator overloads and conversion operators are not "
+                 "supported in M1A");
+        }
+        consume();
+        operator_assign = true;
+        member_name = "operator=";
+    } else {
+        const Token& name_token =
+            expect(TokenKind::Identifier, "expected member name");
+        member_name = name_token.text;
     }
-    const Token& member_name = expect(TokenKind::Identifier, "expected member name");
+    if (operator_assign && !check(TokenKind::LParen)) {
+        fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+             "expected '(' after 'operator='");
+    }
     if (check(TokenKind::LParen)) {
         auto function = std::make_shared<FunctionDecl>();
         function->return_type = std::move(type);
-        function->name = member_name.text;
+        function->name = member_name;
         function->namespace_prefix = current_namespace();
         function->is_method = true;
         function->is_virtual = virtual_prefix;
+        function->is_operator_assign = operator_assign;
         function->owner_class = decl->name;
         function->access = access;
         function->location = location;
@@ -961,7 +1027,25 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
             break;
         }
         if (check(TokenKind::Assign)) {
-            if (peek(1).kind == TokenKind::IntLiteral && peek(1).text == "0") {
+            if (operator_assign) {
+                // M1D-B2b: a deleted copy/move assignment operator is the
+                // only `= delete` method form accepted. `= default` and pure
+                // declarations stay unsupported.
+                if (peek(1).kind == TokenKind::KwDelete) {
+                    consume();
+                    consume();
+                    if (!match(TokenKind::Semicolon)) {
+                        fail(current().location,
+                             "E_PARSE_EXPECTED_FUNCTION_BODY",
+                             "a deleted operator= declaration ends with ';'");
+                    }
+                    function->is_deleted = true;
+                } else {
+                    fail(current().location, "E_PARSE_DELETED_FUNCTION",
+                         "= default / = 0 member declarations are not supported "
+                         "in M1C");
+                }
+            } else if (peek(1).kind == TokenKind::IntLiteral && peek(1).text == "0") {
                 consume();
                 consume();
                 function->is_pure = true;
@@ -971,7 +1055,9 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
                 }
             } else {
                 fail(current().location, "E_PARSE_DELETED_FUNCTION",
-                     "= delete / = default member declarations are not supported in M1C");
+                     "= delete is only supported for the copy/move constructor and "
+                     "copy/move assignment operator of a class; = default is not "
+                     "supported in M1C");
             }
         } else {
             if (check(TokenKind::Semicolon)) {
@@ -1009,7 +1095,7 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
     Field field;
     field.location = location;
     field.type = std::move(type);
-    field.name = member_name.text;
+    field.name = member_name;
     if (field.type && field.type->kind == TypeKind::Named &&
         class_names_.count(field.type->name) != 0) {
         field.type = parse_declarator_array_suffix(std::move(field.type));

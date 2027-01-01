@@ -1,0 +1,7 @@
+class C {
+    int x;
+}
+C& operator=(const C& left, const C& right) {
+    return left;
+}
+int main() { return 0; }

@@ -800,19 +800,32 @@ private:
                                 std::uint64_t source_slot,
                                 std::uint64_t target_address_slot,
                                 bool constructing, bool source_const,
+                                bool moving,
                                 const SourceLocation& location);
     // Recursive core of emit_class_copy_fields. Both slots hold a pointer to
     // the non-const class record of the source/target object. `moving`
     // selects the implicit memberwise move for rvalue sources: a class field
-    // uses its user move constructor when viable and otherwise recurses,
-    // while scalar/pointer fields are copied. Assignment (constructing=false)
-    // is always a memberwise copy.
+    // uses its user move constructor (or, for assignment, its user move
+    // assignment operator) when viable and otherwise recurses, while
+    // scalar/pointer fields are copied. Assignment (constructing=false) with
+    // moving=false is the default copy assignment.
     bool emit_class_copy_object(const std::string& class_name,
                                 std::uint64_t source_pointer_slot,
                                 std::uint64_t target_pointer_slot,
                                 bool constructing, bool source_const,
                                 bool moving,
                                 const SourceLocation& location);
+    // M1D-B2b: call a selected user assignment operator for the object at
+    // target_pointer_slot from the object at source_pointer_slot. Both are
+    // temporaries holding a pointer to the (non-const) class record; the
+    // target is passed as `this`, the source as the single reference
+    // parameter, and the C& result is discarded.
+    bool emit_class_assignment_call(const FunctionDeclPtr& selected,
+                                    std::uint64_t target_pointer_slot,
+                                    const TypePtr& target_pointer_type,
+                                    std::uint64_t source_pointer_slot,
+                                    const TypePtr& source_pointer_type,
+                                    const SourceLocation& location);
     // M1D-B2b: copy-construct a class object into `target_slot` from a class
     // source expression (an lvalue or class rvalue) using the checker-selected
     // user copy constructor, or the implicit memberwise copy when `selected`
@@ -1084,7 +1097,8 @@ private:
     bool lower_binary(const ExprPtr& expression);
     bool lower_pointer_comparison(const ExprPtr& expression,
                                   bool is_equal);
-    bool lower_assignment(const ExprPtr& expression, bool value_used = true);
+    bool lower_assignment(const ExprPtr& expression, bool value_used = true,
+                          bool lvalue_result = false);
     bool lower_call(const ExprPtr& expression);
     bool lower_indirect_call(const ExprPtr& expression);
     bool lower_discarded_expression(const ExprPtr& expression);
@@ -2869,6 +2883,10 @@ bool Lowerer::is_lvalue_expression(const ExprPtr& expression) const {
         return is_reference_returning_call(expression);
     case ExprKind::Unary:
         return expression->op == "*";
+    case ExprKind::Assign:
+        // A class assignment evaluates to the receiver lvalue.
+        return expression->lhs && expression->lhs->type &&
+               expression->lhs->type->kind == TypeKind::Class;
     default:
         return false;
     }
@@ -2877,6 +2895,16 @@ bool Lowerer::is_lvalue_expression(const ExprPtr& expression) const {
 bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
     if (!expression) {
         return fail(SourceLocation{}, "missing lvalue expression");
+    }
+    if (expression->kind == ExprKind::Assign) {
+        if (!expression->lhs || !expression->lhs->type ||
+            expression->lhs->type->kind != TypeKind::Class) {
+            return fail(expression->location,
+                        "only a class assignment produces an lvalue address in "
+                        "this lowering subset");
+        }
+        if (!lower_assignment(expression, false, true)) return false;
+        return !failed_;
     }
     if (expression->kind == ExprKind::Name) {
         LocalSlot slot;
@@ -7162,6 +7190,7 @@ bool Lowerer::emit_class_copy_fields(const TypePtr& class_type,
                                      std::uint64_t source_slot,
                                      std::uint64_t target_address_slot,
                                      bool constructing, bool source_const,
+                                     bool moving,
                                      const SourceLocation& location) {
     const ClassDecl* cls = direct_class_decl(class_type);
     if (!cls) {
@@ -7202,7 +7231,60 @@ bool Lowerer::emit_class_copy_fields(const TypePtr& class_type,
     }
     return emit_class_copy_object(cls->name, source_pointer_slot,
                                   target_pointer_slot, constructing,
-                                  source_const, false, location);
+                                  source_const, moving, location);
+}
+
+bool Lowerer::emit_class_assignment_call(
+    const FunctionDeclPtr& selected, std::uint64_t target_pointer_slot,
+    const TypePtr& target_pointer_type, std::uint64_t source_pointer_slot,
+    const TypePtr& source_pointer_type, const SourceLocation& location) {
+    if (!selected || !selected->is_operator_assign) {
+        return fail(location,
+                    "class assignment call has no user assignment operator");
+    }
+    auto entry_found = member_entry_by_decl_.find(selected.get());
+    if (entry_found == member_entry_by_decl_.end()) {
+        return fail(location,
+                    "assignment operator of class '" + selected->owner_class +
+                        "' has no M1D lowering entry");
+    }
+    const FunctionEntry& entry = entries_[entry_found->second];
+    if (entry.decl->params.size() != 2 || selected->params.size() != 1) {
+        return fail(location,
+                    "assignment operator of class '" + selected->owner_class +
+                        "' has an invalid hidden signature");
+    }
+    const TypePtr& arg_param = selected->params[0].type;
+    if (!arg_param || arg_param->kind != TypeKind::Reference ||
+        !arg_param->element) {
+        return fail(location,
+                    "assignment operator of class '" + selected->owner_class +
+                        "' does not take a reference parameter");
+    }
+    const TypePtr argument_pointer = makePointer(arg_param->element);
+    const std::uint64_t this_id = value_type_id(entry.decl->params[0].type);
+    const std::uint64_t argument_id = value_type_id(argument_pointer);
+    const std::uint64_t target_id = value_type_id(target_pointer_type);
+    const std::uint64_t source_id = value_type_id(source_pointer_type);
+    if (failed_) return false;
+    if (!emit_temp_load(target_pointer_slot, target_pointer_type)) return false;
+    if (target_id != this_id) {
+        emit(rcif::Opcode::Cast, this_id);
+        if (failed_) return false;
+    }
+    if (!emit_temp_load(source_pointer_slot, source_pointer_type)) return false;
+    if (source_id != argument_id) {
+        emit(rcif::Opcode::Cast, argument_id);
+        if (failed_) return false;
+    }
+    emit(rcif::Opcode::Call, entry.return_type_id,
+         {rcif::Operand::symbol_id(entry.symbol_id)});
+    if (failed_) return false;
+    // The selected operator returns C& (the receiver). The assignment
+    // expression's own value is produced by the caller from the receiver
+    // address, so discard this reference result.
+    emit(rcif::Opcode::Pop, 0);
+    return !failed_;
 }
 
 bool Lowerer::emit_class_copy_object(const std::string& class_name,
@@ -7270,8 +7352,7 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
             }
             const bool has_user_copy =
                 field.copy_ctor || field.const_copy_ctor;
-            const bool recurse_moving =
-                constructing && moving && !field_source_const;
+            const bool field_moving = moving && !field_source_const;
             if (constructing && selected) {
                 auto entry_found =
                     member_entry_by_decl_.find(selected.get());
@@ -7327,7 +7408,7 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
                 continue;
             }
             if (constructing && has_user_copy && !selected &&
-                !recurse_moving) {
+                !field_moving) {
                 return fail(location,
                             "class field '" + field.name + "' of '" +
                                 class_name +
@@ -7375,9 +7456,46 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
                                  field_object_pointer_type)) {
                 return false;
             }
+            if (!constructing) {
+                // Default copy/move assignment recurses into a class field
+                // through the field class's own user assignment operator when
+                // one is declared, otherwise memberwise.
+                FunctionDeclPtr assignment_op;
+                bool has_user_assignment = false;
+                if (field_moving) {
+                    assignment_op = field.move_assign;
+                    has_user_assignment = field.has_move_assign;
+                } else {
+                    assignment_op = field_source_const
+                                        ? field.const_copy_assign
+                                        : field.copy_assign;
+                    has_user_assignment = field.has_copy_assign;
+                }
+                if (assignment_op) {
+                    if (assignment_op->is_deleted) {
+                        return fail(location,
+                                    "use of deleted assignment operator of "
+                                    "class '" + field.type->name +
+                                        "' for field '" + field.name + "'");
+                    }
+                    if (!emit_class_assignment_call(
+                            assignment_op, target_field_slot,
+                            field_object_pointer_type, source_field_slot,
+                            field_object_pointer_type, location)) {
+                        return false;
+                    }
+                    continue;
+                }
+                if (has_user_assignment) {
+                    return fail(location,
+                                "class field '" + field.name + "' of '" +
+                                    class_name + "' has no usable assignment "
+                                    "operator for this assignment");
+                }
+            }
             if (!emit_class_copy_object(field.type->name, source_field_slot,
                                         target_field_slot, constructing,
-                                        field_source_const, recurse_moving,
+                                        field_source_const, field_moving,
                                         location)) {
                 return false;
             }
@@ -7395,8 +7513,8 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
             // M1D-B2b: a class-array field copies every element in index
             // order. Copy construction calls the element class's viable user
             // copy constructor when one exists (implicit memberwise otherwise)
-            // and never default-constructs an element; assignment is always
-            // memberwise and never calls a constructor.
+            // and never default-constructs an element; assignment selects the
+            // element class's user copy/move assignment when one is declared.
             const bool field_source_const =
                 source_const || field.type->is_const || field.is_const ||
                 (field.type->element && field.type->element->is_const);
@@ -7415,10 +7533,9 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
             }
             const bool has_user_copy =
                 field.copy_ctor || field.const_copy_ctor;
-            const bool recurse_moving =
-                constructing && moving && !field_source_const;
+            const bool field_moving = moving && !field_source_const;
             if (constructing && has_user_copy && !selected &&
-                !recurse_moving) {
+                !field_moving) {
                 return fail(location,
                             "class array field '" + field.name + "' of '" +
                                 class_name +
@@ -7541,10 +7658,46 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
                                      element_pointer_type)) {
                     return false;
                 }
+                if (!constructing) {
+                    FunctionDeclPtr assignment_op;
+                    bool has_user_assignment = false;
+                    if (field_moving) {
+                        assignment_op = field.move_assign;
+                        has_user_assignment = field.has_move_assign;
+                    } else {
+                        assignment_op = field_source_const
+                                            ? field.const_copy_assign
+                                            : field.copy_assign;
+                        has_user_assignment = field.has_copy_assign;
+                    }
+                    if (assignment_op) {
+                        if (assignment_op->is_deleted) {
+                            return fail(location,
+                                        "use of deleted assignment operator of "
+                                        "class '" + element_type->name +
+                                            "' for class array field '" +
+                                            field.name + "'");
+                        }
+                        if (!emit_class_assignment_call(
+                                assignment_op, target_element_slot,
+                                element_pointer_type, source_element_slot,
+                                element_pointer_type, location)) {
+                            return false;
+                        }
+                        continue;
+                    }
+                    if (has_user_assignment) {
+                        return fail(location,
+                                    "class array field '" + field.name +
+                                        "' of '" + class_name +
+                                        "' has no usable assignment operator "
+                                        "for this assignment");
+                    }
+                }
                 if (!emit_class_copy_object(element_type->name,
                                             source_element_slot,
                                             target_element_slot, constructing,
-                                            field_source_const, recurse_moving,
+                                            field_source_const, field_moving,
                                             location)) {
                     return false;
                 }
@@ -9830,6 +9983,9 @@ bool Lowerer::collect_class_members() {
             // implementation entry; calls to it are served by the generated
             // dispatcher (which only reaches concrete final overriders).
             if (member && member->is_pure) return true;
+            // M1D-B2b: a deleted special member has no body and no lowering
+            // entry; selecting it is rejected by the checker before lowering.
+            if (member && member->is_deleted) return true;
             if (!member || !member->has_body) {
                 return fail(member ? member->location : cls->location,
                             "class member '" + cls->name +
@@ -9886,6 +10042,7 @@ const FunctionDecl* Lowerer::final_overrider(
         if (!cls) break;
         for (const FunctionDeclPtr& candidate : cls->methods) {
             if (!candidate) continue;
+            if (candidate->is_deleted) continue;
             if (candidate->name != method.name) continue;
             if (candidate->signature_key != method.signature_key) continue;
             return candidate.get();
@@ -9905,7 +10062,7 @@ bool Lowerer::collect_virtual_dispatchers() {
         if (top.kind != TopKind::Class || !top.class_decl) continue;
         const ClassDeclPtr& cls = top.class_decl;
         for (const FunctionDeclPtr& method : cls->methods) {
-            if (!method || !method->is_virtual) continue;
+            if (!method || !method->is_virtual || method->is_deleted) continue;
             if (dispatch_entry_by_decl_.find(method.get()) !=
                 dispatch_entry_by_decl_.end()) {
                 continue;
@@ -11009,9 +11166,21 @@ bool Lowerer::lower_pointer_comparison(const ExprPtr& expression,
     return !failed_;
 }
 
-bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
+bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used,
+                               bool lvalue_result) {
     if (expression->op != "=") {
+        if (lvalue_result) {
+            return fail(expression->location,
+                        "compound assignment result is not an lvalue in this "
+                        "lowering subset");
+        }
         return lower_compound_assignment(expression, value_used);
+    }
+    if (lvalue_result && !(expression->lhs && expression->lhs->type &&
+                           expression->lhs->type->kind == TypeKind::Class)) {
+        return fail(expression->location,
+                    "only class assignment produces an lvalue result in this "
+                    "lowering subset");
     }
     if (!expression->lhs ||
         (expression->lhs->kind != ExprKind::Name &&
@@ -11032,15 +11201,18 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
                     "in the M0 RCIF lowering subset");
     }
 
-    // M1D-B2b: implicit memberwise class copy assignment. The checker accepts
-    // only same-static-type class lvalues and rejects const/reference-field
-    // class targets. The source class value and the target lvalue address are
-    // each evaluated exactly once. Only the declared fields of the target
-    // expression's static class are copied: the target object's dynamic class
-    // id and any derived fields (including fields sharing a base subobject's
-    // tail padding) are preserved, so `B& r = d; r = b;` assigns the B
-    // subobject of d without turning the object into a B. No constructor or
-    // destructor is called.
+    // M1D-B2b: same-type class assignment. A checker-selected user copy/move
+    // assignment operator is called with the target lvalue as `this` and the
+    // source as its reference argument. With no user operator the default
+    // memberwise copy/move assignment is emitted: a non-const rvalue source
+    // binds the real source object (so a user move assignment of a class
+    // field can steal from it), while a copy snapshots the source value. The
+    // source is evaluated exactly once before the target address. Only the
+    // declared fields of the target expression's static class are written:
+    // the target's dynamic class id and any derived fields are preserved, so
+    // `B& r = d; r = b;` assigns the B subobject of d without turning the
+    // object into a B. The class assignment expression evaluates to the
+    // receiver lvalue (`lvalue_result` leaves its address on the stack).
     if (expression->lhs->type &&
         expression->lhs->type->kind == TypeKind::Class) {
         if (!expression->rhs) {
@@ -11048,22 +11220,60 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used) {
                         "assignment has no right-hand expression");
         }
         const TypePtr target_type = makeClassType(expression->lhs->type->name);
-        const uint64_t source_slot = local_count_;
-        ++local_count_;
-        if (!lower_value_as(expression->rhs, target_type,
-                            expression->rhs->location)) {
-            return false;
-        }
-        if (!emit_temp_store(source_slot, target_type)) return false;
+        const TypePtr pointer_type = makePointer(target_type);
         const uint64_t address_slot = local_count_;
         ++local_count_;
-        const TypePtr pointer_type = makePointer(target_type);
-        if (!emit_lvalue_address(expression->lhs)) return false;
-        if (!emit_temp_store(address_slot, pointer_type)) return false;
-        if (!emit_class_copy_fields(target_type, source_slot, address_slot,
-                                    false, false,
-                                    expression->lhs->location)) {
-            return false;
+        if (expression->class_assign_op) {
+            const FunctionDeclPtr& selected = expression->class_assign_op;
+            uint64_t source_pointer_slot = local_count_;
+            ++local_count_;
+            if (!emit_class_source_address(expression->rhs, target_type,
+                                           &source_pointer_slot,
+                                           expression->rhs->location)) {
+                return false;
+            }
+            if (!emit_lvalue_address(expression->lhs)) return false;
+            if (!emit_temp_store(address_slot, pointer_type)) return false;
+            if (!emit_class_assignment_call(
+                    selected, address_slot, pointer_type, source_pointer_slot,
+                    pointer_type, expression->lhs->location)) {
+                return false;
+            }
+        } else if (expression->class_assign_moving) {
+            uint64_t source_pointer_slot = local_count_;
+            ++local_count_;
+            if (!emit_class_source_address(expression->rhs, target_type,
+                                           &source_pointer_slot,
+                                           expression->rhs->location)) {
+                return false;
+            }
+            if (!emit_lvalue_address(expression->lhs)) return false;
+            if (!emit_temp_store(address_slot, pointer_type)) return false;
+            if (!emit_class_copy_object(target_type->name, source_pointer_slot,
+                                        address_slot, false, false, true,
+                                        expression->lhs->location)) {
+                return false;
+            }
+        } else {
+            const uint64_t source_slot = local_count_;
+            ++local_count_;
+            if (!lower_value_as(expression->rhs, target_type,
+                                expression->rhs->location)) {
+                return false;
+            }
+            if (!emit_temp_store(source_slot, target_type)) return false;
+            if (!emit_lvalue_address(expression->lhs)) return false;
+            if (!emit_temp_store(address_slot, pointer_type)) return false;
+            if (!emit_class_copy_fields(
+                    target_type, source_slot, address_slot, false,
+                    expression->class_assign_source_const, false,
+                    expression->lhs->location)) {
+                return false;
+            }
+        }
+        if (lvalue_result) {
+            if (!emit_temp_load(address_slot, pointer_type)) return false;
+            return !failed_;
         }
         if (value_used) {
             if (!emit_temp_load(address_slot, pointer_type)) return false;

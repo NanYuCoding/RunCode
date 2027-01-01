@@ -1,0 +1,9 @@
+class C {
+    int x;
+    public {
+        C& operator=(int value) {
+            return *this;
+        }
+    }
+}
+int main() { return 0; }

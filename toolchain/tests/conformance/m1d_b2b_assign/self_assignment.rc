@@ -1,0 +1,44 @@
+int copies = 0;
+
+class C {
+    int x;
+    public {
+        C() : x(0) { }
+        C& operator=(const C& other) {
+            copies = copies + 1;
+            x = other.x + 1;
+            return *this;
+        }
+    }
+}
+
+class F {
+    int v;
+    public {
+        F() : v(0) { }
+        F& operator=(const F& other) {
+            v = other.v + 1;
+            return *this;
+        }
+    }
+}
+
+class D {
+    F f;
+    public {
+        D() { }
+    }
+}
+
+int main() {
+    C a;
+    a.x = 5;
+    a = a;
+    print(a.x);
+    print(copies);
+    D d;
+    d.f.v = 9;
+    d = d;
+    print(d.f.v);
+    return 0;
+}

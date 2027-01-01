@@ -1,8 +1,11 @@
-// expected: E_PARSE_DELETED_FUNCTION
+// expected: E_SEMA_DELETED_FUNCTION
+// M1D-B2b: a deleted copy constructor is declared normally but selecting it is
+// an error.
 class C {
     int x;
     public {
+        C() { }
         C(const C& other) = delete;
     }
 }
-int main() { return 0; }
+int main() { C a; C b(a); return 0; }

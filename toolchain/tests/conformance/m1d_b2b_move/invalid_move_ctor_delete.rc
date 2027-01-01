@@ -1,8 +1,13 @@
-// expected: E_PARSE_DELETED_FUNCTION
+// expected: E_SEMA_DELETED_FUNCTION
+// M1D-B2b: a deleted move constructor is selected for an rvalue source and is
+// an error, not a fallback.
 class C {
     int x;
     public {
+        C() { }
         C(C&& other) = delete;
     }
 }
-int main() { return 0; }
+C g;
+C make() { return g; }
+int main() { C b(make()); return 0; }

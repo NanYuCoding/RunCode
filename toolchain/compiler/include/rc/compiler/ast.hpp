@@ -278,6 +278,19 @@ struct Expr {
     // constructor. The checker clears callee; the expression's args[0] is the
     // source.
     bool new_move_init = false;
+    // M1D-B2b: class assignment. `class_assign_op` is the selected user
+    // copy/move assignment operator (`operator=`) for a same-type class
+    // source, or null for the default memberwise assignment. The source
+    // classification is recorded like copy construction: `class_assign_rvalue`
+    // marks an rvalue source (a non-const rvalue selects the default move
+    // assignment when no user move assignment applies), and
+    // `class_assign_source_const` records constness. A selected user operator
+    // is a member taking one reference parameter; the assignment expression
+    // evaluates to the receiver lvalue.
+    FunctionDeclPtr class_assign_op;
+    bool class_assign_rvalue = false;
+    bool class_assign_source_const = false;
+    bool class_assign_moving = false;
 };
 
 using ExprPtr = std::shared_ptr<Expr>;
@@ -431,6 +444,14 @@ struct FunctionDecl {
     bool is_override = false;
     bool is_final = false;
     bool is_pure = false;
+    // M1D-B2b: `= delete` on one of the four special members (copy/move
+    // constructor, copy/move assignment operator). A deleted function has no
+    // body and is never lowered; selecting it for a use is a compile error.
+    bool is_deleted = false;
+    // M1D-B2b: a member declaration spelled `operator=`. Only this operator
+    // overload spelling is parsed; the checker validates that it is the
+    // special copy/move assignment signature.
+    bool is_operator_assign = false;
     std::string signature_key;
 };
 
@@ -458,6 +479,21 @@ struct Field {
     // non-const sources) or the copy path (for const sources) is used.
     FunctionDeclPtr move_ctor;
     FunctionDeclPtr const_move_ctor;
+    // M1D-B2b: for a class-typed field (or the element class of a class-array
+    // field), the user copy/move assignment operators selected for the
+    // containing class's default assignment. The four pointers mirror the
+    // constructor selection: non-const and const sources for lvalue (copy)
+    // and rvalue (move) sources. `has_copy_assign`/`has_move_assign` record
+    // whether the field class declares any assignment operator of that kind
+    // (even if no overload binds the source constness, or the selected
+    // overload is deleted): a declared-but-unusable operator is an error for
+    // the default assignment instead of a silent memberwise fallback.
+    FunctionDeclPtr copy_assign;
+    FunctionDeclPtr const_copy_assign;
+    FunctionDeclPtr move_assign;
+    FunctionDeclPtr const_move_assign;
+    bool has_copy_assign = false;
+    bool has_move_assign = false;
 };
 
 struct StructDecl {

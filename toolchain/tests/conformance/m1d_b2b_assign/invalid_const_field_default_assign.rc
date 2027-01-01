@@ -1,0 +1,12 @@
+class C {
+    const int x;
+    public {
+        C(int value) : x(value) { }
+    }
+}
+int main() {
+    C a(1);
+    C b(2);
+    a = b;
+    return 0;
+}

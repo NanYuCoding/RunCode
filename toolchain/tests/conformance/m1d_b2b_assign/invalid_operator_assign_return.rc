@@ -1,0 +1,9 @@
+class C {
+    int x;
+    public {
+        void operator=(const C& other) {
+            return;
+        }
+    }
+}
+int main() { return 0; }

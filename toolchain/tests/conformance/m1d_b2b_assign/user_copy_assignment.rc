@@ -1,0 +1,23 @@
+int defaults = 0;
+
+class C {
+    int x;
+    public {
+        C() : x(0) { defaults = defaults + 1; }
+        C& operator=(const C& other) {
+            x = other.x + 5;
+            return *this;
+        }
+    }
+}
+
+int main() {
+    C a;
+    C b;
+    int before = defaults;
+    b.x = 7;
+    a = b;
+    print(a.x);
+    print(defaults - before);
+    return 0;
+}

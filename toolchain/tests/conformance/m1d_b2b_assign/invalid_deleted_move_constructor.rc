@@ -1,0 +1,13 @@
+class C {
+    int x;
+    public {
+        C() { }
+        C(C&& other) = delete;
+    }
+}
+C g;
+C make() { return g; }
+int main() {
+    C b(make());
+    return 0;
+}

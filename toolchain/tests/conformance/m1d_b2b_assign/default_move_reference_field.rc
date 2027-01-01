@@ -1,0 +1,27 @@
+class R {
+    int v;
+    public {
+        R() : v(0) { }
+    }
+}
+
+class C {
+    R& r;
+    public {
+        C(R& other) : r(other) { }
+    }
+}
+
+R gr;
+C g(gr);
+
+C make() {
+    return g;
+}
+
+int main() {
+    C a(gr);
+    a = make();
+    print(a.r.v);
+    return 0;
+}

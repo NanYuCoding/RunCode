@@ -828,14 +828,14 @@ int main(int argc, char** argv) {
         {"m1dbc_class_field_by_value_rejected",
          R"RC(class C { int x; } struct S { C[2] c; } int main() { return 0; })RC",
          "E_SEMA_CLASS_FIELD"},
-        // No-copy classes via `= delete` and user copy assignment remain
-        // parser limitations: the language has neither `= delete` nor
-        // operator overloads.
-        {"m1dbc_copy_ctor_delete_unsupported",
-         R"RC(class C { int x; public { C(const C& other) = delete; } } int main() { return 0; })RC",
-         "E_PARSE_DELETED_FUNCTION"},
-        {"m1dbc_operator_assign_unsupported",
-         R"RC(class C { int x; public { C& operator=(const C& other) { return *this; } } } int main() { return 0; })RC",
+        // M1D-B2b: `= delete` is now accepted for the copy/move constructor
+        // and copy/move assignment; selecting a deleted copy constructor is a
+        // semantic error. General operator overloads stay rejected.
+        {"m1dbc_copy_ctor_delete_use_rejected",
+         R"RC(class C { int x; public { C() { } C(const C& other) = delete; } } int main() { C a; C b(a); return 0; })RC",
+         "E_SEMA_DELETED_FUNCTION"},
+        {"m1dbc_general_operator_unsupported",
+         R"RC(class C { int x; public { C& operator+(const C& other) { return *this; } } } int main() { return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
     };
     for (const CompileErrorCase& test : compile_errors) {

@@ -887,6 +887,7 @@ bool Checker::implicit_field_move_constructible(const ClassInfo& info,
             // memberwise move. A private move constructor makes the implicit
             // move ill-formed (access checks participate like copy).
             if (field.move_ctor) {
+                if (field.move_ctor->is_deleted) return false;
                 if (!access_allowed(field.move_ctor->access,
                                     field_class->decl->name)) {
                     return false;
@@ -901,13 +902,21 @@ bool Checker::implicit_field_move_constructible(const ClassInfo& info,
         // Const rvalue/const field: a const rvalue-reference move constructor
         // wins; otherwise the copy path applies.
         if (field.const_move_ctor) {
+            if (field.const_move_ctor->is_deleted) return false;
             if (!access_allowed(field.const_move_ctor->access,
                                 field_class->decl->name)) {
                 return false;
             }
             continue;
         }
-        if (field.const_copy_ctor) continue;
+        if (field.const_copy_ctor) {
+            if (field.const_copy_ctor->is_deleted) return false;
+            if (!access_allowed(field.const_copy_ctor->access,
+                                field_class->decl->name)) {
+                return false;
+            }
+            continue;
+        }
         bool has_copy_ctor = false;
         for (const MethodInfo& ctor : field_class->ctors) {
             if (!ctor.decl || ctor.param_types.size() != 1) continue;
@@ -954,7 +963,14 @@ bool Checker::implicit_field_copy_constructible(const ClassInfo& info,
             class_array_source_is_const(field, source_const);
         const FunctionDeclPtr selected =
             field_source_const ? field.const_copy_ctor : field.copy_ctor;
-        if (selected) continue;
+        if (selected) {
+            if (selected->is_deleted) return false;
+            if (!access_allowed(selected->access,
+                                field_class->decl->name)) {
+                return false;
+            }
+            continue;
+        }
         bool has_copy_ctor = false;
         for (const MethodInfo& ctor : field_class->ctors) {
             if (!ctor.decl || ctor.param_types.size() != 1) continue;
@@ -1206,7 +1222,14 @@ const Checker::MethodInfo* Checker::resolve_method_call(
 const Checker::MethodInfo* Checker::select_constructor(
     const std::vector<MethodInfo>& list, const ExprPtr& call, const std::string& label,
     const SourceLocation& location) {
-    return resolve_method_call(list, call, false, label, location);
+    const MethodInfo* selected =
+        resolve_method_call(list, call, false, label, location);
+    if (selected && selected->decl && selected->decl->is_deleted) {
+        error("E_SEMA_DELETED_FUNCTION", location,
+              "use of deleted constructor of class '" + label + "'");
+        return nullptr;
+    }
+    return selected;
 }
 
 bool Checker::check_constructor_call(ClassInfo& info, const VariableDeclPtr& variable,
@@ -1370,6 +1393,223 @@ bool Checker::check_class_construction(ClassInfo& info,
     return true;
 }
 
+void Checker::collect_assignment_operators(
+    const ClassInfo& info, std::vector<const MethodInfo*>* copies,
+    std::vector<const MethodInfo*>* moves) const {
+    if (copies) copies->clear();
+    if (moves) moves->clear();
+    if (!info.decl) return;
+    auto found = info.own_methods.find("operator=");
+    if (found == info.own_methods.end()) return;
+    for (const MethodInfo& entry : found->second) {
+        if (!entry.decl || !entry.decl->is_operator_assign) continue;
+        if (entry.param_types.size() != 1) continue;
+        TypePtr param = entry.param_types[0];
+        if (!param || param->kind != TypeKind::Reference || !param->element) {
+            continue;
+        }
+        if (param->element->kind != TypeKind::Class ||
+            param->element->name != info.decl->name) {
+            continue;
+        }
+        if (param->is_rvalue) {
+            if (moves) moves->push_back(&entry);
+        } else {
+            if (copies) copies->push_back(&entry);
+        }
+    }
+}
+
+const Checker::MethodInfo* Checker::select_assignment_operator(
+    const std::vector<const MethodInfo*>& candidates,
+    bool source_const) const {
+    const MethodInfo* best = nullptr;
+    int best_rank = 0;
+    for (const MethodInfo* entry : candidates) {
+        if (!entry || entry->param_types.empty()) continue;
+        TypePtr param = entry->param_types[0];
+        const bool param_const =
+            param && param->element && param->element->is_const;
+        if (source_const && !param_const) continue;
+        // A non-const source prefers the non-const reference parameter (rank
+        // 3) over the const one (rank 2); a const source can bind only the
+        // const parameter (rank 3). Duplicate signatures are rejected by the
+        // class checker, so equal ranks cannot occur.
+        const int rank = source_const ? 3 : (param_const ? 2 : 3);
+        if (!best || rank > best_rank) {
+            best = entry;
+            best_rank = rank;
+        }
+    }
+    return best;
+}
+
+bool Checker::implicit_class_assignment_ok(const ClassInfo& info, bool moving,
+                                           bool source_const,
+                                           const SourceLocation& location) {
+    if (!info.decl) return false;
+    const std::vector<Field>& fields =
+        info.decl->all_fields.empty() ? info.decl->fields
+                                      : info.decl->all_fields;
+    for (const Field& field : fields) {
+        if (!field.type) continue;
+        const bool class_field = field.type->kind == TypeKind::Class;
+        const bool class_array_field = is_class_object_array(field.type);
+        if (!class_field && !class_array_field) continue;
+        const TypePtr element = class_field ? field.type
+                                            : class_array_element(field.type);
+        if (!element) return false;
+        auto field_class_it = classes_.find(element->name);
+        if (field_class_it == classes_.end() || !field_class_it->second.decl) {
+            continue;
+        }
+        const ClassInfo& field_info = field_class_it->second;
+        const bool field_source_const =
+            source_const || field.type->is_const || field.is_const ||
+            (class_array_field && element->is_const);
+        const bool field_moving = moving && !field_source_const;
+        std::vector<const MethodInfo*> copies;
+        std::vector<const MethodInfo*> moves;
+        collect_assignment_operators(field_info, &copies, &moves);
+        const MethodInfo* chosen = nullptr;
+        if (field_moving) {
+            if (moves.empty()) {
+                if (!implicit_class_assignment_ok(field_info, true, false,
+                                                  location)) {
+                    return false;
+                }
+                continue;
+            }
+            chosen = select_assignment_operator(moves, false);
+            if (!chosen) {
+                error("E_SEMA_OVERLOAD_UNRESOLVED", location,
+                      "default move assignment of class '" +
+                          info.decl->short_name +
+                          "' cannot move field '" + field.name +
+                          "': no matching move assignment operator");
+                return false;
+            }
+        } else {
+            if (copies.empty()) {
+                if (!implicit_class_assignment_ok(field_info, false,
+                                                  field_source_const,
+                                                  location)) {
+                    return false;
+                }
+                continue;
+            }
+            chosen = select_assignment_operator(copies, field_source_const);
+            if (!chosen) {
+                error("E_SEMA_OVERLOAD_UNRESOLVED", location,
+                      "default copy assignment of class '" +
+                          info.decl->short_name +
+                          "' cannot copy field '" + field.name +
+                          "': no matching copy assignment operator");
+                return false;
+            }
+        }
+        if (chosen->decl && chosen->decl->is_deleted) {
+            error("E_SEMA_DELETED_FUNCTION", location,
+                  "use of deleted assignment operator of class '" +
+                      field_info.decl->short_name + "' for field '" +
+                      field.name + "'");
+            return false;
+        }
+        if (!access_allowed(chosen->access, field_info.decl->name)) {
+            error("E_SEMA_ACCESS", location,
+                  "assignment operator of class '" +
+                      field_info.decl->short_name + "' for field '" +
+                      field.name + "' is not accessible here");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Checker::choose_class_assignment(const ClassInfo& info,
+                                      const ExprPtr& source,
+                                      const std::string& label,
+                                      const SourceLocation& location,
+                                      FunctionDeclPtr* selected,
+                                      bool* source_const, bool* rvalue,
+                                      bool* moving) {
+    if (selected) selected->reset();
+    if (source_const) *source_const = false;
+    if (rvalue) *rvalue = false;
+    if (moving) *moving = false;
+    if (!info.decl || !source || !source->type) return false;
+
+    const bool source_is_rvalue = !is_class_copy_lvalue(source);
+    bool source_is_const = source->type->is_const;
+    if (source->type->kind == TypeKind::Reference &&
+        source->type->element) {
+        source_is_const = source->type->element->is_const;
+    }
+    if (source_const) *source_const = source_is_const;
+    if (rvalue) *rvalue = source_is_rvalue;
+
+    std::vector<const MethodInfo*> copies;
+    std::vector<const MethodInfo*> moves;
+    collect_assignment_operators(info, &copies, &moves);
+
+    auto accept = [&](const MethodInfo* choice) -> bool {
+        if (!choice || !choice->decl) return false;
+        if (choice->decl->is_deleted) {
+            error("E_SEMA_DELETED_FUNCTION", location,
+                  "use of deleted operator= of class '" + label + "'");
+            return false;
+        }
+        if (!access_allowed(choice->access, info.decl->name)) {
+            error("E_SEMA_ACCESS", location,
+                  "assignment operator of class '" + label +
+                      "' is not accessible here");
+            return false;
+        }
+        if (selected) *selected = choice->decl;
+        return true;
+    };
+
+    if (source_is_rvalue) {
+        if (!moves.empty()) {
+            const MethodInfo* move_choice =
+                select_assignment_operator(moves, source_is_const);
+            if (move_choice) return accept(move_choice);
+            // A const rvalue with only non-const move assignments falls
+            // through to the copy path, mirroring copy construction.
+            if (!source_is_const) {
+                error("E_SEMA_OVERLOAD_UNRESOLVED", location,
+                      "no matching move assignment operator for class '" +
+                          label + "'");
+                return false;
+            }
+        } else if (!source_is_const) {
+            // No user move assignment: a non-const rvalue uses the default
+            // memberwise move assignment.
+            if (!implicit_class_assignment_ok(info, true, false, location)) {
+                return false;
+            }
+            if (moving) *moving = true;
+            return true;
+        }
+    }
+
+    if (!copies.empty()) {
+        const MethodInfo* copy_choice =
+            select_assignment_operator(copies, source_is_const);
+        if (!copy_choice) {
+            error("E_SEMA_OVERLOAD_UNRESOLVED", location,
+                  "no matching copy assignment operator for class '" + label +
+                      "'");
+            return false;
+        }
+        return accept(copy_choice);
+    }
+    if (!implicit_class_assignment_ok(info, false, source_is_const, location)) {
+        return false;
+    }
+    return true;
+}
+
 bool Checker::choose_class_copy_constructor(const ClassInfo& info,
                                             const ExprPtr& source,
                                             const std::string& label,
@@ -1455,6 +1695,12 @@ bool Checker::choose_class_copy_constructor(const ClassInfo& info,
                               "' is not accessible here");
                     return false;
                 }
+                if (best->decl && best->decl->is_deleted) {
+                    error("E_SEMA_DELETED_FUNCTION", location,
+                          "use of deleted move constructor of class '" + label +
+                              "'");
+                    return false;
+                }
                 if (selected) *selected = best->decl;
                 return true;
             }
@@ -1519,6 +1765,11 @@ bool Checker::choose_class_copy_constructor(const ClassInfo& info,
                           "' is not accessible here");
                 return false;
             }
+            if (best->decl && best->decl->is_deleted) {
+                error("E_SEMA_DELETED_FUNCTION", location,
+                      "use of deleted copy constructor of class '" + label + "'");
+                return false;
+            }
             if (selected) *selected = best->decl;
             return true;
         }
@@ -1566,6 +1817,11 @@ bool Checker::choose_class_copy_constructor(const ClassInfo& info,
     if (!access_allowed(best->access, info.decl->name)) {
         error("E_SEMA_ACCESS", location,
               "copy constructor of class '" + label + "' is not accessible here");
+        return false;
+    }
+    if (best->decl && best->decl->is_deleted) {
+        error("E_SEMA_DELETED_FUNCTION", location,
+              "use of deleted copy constructor of class '" + label + "'");
         return false;
     }
     if (selected) *selected = best->decl;
@@ -1896,8 +2152,60 @@ void Checker::check_class_copy_class(const ClassDeclPtr& decl) {
     current_method_is_const_ = saved_const;
 }
 
+void Checker::refresh_class_field_specials() {
+    for (const TopDecl& top : program_.declarations) {
+        if (top.kind != TopKind::Class || !top.class_decl) continue;
+        auto refresh = [&](Field& field) {
+            if (!field.type) return;
+            const bool class_field = field.type->kind == TypeKind::Class;
+            const bool class_array_field = is_class_object_array(field.type);
+            if (!class_field && !class_array_field) return;
+            const TypePtr element =
+                class_field ? field.type : class_array_element(field.type);
+            if (!element) return;
+            auto field_class_it = classes_.find(element->name);
+            if (field_class_it == classes_.end() ||
+                !field_class_it->second.decl ||
+                !field_class_it->second.checked) {
+                return;
+            }
+            const ClassInfo& field_class = field_class_it->second;
+            field.copy_ctor =
+                select_field_copy_constructor(field_class, false);
+            field.const_copy_ctor =
+                select_field_copy_constructor(field_class, true);
+            field.move_ctor =
+                select_field_move_constructor(field_class, false);
+            field.const_move_ctor =
+                select_field_move_constructor(field_class, true);
+            std::vector<const MethodInfo*> copies;
+            std::vector<const MethodInfo*> moves;
+            collect_assignment_operators(field_class, &copies, &moves);
+            field.has_copy_assign = !copies.empty();
+            field.has_move_assign = !moves.empty();
+            const MethodInfo* copy_assign =
+                select_assignment_operator(copies, false);
+            const MethodInfo* const_copy_assign =
+                select_assignment_operator(copies, true);
+            const MethodInfo* move_assign =
+                select_assignment_operator(moves, false);
+            const MethodInfo* const_move_assign =
+                select_assignment_operator(moves, true);
+            field.copy_assign = copy_assign ? copy_assign->decl : nullptr;
+            field.const_copy_assign =
+                const_copy_assign ? const_copy_assign->decl : nullptr;
+            field.move_assign = move_assign ? move_assign->decl : nullptr;
+            field.const_move_assign =
+                const_move_assign ? const_move_assign->decl : nullptr;
+        };
+        for (Field& field : top.class_decl->fields) refresh(field);
+        for (Field& field : top.class_decl->all_fields) refresh(field);
+    }
+}
+
 void Checker::check_class_value_copies() {
     if (diagnostics_.has_errors()) return;
+    refresh_class_field_specials();
     const std::string saved_class = current_class_;
     const bool saved_const = current_method_is_const_;
     for (const TopDecl& top : program_.declarations) {
@@ -2430,6 +2738,29 @@ void Checker::check_class(ClassDeclPtr decl) {
                     select_field_move_constructor(field_class_it->second, false);
                 field.const_move_ctor =
                     select_field_move_constructor(field_class_it->second, true);
+                std::vector<const MethodInfo*> assignment_copies;
+                std::vector<const MethodInfo*> assignment_moves;
+                collect_assignment_operators(field_class_it->second,
+                                             &assignment_copies,
+                                             &assignment_moves);
+                field.has_copy_assign = !assignment_copies.empty();
+                field.has_move_assign = !assignment_moves.empty();
+                const MethodInfo* copy_assign =
+                    select_assignment_operator(assignment_copies, false);
+                const MethodInfo* const_copy_assign =
+                    select_assignment_operator(assignment_copies, true);
+                const MethodInfo* move_assign =
+                    select_assignment_operator(assignment_moves, false);
+                const MethodInfo* const_move_assign =
+                    select_assignment_operator(assignment_moves, true);
+                field.copy_assign =
+                    copy_assign ? copy_assign->decl : nullptr;
+                field.const_copy_assign =
+                    const_copy_assign ? const_copy_assign->decl : nullptr;
+                field.move_assign =
+                    move_assign ? move_assign->decl : nullptr;
+                field.const_move_assign =
+                    const_move_assign ? const_move_assign->decl : nullptr;
             }
         }
         if (resolved->kind == TypeKind::Reference &&
@@ -2600,6 +2931,39 @@ void Checker::check_class(ClassDeclPtr decl) {
         method->signature_key =
             method_signature_key(info_entry.param_types, info_entry.is_const);
 
+        if (method->is_operator_assign) {
+            // M1D-B2b: the special assignment operator must be a non-const
+            // member returning C& and taking exactly one reference to C:
+            // C& / const C& (copy assignment) or C&& / const C&& (move
+            // assignment). Any other operator= spelling stays rejected.
+            bool valid = !method->is_const_method &&
+                         info_entry.param_types.size() == 1;
+            if (valid) {
+                const TypePtr& ret = info_entry.return_type;
+                if (!ret || ret->kind != TypeKind::Reference ||
+                    ret->is_rvalue || !ret->element ||
+                    ret->element->kind != TypeKind::Class ||
+                    ret->element->name != name || ret->element->is_const) {
+                    valid = false;
+                }
+            }
+            if (valid) {
+                const TypePtr& param = info_entry.param_types[0];
+                if (!param || param->kind != TypeKind::Reference ||
+                    !param->element ||
+                    param->element->kind != TypeKind::Class ||
+                    param->element->name != name) {
+                    valid = false;
+                }
+            }
+            if (!valid) {
+                error("E_SEMA_CLASS_ASSIGN", method->location,
+                      "operator= must be declared as 'C& operator=("
+                      "C&|const C&|C&&|const C&&)' with no const qualifier");
+                continue;
+            }
+        }
+
         const MethodInfo* inherited = nullptr;
         if (base_info) {
             auto base_methods = base_info->methods.find(method->name);
@@ -2734,8 +3098,10 @@ void Checker::check_class(ClassDeclPtr decl) {
         info.has_dtor = true;
     }
 
-    // Const fields must be initialized by every constructor.
+    // Const fields must be initialized by every constructor. A deleted copy or
+    // move constructor has no body and cannot initialize anything.
     for (const MethodInfo& ctor : info.ctors) {
+        if (ctor.decl && ctor.decl->is_deleted) continue;
         for (const Field& field : decl->fields) {
             if (!field.is_const && field.type->kind != TypeKind::Reference) continue;
             bool initialized = false;
@@ -5346,12 +5712,14 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
         error("E_SEMA_ASSIGN_CONST", expr->location,
               "cannot assign to a const object");
     }
-    // M1D-B2b: same-type class copy assignment. Operator= is not parsed, so
-    // there is no user-defined copy assignment; the accepted form is always
-    // the implicit memberwise assignment. A class target with a const field
-    // (or a reference field, whose binding cannot be reseated) is not
-    // assignable. The source may be const; class-array elements are ordinary
-    // lvalues here.
+    // M1D-B2b: same-type class assignment. A user-declared copy assignment
+    // operator (C& / const C& parameter) is selected for lvalue sources; a
+    // user move assignment operator (C&& / const C&& parameter) for rvalue
+    // sources. With no usable user operator the default memberwise copy/move
+    // assignment is used. The source may be const; class-array elements are
+    // ordinary lvalues here. A class rvalue is a valid source and its
+    // temporary is materialized by the interpreter/lowering and destroyed at
+    // its defined scope end.
     if (target && target->kind == TypeKind::Class) {
         if (expr->op != "=") {
             error("E_SEMA_COMPOUND_TYPE", expr->location,
@@ -5372,12 +5740,31 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
             }
             return target;
         }
-        // M1D-B2b: a class rvalue (function return value) is a valid
-        // assignment source. Assignment is always memberwise and never invokes
-        // a copy constructor; the rvalue temporary is materialized by the
-        // interpreter/lowering and destroyed at its defined scope end.
         auto class_it = classes_.find(target->name);
-        if (class_it != classes_.end() && class_it->second.decl) {
+        const bool have_class =
+            class_it != classes_.end() && class_it->second.decl;
+        FunctionDeclPtr selected;
+        bool source_const = false;
+        bool source_rvalue = false;
+        bool moving = false;
+        if (have_class) {
+            if (!choose_class_assignment(class_it->second, expr->rhs,
+                                         target->name, expr->location,
+                                         &selected, &source_const,
+                                         &source_rvalue, &moving)) {
+                return target;
+            }
+        }
+        expr->class_assign_op = selected;
+        expr->class_assign_source_const = source_const;
+        expr->class_assign_rvalue = source_rvalue;
+        expr->class_assign_moving = moving;
+        // A selected user operator owns its body and may freely skip fields.
+        // Only the default memberwise forms keep the structural checks: a
+        // const field (directly or nested) is not assignable, and the default
+        // copy assignment keeps rejecting reference fields (the default move
+        // assignment copies reference bindings instead).
+        if (!selected && have_class) {
             const std::vector<Field>& fields =
                 class_it->second.decl->all_fields.empty()
                     ? class_it->second.decl->fields
@@ -5397,7 +5784,7 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
             if (has_const_field) {
                 error("E_SEMA_ASSIGN_CONST", expr->location,
                       "cannot assign to a class with const fields");
-            } else if (has_reference_field) {
+            } else if (!moving && has_reference_field) {
                 error("E_SEMA_CLASS_ASSIGN", expr->location,
                       "cannot assign to a class with reference fields");
             }
@@ -5880,6 +6267,12 @@ bool Checker::is_lvalue(const ExprPtr& expr) const {
                !expr->callee->return_type->is_rvalue;
     case ExprKind::Unary:
         return expr->op == "*";
+    case ExprKind::Assign:
+        // M1D-B2b: a class assignment expression evaluates to the receiver
+        // lvalue, so it can be the source of another class assignment/copy.
+        // Scalar assignment results keep their existing value-only status.
+        return expr->lhs && expr->lhs->type &&
+               expr->lhs->type->kind == TypeKind::Class;
     default:
         return false;
     }
@@ -5917,6 +6310,9 @@ bool Checker::is_class_copy_lvalue(const ExprPtr& expr) const {
                !expr->callee->return_type->is_rvalue;
     case ExprKind::Unary:
         return expr->op == "*";
+    case ExprKind::Assign:
+        return expr->lhs && expr->lhs->type &&
+               expr->lhs->type->kind == TypeKind::Class;
     default:
         return false;
     }
