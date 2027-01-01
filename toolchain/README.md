@@ -99,6 +99,7 @@ M0 范围、命令和限制见 MVP.md
   M1D-B2b class copy 测试（276 checks；copy init/assignment、user copy ctor、字段复制）
   M1D-B2b class-array fields 测试（297 checks；构造/析构、copy、virtual、globals/arrays/heap）
   M1D-B2b global class copy init 测试（443 checks；C g = h/C g(h)、source order、teardown）
+  M1D-B2b class-by-value params/returns 测试（700 checks；copy ctor、param/return 生命周期、methods/virtual）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
   RCIF1 lowering 测试（3925 项断言；M0 正例 fixture 161/161 可 emit-rcif）
   D37 后端测试（619 项断言；D17 当前全部发射 opcode 已映射）
@@ -112,7 +113,7 @@ M0 范围、命令和限制见 MVP.md
   Builder 测试（420 项断言；COFF object、link/build、原生 exe、退出码、临时文件清理）
 
 尚未实现：
-  M1D-B2b class-array parameters/returns、class-array fields in structs、class 按值参数/返回、class-typed struct fields、自定义 copy assignment、完整 vtable/typeinfo
+  M1D-B2b class-array parameters/returns、class-array fields in structs、class-typed struct fields、自定义 copy assignment、完整 vtable/typeinfo
   真实 RELOCS/跨模块代码改写、RCS1 debug/异常表
   固定数组越界按 language spec 属 UB；AOT 对静态数组类型做范围诊断，
   VM/JIT 只做 enclosing-cell 范围诊断，raw T* 无 extent 信息
