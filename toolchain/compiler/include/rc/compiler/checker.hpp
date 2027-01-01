@@ -212,6 +212,20 @@ private:
     // aggregates are not const fields themselves: only the aggregate's own
     // object representation is inspected.
     bool type_has_const_field(TypePtr type) const;
+    // M1D-B2b: true when an aggregate (possibly nested through class fields)
+    // holds a reference field; such a class is not copy-assignable.
+    bool type_has_reference_field(TypePtr type) const;
+    // M1D-B2b: select a class's user copy constructor for an implicit copy of
+    // a containing object whose source is const or non-const. Null when the
+    // class declares no viable user copy constructor.
+    FunctionDeclPtr select_field_copy_constructor(const ClassInfo& info,
+                                                  bool source_const) const;
+    // True when the implicit (memberwise) copy construction of `info` can copy
+    // every class field for the given source constness. A class field with a
+    // user copy constructor that cannot bind the source makes the copy
+    // ill-formed; fields with no user copy constructor recurse.
+    bool implicit_field_copy_constructible(const ClassInfo& info,
+                                           bool source_const) const;
     // M0 pointer equality: same object type (possibly through a const
     // qualification or an accessible base edge), void* against an object
     // pointer, and same-type function pointers. nullptr is handled by the

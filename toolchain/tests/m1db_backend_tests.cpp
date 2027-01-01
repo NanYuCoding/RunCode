@@ -1328,7 +1328,7 @@ int main() { return 0; }
          R"RC(class C { int x; } C f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},
         {"m1db_class_field_by_value_rejected",
-         R"RC(class C { int x; } class H { C c; } int main() { return 0; })RC",
+         R"RC(class C { int x; } class H { C[2] c; } int main() { return 0; })RC",
          "E_SEMA_CLASS_FIELD"},
         {"m1db_abstract_instantiate_rejected",
          R"RC(class B { public { virtual int f() = 0; } } int main() { B b; return 0; })RC",

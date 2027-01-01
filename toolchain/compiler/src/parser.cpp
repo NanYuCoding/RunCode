@@ -608,12 +608,20 @@ void Parser::parse_member_init_list(const FunctionDeclPtr& function,
             expect(TokenKind::RParen, "expected ')' after base constructor arguments");
         } else {
             expect(TokenKind::LParen, "expected '(' after field name in member initializer list");
-            init.value = parse_expression();
-            if (check(TokenKind::Comma)) {
-                fail(current().location, "E_PARSE_MEMBER_INIT_ARITY",
-                     "a field member initializer must have exactly one argument in M1C");
+            // M1D-B2b: a class-typed field is initialized by a constructor
+            // call with any number of arguments (`c(args...)`); scalar fields
+            // keep the single-expression initializer. The field's declared
+            // type may be written after the constructor, so the arity rule for
+            // non-class fields is enforced after the whole class body is
+            // parsed (parse_class).
+            if (!check(TokenKind::RParen)) {
+                do {
+                    init.args.push_back(parse_expression());
+                    init.arg_present.push_back(1);
+                } while (match(TokenKind::Comma));
             }
             expect(TokenKind::RParen, "expected ')' after member initializer");
+            if (init.args.size() == 1) init.value = init.args[0];
         }
         function->member_inits.push_back(std::move(init));
     } while (match(TokenKind::Comma));
@@ -680,6 +688,34 @@ void Parser::parse_class() {
     expect(TokenKind::LBrace, "expected '{' after class name");
     parse_class_members(decl, Access::Public, true);
     expect(TokenKind::RBrace, "expected '}' after class body");
+    // M1D-B2b: a scalar/reference field member initializer keeps the single
+    // expression form; only a class-typed field parses a constructor argument
+    // list. Field declarations may follow the constructor, so this is checked
+    // after the whole class body is known.
+    for (const FunctionDeclPtr& ctor : decl->ctors) {
+        if (!ctor) continue;
+        for (const MemberInit& init : ctor->member_inits) {
+            if (init.is_base) continue;
+            const Field* declared = nullptr;
+            for (const Field& candidate : decl->fields) {
+                if (candidate.name == init.field) {
+                    declared = &candidate;
+                    break;
+                }
+            }
+            if (!declared) continue;
+            TypePtr type = declared->type;
+            while (type && type->kind == TypeKind::Array) type = type->element;
+            const bool class_field =
+                type && type->kind == TypeKind::Named &&
+                class_names_.count(type->name) != 0;
+            if (class_field) continue;
+            if (init.args.size() != 1) {
+                fail(init.location, "E_PARSE_MEMBER_INIT_ARITY",
+                     "a field member initializer must have exactly one argument in M1C");
+            }
+        }
+    }
     if (check(TokenKind::Semicolon)) {
         fail(current().location, "E_PARSE_CLASS_SEMICOLON",
              "class definitions do not take a trailing semicolon");

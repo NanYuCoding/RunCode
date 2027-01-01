@@ -1,0 +1,37 @@
+// expected: run
+int copies;
+class Inner {
+    int x;
+    public {
+        Inner(int v) : x(v) { }
+        Inner(const Inner& o) : x(o.x + 100) { copies = copies + 1; }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+class Outer {
+    Inner i;
+    public {
+        Outer() : i(5) { }
+        int get() const { return i.get(); }
+        void set(int v) { i.set(v); }
+    }
+}
+int main() {
+    copies = 0;
+    Outer a;
+    Outer b = a;
+    if (copies != 1) { return 1; }
+    if (b.get() != 105) { return 2; }
+    Outer c;
+    c = a;
+    if (copies != 1) { return 3; }
+    if (c.get() != 5) { return 4; }
+    a.set(9);
+    if (b.get() != 105) { return 5; }
+    if (c.get() != 5) { return 6; }
+    Outer d = b;
+    if (copies != 2) { return 7; }
+    if (d.get() != 205) { return 8; }
+    return 0;
+}

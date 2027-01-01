@@ -1,0 +1,14 @@
+// expected: E_SEMA_ASSIGN_CONST
+class I {
+    const int x;
+    public {
+        I() : x(1) { }
+    }
+}
+class O {
+    I i;
+    public {
+        O() : i() { }
+    }
+}
+int main() { O a; O b; b = a; return 0; }

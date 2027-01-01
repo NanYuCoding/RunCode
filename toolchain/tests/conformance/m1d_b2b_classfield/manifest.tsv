@@ -1,0 +1,24 @@
+# M1D-B2b class-typed fields by value inside class objects conformance map.
+# Columns: rule<TAB>file<TAB>mode<TAB>expected
+RC-CF-01	classfield_default.rc	run	0
+RC-CF-02	classfield_explicit_args.rc	run	0
+RC-CF-03	classfield_ctor_dtor_order.rc	run	0
+RC-CF-04	classfield_inherited.rc	run	0
+RC-CF-05	classfield_virtual_field.rc	run	0
+RC-CF-06	classfield_containing_copy.rc	run	0
+RC-CF-07	classfield_const_field.rc	run	0
+RC-CF-08	classfield_globals_arrays_heap.rc	run	0
+RC-CF-09	classfield_global_teardown.rc	run	0
+RC-CF-10	invalid_no_default_field.rc	compile-error	E_SEMA_CLASS_DEFAULT_CTOR
+RC-CF-11	invalid_ctor_uninitialized_no_default.rc	compile-error	E_SEMA_CLASS_DEFAULT_CTOR
+RC-CF-12	invalid_const_field_uninitialized.rc	compile-error	E_SEMA_CONST_FIELD_INIT
+RC-CF-13	invalid_class_array_field.rc	compile-error	E_SEMA_CLASS_FIELD
+RC-CF-14	invalid_struct_class_field.rc	compile-error	E_SEMA_CLASS_FIELD
+RC-CF-15	invalid_const_field_assign.rc	compile-error	E_SEMA_ASSIGN_CONST
+RC-CF-16	invalid_const_source_copy.rc	compile-error	E_SEMA_CLASS_INIT
+RC-CF-17	invalid_class_param.rc	compile-error	E_SEMA_CLASS_PARAM
+RC-CF-18	invalid_class_return.rc	compile-error	E_SEMA_CLASS_RETURN
+RC-CF-19	invalid_abstract_class_field.rc	compile-error	E_SEMA_ABSTRACT_CLASS
+RC-CF-20	classfield_user_copy_implicit_field_copy.rc	run	0
+# stdout expectations: file and escaped expected print stream
+# stdout	classfield_global_teardown.rc	107\n300\n1\n400\n207\n

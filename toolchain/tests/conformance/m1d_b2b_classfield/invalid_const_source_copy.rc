@@ -1,0 +1,20 @@
+// expected: E_SEMA_CLASS_INIT
+class N {
+    int x;
+    public {
+        N(int v) : x(v) { }
+        N(N& o) : x(o.x) { }
+    }
+}
+class H {
+    N n;
+    public {
+        H() : n(1) { }
+    }
+}
+int main() {
+    H a;
+    const H& r = a;
+    H b = r;
+    return 0;
+}

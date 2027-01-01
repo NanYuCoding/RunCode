@@ -732,10 +732,90 @@ bool Checker::class_default_constructible(const ClassInfo& info) const {
     }
     for (const Field& field : info.decl->fields) {
         if (field.is_const || field.type->kind == TypeKind::Reference) return false;
+        // M1D-B2b: a by-value class field must itself be default
+        // constructible for the implicit default constructor to exist.
+        if (field.type && field.type->kind == TypeKind::Class) {
+            auto field_class_it = classes_.find(field.type->name);
+            if (field_class_it == classes_.end() ||
+                field_class_it->second.decl == info.decl ||
+                !field_class_it->second.checked ||
+                !class_default_constructible(field_class_it->second)) {
+                return false;
+            }
+        }
     }
     if (info.decl->has_base) {
         const ClassInfo* base = find_class(info.decl->base_name);
         return base && class_default_constructible(*base);
+    }
+    return true;
+}
+
+FunctionDeclPtr Checker::select_field_copy_constructor(const ClassInfo& info,
+                                                      bool source_const) const {
+    if (!info.decl) return nullptr;
+    FunctionDeclPtr best;
+    int best_rank = 0;
+    for (const MethodInfo& ctor : info.ctors) {
+        if (!ctor.decl || ctor.param_types.size() != 1) continue;
+        TypePtr param = ctor.param_types[0];
+        if (!param || param->kind != TypeKind::Reference || param->is_rvalue ||
+            !param->element) {
+            continue;
+        }
+        if (param->element->kind != TypeKind::Class ||
+            param->element->name != info.decl->name) {
+            continue;
+        }
+        const bool param_const = param->element->is_const;
+        if (source_const && !param_const) continue;
+        // A non-const source prefers the non-const reference parameter (rank
+        // 3) over the const one (rank 2); a const source can only bind the
+        // const parameter. This mirrors conversion_rank for reference params.
+        const int rank = source_const ? 3 : (param_const ? 2 : 3);
+        if (rank > best_rank) {
+            best = ctor.decl;
+            best_rank = rank;
+        }
+    }
+    return best;
+}
+
+bool Checker::implicit_field_copy_constructible(const ClassInfo& info,
+                                                bool source_const) const {
+    if (!info.decl) return false;
+    const std::vector<Field>& fields = info.decl->all_fields.empty()
+                                           ? info.decl->fields
+                                           : info.decl->all_fields;
+    for (const Field& field : fields) {
+        if (!field.type || field.type->kind != TypeKind::Class) continue;
+        const ClassInfo* field_class = find_class(field.type->name);
+        if (!field_class || field_class->decl == info.decl) return false;
+        const bool field_source_const =
+            source_const || field.type->is_const ||
+            (field.is_const);
+        const FunctionDeclPtr selected =
+            field_source_const ? field.const_copy_ctor : field.copy_ctor;
+        if (selected) continue;
+        bool has_copy_ctor = false;
+        for (const MethodInfo& ctor : field_class->ctors) {
+            if (!ctor.decl || ctor.param_types.size() != 1) continue;
+            TypePtr param = ctor.param_types[0];
+            if (!param || param->kind != TypeKind::Reference ||
+                param->is_rvalue || !param->element) {
+                continue;
+            }
+            if (param->element->kind == TypeKind::Class &&
+                param->element->name == field_class->decl->name) {
+                has_copy_ctor = true;
+                break;
+            }
+        }
+        if (has_copy_ctor) return false;
+        if (!implicit_field_copy_constructible(*field_class,
+                                               field_source_const)) {
+            return false;
+        }
     }
     return true;
 }
@@ -1076,6 +1156,42 @@ bool Checker::check_class_construction(ClassInfo& info,
                       "initialize them");
             return false;
         }
+        // M1D-B2b: the implicit default constructor default-constructs every
+        // class-typed field, so each field's class needs a usable default
+        // constructor.
+        for (const Field& field : info.decl->fields) {
+            if (!field.type || field.type->kind != TypeKind::Class) continue;
+            auto field_class_it = classes_.find(field.type->name);
+            if (field_class_it == classes_.end() ||
+                !class_default_constructible(field_class_it->second)) {
+                error("E_SEMA_CLASS_DEFAULT_CTOR", location,
+                      "class field '" + field.name + "' of class '" + label +
+                          "' has no usable default constructor");
+                return false;
+            }
+            if (!field_class_it->second.ctors.empty()) {
+                const MethodInfo* zero = nullptr;
+                for (const MethodInfo& ctor : field_class_it->second.ctors) {
+                    if (ctor.param_types.empty()) {
+                        zero = &ctor;
+                        break;
+                    }
+                }
+                if (!zero) {
+                    error("E_SEMA_CLASS_DEFAULT_CTOR", location,
+                          "class field '" + field.name + "' of class '" +
+                              label + "' has no usable default constructor");
+                    return false;
+                }
+                if (!access_allowed(zero->access,
+                                    field_class_it->second.decl->name)) {
+                    error("E_SEMA_ACCESS", location,
+                          "default constructor of class field '" + field.name +
+                              "' is not accessible");
+                    return false;
+                }
+            }
+        }
         if (!base_default_ok()) return false;
         if (!destructor_ok()) return false;
         if (selected_out) selected_out->reset();
@@ -1167,7 +1283,17 @@ bool Checker::check_class_copy_init(ClassInfo& info,
     variable->constructor.reset();
     if (copy_ctors.empty()) {
         // No user copy constructor: implicit memberwise copy. No default
-        // constructor is selected or run.
+        // constructor is selected or run. M1D-B2b: every class-typed field is
+        // copied through its own copy constructor when it has a viable one
+        // for this source constness; a field whose user copy constructor
+        // cannot bind the source makes the implicit copy ill-formed.
+        if (!implicit_field_copy_constructible(info, source_type->is_const)) {
+            error("E_SEMA_CLASS_INIT", variable->location,
+                  "implicit copy of class '" + label +
+                      "' cannot copy a class field: no usable copy constructor "
+                      "for a const source");
+            return false;
+        }
         return true;
     }
 
@@ -1232,6 +1358,44 @@ void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info
         bool seen_base = false;
         const ClassInfo* base =
             info.decl->has_base ? find_class(info.decl->base_name) : nullptr;
+        // M1D-B2b: validate default construction of a class-typed field
+        // (including the accessibility of a user-declared zero-argument
+        // constructor) from the containing constructor's context.
+        auto field_default_constructible =
+            [&](const ClassInfo* field_class, const SourceLocation& field_loc,
+                const std::string& field_name) -> bool {
+            if (!field_class ||
+                !class_default_constructible(*field_class)) {
+                error("E_SEMA_CLASS_DEFAULT_CTOR", field_loc,
+                      "class field '" + field_name + "' of class '" +
+                          info.decl->name +
+                          "' has no usable default constructor");
+                return false;
+            }
+            if (!field_class->ctors.empty()) {
+                const MethodInfo* zero = nullptr;
+                for (const MethodInfo& ctor : field_class->ctors) {
+                    if (ctor.param_types.empty()) {
+                        zero = &ctor;
+                        break;
+                    }
+                }
+                if (!zero) {
+                    error("E_SEMA_CLASS_DEFAULT_CTOR", field_loc,
+                          "class field '" + field_name + "' of class '" +
+                              info.decl->name +
+                              "' has no usable default constructor");
+                    return false;
+                }
+                if (!access_allowed(zero->access, field_class->decl->name)) {
+                    error("E_SEMA_ACCESS", field_loc,
+                          "default constructor of class field '" + field_name +
+                              "' is not accessible");
+                    return false;
+                }
+            }
+            return true;
+        };
         for (MemberInit& init : decl->member_inits) {
             if (init.is_base) {
                 if (!base) {
@@ -1295,6 +1459,100 @@ void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info
                     check_expr(init.value, target);
                     can_bind_reference(init.value, target);
                 }
+            } else if (field->type->kind == TypeKind::Class) {
+                // M1D-B2b: a class field is initialized by a constructor call
+                // `c(args...)`. Zero arguments request default construction
+                // through the field class's own constructor/default chain; a
+                // non-empty list selects a constructor with the ordinary
+                // overload rules, except that a single same-type class lvalue
+                // with no user-declared copy constructor is implicit
+                // memberwise copy construction (mirroring `C b = a;`).
+                auto field_class_it = classes_.find(field->type->name);
+                const ClassInfo* field_class =
+                    field_class_it == classes_.end() ? nullptr
+                                                     : &field_class_it->second;
+                init.constructor.reset();
+                init.implicit_copy = false;
+                if (init.args.empty()) {
+                    field_default_constructible(field_class, init.location,
+                                                field->name);
+                } else {
+                    // `c(other)` with a same-type class lvalue and no
+                    // user-declared copy constructor is implicit memberwise
+                    // copy construction (the same rule as `C b = a;`). A user
+                    // copy constructor takes part in the ordinary overload
+                    // selection below like every other constructor.
+                    bool implicit_copy = false;
+                    bool implicit_source_const = false;
+                    if (field_class && init.args.size() == 1 &&
+                        init.args[0] != nullptr &&
+                        !(init.arg_present.size() == 1 &&
+                          init.arg_present[0] == 0)) {
+                        bool has_user_copy_ctor = false;
+                        for (const MethodInfo& ctor : field_class->ctors) {
+                            if (!ctor.decl || ctor.param_types.size() != 1) {
+                                continue;
+                            }
+                            TypePtr param = ctor.param_types[0];
+                            if (!param || param->kind != TypeKind::Reference ||
+                                param->is_rvalue || !param->element) {
+                                continue;
+                            }
+                            if (param->element->kind == TypeKind::Class &&
+                                param->element->name == field->type->name) {
+                                has_user_copy_ctor = true;
+                                break;
+                            }
+                        }
+                        if (!has_user_copy_ctor) {
+                            TypePtr arg_type = check_expr(init.args[0]);
+                            arg_type = strip_reference(arg_type);
+                            if (arg_type && arg_type->kind == TypeKind::Class &&
+                                arg_type->name == field->type->name &&
+                                is_lvalue(init.args[0])) {
+                                implicit_copy = true;
+                                implicit_source_const = arg_type->is_const;
+                            }
+                        }
+                    }
+                    if (implicit_copy) {
+                        if (field_class &&
+                            !implicit_field_copy_constructible(
+                                *field_class, implicit_source_const)) {
+                            error("E_SEMA_CLASS_INIT", init.location,
+                                  "implicit copy initialization of class field '" +
+                                      field->name +
+                                      "' cannot copy one of its class fields for "
+                                      "this source");
+                        } else {
+                            init.implicit_copy = true;
+                        }
+                    } else if (!field_class || field_class->ctors.empty()) {
+                        error("E_SEMA_OVERLOAD_UNRESOLVED", init.location,
+                              "class field '" + field->name +
+                                  "' has no user-declared constructor to call");
+                    } else {
+                        auto call = std::make_shared<Expr>();
+                        call->location = init.location;
+                        call->args = init.args;
+                        call->arg_present = init.arg_present;
+                        const MethodInfo* selected = select_constructor(
+                            field_class->ctors, call,
+                            field_class->decl->short_name, init.location);
+                        if (selected) {
+                            if (selected->access == Access::Private) {
+                                error("E_SEMA_ACCESS", init.location,
+                                      "constructor of class field '" +
+                                          field->name + "' is not accessible");
+                            }
+                            init.constructor = selected->decl;
+                        }
+                    }
+                }
+            } else if (init.args.size() != 1) {
+                error("E_SEMA_OVERLOAD_UNRESOLVED", init.location,
+                      "field '" + init.field +
+                          "' takes exactly one initializer expression");
             } else if (init.value) {
                 check_initializer(field->type, init.value);
             }
@@ -1326,6 +1584,27 @@ void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info
                               base->decl->short_name + "' is not accessible");
                 }
             }
+        }
+        // M1D-B2b: every class-typed field must either be named in this
+        // constructor's initializer list or be default-constructible. Const
+        // class fields keep the existing rule below (E_SEMA_CONST_FIELD_INIT).
+        for (const Field& field : info.decl->fields) {
+            if (!field.type || field.type->kind != TypeKind::Class) continue;
+            if (field.is_const || field.type->is_const) continue;
+            bool initialized = false;
+            for (const MemberInit& init : decl->member_inits) {
+                if (!init.is_base && init.field == field.name) {
+                    initialized = true;
+                    break;
+                }
+            }
+            if (initialized) continue;
+            auto field_class_it = classes_.find(field.type->name);
+            const ClassInfo* field_class =
+                field_class_it == classes_.end() ? nullptr
+                                                 : &field_class_it->second;
+            field_default_constructible(field_class, decl->location,
+                                        field.name);
         }
     }
 
@@ -1432,10 +1711,33 @@ void Checker::check_class(ClassDeclPtr decl) {
         }
         TypePtr resolved = resolve_type(field.type, true);
         field.type = resolved;
-        if (contains_class_value(resolved)) {
+        // M1D-B2b: a single non-array class object may be stored by value in a
+        // class field. Arrays of class objects (fields, parameters and returns)
+        // remain outside the slice, as do struct fields and class references.
+        if (contains_class_value(resolved) &&
+            resolved->kind != TypeKind::Class) {
             error("E_SEMA_CLASS_FIELD", field.location,
-                  "class objects cannot be stored by value in M1C: " + field.name +
-                      " (use a class pointer or reference)");
+                  "class objects cannot be stored by value here: " + field.name +
+                      " (only a non-array class field is supported in M1D-B2b; "
+                      "use a pointer or reference otherwise)");
+        }
+        if (resolved && resolved->kind == TypeKind::Class) {
+            auto field_class_it = classes_.find(resolved->name);
+            if (field_class_it != classes_.end() &&
+                field_class_it->second.decl &&
+                field_class_it->second.decl->is_abstract) {
+                error("E_SEMA_ABSTRACT_CLASS", field.location,
+                      "class field '" + field.name +
+                          "' cannot have abstract class type '" +
+                          field_class_it->second.decl->short_name + "'");
+            }
+            if (field_class_it != classes_.end() &&
+                field_class_it->second.checked) {
+                field.copy_ctor =
+                    select_field_copy_constructor(field_class_it->second, false);
+                field.const_copy_ctor =
+                    select_field_copy_constructor(field_class_it->second, true);
+            }
         }
         if (resolved->kind == TypeKind::Reference &&
             !(resolved->element && resolved->element->kind == TypeKind::Class)) {
@@ -1460,6 +1762,24 @@ void Checker::check_class(ClassDeclPtr decl) {
                   "field name '" + field.name + "' conflicts with the class name");
         }
         field.owner_class = name;
+    }
+    // M1D-B2b: a class without user constructors gets the implicit default
+    // constructor, which must be able to default-construct every class-typed
+    // field. Reject the declaration when such a field has no usable default
+    // constructor (a class with user constructors is validated per
+    // constructor in check_member_function).
+    if (decl->ctors.empty()) {
+        for (const Field& field : decl->fields) {
+            if (!field.type || field.type->kind != TypeKind::Class) continue;
+            auto field_class_it = classes_.find(field.type->name);
+            if (field_class_it == classes_.end() ||
+                field_class_it->second.decl == decl ||
+                !class_default_constructible(field_class_it->second)) {
+                error("E_SEMA_CLASS_DEFAULT_CTOR", field.location,
+                      "class field '" + field.name + "' of class '" + name +
+                          "' has no usable default constructor");
+            }
+        }
     }
     {
         decl->all_fields.clear();
@@ -2078,12 +2398,68 @@ bool Checker::type_has_const_field(TypePtr type) const {
         if (type->element && type->element->is_const) return true;
         return type_has_const_field(type->element);
     }
-    if (type->kind != TypeKind::Struct) return false;
-    auto it = structs_.find(type->name);
-    if (it == structs_.end() || !it->second) return false;
-    for (const Field& field : it->second->fields) {
-        if (field.is_const) return true;
-        if (field.type && type_has_const_field(field.type)) return true;
+    if (type->kind == TypeKind::Struct) {
+        auto it = structs_.find(type->name);
+        if (it == structs_.end() || !it->second) return false;
+        for (const Field& field : it->second->fields) {
+            if (field.is_const) return true;
+            if (field.type && type_has_const_field(field.type)) return true;
+        }
+        return false;
+    }
+    if (type->kind == TypeKind::Class) {
+        // M1D-B2b: a class field with a const member makes the containing
+        // class non-assignable (implicit copy assignment would write it).
+        auto it = classes_.find(type->name);
+        if (it == classes_.end() || !it->second.decl) return false;
+        const std::vector<Field>& fields =
+            it->second.decl->all_fields.empty() ? it->second.decl->fields
+                                                : it->second.decl->all_fields;
+        for (const Field& field : fields) {
+            if (field.is_const) return true;
+            if (field.type && field.type->kind == TypeKind::Class &&
+                field.type->name == type->name) {
+                continue;
+            }
+            if (field.type && type_has_const_field(field.type)) return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+bool Checker::type_has_reference_field(TypePtr type) const {
+    if (!type) return false;
+    if (type->kind == TypeKind::Reference) return true;
+    if (type->kind == TypeKind::Nominal) {
+        return type_has_reference_field(type->element);
+    }
+    if (type->kind == TypeKind::Array) {
+        return type_has_reference_field(type->element);
+    }
+    if (type->kind == TypeKind::Struct) {
+        auto it = structs_.find(type->name);
+        if (it == structs_.end() || !it->second) return false;
+        for (const Field& field : it->second->fields) {
+            if (type_has_reference_field(field.type)) return true;
+        }
+        return false;
+    }
+    if (type->kind == TypeKind::Class) {
+        auto it = classes_.find(type->name);
+        if (it == classes_.end() || !it->second.decl) return false;
+        const std::vector<Field>& fields =
+            it->second.decl->all_fields.empty() ? it->second.decl->fields
+                                                : it->second.decl->all_fields;
+        for (const Field& field : fields) {
+            if (!field.type) continue;
+            if (field.type->kind == TypeKind::Class &&
+                field.type->name == type->name) {
+                continue;
+            }
+            if (type_has_reference_field(field.type)) return true;
+        }
+        return false;
     }
     return false;
 }
@@ -4246,7 +4622,7 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
                     (field.type && type_has_const_field(field.type))) {
                     has_const_field = true;
                 }
-                if (field.type && field.type->kind == TypeKind::Reference) {
+                if (field.type && type_has_reference_field(field.type)) {
                     has_reference_field = true;
                 }
             }

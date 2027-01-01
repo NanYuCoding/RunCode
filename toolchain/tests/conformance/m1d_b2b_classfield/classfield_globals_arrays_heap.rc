@@ -1,0 +1,39 @@
+// expected: run
+int dtor;
+class I {
+    int x;
+    public {
+        I() : x(2) { }
+        ~I() { dtor = dtor + 1; }
+        int get() const { return x; }
+    }
+}
+class O {
+    I i;
+    int y;
+    public {
+        O() : y(5) { }
+        ~O() { dtor = dtor + 10; }
+        int sum() const { return i.get() + y; }
+    }
+}
+O g;
+O[2] ga;
+int main() {
+    dtor = 0;
+    if (g.sum() != 7) { return 1; }
+    if (ga[0].sum() != 7) { return 2; }
+    if (ga[1].sum() != 7) { return 3; }
+    O[2] la;
+    if (la[0].sum() != 7) { return 4; }
+    if (la[1].sum() != 7) { return 5; }
+    O* p = new O;
+    if (p->sum() != 7) { return 6; }
+    delete p;
+    O* q = new O[2];
+    if (q[0].sum() != 7) { return 7; }
+    if (q[1].sum() != 7) { return 8; }
+    delete q;
+    if (dtor != 33) { return 9; }
+    return 0;
+}

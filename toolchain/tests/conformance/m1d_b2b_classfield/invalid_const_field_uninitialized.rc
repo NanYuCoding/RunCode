@@ -1,0 +1,4 @@
+// expected: E_SEMA_CONST_FIELD_INIT
+class N { int x; public { N(int v) : x(v) { } } }
+class H { const N n; public { H() { } } }
+int main() { return 0; }

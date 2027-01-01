@@ -1,0 +1,13 @@
+// expected: E_SEMA_ABSTRACT_CLASS
+class A {
+    public {
+        virtual int f() const = 0;
+    }
+}
+class D {
+    A a;
+    public {
+        D() { }
+    }
+}
+int main() { D d; return 0; }

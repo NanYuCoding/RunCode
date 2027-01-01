@@ -1,0 +1,27 @@
+// expected: run
+class C {
+    int x;
+    public {
+        C() : x(1) { }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+class D {
+    C c;
+    public {
+        D() { }
+        int get() const { return c.get(); }
+    }
+}
+class E { C c; }
+int main() {
+    D d;
+    E e;
+    if (d.get() != 1) { return 1; }
+    if (e.c.get() != 1) { return 2; }
+    d.c.set(9);
+    if (d.get() != 9) { return 3; }
+    if (e.c.get() != 1) { return 4; }
+    return 0;
+}

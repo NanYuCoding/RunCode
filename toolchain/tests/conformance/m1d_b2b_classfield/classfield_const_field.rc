@@ -1,0 +1,25 @@
+// expected: run
+class I {
+    const int x;
+    public {
+        I(int v) : x(v) { }
+        int get() const { return x; }
+    }
+}
+class O {
+    const I i;
+    public {
+        O() : i(4) { }
+        int get() const { return i.get(); }
+    }
+}
+int main() {
+    O a;
+    O b = a;
+    if (a.get() != 4) { return 1; }
+    if (b.get() != 4) { return 2; }
+    const I c(8);
+    I d = c;
+    if (d.get() != 8) { return 3; }
+    return 0;
+}

@@ -1,0 +1,24 @@
+// expected: run
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        int get() const { return x; }
+    }
+}
+class D {
+    C c;
+    public {
+        D() : c(1) { }
+        D(const D& o) : c(o.c) { }
+        int get() const { return c.get(); }
+    }
+}
+int main() {
+    D a;
+    D b = a;
+    if (b.get() != 1) { return 1; }
+    D c(a);
+    if (c.get() != 1) { return 2; }
+    return 0;
+}
