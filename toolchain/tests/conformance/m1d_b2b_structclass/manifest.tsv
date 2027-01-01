@@ -22,9 +22,9 @@ RC-SC-19	scf_user_assign.rc	run	0
 RC-SC-20	scf_virtual.rc	run	0
 RC-SC-21	scf_zero_overwrite.rc	run	0
 RC-SC-22	invalid_abstract_class_field.rc	compile-error	E_SEMA_ABSTRACT_CLASS
-RC-SC-23	invalid_class_array_field.rc	compile-error	E_SEMA_CLASS_PARAM
+RC-SC-23	invalid_class_array_field.rc	compile-error	E_SEMA_PARAM_ARRAY
 RC-SC-24	invalid_class_array_field_alt.rc	compile-error	E_SEMA_CLASS_RETURN
-RC-SC-25	invalid_class_array_param.rc	compile-error	E_SEMA_CLASS_PARAM
+RC-SC-25	invalid_class_array_param.rc	compile-error	E_SEMA_PARAM_ARRAY
 RC-SC-26	invalid_class_array_return.rc	compile-error	E_SEMA_CLASS_RETURN
 RC-SC-27	invalid_class_reference_field.rc	compile-error	E_SEMA_REFERENCE_FIELD
 RC-SC-28	invalid_class_with_no_default_struct.rc	compile-error	E_SEMA_CLASS_DEFAULT_CTOR

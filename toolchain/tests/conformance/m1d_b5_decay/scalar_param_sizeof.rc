@@ -1,0 +1,6 @@
+int psize(int[3] a) { return (int)sizeof(a); }
+int main() {
+    int[3] v = {1, 2, 3};
+    if (psize(v) != 8) { return 1; }
+    return (int)sizeof(v);
+}

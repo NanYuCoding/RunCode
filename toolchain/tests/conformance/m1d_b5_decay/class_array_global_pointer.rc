@@ -1,0 +1,17 @@
+class C {
+    public {
+        int v;
+        C() : v(7) { }
+        int get() const { return v; }
+        void set(int x) { v = x; }
+    }
+}
+C[2] g;
+C* gp = g;
+C* gptr() { return g; }
+int main() {
+    if (gp != g) { return 1; }
+    if (gptr() != g) { return 2; }
+    gp[1].set(9);
+    return g[0].get() + g[1].get();
+}

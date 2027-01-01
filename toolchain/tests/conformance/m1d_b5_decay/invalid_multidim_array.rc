@@ -1,0 +1,5 @@
+// expected: E_PARSE_MULTIDIM_ARRAY
+int main() {
+    int[2][3] a;
+    return 0;
+}

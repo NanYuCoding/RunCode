@@ -1,0 +1,6 @@
+// expected: E_SEMA_INITIALIZER_TYPE
+int main() {
+    const int[3] a = {1, 2, 3};
+    int* p = a;
+    return 0;
+}

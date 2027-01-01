@@ -1,0 +1,11 @@
+int pick(int*[2] a) { return *a[0] + *a[1]; }
+int main() {
+    int x = 5;
+    int y = 6;
+    int*[2] arr = { &x, &y };
+    int** pp = arr;
+    if (pp != arr) { return 1; }
+    int* q = arr[0];
+    int r = pick(arr);
+    return r + *pp[0] + *q;
+}

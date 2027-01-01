@@ -1,0 +1,28 @@
+class C {
+    int v;
+    public {
+        C() : v(5) { }
+        int get() const { return v; }
+        void set(int x) { v = x; }
+    }
+}
+class H {
+    public {
+        C[2] arr;
+        C* data() { return arr; }
+        C* offset(int i) { return &arr[i]; }
+    }
+}
+int main() {
+    H h;
+    H* hp = &h;
+    H& hr = h;
+    C* p = h.arr;
+    C* q = h.data();
+    p[1].set(8);
+    if (p != q) { return 1; }
+    if (q != h.offset(0)) { return 2; }
+    if (hp->arr != p) { return 3; }
+    if (hr.arr != p) { return 4; }
+    return h.arr[0].get() + q[1].get();
+}

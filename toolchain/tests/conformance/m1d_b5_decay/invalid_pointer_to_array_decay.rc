@@ -1,0 +1,7 @@
+// expected: E_SEMA_INITIALIZER_TYPE
+int main() {
+    int[3] a = {1, 2, 3};
+    int[3]* pa = &a;
+    int* p = pa;
+    return 0;
+}

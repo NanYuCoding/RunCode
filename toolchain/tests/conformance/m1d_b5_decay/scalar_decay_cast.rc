@@ -1,0 +1,15 @@
+int main() {
+    int[3] a = {1, 2, 3};
+    int* p = (int*)a;
+    const int* cp = a;
+    void* vp = a;
+    int* back = (int*)vp;
+    if (p != a) { return 1; }
+    if (cp[1] != 2) { return 2; }
+    if (back[2] != 3) { return 3; }
+    const int[2] ca = {4, 5};
+    int* drop = (int*)ca;
+    const int* keep = ca;
+    if (drop[0] != 4) { return 4; }
+    return keep[1] + p[0];
+}

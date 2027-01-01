@@ -999,10 +999,11 @@ int main() {
          R"RC(int main() { int* p = new void; return 0; })RC",
          "E_SEMA_NEW_TYPE"},
         // M1D-B2b accepts class-array fields inside structs now; the former
-        // class-field rejection stays as a class-array parameter rejection.
+        // class-field rejection stays as a class-array rvalue-reference
+        // parameter rejection.
         {"m1d2_class_array_param_rejected",
-         R"RC(class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; })RC",
-         "E_SEMA_CLASS_PARAM"},
+         R"RC(class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; })RC",
+         "E_SEMA_PARAM_ARRAY"},
         {"m1d2_delete_array_rejected",
          R"RC(int main() { int* p = nullptr; delete[] p; return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},

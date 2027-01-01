@@ -52,6 +52,6 @@ RC-ARR-11	invalid_class_array_copy.rc	compile-error	E_SEMA_CLASS_INIT
 RC-ARR-12	invalid_class_array_no_default.rc	compile-error	E_SEMA_MISSING_ARGUMENT
 RC-ARR-13	invalid_class_array_abstract.rc	compile-error	E_SEMA_ABSTRACT_CLASS
 RC-ARR-14	invalid_class_array_ctor_args.rc	compile-error	E_SEMA_CLASS_INIT
-RC-ARR-15	invalid_class_array_param.rc	compile-error	E_SEMA_CLASS_PARAM
+RC-ARR-15	invalid_class_array_param.rc	compile-error	E_SEMA_PARAM_ARRAY
 RC-ARR-16	invalid_class_array_return.rc	compile-error	E_SEMA_CLASS_RETURN
 RC-ARR-17	invalid_class_array_assign.rc	compile-error	E_SEMA_CLASS_ASSIGN

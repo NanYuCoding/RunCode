@@ -27,9 +27,9 @@ RC-SA-24	invalid_no_default_global_array.rc	compile-error	E_SEMA_CLASS_DEFAULT_C
 RC-SA-25	invalid_no_default_class_composition.rc	compile-error	E_SEMA_CLASS_DEFAULT_CTOR
 RC-SA-26	invalid_const_element_assign.rc	compile-error	E_SEMA_ASSIGN_CONST
 RC-SA-27	invalid_const_containing_assign.rc	compile-error	E_SEMA_ASSIGN_CONST
-RC-SA-28	invalid_array_param.rc	compile-error	E_SEMA_CLASS_PARAM
+RC-SA-28	invalid_array_param.rc	compile-error	E_SEMA_PARAM_ARRAY
 RC-SA-29	invalid_array_return.rc	compile-error	E_SEMA_CLASS_RETURN
-RC-SA-30	invalid_method_array_param.rc	compile-error	E_SEMA_CLASS_PARAM
+RC-SA-30	invalid_method_array_param.rc	compile-error	E_SEMA_PARAM_ARRAY
 RC-SA-31	invalid_method_array_return.rc	compile-error	E_SEMA_CLASS_RETURN
 RC-SA-32	invalid_array_of_array.rc	compile-error	E_PARSE_MULTIDIM_ARRAY
 RC-SA-33	invalid_array_of_references.rc	compile-error	E_PARSE_EXPECTED_TOKEN

@@ -1,0 +1,16 @@
+int[3] g = {4, 5, 6};
+int main() {
+    int[3] a = {1, 2, 3};
+    int[3]* pa = &a;
+    int[3]& r = a;
+    int* p = r;
+    if (pa[0][2] != 3) { return 1; }
+    if ((*pa)[1] != 2) { return 2; }
+    if (sizeof(a) != 12) { return 3; }
+    if (sizeof(r) != 12) { return 4; }
+    if (sizeof(pa) != 8) { return 5; }
+    if (sizeof(g) != 12) { return 6; }
+    if (p != a) { return 7; }
+    if (pa != &a) { return 8; }
+    return (int)sizeof(a) / 4;
+}

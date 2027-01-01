@@ -1,0 +1,6 @@
+// expected: E_SEMA_ARGUMENT_TYPE
+int f(long* p) { return 0; }
+int main() {
+    int[2] a = {1, 2};
+    return f(a);
+}

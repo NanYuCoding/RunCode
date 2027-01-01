@@ -1,0 +1,8 @@
+// expected: E_SEMA_ARGUMENT_TYPE
+class C { int x; }
+class B { int y; }
+int f(B* p) { return 0; }
+int main() {
+    C[2] a;
+    return f(a);
+}

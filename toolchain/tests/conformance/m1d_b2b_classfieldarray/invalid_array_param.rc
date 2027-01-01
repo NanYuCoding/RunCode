@@ -1,3 +1,3 @@
 class C { int x; public { C() : x(1) { } } }
-int f(C[2] a) { return 0; }
+int f(C[2]&& a) { return 0; }
 int main() { return 0; }

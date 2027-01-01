@@ -1,0 +1,21 @@
+int main() {
+    int[3] a = {1, 2, 3};
+    int[3] b = {4, 5, 6};
+    int* p = a;
+    if (a != p) { return 1; }
+    if (!(a == p)) { return 2; }
+    if (p != a) { return 9; }
+    if (a == nullptr) { return 3; }
+    if (nullptr == a) { return 4; }
+    if (a == b) { return 5; }
+    int* q = true ? a : b;
+    if (q != a) { return 6; }
+    int* r = false ? a : p;
+    if (r != p) { return 7; }
+    int* z = false ? a : nullptr;
+    if (z != nullptr) { return 8; }
+    int* t = true ? a : b;
+    t[0] = 7;
+    if (a[0] != 7) { return 10; }
+    return q[1] + t[2];
+}

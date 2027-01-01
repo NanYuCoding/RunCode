@@ -14,9 +14,9 @@
 // Element fields, methods, virtual calls, address-of and pointer indexing are
 // covered, as is reverse-index destruction of local arrays at scope exit.
 // Module-scope arrays are constructed in source order; the current module
-// lifecycle has no destructor-at-exit pass. new C[n] is supported; class array
-// fields in structs, class-array parameters/returns and whole-array copies
-// remain rejected.
+// lifecycle has no destructor-at-exit pass. new C[n] is supported; class-array
+// fields in structs are supported too, while class-array rvalue-reference
+// parameters, class-array returns and whole-array copies remain rejected.
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/d37_verifier.hpp"
 #include "rc/backend/rcs_emitter.hpp"
@@ -708,21 +708,23 @@ int main(int argc, char** argv) {
         {"m1dba_new_class_array_arguments_rejected",
          R"RC(class C { int x; public { C() : x(1) { } } } int main() { C* p = new C[2](1); return 0; })RC",
          "E_PARSE_UNSUPPORTED_OPERATOR"},
-        // M1D-B2b accepts class-array fields inside structs now. The former
-        // struct class-array-field rejections stay as class-array
-        // parameter/return rejections so the case count is preserved.
+        // M1D-B2b accepts class-array fields inside structs now; RC-TYP-02
+        // adjusts by-value array parameters to pointers. The former struct
+        // class-array-field rejections stay as class-array rvalue-reference
+        // parameter and class-array return rejections so the case count is
+        // preserved.
         {"m1dba_class_field_prefix_rejected",
-         R"RC(class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; })RC",
-         "E_SEMA_CLASS_PARAM"},
+         R"RC(class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; })RC",
+         "E_SEMA_PARAM_ARRAY"},
         {"m1dba_class_field_suffix_rejected",
          R"RC(class C { int x; } C[2] f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},
         {"m1dba_struct_field_rejected",
-         R"RC(class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; })RC",
-         "E_SEMA_CLASS_PARAM"},
+         R"RC(class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; })RC",
+         "E_SEMA_PARAM_ARRAY"},
         {"m1dba_class_param_rejected",
-         R"RC(class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; })RC",
-         "E_SEMA_CLASS_PARAM"},
+         R"RC(class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; })RC",
+         "E_SEMA_PARAM_ARRAY"},
         {"m1dba_class_return_rejected",
          R"RC(class C { int x; } C[2] f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},

@@ -19,7 +19,8 @@
 // parser has no designated-initializer syntax), nested struct/class
 // composition, class arrays of structs, local/global/heap/parameter/return
 // values, module teardown order, virtual element class ids, and the
-// still-rejected shapes (class-array parameters/returns, abstract elements,
+// still-rejected shapes (class-array rvalue-reference parameters and
+// class-array returns, abstract elements,
 // elements with no usable default construction when one is required,
 // const-element assignment, malformed aggregate initializers and
 // deleted/private copy or assignment operators).

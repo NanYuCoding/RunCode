@@ -521,27 +521,29 @@ int run_unit_cases() {
 
         // --- M1A exclusions: class values across the language surface ------------
         {"class_param_rejected",
-         "class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; }", false, 0,
-         "E_SEMA_CLASS_PARAM"},
+         "class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; }", false, 0,
+         "E_SEMA_PARAM_ARRAY"},
         {"class_return_rejected",
          "class C { int x; } C[2] f() { return 0; } int main() { return 0; }", false, 0,
          "E_SEMA_CLASS_RETURN"},
         {"class_global_init_rejected",
          "class C { int x; } C g = { }; int main() { return 0; }", false, 0,
          "E_SEMA_CLASS_INIT"},
-        // M1D-B2b now accepts class-array fields inside structs. These former
-        // class-field rejection cases stay as class-array parameter/return
-        // rejections so the unit count is preserved.
+        // M1D-B2b now accepts class-array fields inside structs; RC-TYP-02
+        // adjusts by-value array parameters to pointers. These former
+        // class-field rejection cases stay as class-array rvalue-reference
+        // parameter and class-array return rejections so the unit count is
+        // preserved.
         {"class_array_param_rejected",
-         "class C { int x; } int f(C[2] a) { return 0; } int main() { return 0; }", false, 0,
-         "E_SEMA_CLASS_PARAM"},
+         "class C { int x; } int f(C[2]&& a) { return 0; } int main() { return 0; }", false, 0,
+         "E_SEMA_PARAM_ARRAY"},
         {"class_array_return_rejected",
          "class C { int x; } C[2] f() { return 0; } int main() { return 0; }", false, 0,
          "E_SEMA_CLASS_RETURN"},
         {"class_method_param_rejected",
-         "class C { int x; } class D { public { void f(C[2] a) { } } } "
+         "class C { int x; } class D { public { void f(C[2]&& a) { } } } "
          "int main() { return 0; }",
-         false, 0, "E_SEMA_CLASS_PARAM"},
+         false, 0, "E_SEMA_PARAM_ARRAY"},
         {"class_method_return_rejected",
          "class C { int x; } class D { public { C[2] f() { } } } int main() { return 0; }",
          false, 0, "E_SEMA_CLASS_RETURN"},

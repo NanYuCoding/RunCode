@@ -387,6 +387,34 @@ add_test(
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b4_operator2b/manifest.tsv
 )
 
+# M1D-B5 RC-TYP-02 array-to-pointer decay: scalar/struct/class arrays decay to
+# element pointers in value contexts, array parameters adjust to pointers
+# (effective signature replacement) and sizeof/&/reference binding stay
+# non-decayed. The same cross-path harness is reused with the decay manifest
+# and its own label, plus the AST-interpreter conformance runner.
+add_executable(rc_m1d_b5_decay_tests m1d_b2b_operator_tests.cpp)
+target_link_libraries(
+    rc_m1d_b5_decay_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b5_decay_tests
+    COMMAND rc_m1d_b5_decay_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b5_decay/manifest.tsv
+            "M1D-B5 array decay parity tests"
+)
+
+add_executable(rc_m1d_b5_decay_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_m1d_b5_decay_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b5_decay_conformance
+    COMMAND rc_m1d_b5_decay_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b5_decay/manifest.tsv
+)
+
 # M1D-B2b module teardown (class-object global destructors) parity: D17 -> D37
 # -> RCS1 -> verifier/VM/JIT and the native AOT CLI, compared with the AST
 # interpreter on printed destructor order, normal return, explicit exit and

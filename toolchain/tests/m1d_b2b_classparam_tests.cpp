@@ -17,7 +17,8 @@
 // class fields and class-array fields, recursion, pointer shallow copy,
 // virtual class ids, const-qualified parameters, function values/pointers with
 // class-by-value signatures and the explicit-exit destructor rule. Still
-// rejected: class-array parameters/returns, class objects by value in struct
+// rejected: class-array rvalue-reference parameters and class-array returns,
+// class objects by value in struct
 // fields, class arrays as parameters/returns or copied as wholes, default
 // class parameter values, user operator=, =delete/=default and class value
 // initialization of a global from a return temporary.
