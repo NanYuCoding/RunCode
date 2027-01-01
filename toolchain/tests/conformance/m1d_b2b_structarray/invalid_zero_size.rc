@@ -1,0 +1,4 @@
+// expected: E_SEMA_ARRAY_SIZE
+class C { int x; public { C() : x(1) { } } }
+struct S { C a[0]; }
+int main() { return 0; }

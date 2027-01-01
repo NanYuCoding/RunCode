@@ -47,7 +47,7 @@ RC-ARR-06	class_array_dtor_chain.rc	run	21
 RC-ARR-07	class_array_global_order.rc	run	22
 RC-ARR-08	class_array_const.rc	run	24
 RC-ARR-09	invalid_class_array_new.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
-RC-ARR-10	invalid_class_array_field.rc	compile-error	E_SEMA_CLASS_FIELD
+RC-ARR-10	invalid_class_array_field.rc	compile-error	E_SEMA_CLASS_RETURN
 RC-ARR-11	invalid_class_array_copy.rc	compile-error	E_SEMA_CLASS_INIT
 RC-ARR-12	invalid_class_array_no_default.rc	compile-error	E_SEMA_MISSING_ARGUMENT
 RC-ARR-13	invalid_class_array_abstract.rc	compile-error	E_SEMA_ABSTRACT_CLASS

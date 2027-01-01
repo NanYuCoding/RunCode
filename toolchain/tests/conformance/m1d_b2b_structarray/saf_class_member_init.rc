@@ -1,0 +1,31 @@
+int copies;
+class C {
+    int x;
+    public {
+        C() : x(1) { }
+        C(const C& o) : x(o.x + 5) { copies = copies + 1; }
+        C(C&& o) : x(o.x + 50) { o.x = -1; copies = copies + 100; }
+        int get() const { return x; }
+    }
+}
+struct S { C a[2]; int y; }
+S makeS() {
+    S s;
+    s.y = 8;
+    return s;
+}
+class H {
+    S s;
+    public {
+        H() : s(makeS()) { }
+        int get() const { return s.a[0].get() + s.a[1].get() + s.y; }
+    }
+}
+int main() {
+    copies = 0;
+    H h;
+    if (h.get() != 210) { return 1; }
+    if (copies < 2) { return 2; }
+    print(h.get());
+    return 0;
+}

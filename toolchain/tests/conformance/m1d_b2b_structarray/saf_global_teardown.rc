@@ -1,0 +1,15 @@
+class I {
+    int id;
+    public {
+        I() : id(2) { print(100 + id); }
+        ~I() { print(200 + id); }
+        int get() const { return id; }
+    }
+}
+struct S { I a[2]; I[2] b; int y; }
+S g;
+S[2] ga;
+int main() {
+    print(1);
+    return 0;
+}

@@ -1,4 +1,6 @@
-// expected: E_SEMA_CLASS_FIELD
+// M1D-B2b: class-array fields are accepted inside structs now; this former
+// rejection fixture stays as a class-array return rejection.
+// expected: E_SEMA_CLASS_RETURN
 class C { int x; }
-struct S { C a[2]; }
+C[2] take() { return 0; }
 int main() { return 0; }

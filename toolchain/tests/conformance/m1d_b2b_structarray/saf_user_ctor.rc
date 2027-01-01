@@ -1,0 +1,19 @@
+class A {
+    public {
+        A() { print(11); }
+    }
+}
+class B {
+    public {
+        B() { print(12); }
+    }
+}
+struct S { A a[2]; B b; int y; }
+struct T { B[2] a; A a2[2]; }
+int main() {
+    S s;
+    T t;
+    if (s.y != 0) { return 1; }
+    print(99);
+    return 0;
+}

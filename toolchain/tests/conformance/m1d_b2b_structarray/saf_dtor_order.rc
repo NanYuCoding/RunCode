@@ -1,0 +1,22 @@
+class A {
+    public {
+        A() { print(1); }
+        ~A() { print(2); }
+    }
+}
+class B {
+    public {
+        B() { print(3); }
+        ~B() { print(4); }
+    }
+}
+struct Inner { A a[2]; B b; int n; }
+struct Outer { Inner in; A c[2]; B d[2]; }
+int main() {
+    {
+        Outer o;
+        print(9);
+    }
+    print(8);
+    return 0;
+}

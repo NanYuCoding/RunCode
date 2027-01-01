@@ -1,0 +1,28 @@
+class C {
+    int x;
+    public {
+        C() : x(1) { print(10); }
+        C(const C& o) : x(o.x + 5) { print(12); }
+        C(C&& o) : x(o.x + 50) { o.x = -1; print(13); }
+        ~C() { print(14); }
+        int get() const { return x; }
+    }
+}
+struct S { C a[2]; int y; }
+int take(S v) {
+    print(v.a[0].get() + v.a[1].get() + v.y);
+    return v.a[0].get() + v.a[1].get() + v.y;
+}
+S give() {
+    S s;
+    s.y = 9;
+    return s;
+}
+int main() {
+    S a;
+    print(take(a));
+    print(take(give()));
+    S b = give();
+    print(b.a[0].get() + b.a[1].get() + b.y);
+    return 0;
+}

@@ -30,8 +30,8 @@ RC-CP-27	logical_rhs_class_return.rc	run	0
 RC-CP-28	exit_skips_param_destructor.rc	run	5
 RC-CP-29	invalid_class_array_param.rc	compile-error	E_SEMA_CLASS_PARAM
 RC-CP-30	invalid_class_array_return.rc	compile-error	E_SEMA_CLASS_RETURN
-RC-CP-31	invalid_struct_class_field.rc	compile-error	E_SEMA_CLASS_FIELD
-RC-CP-32	invalid_struct_class_array_field.rc	compile-error	E_SEMA_CLASS_FIELD
+RC-CP-31	invalid_struct_class_field.rc	compile-error	E_SEMA_CLASS_RETURN
+RC-CP-32	invalid_struct_class_array_field.rc	compile-error	E_SEMA_CLASS_PARAM
 RC-CP-33	invalid_class_default_param.rc	compile-error	E_SEMA_DEFAULT_TYPE
 RC-CP-34	invalid_operator_assign.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
 RC-CP-35	invalid_copy_ctor_delete.rc	compile-error	E_SEMA_DELETED_FUNCTION

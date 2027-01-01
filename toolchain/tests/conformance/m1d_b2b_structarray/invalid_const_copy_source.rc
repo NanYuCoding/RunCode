@@ -1,0 +1,4 @@
+// expected: E_SEMA_OVERLOAD_UNRESOLVED
+class C { int x; public { C() : x(1) { } C(C& o) : x(o.x) { } } }
+struct S { const C a[2]; }
+int main() { S s; S t = s; return 0; }

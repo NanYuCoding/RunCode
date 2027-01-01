@@ -1,0 +1,49 @@
+int defs;
+int copies;
+int assigns;
+class C {
+    int x;
+    public {
+        C() : x(1) { defs = defs + 1; }
+        C(const C& o) : x(o.x + 5) { copies = copies + 1; }
+        C& operator=(const C& o) { x = o.x + 20; assigns = assigns + 1; return *this; }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+class D {
+    C a[2];
+    public {
+        D() { }
+        int get(int i) const { if (i == 0) { return a[0].get(); } return a[1].get(); }
+    }
+}
+struct S { C a[2]; D d; int y; }
+class H {
+    S s;
+    public {
+        H() { }
+        int get() const { return s.a[0].get() + s.a[1].get() + s.d.get(0) + s.d.get(1) + s.y; }
+    }
+}
+int main() {
+    defs = 0;
+    H h;
+    if (defs != 4) { return 1; }
+    h.s.a[0].set(3);
+    h.s.a[1].set(4);
+    h.s.d.a[0].set(5);
+    h.s.d.a[1].set(6);
+    h.s.y = 7;
+    copies = 0;
+    H g = h;
+    if (copies != 4) { return 2; }
+    if (g.get() != 45) { return 3; }
+    assigns = 0;
+    H k;
+    k = h;
+    if (assigns != 4) { return 4; }
+    if (k.get() != 105) { return 5; }
+    print(k.s.a[0].get() + k.s.d.a[1].get() + k.s.y);
+    return 0;
+}

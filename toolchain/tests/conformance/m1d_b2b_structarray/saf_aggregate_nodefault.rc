@@ -1,0 +1,22 @@
+class N {
+    int x;
+    public {
+        N(int v) : x(v) { }
+        N(const N& o) : x(o.x + 1) { }
+        int get() const { return x; }
+    }
+}
+struct S { N a[2]; }
+int take(S v) { return v.a[0].get() + v.a[1].get(); }
+S pass(S v) { return v; }
+int main() {
+    N n(5);
+    S s = { { n, n } };
+    if (s.a[0].get() != 6 || s.a[1].get() != 6) { return 1; }
+    if (take(s) != 14) { return 2; }
+    S t = pass(s);
+    if (t.a[0].get() != 8 || t.a[1].get() != 8) { return 3; }
+    if (take(t) != 18) { return 4; }
+    print(t.a[0].get() + t.a[1].get());
+    return 0;
+}

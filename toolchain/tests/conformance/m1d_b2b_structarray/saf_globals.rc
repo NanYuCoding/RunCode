@@ -1,0 +1,28 @@
+int defs;
+class C {
+    int x;
+    public {
+        C() : x(1) { defs = defs + 1; }
+        C(int v) : x(v) { defs = defs + 1; }
+        C(const C& o) : x(o.x + 5) { defs = defs + 100; }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+struct S { C a[2]; int y; }
+C g_c(7);
+S g_s;
+S[2] g_arr;
+S g_init = { { g_c }, 9 };
+S g_copy = g_init;
+int main() {
+    if (g_c.get() != 7) { return 1; }
+    if (g_s.a[0].get() != 1 || g_s.a[1].get() != 1 || g_s.y != 0) { return 2; }
+    if (g_arr[0].a[0].get() != 1 || g_arr[1].a[1].get() != 1) { return 3; }
+    if (g_init.a[0].get() != 12 || g_init.a[1].get() != 1 || g_init.y != 9) { return 4; }
+    if (g_copy.a[0].get() != 17 || g_copy.a[1].get() != 6 || g_copy.y != 9) { return 5; }
+    g_s.y = 4;
+    g_arr[1].y = 5;
+    print(g_init.a[0].get() + g_init.a[1].get() + g_s.y + g_arr[1].y + g_c.get());
+    return 0;
+}

@@ -119,6 +119,13 @@ private:
     // class lvalue/rvalue) using the ordinary copy/move constructor selection.
     bool check_class_field_initializer(const Field& field, const ExprPtr& value,
                                        const SourceLocation& location);
+    // M1D-B2b: validate a struct class-array field's aggregate initializer.
+    // The value must be a nested initializer list whose elements are same-type
+    // class values (copy/move-constructed through the field class's selected
+    // constructor); omitted elements default-construct.
+    bool check_class_array_field_initializer(const Field& field,
+                                             const ExprPtr& value,
+                                             const SourceLocation& location);
     // Validate implicit copy/move construction and assignment of a struct (or
     // a nested struct/array field) whose class fields may declare user copy,
     // move and assignment operators.

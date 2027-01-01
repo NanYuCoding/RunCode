@@ -1,0 +1,35 @@
+class V {
+    int x;
+    public {
+        V() : x(4) { }
+        virtual int f() const { return x + 1; }
+        int getx() const { return x; }
+    }
+}
+class W : public V {
+    public {
+        W() : V() { }
+        int f() const override { return 50; }
+    }
+}
+struct S { W a[2]; V v[2]; int tail; }
+int main() {
+    S s;
+    s.tail = 9;
+    if (s.a[0].f() != 50 || s.a[1].f() != 50) { return 1; }
+    V* p = &s.a[1];
+    if (p->f() != 50) { return 2; }
+    if (s.a[0].getx() != 4) { return 3; }
+    if (s.v[0].f() != 5 || s.v[1].f() != 5) { return 4; }
+    S t = s;
+    if (t.a[0].f() != 50 || t.a[1].f() != 50) { return 5; }
+    if (t.v[0].f() != 5 || t.v[1].f() != 5) { return 6; }
+    if (t.tail != 9) { return 7; }
+    S u;
+    u = s;
+    if (u.a[0].f() != 50 || u.a[1].f() != 50) { return 8; }
+    if (u.v[0].f() != 5 || u.v[1].f() != 5) { return 9; }
+    if (u.tail != 9) { return 10; }
+    print(t.a[0].f() + u.v[1].f());
+    return 0;
+}

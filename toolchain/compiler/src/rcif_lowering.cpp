@@ -43,9 +43,10 @@ bool is_supported_scalar_type(const TypePtr& type) {
     }
 }
 
-// M1D-B2b: a fixed one-dimensional array of class objects. Supported only as
-// a local or module-scope object; the class-element D17 record carries the
-// physical (virtual class-id included) layout used as the array stride.
+// M1D-B2b: a fixed one-dimensional array of class objects. Supported as a
+// local/module-scope object and as a class-array field of a class or struct;
+// the class-element D17 record carries the physical (virtual class-id
+// included) layout used as the array stride.
 bool is_class_object_array_type(const TypePtr& type) {
     return type && type->kind == TypeKind::Array && type->element &&
            type->element->kind == TypeKind::Class;
@@ -792,6 +793,25 @@ private:
                                                     bool source_const,
                                                     bool source_rvalue,
                                                     bool* error = nullptr) const;
+    // M1D-B2b: element-wise copy/move construction or assignment of a
+    // class-array field. Shared by class objects and structs: the source and
+    // target pointer slots address the containing object and `field_index` is
+    // the field's index in that object's D17 layout.
+    bool emit_class_array_field_copy(
+        const Field& field, const TypePtr& field_storage_type,
+        std::uint64_t field_index, const TypePtr& owner_pointer_type,
+        std::uint64_t source_pointer_slot,
+        std::uint64_t target_pointer_slot, bool constructing,
+        bool source_const, bool moving, const SourceLocation& location,
+        const std::string& owner_label);
+    // M1D-B2b: aggregate-initialize a class-array struct field. A nested
+    // initializer list copy/move-constructs its supplied elements and
+    // default-constructs the omitted ones; an omitted/null field default
+    // constructs every element exactly once.
+    bool emit_class_array_field_initializer(
+        const AddressRoot& root, const Field& field, const TypePtr& field_type,
+        const ExprPtr& value, const std::vector<AddressStep>& path,
+        const SourceLocation& location);
 
     // ---- M1B class lowering ----------------------------------------------
     // One local class object whose destructor must run when its lexical scope
@@ -2276,11 +2296,17 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name, bool is_const)
                 record.items.push_back(item);
             }
         } else if (!is_class && entry.struct_decl) {
+            const TypePtr owner_type = makeStructType(entry.name);
             for (const Field& field : entry.struct_decl->fields) {
                 rcif::TypeItem item;
                 item.role = rcif::TypeItemRole::Field;
                 item.name_ref = string_id(field.name);
-                item.type_id = value_type_id(field.type);
+                // M1D-B2b: class-array fields use their non-const class
+                // storage record here exactly like class fields; declared
+                // element constness is enforced by the checker, not by the
+                // D17 field type.
+                item.type_id = value_type_id(
+                    field_storage_type(owner_type, field.type));
                 if (failed_) return 0;
                 record.items.push_back(item);
             }
@@ -2732,6 +2758,133 @@ bool Lowerer::emit_zero_aggregate(const AddressRoot& root, const TypePtr& type,
     return true;
 }
 
+bool Lowerer::emit_class_array_field_initializer(
+    const AddressRoot& root, const Field& field, const TypePtr& field_type,
+    const ExprPtr& value, const std::vector<AddressStep>& path,
+    const SourceLocation& location) {
+    if (!field_type || !is_class_object_array_type(field_type)) {
+        return fail(location,
+                    "internal lowering error: class array field '" +
+                        field.name + "' has no class array type");
+    }
+    if (field_type->array_size <= 0) {
+        return fail(location,
+                    "class array field '" + field.name +
+                        "' has no fixed positive element count");
+    }
+    const TypePtr storage_type = class_object_array_storage_type(field_type);
+    if (!emit_zero_aggregate(root, storage_type, path, location)) {
+        return false;
+    }
+    auto emit_array_pointer =
+        [&](const TypePtr& target,
+            const SourceLocation& field_location) -> bool {
+        if (!emit_path_address(root, path)) return false;
+        if (!same_value_type(makePointer(storage_type), target)) {
+            const std::uint64_t target_id = value_type_id(target);
+            if (failed_) return false;
+            emit(rcif::Opcode::Cast, target_id);
+            if (failed_) return false;
+        }
+        return !failed_;
+    };
+    const bool zero_value =
+        !value || (value->kind == ExprKind::NullLiteral && value->null_value);
+    if (zero_value) {
+        return emit_default_construct_aggregate(storage_type,
+                                                emit_array_pointer,
+                                                location);
+    }
+    if (value->kind != ExprKind::InitList) {
+        return fail(value->location,
+                    "class array field '" + field.name +
+                        "' must be initialized with an initializer list or "
+                        "null");
+    }
+    if (static_cast<int64_t>(value->args.size()) > field_type->array_size) {
+        return fail(value->location,
+                    "too many elements in initializer for class array field '" +
+                        field.name + "'");
+    }
+    const TypePtr element_type = storage_type->element;
+    if (!element_type || element_type->kind != TypeKind::Class) {
+        return fail(location,
+                    "class array field '" + field.name +
+                        "' has no class element type");
+    }
+    const TypePtr element_pointer_type = makePointer(element_type);
+    if (failed_) return false;
+    const std::uint64_t count =
+        static_cast<std::uint64_t>(field_type->array_size);
+    for (std::uint64_t i = 0; i < count; ++i) {
+        const ExprPtr arg =
+            i < value->args.size()
+                ? value->args[static_cast<std::size_t>(i)]
+                : nullptr;
+        AddressStep step;
+        step.kind = AddressStep::Kind::Element;
+        step.index = i;
+        std::vector<AddressStep> element_path = path;
+        element_path.push_back(step);
+        if (!arg ||
+            (arg->kind == ExprKind::NullLiteral && arg->null_value)) {
+            auto emit_element_pointer =
+                [&](const TypePtr& target,
+                    const SourceLocation& element_location) -> bool {
+                if (!emit_path_address(root, element_path)) return false;
+                if (!same_value_type(element_pointer_type, target)) {
+                    const std::uint64_t target_id = value_type_id(target);
+                    if (failed_) return false;
+                    emit(rcif::Opcode::Cast, target_id);
+                    if (failed_) return false;
+                }
+                return !failed_;
+            };
+            if (!emit_default_construct_aggregate(element_type,
+                                                  emit_element_pointer,
+                                                  location)) {
+                return false;
+            }
+            continue;
+        }
+        const std::uint64_t target_slot = local_count_;
+        ++local_count_;
+        if (!emit_path_address(root, element_path)) return false;
+        if (!emit_temp_store(target_slot, element_pointer_type)) {
+            return false;
+        }
+        bool source_const = false;
+        bool source_rvalue = false;
+        classify_struct_source(arg, &source_const, &source_rvalue);
+        bool select_error = false;
+        const FunctionDeclPtr selected = select_struct_field_constructor(
+            field, source_const, source_rvalue, &select_error);
+        const bool field_source_const =
+            source_const || field.type->is_const || field.is_const ||
+            (field.type->element && field.type->element->is_const);
+        const bool moving = source_rvalue && !field_source_const;
+        if (!selected && select_error && !moving) {
+            return fail(arg->location,
+                        "class array field '" + field.name +
+                            "' has no usable copy constructor for this "
+                            "initializer");
+        }
+        if (!emit_class_construct_into_pointer(
+                target_slot, makeClassType(element_type->name), arg, selected,
+                source_const, source_rvalue, arg->location)) {
+            return false;
+        }
+        if (class_has_virtual_layout(element_type->name)) {
+            if (!emit_class_id_store_pointer(element_type->name, target_slot,
+                                             element_pointer_type,
+                                             arg->location)) {
+                return false;
+            }
+        }
+    }
+    return !failed_;
+}
+
 bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
                                            const TypePtr& type,
                                            const ExprPtr& init,
@@ -2836,6 +2989,14 @@ bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
             continue;
         }
         const TypeClass field_class = classify_type(field_type);
+        if (field_type && is_class_object_array_type(field_type)) {
+            if (!emit_class_array_field_initializer(
+                    root, (*fields)[i], field_type, value, field_path,
+                    init->location)) {
+                return false;
+            }
+            continue;
+        }
         if (field_class == TypeClass::Array) {
             const bool zero_value =
                 !value || (value->kind == ExprKind::NullLiteral && value->null_value);
@@ -7999,205 +8160,12 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
             continue;
         }
         if (is_class_object_array_type(field.type)) {
-            // M1D-B2b: a class-array field copies every element in index
-            // order. Copy construction calls the element class's viable user
-            // copy constructor when one exists (implicit memberwise otherwise)
-            // and never default-constructs an element; assignment selects the
-            // element class's user copy/move assignment when one is declared.
-            const bool field_source_const =
-                source_const || field.type->is_const || field.is_const ||
-                (field.type->element && field.type->element->is_const);
-            FunctionDeclPtr selected;
-            if (constructing) {
-                if (moving && !field_source_const) {
-                    selected = field.move_ctor;
-                } else if (moving) {
-                    selected = field.const_move_ctor;
-                    if (!selected) selected = field.const_copy_ctor;
-                } else {
-                    selected =
-                        field_source_const ? field.const_copy_ctor
-                                           : field.copy_ctor;
-                }
-            }
-            const bool has_user_copy =
-                field.copy_ctor || field.const_copy_ctor;
-            const bool field_moving = moving && !field_source_const;
-            if (constructing && has_user_copy && !selected &&
-                !field_moving) {
-                return fail(location,
-                            "class array field '" + field.name + "' of '" +
-                                class_name +
-                                "' has no usable copy constructor for this "
-                                "copy construction");
-            }
-            const TypePtr element_type = storage_type->element;
-            if (!element_type || element_type->kind != TypeKind::Class) {
-                return fail(location,
-                            "class array field '" + field.name + "' of '" +
-                                class_name + "' has no class element type");
-            }
-            const TypePtr element_pointer_type =
-                makePointer(makeClassType(element_type->name));
-            const std::uint64_t element_pointer_type_id =
-                value_type_id(element_pointer_type);
-            if (failed_) return false;
-            const TypePtr index_type = makeScalar(TypeKind::Int);
-            const std::uint64_t index_type_id =
-                intern_scalar_type(index_type);
-            if (failed_) return false;
-            const std::uint64_t count =
-                static_cast<std::uint64_t>(field.type->array_size);
-            for (std::uint64_t i = 0; i < count; ++i) {
-                const std::uint64_t constant_id = intern_i64_constant(
-                    index_type, static_cast<std::int64_t>(i));
-                if (failed_) return false;
-                if (constructing && selected) {
-                    auto entry_found =
-                        member_entry_by_decl_.find(selected.get());
-                    if (entry_found == member_entry_by_decl_.end()) {
-                        return fail(location,
-                                    "copy constructor of class '" +
-                                        element_type->name +
-                                        "' has no M1D lowering entry");
-                    }
-                    const FunctionEntry& ctor_entry =
-                        entries_[entry_found->second];
-                    const FunctionDecl& ctor = *selected;
-                    const TypePtr& target_this =
-                        ctor_entry.decl->params[0].type;
-                    const std::uint64_t target_this_id =
-                        value_type_id(target_this);
-                    if (failed_) return false;
-                    if (!emit_temp_load(target_pointer_slot,
-                                        object_pointer_type)) {
-                        return false;
-                    }
-                    emit(rcif::Opcode::AddrField, field_pointer_type_id,
-                         {rcif::Operand::immediate(field_index)});
-                    emit(rcif::Opcode::Const, index_type_id,
-                         {rcif::Operand::const_id(constant_id)});
-                    emit(rcif::Opcode::AddrElem, element_pointer_type_id);
-                    if (failed_) return false;
-                    if (element_pointer_type_id != target_this_id) {
-                        emit(rcif::Opcode::Cast, target_this_id);
-                        if (failed_) return false;
-                    }
-                    if (ctor.params.empty() ||
-                        ctor.params[0].type->kind != TypeKind::Reference ||
-                        !ctor.params[0].type->element) {
-                        return fail(location,
-                                    "copy constructor of class '" +
-                                        element_type->name +
-                                        "' does not have a reference parameter");
-                    }
-                    const TypePtr argument_pointer =
-                        makePointer(ctor.params[0].type->element);
-                    const std::uint64_t argument_pointer_id =
-                        value_type_id(argument_pointer);
-                    if (failed_) return false;
-                    if (!emit_temp_load(source_pointer_slot,
-                                        object_pointer_type)) {
-                        return false;
-                    }
-                    emit(rcif::Opcode::AddrField, field_pointer_type_id,
-                         {rcif::Operand::immediate(field_index)});
-                    emit(rcif::Opcode::Const, index_type_id,
-                         {rcif::Operand::const_id(constant_id)});
-                    emit(rcif::Opcode::AddrElem, element_pointer_type_id);
-                    if (failed_) return false;
-                    if (element_pointer_type_id != argument_pointer_id) {
-                        emit(rcif::Opcode::Cast, argument_pointer_id);
-                        if (failed_) return false;
-                    }
-                    emit(rcif::Opcode::Call, 0,
-                         {rcif::Operand::symbol_id(ctor_entry.symbol_id)});
-                    if (failed_) return false;
-                    continue;
-                }
-                const std::uint64_t source_element_slot = local_count_;
-                ++local_count_;
-                const std::uint64_t target_element_slot = local_count_;
-                ++local_count_;
-                if (!emit_temp_load(source_pointer_slot,
-                                    object_pointer_type)) {
-                    return false;
-                }
-                emit(rcif::Opcode::AddrField, field_pointer_type_id,
-                     {rcif::Operand::immediate(field_index)});
-                emit(rcif::Opcode::Const, index_type_id,
-                     {rcif::Operand::const_id(constant_id)});
-                emit(rcif::Opcode::AddrElem, element_pointer_type_id);
-                if (failed_) return false;
-                if (!emit_temp_store(source_element_slot,
-                                     element_pointer_type)) {
-                    return false;
-                }
-                if (!emit_temp_load(target_pointer_slot,
-                                    object_pointer_type)) {
-                    return false;
-                }
-                emit(rcif::Opcode::AddrField, field_pointer_type_id,
-                     {rcif::Operand::immediate(field_index)});
-                emit(rcif::Opcode::Const, index_type_id,
-                     {rcif::Operand::const_id(constant_id)});
-                emit(rcif::Opcode::AddrElem, element_pointer_type_id);
-                if (failed_) return false;
-                if (!emit_temp_store(target_element_slot,
-                                     element_pointer_type)) {
-                    return false;
-                }
-                if (!constructing) {
-                    FunctionDeclPtr assignment_op;
-                    bool has_user_assignment = false;
-                    if (field_moving) {
-                        assignment_op = field.move_assign;
-                        has_user_assignment = field.has_move_assign;
-                    } else {
-                        assignment_op = field_source_const
-                                            ? field.const_copy_assign
-                                            : field.copy_assign;
-                        has_user_assignment = field.has_copy_assign;
-                    }
-                    if (assignment_op) {
-                        if (assignment_op->is_deleted) {
-                            return fail(location,
-                                        "use of deleted assignment operator of "
-                                        "class '" + element_type->name +
-                                            "' for class array field '" +
-                                            field.name + "'");
-                        }
-                        if (!emit_class_assignment_call(
-                                assignment_op, target_element_slot,
-                                element_pointer_type, source_element_slot,
-                                element_pointer_type, location)) {
-                            return false;
-                        }
-                        continue;
-                    }
-                    if (has_user_assignment) {
-                        return fail(location,
-                                    "class array field '" + field.name +
-                                        "' of '" + class_name +
-                                        "' has no usable assignment operator "
-                                        "for this assignment");
-                    }
-                }
-                if (!emit_class_copy_object(element_type->name,
-                                            source_element_slot,
-                                            target_element_slot, constructing,
-                                            field_source_const, field_moving,
-                                            location)) {
-                    return false;
-                }
-                if (constructing &&
-                    class_has_virtual_layout(element_type->name)) {
-                    if (!emit_class_id_store_pointer(
-                            element_type->name, target_element_slot,
-                            element_pointer_type, location)) {
-                        return false;
-                    }
-                }
+            if (!emit_class_array_field_copy(
+                    field, storage_type, field_index, object_pointer_type,
+                    source_pointer_slot, target_pointer_slot, constructing,
+                    source_const, moving, location,
+                    "class '" + class_name + "'")) {
+                return false;
             }
             continue;
         }
@@ -8361,12 +8329,15 @@ FunctionDeclPtr Lowerer::select_struct_field_constructor(
     const Field& field, bool source_const, bool source_rvalue,
     bool* error) const {
     if (error) *error = false;
-    if (!field.type || field.type->kind != TypeKind::Class) {
+    const bool class_array = is_class_object_array_type(field.type);
+    if (!field.type ||
+        (field.type->kind != TypeKind::Class && !class_array)) {
         if (error) *error = true;
         return nullptr;
     }
     const bool field_source_const =
-        source_const || field.type->is_const || field.is_const;
+        source_const || field.type->is_const || field.is_const ||
+        (class_array && field.type->element && field.type->element->is_const);
     const bool moving = source_rvalue && !field_source_const;
     FunctionDeclPtr selected;
     if (moving) {
@@ -8454,7 +8425,11 @@ bool Lowerer::emit_default_construct_aggregate(
                 }
                 return !failed_;
             };
-            if (!emit_default_construct_aggregate(field.type,
+            // A class-array field's constness is checked on every declared
+            // use; its physical storage is always the non-const class record
+            // array. Recurse with the storage type so const class-array fields
+            // are addressed by the same D17 element type as construction.
+            if (!emit_default_construct_aggregate(storage_type,
                                                   emit_field_pointer,
                                                   location)) {
                 return false;
@@ -8565,7 +8540,7 @@ bool Lowerer::emit_value_destruction(
                 }
                 return !failed_;
             };
-            if (!emit_value_destruction(field.type, emit_field_pointer,
+            if (!emit_value_destruction(storage_type, emit_field_pointer,
                                         location)) {
                 return false;
             }
@@ -8639,7 +8614,8 @@ bool Lowerer::emit_struct_copy_object(const TypePtr& type,
         if (!element || !type_contains_class_value(element)) return true;
         if (element->kind == TypeKind::Class) {
             return fail(location,
-                        "class arrays cannot be copied as struct array fields");
+                        "a class-array value has no containing field for its "
+                        "element-wise copy");
         }
         if (type->array_size <= 0) return true;
         const TypePtr array_pointer_type = makePointer(type);
@@ -8889,8 +8865,14 @@ bool Lowerer::emit_struct_copy_object(const TypePtr& type,
             continue;
         }
         if (is_class_object_array_type(field.type)) {
-            return fail(location,
-                        "class array fields are not supported in structs");
+            if (!emit_class_array_field_copy(
+                    field, storage_type, static_cast<std::uint64_t>(i),
+                    object_pointer_type, source_pointer_slot,
+                    target_pointer_slot, constructing, source_const, moving,
+                    location, "struct '" + decl->name + "'")) {
+                return false;
+            }
+            continue;
         }
         if (type_contains_class_value(field.type)) {
             const TypePtr normalized =
@@ -8955,6 +8937,209 @@ bool Lowerer::emit_struct_copy_object(const TypePtr& type,
              {rcif::Operand::immediate(static_cast<std::uint64_t>(i))});
         emit(rcif::Opcode::Store, 0);
         if (failed_) return false;
+    }
+    return !failed_;
+}
+
+bool Lowerer::emit_class_array_field_copy(
+    const Field& field, const TypePtr& storage_type,
+    std::uint64_t field_index, const TypePtr& owner_pointer_type,
+    std::uint64_t source_pointer_slot, std::uint64_t target_pointer_slot,
+    bool constructing, bool source_const, bool moving,
+    const SourceLocation& location, const std::string& owner_label) {
+    if (!field.type || !is_class_object_array_type(field.type)) {
+        return fail(location,
+                    "internal lowering error: class array field '" +
+                        field.name + "' has no class array type");
+    }
+    if (failed_) return false;
+    const std::uint64_t storage_type_id = value_type_id(storage_type);
+    if (failed_) return false;
+    const std::uint64_t field_pointer_type_id =
+        intern_pointer_type(storage_type_id);
+    if (failed_) return false;
+    // A class-array field copies every element in index order. Copy
+    // construction calls the element class's viable user copy constructor when
+    // one exists (implicit memberwise otherwise) and never default-constructs
+    // an element; assignment selects the element class's user copy/move
+    // assignment when one is declared.
+    const bool field_source_const =
+        source_const || field.type->is_const || field.is_const ||
+        (field.type->element && field.type->element->is_const);
+    FunctionDeclPtr selected;
+    if (constructing) {
+        if (moving && !field_source_const) {
+            selected = field.move_ctor;
+        } else if (moving) {
+            selected = field.const_move_ctor;
+            if (!selected) selected = field.const_copy_ctor;
+        } else {
+            selected = field_source_const ? field.const_copy_ctor
+                                          : field.copy_ctor;
+        }
+    }
+    const bool has_user_copy = field.copy_ctor || field.const_copy_ctor;
+    const bool field_moving = moving && !field_source_const;
+    if (constructing && has_user_copy && !selected && !field_moving) {
+        return fail(location,
+                    "class array field '" + field.name + "' of " + owner_label +
+                        " has no usable copy constructor for this copy "
+                        "construction");
+    }
+    const TypePtr element_type = storage_type->element;
+    if (!element_type || element_type->kind != TypeKind::Class) {
+        return fail(location,
+                    "class array field '" + field.name + "' of " + owner_label +
+                        " has no class element type");
+    }
+    const TypePtr element_pointer_type =
+        makePointer(makeClassType(element_type->name));
+    const std::uint64_t element_pointer_type_id =
+        value_type_id(element_pointer_type);
+    if (failed_) return false;
+    const TypePtr index_type = makeScalar(TypeKind::Int);
+    const std::uint64_t index_type_id = intern_scalar_type(index_type);
+    if (failed_) return false;
+    const std::uint64_t count =
+        static_cast<std::uint64_t>(field.type->array_size);
+    for (std::uint64_t i = 0; i < count; ++i) {
+        const std::uint64_t constant_id = intern_i64_constant(
+            index_type, static_cast<std::int64_t>(i));
+        if (failed_) return false;
+        if (constructing && selected) {
+            auto entry_found = member_entry_by_decl_.find(selected.get());
+            if (entry_found == member_entry_by_decl_.end()) {
+                return fail(location,
+                            "copy constructor of class '" +
+                                element_type->name +
+                                "' has no M1D lowering entry");
+            }
+            const FunctionEntry& ctor_entry = entries_[entry_found->second];
+            const FunctionDecl& ctor = *selected;
+            const TypePtr& target_this = ctor_entry.decl->params[0].type;
+            const std::uint64_t target_this_id = value_type_id(target_this);
+            if (failed_) return false;
+            if (!emit_temp_load(target_pointer_slot, owner_pointer_type)) {
+                return false;
+            }
+            emit(rcif::Opcode::AddrField, field_pointer_type_id,
+                 {rcif::Operand::immediate(field_index)});
+            emit(rcif::Opcode::Const, index_type_id,
+                 {rcif::Operand::const_id(constant_id)});
+            emit(rcif::Opcode::AddrElem, element_pointer_type_id);
+            if (failed_) return false;
+            if (element_pointer_type_id != target_this_id) {
+                emit(rcif::Opcode::Cast, target_this_id);
+                if (failed_) return false;
+            }
+            if (ctor.params.empty() ||
+                ctor.params[0].type->kind != TypeKind::Reference ||
+                !ctor.params[0].type->element) {
+                return fail(location,
+                            "copy constructor of class '" +
+                                element_type->name +
+                                "' does not have a reference parameter");
+            }
+            const TypePtr argument_pointer =
+                makePointer(ctor.params[0].type->element);
+            const std::uint64_t argument_pointer_id =
+                value_type_id(argument_pointer);
+            if (failed_) return false;
+            if (!emit_temp_load(source_pointer_slot, owner_pointer_type)) {
+                return false;
+            }
+            emit(rcif::Opcode::AddrField, field_pointer_type_id,
+                 {rcif::Operand::immediate(field_index)});
+            emit(rcif::Opcode::Const, index_type_id,
+                 {rcif::Operand::const_id(constant_id)});
+            emit(rcif::Opcode::AddrElem, element_pointer_type_id);
+            if (failed_) return false;
+            if (element_pointer_type_id != argument_pointer_id) {
+                emit(rcif::Opcode::Cast, argument_pointer_id);
+                if (failed_) return false;
+            }
+            emit(rcif::Opcode::Call, 0,
+                 {rcif::Operand::symbol_id(ctor_entry.symbol_id)});
+            if (failed_) return false;
+            continue;
+        }
+        const std::uint64_t source_element_slot = local_count_;
+        ++local_count_;
+        const std::uint64_t target_element_slot = local_count_;
+        ++local_count_;
+        if (!emit_temp_load(source_pointer_slot, owner_pointer_type)) {
+            return false;
+        }
+        emit(rcif::Opcode::AddrField, field_pointer_type_id,
+             {rcif::Operand::immediate(field_index)});
+        emit(rcif::Opcode::Const, index_type_id,
+             {rcif::Operand::const_id(constant_id)});
+        emit(rcif::Opcode::AddrElem, element_pointer_type_id);
+        if (failed_) return false;
+        if (!emit_temp_store(source_element_slot, element_pointer_type)) {
+            return false;
+        }
+        if (!emit_temp_load(target_pointer_slot, owner_pointer_type)) {
+            return false;
+        }
+        emit(rcif::Opcode::AddrField, field_pointer_type_id,
+             {rcif::Operand::immediate(field_index)});
+        emit(rcif::Opcode::Const, index_type_id,
+             {rcif::Operand::const_id(constant_id)});
+        emit(rcif::Opcode::AddrElem, element_pointer_type_id);
+        if (failed_) return false;
+        if (!emit_temp_store(target_element_slot, element_pointer_type)) {
+            return false;
+        }
+        if (!constructing) {
+            FunctionDeclPtr assignment_op;
+            bool has_user_assignment = false;
+            if (field_moving) {
+                assignment_op = field.move_assign;
+                has_user_assignment = field.has_move_assign;
+            } else {
+                assignment_op = field_source_const
+                                    ? field.const_copy_assign
+                                    : field.copy_assign;
+                has_user_assignment = field.has_copy_assign;
+            }
+            if (assignment_op) {
+                if (assignment_op->is_deleted) {
+                    return fail(location,
+                                "use of deleted assignment operator of class '" +
+                                    element_type->name +
+                                    "' for class array field '" + field.name +
+                                    "'");
+                }
+                if (!emit_class_assignment_call(
+                        assignment_op, target_element_slot,
+                        element_pointer_type, source_element_slot,
+                        element_pointer_type, location)) {
+                    return false;
+                }
+                continue;
+            }
+            if (has_user_assignment) {
+                return fail(location,
+                            "class array field '" + field.name + "' of " +
+                                owner_label +
+                                " has no usable assignment operator for this "
+                                "assignment");
+            }
+        }
+        if (!emit_class_copy_object(element_type->name, source_element_slot,
+                                    target_element_slot, constructing,
+                                    field_source_const, field_moving,
+                                    location)) {
+            return false;
+        }
+        if (constructing && class_has_virtual_layout(element_type->name)) {
+            if (!emit_class_id_store_pointer(
+                    element_type->name, target_element_slot,
+                    element_pointer_type, location)) {
+                return false;
+            }
+        }
     }
     return !failed_;
 }
