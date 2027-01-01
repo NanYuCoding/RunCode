@@ -1,0 +1,7 @@
+// expected: E_SEMA_CLASS_INIT
+class C { int x; }
+int main() {
+    C[2] a;
+    C[2] b = a;
+    return 0;
+}

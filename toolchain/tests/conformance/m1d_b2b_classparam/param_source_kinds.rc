@@ -1,0 +1,33 @@
+class C {
+    int x;
+    public {
+        C() : x(0) { }
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 100) { print(900 + x); }
+        ~C() { print(300 + x); }
+        int get() const { return x; }
+        void set(int v) { x = v; }
+    }
+}
+class H {
+    public {
+        C c;
+        H() : c(4) { }
+    }
+}
+C g(1);
+C arr[2];
+C make(int v) { C t(v); return t; }
+int use(C c) { return c.get(); }
+int main() {
+    C l(2);
+    H h;
+    C local[2];
+    local[0].set(5);
+    print(use(g));
+    print(use(h.c));
+    print(use(l));
+    print(use(local[0]));
+    print(use(make(6)));
+    return 0;
+}

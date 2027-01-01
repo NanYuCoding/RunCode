@@ -1,0 +1,22 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 10) { print(200 + x); }
+        ~C() { print(300 + x); }
+        int get() const { return x; }
+    }
+}
+C make(int v) {
+    C a(v);
+    return a;
+}
+int main() {
+    bool flag = true;
+    C a = flag ? make(1) : make(2);
+    print(a.get());
+    bool flag2 = false;
+    C b = flag2 ? make(3) : make(4);
+    print(b.get());
+    return 0;
+}

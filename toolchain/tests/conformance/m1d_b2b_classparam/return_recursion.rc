@@ -1,0 +1,21 @@
+int copies;
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 1) { copies = copies + 1; }
+        ~C() { copies = copies + 2; }
+        int get() const { return x; }
+    }
+}
+C rec(int n, C acc) {
+    if (n == 0) { return acc; }
+    return rec(n - 1, acc);
+}
+int main() {
+    C a(0);
+    C b = rec(3, a);
+    print(b.get());
+    print(copies);
+    return 0;
+}

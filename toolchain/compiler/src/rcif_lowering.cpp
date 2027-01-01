@@ -752,6 +752,11 @@ private:
         // destruction chain is otherwise identical to a class local.
         bool is_global = false;
         std::uint64_t global_symbol_id = 0;
+        // M1D-B2b: a const-qualified by-value class parameter keeps its const
+        // class record as the local slot type (it must match the function
+        // signature). The destructor chain addresses it through a const C*
+        // and then casts to C* for the hidden destructor calls.
+        bool const_qualified = false;
     };
     bool collect_class_members();
     // M1D-B1: virtual-dispatch metadata. Every class in a single-inheritance
@@ -803,6 +808,31 @@ private:
                                 std::uint64_t target_pointer_slot,
                                 bool constructing, bool source_const,
                                 const SourceLocation& location);
+    // M1D-B2b: copy-construct a class object into `target_slot` from a class
+    // source expression (an lvalue or class rvalue) using the checker-selected
+    // user copy constructor, or the implicit memberwise copy when `selected`
+    // is null. No default constructor runs. The target's static class id is
+    // written afterwards. The target object is not registered for destruction;
+    // the caller decides whether it is a parameter carrier, a return object or
+    // a real local.
+    bool emit_class_copy_construct_into(std::uint64_t target_slot,
+                                        const TypePtr& class_type,
+                                        const ExprPtr& source,
+                                        const FunctionDeclPtr& selected,
+                                        bool source_const,
+                                        const SourceLocation& location);
+    // M1D-B2b: by-value class argument. Constructs the callee parameter's copy
+    // in a hidden caller temporary (using the checker-selected copy
+    // constructor or the implicit memberwise copy), then pushes that temporary
+    // as the aggregate argument value. The temporary is a carrier only: the
+    // callee parameter is the owning object and is destroyed at function exit.
+    bool lower_class_argument(const ExprPtr& argument,
+                              const TypePtr& param_type,
+                              const SourceLocation& location);
+    // M1D-B2b: materialize a class-by-value call result into a hidden caller
+    // temporary, register its destructor in the current scope, and leave the
+    // aggregate value on the stack. This is the temporary the caller owns.
+    bool materialize_class_call_result(const ExprPtr& expression);
     // Construct one class-typed field of owner_class. `emit_owner` emits a
     // pointer to the owner object in the requested pointer type (the object
     // may be `this`, a local/global/array element or a heap object). When
@@ -984,6 +1014,23 @@ private:
     // destructor-at-exit pass in the current module lifecycle.
     bool emit_runtime_class_array_global_initializer(const GlobalEntry& global);
     bool lower_statement(const StmtPtr& statement);
+    // M1D-B2b: lower a conditionally or repeatedly executed statement body in
+    // its own destruction scope. Class return temporaries created inside the
+    // body are destroyed at the end of that body (or by the existing return/
+    // break/continue scope cleanup), never at the enclosing scope. Class local
+    // declarations in the body stay rejected (unsafe context) as before.
+    bool lower_scoped_statement(const StmtPtr& statement, bool& falls_through);
+    // M1D-B2b: lower a loop condition in its own temporary destruction scope so
+    // class return temporaries are destroyed once per condition evaluation
+    // (and only when the condition actually ran). The bool result stays on the
+    // evaluation stack while the destructor calls run.
+    bool lower_condition_in_temp_scope(const ExprPtr& expression,
+                                       const char* context,
+                                       const SourceLocation& location);
+    // M1D-B2b: lower a discarded full-expression (for-loop step) in a
+    // temporary destruction scope.
+    bool lower_discarded_in_temp_scope(const ExprPtr& expression,
+                                       const SourceLocation& location);
     bool lower_local(const VariableDeclPtr& var);
     bool lower_expression(const ExprPtr& expression);
     // Lowers `expression` as a value of `target` type. A nullptr operand
@@ -5164,7 +5211,16 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
         LocalSlot slot;
         const bool reference_param =
             param.type && param.type->kind == TypeKind::Reference;
-        slot.type = reference_param ? param.type->element : entry.param_types[i];
+        // M1D-B2b: a by-value class parameter is stored under its declared
+        // class record (including const) so the verifier's signature-derived
+        // local type agrees. The destructor chain below casts a const C* to
+        // C* only for the hidden destructor calls.
+        const bool class_param =
+            !reference_param && param.type &&
+            param.type->kind == TypeKind::Class;
+        TypePtr storage_type =
+            reference_param ? param.type->element : entry.param_types[i];
+        slot.type = storage_type;
         slot.slot = static_cast<std::uint64_t>(i);
         slot.reference = reference_param;
         declare_local(param.name, slot);
@@ -5201,7 +5257,7 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
             continue;
         }
         const std::uint64_t pointer_type_id =
-            intern_pointer_type(value_type_id(entry.param_types[i]));
+            intern_pointer_type(value_type_id(storage_type));
         if (failed_) {
             builder_ = nullptr;
             return false;
@@ -5209,6 +5265,22 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
         emit(rcif::Opcode::AddrLocal, pointer_type_id,
              {rcif::Operand::immediate(static_cast<std::uint64_t>(i))});
         emit(rcif::Opcode::Store, 0);
+        if (class_param && class_has_destructor_chain(storage_type->name)) {
+            if (destruction_scopes_.empty()) {
+                return fail(param.location,
+                            "internal lowering error: no active scope for "
+                            "class parameter '" + param.name + "'");
+            }
+            // The parameter object is the callee's owning copy; the caller's
+            // argument carrier is not destroyed. It is registered before any
+            // body local, so normal reverse destruction runs locals first and
+            // parameters last (reverse parameter order).
+            DestructionEntry entry;
+            entry.slot = static_cast<std::uint64_t>(i);
+            entry.class_name = storage_type->name;
+            entry.const_qualified = storage_type->is_const;
+            destruction_scopes_.back().push_back(std::move(entry));
+        }
     }
 
     // M1B constructor prologue: apply the member initializer list in field
@@ -5924,6 +5996,14 @@ bool Lowerer::lower_global_init_function() {
         }
     }
     if (!terminated_) {
+        // M1D-B2b: temporaries materialized while evaluating global
+        // initializers (for example class-returning call results passed to
+        // constructors) are destroyed at the end of the hidden module init
+        // function, before the module teardown list runs.
+        if (!emit_scope_destructors(0, SourceLocation{})) {
+            builder_ = nullptr;
+            return false;
+        }
         emit(rcif::Opcode::Ret, 0);
         terminated_ = true;
     }
@@ -6039,6 +6119,61 @@ bool Lowerer::lower_discarded_expression(const ExprPtr& expression) {
     return true;
 }
 
+bool Lowerer::lower_scoped_statement(const StmtPtr& statement,
+                                       bool& falls_through) {
+    push_scope();
+    const bool saved_unsafe = class_local_unsafe_context_;
+    class_local_unsafe_context_ = true;
+    lower_statement(statement);
+    class_local_unsafe_context_ = saved_unsafe;
+    if (failed_) {
+        pop_scope();
+        return false;
+    }
+    falls_through = !terminated_;
+    if (!terminated_) {
+        if (!emit_scope_destructors(
+                scopes_.size() - 1,
+                statement ? statement->location : SourceLocation{})) {
+            pop_scope();
+            return false;
+        }
+    }
+    pop_scope();
+    return true;
+}
+
+bool Lowerer::lower_condition_in_temp_scope(const ExprPtr& expression,
+                                            const char* context,
+                                            const SourceLocation& location) {
+    push_scope();
+    if (!lower_condition(expression, context)) {
+        pop_scope();
+        return false;
+    }
+    if (!emit_scope_destructors(scopes_.size() - 1, location)) {
+        pop_scope();
+        return false;
+    }
+    pop_scope();
+    return true;
+}
+
+bool Lowerer::lower_discarded_in_temp_scope(const ExprPtr& expression,
+                                            const SourceLocation& location) {
+    push_scope();
+    if (!lower_discarded_expression(expression)) {
+        pop_scope();
+        return false;
+    }
+    if (!emit_scope_destructors(scopes_.size() - 1, location)) {
+        pop_scope();
+        return false;
+    }
+    pop_scope();
+    return true;
+}
+
 bool Lowerer::lower_statement(const StmtPtr& statement) {
     if (!statement) return terminated_;
 
@@ -6150,6 +6285,40 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
             terminated_ = true;
             return true;
         }
+        if (return_type && return_type->kind == TypeKind::Class) {
+            // M1D-B2b: returning a class object by value copy-constructs a
+            // return object from the returned lvalue/expression with the
+            // checker-selected user copy constructor (or implicit memberwise
+            // copy). The return object travels by value to the caller, where
+            // it is materialized as the caller-owned temporary; it is never
+            // destroyed in the callee.
+            const TypePtr storage_type = makeClassType(return_type->name);
+            const bool source_const =
+                statement->expr->class_copy_checked
+                    ? statement->expr->class_copy_source_const
+                    : (statement->expr->type &&
+                       (statement->expr->type->is_const ||
+                        !is_lvalue_expression(statement->expr)));
+            const std::uint64_t return_slot = local_count_;
+            ++local_count_;
+            if (!emit_class_copy_construct_into(
+                    return_slot, storage_type, statement->expr,
+                    statement->expr->class_copy_checked
+                        ? statement->expr->class_copy_ctor
+                        : nullptr,
+                    source_const, statement->expr->location)) {
+                return false;
+            }
+            if (!emit_temp_load(return_slot, storage_type)) return false;
+            if (!convert_to(storage_type, return_type,
+                            statement->expr->location)) {
+                return false;
+            }
+            if (!emit_scope_destructors(0, statement->location)) return false;
+            emit(rcif::Opcode::Ret, current_entry_->return_type_id);
+            terminated_ = true;
+            return true;
+        }
         if (!lower_value_as(statement->expr, return_type,
                             statement->expr->location)) {
             return false;
@@ -6220,27 +6389,19 @@ bool Lowerer::lower_if(const StmtPtr& statement) {
     emit_cond_br(then_block, statement->else_branch ? else_block : join_block);
 
     begin_block(then_block);
-    {
-        const bool saved_unsafe = class_local_unsafe_context_;
-        class_local_unsafe_context_ = true;
-        lower_statement(statement->then_branch);
-        class_local_unsafe_context_ = saved_unsafe;
+    bool then_falls_through = false;
+    if (!lower_scoped_statement(statement->then_branch, then_falls_through)) {
+        return false;
     }
-    if (failed_) return false;
-    const bool then_falls_through = !terminated_;
     if (then_falls_through) emit_br(join_block);
 
     bool else_falls_through = false;
     if (statement->else_branch) {
         begin_block(else_block);
-        {
-            const bool saved_unsafe = class_local_unsafe_context_;
-            class_local_unsafe_context_ = true;
-            lower_statement(statement->else_branch);
-            class_local_unsafe_context_ = saved_unsafe;
+        if (!lower_scoped_statement(statement->else_branch,
+                                    else_falls_through)) {
+            return false;
         }
-        if (failed_) return false;
-        else_falls_through = !terminated_;
         if (else_falls_through) emit_br(join_block);
     }
 
@@ -6270,20 +6431,23 @@ bool Lowerer::lower_while(const StmtPtr& statement) {
     emit_br(cond_block);
 
     begin_block(cond_block);
-    if (!lower_condition(statement->cond, "while")) return false;
+    if (!lower_condition_in_temp_scope(statement->cond, "while",
+                                       statement->location)) {
+        return false;
+    }
     emit_cond_br(body_block, end_block);
 
     begin_block(body_block);
     controls_.push_back(ControlContext{ControlKind::Loop, end_block, cond_block,
                                        scopes_.size(), scopes_.size()});
     {
-        const bool saved_unsafe = class_local_unsafe_context_;
-        class_local_unsafe_context_ = true;
-        lower_statement(statement->body);
-        class_local_unsafe_context_ = saved_unsafe;
+        bool falls_through = false;
+        if (!lower_scoped_statement(statement->body, falls_through)) {
+            controls_.pop_back();
+            return false;
+        }
     }
     controls_.pop_back();
-    if (failed_) return false;
     if (!terminated_) emit_br(cond_block);
 
     begin_block(end_block);
@@ -6305,17 +6469,20 @@ bool Lowerer::lower_do_while(const StmtPtr& statement) {
     controls_.push_back(ControlContext{ControlKind::Loop, end_block, cond_block,
                                        scopes_.size(), scopes_.size()});
     {
-        const bool saved_unsafe = class_local_unsafe_context_;
-        class_local_unsafe_context_ = true;
-        lower_statement(statement->body);
-        class_local_unsafe_context_ = saved_unsafe;
+        bool falls_through = false;
+        if (!lower_scoped_statement(statement->body, falls_through)) {
+            controls_.pop_back();
+            return false;
+        }
     }
     controls_.pop_back();
-    if (failed_) return false;
     if (!terminated_) emit_br(cond_block);
 
     begin_block(cond_block);
-    if (!lower_condition(statement->cond, "do-while")) return false;
+    if (!lower_condition_in_temp_scope(statement->cond, "do-while",
+                                       statement->location)) {
+        return false;
+    }
     emit_cond_br(body_block, end_block);
 
     begin_block(end_block);
@@ -6353,7 +6520,8 @@ bool Lowerer::lower_for(const StmtPtr& statement) {
 
     begin_block(cond_block);
     if (statement->cond) {
-        if (!lower_condition(statement->cond, "for")) {
+        if (!lower_condition_in_temp_scope(statement->cond, "for",
+                                           statement->location)) {
             pop_scope();
             return false;
         }
@@ -6370,21 +6538,20 @@ bool Lowerer::lower_for(const StmtPtr& statement) {
     controls_.push_back(ControlContext{ControlKind::Loop, end_block, step_block,
                                        for_scope, for_scope + 1});
     {
-        const bool saved_unsafe = class_local_unsafe_context_;
-        class_local_unsafe_context_ = true;
-        lower_statement(statement->body);
-        class_local_unsafe_context_ = saved_unsafe;
+        bool falls_through = false;
+        if (!lower_scoped_statement(statement->body, falls_through)) {
+            controls_.pop_back();
+            pop_scope();
+            return false;
+        }
     }
     controls_.pop_back();
-    if (failed_) {
-        pop_scope();
-        return false;
-    }
     if (!terminated_) emit_br(step_block);
 
     begin_block(step_block);
     if (statement->step) {
-        if (!lower_discarded_expression(statement->step)) {
+        if (!lower_discarded_in_temp_scope(statement->step,
+                                           statement->location)) {
             pop_scope();
             return false;
         }
@@ -6477,6 +6644,12 @@ bool Lowerer::lower_switch(const StmtPtr& statement) {
                                        switch_scope, switch_scope});
     for (std::size_t i = 0; i < statement->cases.size(); ++i) {
         begin_block(case_blocks[i]);
+        // M1D-B2b: each case body is its own destruction scope for class
+        // return temporaries. A fallthrough destroys them at the end of the
+        // case; break/continue/return leave through the existing scope
+        // cleanup that destroys this case scope too.
+        push_scope();
+        const std::size_t case_scope = scopes_.size() - 1;
         for (const StmtPtr& child : statement->cases[i].statements) {
             if (terminated_) break;
             {
@@ -6488,10 +6661,18 @@ bool Lowerer::lower_switch(const StmtPtr& statement) {
             if (failed_) {
                 controls_.pop_back();
                 pop_scope();
+                pop_scope();
                 return false;
             }
         }
         if (!terminated_) {
+            if (!emit_scope_destructors(case_scope, statement->location)) {
+                controls_.pop_back();
+                pop_scope();
+                pop_scope();
+                return false;
+            }
+            pop_scope();
             if (i + 1 < statement->cases.size()) {
                 emit_br(case_blocks[i + 1]);
             } else {
@@ -6505,6 +6686,8 @@ bool Lowerer::lower_switch(const StmtPtr& statement) {
                 }
                 emit_br(end_block);
             }
+        } else {
+            pop_scope();
         }
     }
     begin_block(end_block);
@@ -7342,6 +7525,214 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
         if (failed_) return false;
     }
     return true;
+}
+
+bool Lowerer::emit_class_copy_construct_into(
+    std::uint64_t target_slot, const TypePtr& class_type, const ExprPtr& source,
+    const FunctionDeclPtr& selected, bool source_const,
+    const SourceLocation& location) {
+    if (!class_type || class_type->kind != TypeKind::Class) {
+        return fail(location,
+                    "class copy construction requires a class object type, got " +
+                        describe_type(class_type));
+    }
+    const std::string& class_name = class_type->name;
+    const ClassDecl* cls = class_decl_by_name(class_name);
+    if (!cls) {
+        return fail(location, "class copy of unknown class type '" +
+                                  class_name + "'");
+    }
+    if (!source) {
+        return fail(location,
+                    "class copy construction of '" + class_name +
+                        "' has no source expression");
+    }
+    // Storage is always the non-const class record: constructors/destructors
+    // take C* and the checker enforces source-level constness.
+    const TypePtr storage_type = makeClassType(class_name);
+    AddressRoot target_root;
+    target_root.is_global = false;
+    target_root.slot = target_slot;
+    target_root.type = storage_type;
+    if (!emit_zero_aggregate(target_root, storage_type, {}, location)) {
+        return false;
+    }
+
+    if (selected) {
+        auto entry_found = member_entry_by_decl_.find(selected.get());
+        if (entry_found == member_entry_by_decl_.end()) {
+            return fail(location,
+                        "copy constructor of class '" + class_name +
+                            "' has no M1D lowering entry");
+        }
+        const FunctionEntry& ctor_entry = entries_[entry_found->second];
+        const FunctionDecl& ctor = *selected;
+        if (ctor.params.size() != 1 || !ctor.params[0].type ||
+            ctor.params[0].type->kind != TypeKind::Reference ||
+            ctor.params[0].type->is_rvalue || !ctor.params[0].type->element) {
+            return fail(location,
+                        "copy constructor of class '" + class_name +
+                            "' does not have a single lvalue-reference "
+                            "parameter");
+        }
+        const TypePtr& reference_type = ctor.params[0].type;
+        const TypePtr& reference_target = reference_type->element;
+        // The hidden constructor receives its target as the first parameter.
+        const TypePtr& this_param = ctor_entry.decl->params[0].type;
+        const std::uint64_t this_type_id = value_type_id(this_param);
+        if (failed_) return false;
+        const TypePtr object_pointer = makePointer(storage_type);
+        const std::uint64_t object_pointer_id = value_type_id(object_pointer);
+        if (failed_) return false;
+        const TypePtr argument_pointer = makePointer(reference_target);
+        const std::uint64_t argument_pointer_id =
+            value_type_id(argument_pointer);
+        if (failed_) return false;
+
+        // Evaluate the source argument first and keep its address in a temp
+        // slot. A class rvalue (ternary/logical/conditional expression) may
+        // contain CFG branches; carrying the target `this` pointer on the
+        // evaluation stack across those branches would leave a value at their
+        // terminators, so the target address is pushed only after the source
+        // has been evaluated. The source is still evaluated exactly once.
+        const std::uint64_t source_address_slot = local_count_;
+        ++local_count_;
+        if (is_lvalue_expression(source)) {
+            if (!emit_reference_address(source, reference_target,
+                                        source->location)) {
+                return false;
+            }
+            if (!emit_temp_store(source_address_slot, argument_pointer)) {
+                return false;
+            }
+        } else {
+            // A class rvalue cannot bind a non-const lvalue reference, and the
+            // checker only selects this path for a C(const C&). Materialize
+            // the returned value once, then take its address.
+            const std::uint64_t source_slot = local_count_;
+            ++local_count_;
+            if (!lower_value_as(source, storage_type, source->location)) {
+                return false;
+            }
+            if (!emit_temp_store(source_slot, storage_type)) return false;
+            const TypePtr source_pointer = makePointer(storage_type);
+            const std::uint64_t source_pointer_id =
+                value_type_id(source_pointer);
+            if (failed_) return false;
+            emit(rcif::Opcode::AddrLocal, source_pointer_id,
+                 {rcif::Operand::immediate(source_slot)});
+            if (source_pointer_id != argument_pointer_id) {
+                emit(rcif::Opcode::Cast, argument_pointer_id);
+            }
+            if (!emit_temp_store(source_address_slot, argument_pointer)) {
+                return false;
+            }
+        }
+        emit(rcif::Opcode::AddrLocal, object_pointer_id,
+             {rcif::Operand::immediate(target_slot)});
+        if (object_pointer_id != this_type_id) {
+            emit(rcif::Opcode::Cast, this_type_id);
+        }
+        if (!emit_temp_load(source_address_slot, argument_pointer)) {
+            return false;
+        }
+        emit(rcif::Opcode::Call, 0,
+             {rcif::Operand::symbol_id(ctor_entry.symbol_id)});
+        if (failed_) return false;
+    } else {
+        // Implicit memberwise copy: snapshot the source class value once, then
+        // copy only the declared fields. No default constructor runs.
+        const std::uint64_t source_slot = local_count_;
+        ++local_count_;
+        if (!lower_value_as(source, storage_type, source->location)) {
+            return false;
+        }
+        if (!emit_temp_store(source_slot, storage_type)) return false;
+        const std::uint64_t target_pointer_slot = local_count_;
+        ++local_count_;
+        const TypePtr object_pointer = makePointer(storage_type);
+        const std::uint64_t object_pointer_id = value_type_id(object_pointer);
+        if (failed_) return false;
+        emit(rcif::Opcode::AddrLocal, object_pointer_id,
+             {rcif::Operand::immediate(target_slot)});
+        if (!emit_temp_store(target_pointer_slot, object_pointer)) {
+            return false;
+        }
+        if (!emit_class_copy_fields(storage_type, source_slot,
+                                    target_pointer_slot, true, source_const,
+                                    location)) {
+            return false;
+        }
+    }
+    // Every copy-constructed object ends with its static (most-derived) class
+    // id, exactly like a constructor-initialized local.
+    if (!emit_class_id_store_slot(class_name, target_slot, location)) {
+        return false;
+    }
+    return true;
+}
+
+bool Lowerer::lower_class_argument(const ExprPtr& argument,
+                                   const TypePtr& param_type,
+                                   const SourceLocation& location) {
+    if (!argument || !param_type || param_type->kind != TypeKind::Class) {
+        return fail(location,
+                    "by-value class argument has no class parameter type");
+    }
+    const TypePtr storage_type = makeClassType(param_type->name);
+    const std::uint64_t target_slot = local_count_;
+    ++local_count_;
+    if (!emit_class_copy_construct_into(target_slot, storage_type, argument,
+                                        argument->class_copy_ctor,
+                                        argument->class_copy_source_const,
+                                        location)) {
+        return false;
+    }
+    // Push the carrier aggregate as the argument value, using the callee's
+    // declared parameter type (const class records included). The callee
+    // parameter binding copies these bytes into its own owning local.
+    if (!emit_temp_load(target_slot, storage_type)) return false;
+    return convert_to(storage_type, param_type, location);
+}
+
+bool Lowerer::materialize_class_call_result(const ExprPtr& expression) {
+    if (!expression || !expression->type ||
+        expression->type->kind != TypeKind::Class) {
+        return true;
+    }
+    const std::string& class_name = expression->type->name;
+    const TypePtr storage_type = makeClassType(class_name);
+    const std::uint64_t slot = local_count_;
+    ++local_count_;
+    // The CALL result is a value of the declared (possibly const) class type.
+    // Store it into non-const class storage; the temporary is an ordinary
+    // object whose destructor is registered in the current lexical scope.
+    const TypePtr call_type = expression->type;
+    // convert_to is a no-op for the common non-const C result and emits the
+    // no-op aggregate CAST for a const-qualified C result.
+    if (!convert_to(call_type, storage_type, expression->location)) {
+        return false;
+    }
+    const TypePtr object_pointer = makePointer(storage_type);
+    const std::uint64_t object_pointer_id = value_type_id(object_pointer);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrLocal, object_pointer_id,
+         {rcif::Operand::immediate(slot)});
+    emit(rcif::Opcode::Store, 0);
+    if (failed_) return false;
+    if (class_has_destructor_chain(class_name)) {
+        if (destruction_scopes_.empty()) {
+            return fail(expression->location,
+                        "internal lowering error: no active scope for class "
+                        "return temporary");
+        }
+        DestructionEntry entry;
+        entry.slot = slot;
+        entry.class_name = class_name;
+        destruction_scopes_.back().push_back(std::move(entry));
+    }
+    if (!emit_temp_load(slot, storage_type)) return false;
+    return !failed_;
 }
 
 // M1D-B2a: emit the static destruction chain (most-derived body first, then
@@ -8376,6 +8767,12 @@ bool Lowerer::emit_bound_argument(const ExprPtr& argument, bool present,
         }
         return emit_reference_address(argument, target, argument->location);
     }
+    if (param.type->kind == TypeKind::Class) {
+        // M1D-B2b: by-value class argument for a method/constructor parameter.
+        // Copy-construct the callee parameter's object in a caller carrier with
+        // the checker-selected copy constructor (or implicit memberwise copy).
+        return lower_class_argument(argument, param.type, argument->location);
+    }
     if (classify_type(argument->type) == TypeClass::Array) {
         return fail(argument->location,
                     "plain array values cannot be passed as member function "
@@ -8567,68 +8964,19 @@ bool Lowerer::lower_class_local(const VariableDeclPtr& var) {
     if (var->copy_init) {
         // M1D-B2b class copy initialization. A checker-selected user copy
         // constructor is called through the ordinary hidden-constructor ABI;
-        // otherwise the implicit memberwise copy snapshots the source class
-        // value and copies only the declared fields of the static class type.
-        // Neither path runs a default constructor.
-        if (var->constructor) {
-            auto entry_found =
-                member_entry_by_decl_.find(var->constructor.get());
-            if (entry_found == member_entry_by_decl_.end()) {
-                return fail(var->location,
-                            "copy constructor of class '" + cls->name +
-                                "' has no M1D lowering entry");
-            }
-            const FunctionEntry& entry = entries_[entry_found->second];
-            const FunctionDecl& ctor = *var->constructor;
-            if (ctor.params.size() != 1 ||
-                !ctor.params[0].type ||
-                ctor.params[0].type->kind != TypeKind::Reference) {
-                return fail(var->location,
-                            "copy constructor of class '" + cls->name +
-                                "' does not have a single reference parameter");
-            }
-            const std::uint64_t class_type_id = value_type_id(class_type);
-            if (failed_) return false;
-            const std::uint64_t pointer_type_id =
-                intern_pointer_type(class_type_id);
-            if (failed_) return false;
-            emit(rcif::Opcode::AddrLocal, pointer_type_id,
-                 {rcif::Operand::immediate(slot)});
-            const std::string label = cls->name + "::" + cls->short_name;
-            if (!emit_bound_argument(var->copy_source, true, ctor.params[0],
-                                     label, 0)) {
-                return false;
-            }
-            emit(rcif::Opcode::Call, 0,
-                 {rcif::Operand::symbol_id(entry.symbol_id)});
-            if (failed_) return false;
-        } else {
-            // Implicit memberwise copy: snapshot the source class value into a
-            // hidden temporary, then copy only the declared fields into the
-            // new object. The class-id store below sets the new object's
-            // static (most-derived) class id.
-            const std::uint64_t source_slot = local_count_;
-            ++local_count_;
-            if (!lower_value_as(var->copy_source, class_type,
-                                var->copy_source->location)) {
-                return false;
-            }
-            if (!emit_temp_store(source_slot, class_type)) return false;
-            const std::uint64_t target_address_slot = local_count_;
-            ++local_count_;
-            const TypePtr pointer_type = makePointer(class_type);
-            if (!emit_root_address(root)) return false;
-            if (!emit_temp_store(target_address_slot, pointer_type)) {
-                return false;
-            }
-            const bool source_const =
-                var->copy_source && var->copy_source->type &&
-                var->copy_source->type->is_const;
-            if (!emit_class_copy_fields(class_type, source_slot,
-                                        target_address_slot, true,
-                                        source_const, var->location)) {
-                return false;
-            }
+        // otherwise the implicit memberwise copy copies only the declared
+        // fields of the static class type. Neither path runs a default
+        // constructor. The source may be a class lvalue or a class rvalue
+        // (function return value), handled by the shared copy helper.
+        const bool source_const =
+            var->copy_source && var->copy_source->type &&
+            (var->copy_source->type->is_const ||
+             !is_lvalue_expression(var->copy_source));
+        if (!emit_class_copy_construct_into(slot, class_type,
+                                            var->copy_source,
+                                            var->constructor, source_const,
+                                            var->location)) {
+            return false;
         }
     } else if (var->constructor) {
         auto entry_found =
@@ -8973,6 +9321,18 @@ bool Lowerer::emit_destructor_call(const DestructionEntry& entry,
                 if (entry.is_global) {
                     emit(rcif::Opcode::AddrGlobal, object_pointer_id,
                          {rcif::Operand::symbol_id(entry.global_symbol_id)});
+                } else if (entry.const_qualified) {
+                    TypePtr const_class = makeClassType(entry.class_name);
+                    const_class->is_const = true;
+                    const TypePtr const_pointer =
+                        makePointer(const_class);
+                    const std::uint64_t const_pointer_id =
+                        value_type_id(const_pointer);
+                    if (failed_) return false;
+                    emit(rcif::Opcode::AddrLocal, const_pointer_id,
+                         {rcif::Operand::immediate(entry.slot)});
+                    emit(rcif::Opcode::Cast, object_pointer_id);
+                    if (failed_) return false;
                 } else {
                     emit(rcif::Opcode::AddrLocal, object_pointer_id,
                          {rcif::Operand::immediate(entry.slot)});
@@ -9715,6 +10075,14 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
             if (failed_) return false;
             emit(rcif::Opcode::Load, type_id);
             return !failed_;
+        }
+        if (expression->type && expression->type->kind == TypeKind::Class) {
+            // M1D-B2b: a by-value class call result is materialized into a
+            // caller temporary whose destructor is registered in the current
+            // scope. The aggregate value remains on the stack for the caller's
+            // copy/assignment/argument use; the temporary itself is never
+            // returned as an address.
+            return materialize_class_call_result(expression);
         }
         return true;
     case ExprKind::Ternary:
@@ -10734,19 +11102,44 @@ bool Lowerer::lower_ternary(const ExprPtr& expression) {
     emit_cond_br(then_block, else_block);
 
     begin_block(then_block);
+    push_scope();
     if (!lower_value_as(expression->rhs, result_type,
                         expression->rhs->location)) {
+        pop_scope();
         return false;
     }
-    if (!emit_temp_store(result_slot, result_type)) return false;
+    if (!emit_temp_store(result_slot, result_type)) {
+        pop_scope();
+        return false;
+    }
+    // Class return temporaries created in a conditionally evaluated ternary
+    // branch are destroyed at the end of that branch, never at the enclosing
+    // scope when the branch was not taken.
+    if (!emit_scope_destructors(scopes_.size() - 1,
+                                expression->rhs->location)) {
+        pop_scope();
+        return false;
+    }
+    pop_scope();
     emit_br(join_block);
 
     begin_block(else_block);
+    push_scope();
     if (!lower_value_as(expression->third, result_type,
                         expression->third->location)) {
+        pop_scope();
         return false;
     }
-    if (!emit_temp_store(result_slot, result_type)) return false;
+    if (!emit_temp_store(result_slot, result_type)) {
+        pop_scope();
+        return false;
+    }
+    if (!emit_scope_destructors(scopes_.size() - 1,
+                                expression->third->location)) {
+        pop_scope();
+        return false;
+    }
+    pop_scope();
     emit_br(join_block);
 
     begin_block(join_block);
@@ -10780,8 +11173,23 @@ bool Lowerer::lower_logical(const ExprPtr& expression) {
     }
 
     begin_block(rhs_block);
-    if (!lower_bool_value(expression->rhs, "logical operator")) return false;
-    if (!emit_temp_store(result_slot, bool_type)) return false;
+    push_scope();
+    if (!lower_bool_value(expression->rhs, "logical operator")) {
+        pop_scope();
+        return false;
+    }
+    if (!emit_temp_store(result_slot, bool_type)) {
+        pop_scope();
+        return false;
+    }
+    // The short-circuit rhs is conditionally evaluated; destroy class return
+    // temporaries it created at the end of the rhs, not at the enclosing scope.
+    if (!emit_scope_destructors(scopes_.size() - 1,
+                                expression->rhs->location)) {
+        pop_scope();
+        return false;
+    }
+    pop_scope();
     emit_br(join_block);
 
     begin_block(join_block);
@@ -11285,6 +11693,18 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
             continue;
         }
         if (present) {
+            if (callee.params[i].type &&
+                callee.params[i].type->kind == TypeKind::Class) {
+                // M1D-B2b: copy-construct the by-value class argument into a
+                // caller carrier using the checker-selected copy constructor
+                // (or implicit memberwise copy), then pass the carrier value.
+                if (!lower_class_argument(expression->args[i],
+                                          callee.params[i].type,
+                                          expression->args[i]->location)) {
+                    return false;
+                }
+                continue;
+            }
             if (classify_type(expression->args[i]->type) == TypeClass::Array) {
                 return fail(expression->args[i]->location,
                             "plain array values cannot be passed as function "
@@ -11306,6 +11726,14 @@ bool Lowerer::lower_call(const ExprPtr& expression) {
             return fail(expression->location,
                         "missing argument " + std::to_string(i + 1) + " of '" +
                             name + "' has no default expression to lower");
+        }
+        if (callee.params[i].type &&
+            callee.params[i].type->kind == TypeKind::Class) {
+            if (!lower_class_argument(default_value, callee.params[i].type,
+                                      default_value->location)) {
+                return false;
+            }
+            continue;
         }
         if (classify_type(default_value->type) == TypeClass::Array) {
             return fail(default_value->location,
@@ -11452,6 +11880,12 @@ bool Lowerer::lower_indirect_call(const ExprPtr& expression) {
             }
             if (!emit_reference_address(argument, target,
                                         argument->location)) {
+                return false;
+            }
+            continue;
+        }
+        if (param->kind == TypeKind::Class) {
+            if (!lower_class_argument(argument, param, argument->location)) {
                 return false;
             }
             continue;

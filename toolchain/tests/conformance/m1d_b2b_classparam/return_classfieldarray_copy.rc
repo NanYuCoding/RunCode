@@ -1,0 +1,35 @@
+class I {
+    int v;
+    public {
+        I() : v(1) { }
+        I(int n) : v(n) { }
+        I(const I& o) : v(o.v + 10) { print(200 + v); }
+        ~I() { print(300 + v); }
+        int get() const { return v; }
+        void set(int n) { v = n; }
+    }
+}
+class O {
+    I a;
+    I arr[2];
+    public {
+        O() : a(2) {
+            arr[0].set(3);
+            arr[1].set(4);
+        }
+        ~O() { print(400 + a.get()); }
+        int sum() const { return a.get() + arr[0].get() + arr[1].get(); }
+    }
+}
+O make() {
+    O o;
+    return o;
+}
+int take(O o) { return o.sum(); }
+int main() {
+    O x;
+    print(take(x));
+    O y = make();
+    print(y.sum());
+    return 0;
+}

@@ -1073,7 +1073,7 @@ int main(int argc, char** argv) {
          R"RC(class C { int x; } C[2] g = { }; int main() { return 0; })RC",
          "E_SEMA_CLASS_INIT"},
         {"m1d_reject_class_return_by_value",
-         R"RC(class C { int x; } C f() { return 0; } int main() { return 0; })RC",
+         R"RC(class C { int x; } C[2] f() { return 0; } int main() { return 0; })RC",
          "E_SEMA_CLASS_RETURN"},
     };
     for (const B2RejectCase& test : b2_rejections) {

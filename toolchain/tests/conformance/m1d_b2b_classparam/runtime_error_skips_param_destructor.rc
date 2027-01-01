@@ -1,0 +1,16 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        ~C() { print(987654); }
+    }
+}
+int f(C c) {
+    int z = 0;
+    return 10 / z;
+}
+int main() {
+    C a(1);
+    f(a);
+    return 0;
+}

@@ -1,4 +1,4 @@
 // expected: E_SEMA_CLASS_PARAM
 class C { int x; }
-int f(C c) { return 0; }
+int f(C[2] a) { return 0; }
 int main() { return 0; }

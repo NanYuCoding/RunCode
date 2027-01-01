@@ -1,0 +1,8 @@
+// expected: E_PARSE_DELETED_FUNCTION
+class C {
+    int x;
+    public {
+        C(const C& other) = delete;
+    }
+}
+int main() { return 0; }

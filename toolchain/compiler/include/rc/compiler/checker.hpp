@@ -124,6 +124,33 @@ private:
                                const VariableDeclPtr& variable,
                                const ExprPtr& source,
                                const std::string& label);
+    // M1D-B2b: by-value class parameters and returns. Selects the user copy
+    // constructor C(const C&)/C(C&) for a class copy source (an lvalue or a
+    // class rvalue expression) or records the implicit memberwise copy in sel.
+    // An lvalue source keeps the existing local copy-init selection rules: a
+    // class that declares user copy constructors must resolve one, while a
+    // class without any copy constructor uses the implicit memberwise copy.
+    // A class rvalue (function return value) may only bind C(const C&); when no
+    // const copy constructor is viable the value is copied memberwise.
+    bool choose_class_copy_constructor(const ClassInfo& info,
+                                       const ExprPtr& source,
+                                       const std::string& label,
+                                       const SourceLocation& location,
+                                       FunctionDeclPtr* selected,
+                                       bool* source_const);
+    // M1D-B2b: after all declarations are checked, walk the AST and select the
+    // copy constructor for every class-by-value argument and return. The
+    // selected declaration is stored on the argument/return expression so the
+    // interpreter and every lowering path agree on the same copy semantics.
+    void check_class_value_copies();
+    void check_class_copy_function(const FunctionDeclPtr& decl);
+    void check_class_copy_class(const ClassDeclPtr& decl);
+    void check_class_copy_stmt(const StmtPtr& stmt, const TypePtr& return_type);
+    void check_class_copy_expr(const ExprPtr& expr);
+    void check_class_copy_arguments(const std::vector<ExprPtr>& args,
+                                    const std::vector<unsigned char>& arg_present,
+                                    const std::vector<TypePtr>& param_types,
+                                    const std::string& label);
     const MethodInfo* select_constructor(const std::vector<MethodInfo>& list,
                                          const ExprPtr& call, const std::string& label,
                                          const SourceLocation& location);
@@ -168,6 +195,11 @@ private:
 
     bool is_lvalue(const ExprPtr& expr) const;
     bool is_const_lvalue(const ExprPtr& expr) const;
+    // M1D-B2b class copy sources. Unlike is_lvalue(), this also recognizes a
+    // class-typed Name after checking has left the local scopes (the post-pass
+    // that selects copy constructors): such a name can only denote a class
+    // object variable, never a function or enum constant.
+    bool is_class_copy_lvalue(const ExprPtr& expr) const;
     // M1D-B2b: module-scope class copy initialization. The source object must
     // already be constructed when the hidden module init function reaches the
     // copying global: it must be a previously declared module-scope class

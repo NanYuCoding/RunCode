@@ -1,0 +1,27 @@
+int target;
+class C {
+    int x;
+    int* p;
+    public {
+        C(int v) : x(v), p(&target) { }
+        int getx() const { return x; }
+        int getp() const { return *p; }
+        void setx(int v) { x = v; }
+        void setp(int v) { *p = v; }
+        ~C() { print(200 + x); }
+    }
+}
+int touch(C c) {
+    c.setx(9);
+    c.setp(7);
+    return c.getx() + c.getp();
+}
+int main() {
+    C a(3);
+    target = 4;
+    print(touch(a));
+    print(a.getx());
+    print(a.getp());
+    print(target);
+    return 0;
+}

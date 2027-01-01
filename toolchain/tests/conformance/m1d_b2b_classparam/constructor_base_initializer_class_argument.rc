@@ -1,0 +1,29 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 10) { print(200 + x); }
+        ~C() { print(300 + x); }
+        int get() const { return x; }
+    }
+}
+class B {
+    int b;
+    public {
+        B(C c) : b(c.get() + 1) { print(400 + b); }
+        ~B() { print(500 + b); }
+    }
+}
+class D : public B {
+    int d;
+    public {
+        D(C c) : B(c) { d = 3; print(600 + d); }
+        ~D() { print(700 + d); }
+    }
+}
+int main() {
+    C a(2);
+    D obj(a);
+    print(800);
+    return 0;
+}

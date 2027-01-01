@@ -517,6 +517,12 @@ struct Interpreter::Impl {
 
     void eval_statement(const StmtPtr& stmt);
     void eval_block(const StmtPtr& stmt);
+    // M1D-B2b: a conditionally or repeatedly executed statement/expression gets
+    // its own runtime scope. Class return temporaries are destroyed when that
+    // scope exits (or skipped/false-popped on exit/runtime error), matching the
+    // D17 lowering's synthetic scopes.
+    void eval_scoped_statement(const StmtPtr& stmt);
+    Value eval_scoped_expression(const ExprPtr& expr);
     void eval_switch(const StmtPtr& stmt);
     void eval_for(const StmtPtr& stmt);
 
@@ -582,7 +588,33 @@ struct Interpreter::Impl {
     Value call_function(const std::string& name, const std::vector<Value>& args);
     Value call_user_function(const FunctionDeclPtr& decl, const std::vector<Value>& args,
                              const std::vector<std::shared_ptr<Cell>>& arg_cells,
-                             const std::shared_ptr<Cell>& this_cell = nullptr);
+                             const std::shared_ptr<Cell>& this_cell = nullptr,
+                             const std::vector<FunctionDeclPtr>& class_copy_ctors = {},
+                             const std::vector<unsigned char>& class_source_const = {});
+    // M1D-B2b: materialize a by-value class call result as a caller-owned
+    // temporary registered in the current scope. The returned Value is the raw
+    // aggregate value; the hidden cell owns the temporary object whose
+    // destructor runs at scope exit.
+    Value materialize_class_temporary(Value result, const TypePtr& type);
+    // M1D-B2b: copy-construct one by-value class parameter into its callee
+    // local and register the parameter object's destructor in the call scope.
+    void bind_class_parameter(const Param& param, const Value& arg,
+                              const FunctionDeclPtr& selected,
+                              bool source_const);
+    // M1D-B2b: call a user function collecting the checker's class copy
+    // annotations from the argument expressions. This helper is used only when
+    // a call has a by-value class parameter or a class return, so ordinary
+    // calls stay on the original low-stack path.
+    Value invoke_user_function(const FunctionDeclPtr& decl,
+                               const std::vector<Value>& args,
+                               const std::vector<std::shared_ptr<Cell>>& arg_cells,
+                               const std::shared_ptr<Cell>& this_cell,
+                               const std::vector<ExprPtr>& arg_exprs,
+                               bool materialize_return);
+    // M1D-B2b: copy-construct the by-value class return object for a return
+    // statement from the returned lvalue/expression. The object is returned by
+    // value to the caller and is never destroyed in the callee.
+    Value make_class_return_value(const StmtPtr& stmt);
     Value call_member_function(const FunctionDeclPtr& decl, const ExprPtr& call,
                                const Value& this_pointer);
     bool is_host_function(const std::string& name) const;
@@ -1518,7 +1550,18 @@ void Interpreter::Impl::call_constructor_with_args(
             args[i] = convert(eval(arg_exprs[i]), param_type);
         }
     }
-    call_user_function(ctor, args, arg_cells, this_cell);
+    std::vector<FunctionDeclPtr> class_copy_ctors(ctor->params.size());
+    std::vector<unsigned char> class_source_const(ctor->params.size(), 0);
+    for (std::size_t i = 0;
+         i < ctor->params.size() && i < arg_exprs.size(); ++i) {
+        if (arg_exprs[i] && arg_exprs[i]->class_copy_checked) {
+            class_copy_ctors[i] = arg_exprs[i]->class_copy_ctor;
+            class_source_const[i] =
+                arg_exprs[i]->class_copy_source_const ? 1 : 0;
+        }
+    }
+    call_user_function(ctor, args, arg_cells, this_cell, class_copy_ctors,
+                       class_source_const);
 }
 
 void Interpreter::Impl::call_default_constructor(
@@ -1658,30 +1701,42 @@ std::shared_ptr<Cell> Interpreter::Impl::construct_class_object(
             fail("E_RUNTIME_CONSTRUCT",
                  "class copy initialization has no source expression");
         }
-        if (variable->constructor) {
-            // A user-declared copy constructor C(const C&)/C(C&) selected by
-            // the checker. The existing constructor call path binds the
-            // source lvalue to the reference parameter; no default
-            // constructor runs.
-            std::vector<ExprPtr> args{variable->copy_source};
-            std::vector<unsigned char> present{1};
-            call_constructor_with_args(variable->constructor, args, present,
-                                       this_cell);
-        } else {
-            // Implicit memberwise copy. The object was created by
-            // default_value (zero fields) without running any default
-            // constructor; overwrite the fields from the source's class
-            // lvalue storage.
+        const bool source_lvalue = is_lvalue_expr(variable->copy_source);
+        Value source_value;
+        std::shared_ptr<Cell> source_cell;
+        if (source_lvalue) {
             LValue source = eval_lvalue(variable->copy_source);
             if (!source.cell) {
                 fail("E_RUNTIME_CONSTRUCT",
                      "class copy source has no storage");
             }
+            source_cell = source.cell;
+            source_value = source_cell->value;
+        } else {
+            // A class rvalue (function return value or constructed value)
+            // cannot bind to a non-const reference. The checker only selects
+            // C(const C&) for such a source; the value is materialized in a
+            // non-owning carrier cell for the copy.
+            source_value = eval(variable->copy_source);
+            source_cell = make_cell(source_value);
+        }
+        if (variable->constructor) {
+            // A user-declared copy constructor C(const C&)/C(C&) selected by
+            // the checker. No default constructor runs.
+            std::vector<Value> ctor_args(1, source_value);
+            std::vector<std::shared_ptr<Cell>> ctor_cells(1, source_cell);
+            call_user_function(variable->constructor, ctor_args, ctor_cells,
+                               this_cell);
+        } else {
+            // Implicit memberwise copy. The object was created by
+            // default_value (zero fields) without running any default
+            // constructor; overwrite the fields from the source's class
+            // lvalue/rvalue storage.
             const bool source_const =
                 variable->copy_source && variable->copy_source->type &&
-                variable->copy_source->type->is_const;
-            copy_class_value(source.cell->value, object_cell->value, type,
-                             true, source_const);
+                (variable->copy_source->type->is_const || !source_lvalue);
+            copy_class_value(source_value, object_cell->value, type, true,
+                             source_const);
         }
     } else if (variable->constructor) {
         call_constructor_with_args(variable->constructor, variable->ctor_args,
@@ -2291,7 +2346,8 @@ Value Interpreter::Impl::eval(const ExprPtr& expr) {
     case ExprKind::Ternary: {
         Value condition = eval(expr->lhs);
         if (!is_bool(condition.type)) fail("E_RUNTIME_CONDITION", "ternary condition is not bool");
-        return eval(condition.integer != 0 ? expr->rhs : expr->third);
+        return eval_scoped_expression(condition.integer != 0 ? expr->rhs
+                                                             : expr->third);
     }
     case ExprKind::Call: {
         Value value = eval_call(expr);
@@ -2362,12 +2418,12 @@ Value Interpreter::Impl::eval_binary(const ExprPtr& expr) {
         if (!is_bool(left.type)) fail("E_RUNTIME_TYPE", "logical operator requires bool");
         if (expr->op == "&&") {
             if (left.integer == 0) return make_bool(false);
-            Value right = eval(expr->rhs);
+            Value right = eval_scoped_expression(expr->rhs);
             if (!is_bool(right.type)) fail("E_RUNTIME_TYPE", "logical operator requires bool");
             return make_bool(right.integer != 0);
         }
         if (left.integer != 0) return make_bool(true);
-        Value right = eval(expr->rhs);
+        Value right = eval_scoped_expression(expr->rhs);
         if (!is_bool(right.type)) fail("E_RUNTIME_TYPE", "logical operator requires bool");
         return make_bool(right.integer != 0);
     }
@@ -2781,6 +2837,20 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
                 args[i] = convert(eval(expr->args[i]), param_type);
             }
         }
+        bool has_class_param = false;
+        for (const Param& param : decl->params) {
+            if (param.type && param.type->kind == TypeKind::Class) {
+                has_class_param = true;
+                break;
+            }
+        }
+        const bool class_return =
+            decl->return_type && decl->return_type->kind == TypeKind::Class;
+        if (has_class_param || class_return) {
+            return invoke_user_function(decl, args, arg_cells,
+                                        make_cell(this_value), expr->args,
+                                        class_return);
+        }
         return call_user_function(decl, args, arg_cells, make_cell(this_value));
     }
 
@@ -2845,6 +2915,19 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
                 args[i] = convert(value, param_type);
             }
         }
+        bool has_class_param = false;
+        for (const Param& param : decl->params) {
+            if (param.type && param.type->kind == TypeKind::Class) {
+                has_class_param = true;
+                break;
+            }
+        }
+        const bool class_return =
+            decl->return_type && decl->return_type->kind == TypeKind::Class;
+        if (has_class_param || class_return) {
+            return invoke_user_function(decl, args, arg_cells, nullptr,
+                                        expr->args, class_return);
+        }
         return call_user_function(decl, args, arg_cells);
     }
 
@@ -2888,6 +2971,19 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
     }
 
     if (callee.function && callee.function->has_body) {
+        bool has_class_param = false;
+        for (const TypePtr& param : function_type->params) {
+            if (param && param->kind == TypeKind::Class) {
+                has_class_param = true;
+                break;
+            }
+        }
+        const bool class_return = function_type->element &&
+                                  function_type->element->kind == TypeKind::Class;
+        if (has_class_param || class_return) {
+            return invoke_user_function(callee.function, args, arg_cells,
+                                        nullptr, expr->args, class_return);
+        }
         return call_user_function(callee.function, args, arg_cells);
     }
     if (callee.function_name == "print" && is_host_function("print")) {
@@ -2902,10 +2998,104 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
     fail("E_RUNTIME_NULL_FUNCTION", "call through an empty function value");
 }
 
+Value Interpreter::Impl::materialize_class_temporary(Value result,
+                                                      const TypePtr& type) {
+    if (!type || type->kind != TypeKind::Class) return result;
+    // The hidden cell owns the caller's temporary object. The returned Value
+    // is a raw aggregate value used by copy initialization/assignment/
+    // argument construction; the temporary's destructor runs when its lexical
+    // scope exits (a class rvalue therefore has scope lifetime in this
+    // language).
+    if (class_needs_destruction(type->name)) {
+        if (destruction_scopes_.empty()) {
+            fail("E_RUNTIME_SCOPE",
+                 "no active scope for a class return temporary");
+        }
+        auto cell = make_cell(result);
+        DestructionEntry entry;
+        entry.object = cell;
+        entry.class_name = type->name;
+        destruction_scopes_.back().push_back(std::move(entry));
+    }
+    return result;
+}
+
+void Interpreter::Impl::bind_class_parameter(const Param& param,
+                                             const Value& arg,
+                                             const FunctionDeclPtr& selected,
+                                             bool source_const) {
+    const TypePtr& param_type = param.type;
+    if (!param_type || param_type->kind != TypeKind::Class) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "by-value parameter has no class type");
+    }
+    auto class_it = classes_.find(param_type->name);
+    if (class_it == classes_.end() || !class_it->second) {
+        fail("E_RUNTIME_CONSTRUCT",
+             "unknown class type '" + param_type->name +
+                 "' for a by-value parameter");
+    }
+    // The parameter object is the callee's owning copy; no default
+    // constructor runs. A user copy constructor selected by the checker is
+    // called, otherwise the implicit memberwise copy is used.
+    const TypePtr storage_type = makeClassType(param_type->name);
+    auto object_cell = make_cell(default_value(storage_type));
+    if (selected) {
+        auto source_cell = make_cell(arg);
+        std::vector<Value> ctor_args(1, source_cell->value);
+        std::vector<std::shared_ptr<Cell>> ctor_cells(1, source_cell);
+        Value this_value;
+        this_value.type = makePointer(storage_type);
+        this_value.kind = ValueKind::Pointer;
+        this_value.cell = object_cell;
+        auto parameter_this = make_cell(this_value);
+        call_user_function(selected, ctor_args, ctor_cells, parameter_this);
+    } else {
+        copy_class_value(arg, object_cell->value, storage_type, true,
+                         source_const);
+    }
+    declare_local(param.name, object_cell);
+    if (class_needs_destruction(param_type->name)) {
+        if (destruction_scopes_.empty()) {
+            fail("E_RUNTIME_SCOPE", "no active scope for a class parameter");
+        }
+        DestructionEntry entry;
+        entry.object = object_cell;
+        entry.class_name = param_type->name;
+        destruction_scopes_.back().push_back(std::move(entry));
+    }
+}
+
+Value Interpreter::Impl::invoke_user_function(
+    const FunctionDeclPtr& decl, const std::vector<Value>& args,
+    const std::vector<std::shared_ptr<Cell>>& arg_cells,
+    const std::shared_ptr<Cell>& this_cell,
+    const std::vector<ExprPtr>& arg_exprs, bool materialize_return) {
+    std::vector<FunctionDeclPtr> class_copy_ctors(decl->params.size());
+    std::vector<unsigned char> class_source_const(decl->params.size(), 0);
+    for (std::size_t i = 0;
+         i < decl->params.size() && i < arg_exprs.size(); ++i) {
+        if (arg_exprs[i] && arg_exprs[i]->class_copy_checked) {
+            class_copy_ctors[i] = arg_exprs[i]->class_copy_ctor;
+            class_source_const[i] =
+                arg_exprs[i]->class_copy_source_const ? 1 : 0;
+        }
+    }
+    Value result = call_user_function(decl, args, arg_cells, this_cell,
+                                      class_copy_ctors, class_source_const);
+    if (materialize_return && decl->return_type &&
+        decl->return_type->kind == TypeKind::Class) {
+        return materialize_class_temporary(result, decl->return_type);
+    }
+    return result;
+}
+
 Value Interpreter::Impl::call_user_function(
     const FunctionDeclPtr& decl, const std::vector<Value>& args,
     const std::vector<std::shared_ptr<Cell>>& arg_cells,
-    const std::shared_ptr<Cell>& this_cell) {
+    const std::shared_ptr<Cell>& this_cell,
+    const std::vector<FunctionDeclPtr>& class_copy_ctors,
+    const std::vector<unsigned char>& class_source_const) {
     if (call_depth_ >= kMaxCallDepth) {
         fail("E_RUNTIME_RECURSION", "call depth limit exceeded");
     }
@@ -2921,6 +3111,13 @@ Value Interpreter::Impl::call_user_function(
                 fail("E_RUNTIME_REFERENCE", "missing reference argument");
             }
             declare_local(decl->params[i].name, arg_cells[i]);
+        } else if (param_type && param_type->kind == TypeKind::Class) {
+            FunctionDeclPtr selected;
+            if (i < class_copy_ctors.size()) selected = class_copy_ctors[i];
+            const bool source_const =
+                i >= class_source_const.size() || class_source_const[i] != 0;
+            bind_class_parameter(decl->params[i], args[i], selected,
+                                 source_const);
         } else {
             declare_local(decl->params[i].name, make_cell(clone(args[i])));
         }
@@ -3005,6 +3202,48 @@ Value Interpreter::Impl::call_user_function(
     return convert(return_value, decl->return_type);
 }
 
+Value Interpreter::Impl::make_class_return_value(const StmtPtr& stmt) {
+    // M1D-B2b: copy-construct the return object from the returned class
+    // lvalue/expression. A user copy constructor selected by the checker runs;
+    // otherwise the implicit memberwise copy is used. No default constructor
+    // runs. The return object travels by value to the caller, which
+    // materializes and destroys the caller temporary.
+    const TypePtr storage_type = makeClassType(current_return_type_->name);
+    const bool lvalue = stmt->expr && is_lvalue_expr(stmt->expr);
+    std::shared_ptr<Cell> source_cell;
+    Value source_value;
+    if (lvalue) {
+        LValue source = eval_lvalue(stmt->expr);
+        source_cell = source.cell;
+        source_value = source_cell ? source_cell->value : Value{};
+    } else if (stmt->expr) {
+        source_value = eval(stmt->expr);
+        source_cell = make_cell(source_value);
+    }
+    auto object_cell = make_cell(default_value(storage_type));
+    Value this_value;
+    this_value.type = makePointer(storage_type);
+    this_value.kind = ValueKind::Pointer;
+    this_value.cell = object_cell;
+    auto return_this = make_cell(this_value);
+    FunctionDeclPtr selected;
+    if (stmt->expr && stmt->expr->class_copy_checked) {
+        selected = stmt->expr->class_copy_ctor;
+    }
+    if (selected) {
+        std::vector<Value> ctor_args(1, source_value);
+        std::vector<std::shared_ptr<Cell>> ctor_cells(1, source_cell);
+        call_user_function(selected, ctor_args, ctor_cells, return_this);
+    } else {
+        const bool source_const =
+            stmt->expr && stmt->expr->type &&
+            (stmt->expr->type->is_const || !lvalue);
+        copy_class_value(source_value, object_cell->value, storage_type, true,
+                         source_const);
+    }
+    return object_cell->value;
+}
+
 void Interpreter::Impl::eval_statement(const StmtPtr& stmt) {
     if (!stmt) return;
     switch (stmt->kind) {
@@ -3058,17 +3297,17 @@ void Interpreter::Impl::eval_statement(const StmtPtr& stmt) {
     case StmtKind::If: {
         Value condition = eval(stmt->cond);
         if (!is_bool(condition.type)) fail("E_RUNTIME_CONDITION", "if condition is not bool");
-        if (condition.integer != 0) eval_statement(stmt->then_branch);
-        else if (stmt->else_branch) eval_statement(stmt->else_branch);
+        if (condition.integer != 0) eval_scoped_statement(stmt->then_branch);
+        else if (stmt->else_branch) eval_scoped_statement(stmt->else_branch);
         break;
     }
     case StmtKind::While: {
         while (true) {
-            Value condition = eval(stmt->cond);
+            Value condition = eval_scoped_expression(stmt->cond);
             if (!is_bool(condition.type)) fail("E_RUNTIME_CONDITION", "while condition is not bool");
             if (condition.integer == 0) break;
             try {
-                eval_statement(stmt->body);
+                eval_scoped_statement(stmt->body);
             } catch (const ContinueSignal&) {
                 continue;
             } catch (const BreakSignal&) {
@@ -3080,13 +3319,13 @@ void Interpreter::Impl::eval_statement(const StmtPtr& stmt) {
     case StmtKind::DoWhile: {
         while (true) {
             try {
-                eval_statement(stmt->body);
+                eval_scoped_statement(stmt->body);
             } catch (const ContinueSignal&) {
                 // fall through to condition
             } catch (const BreakSignal&) {
                 break;
             }
-            Value condition = eval(stmt->cond);
+            Value condition = eval_scoped_expression(stmt->cond);
             if (!is_bool(condition.type)) fail("E_RUNTIME_CONDITION", "do-while condition is not bool");
             if (condition.integer == 0) break;
         }
@@ -3115,6 +3354,10 @@ void Interpreter::Impl::eval_statement(const StmtPtr& stmt) {
             value.kind = ValueKind::Reference;
             value.cell = target.cell;
             throw ReturnSignal{value};
+        }
+        if (current_return_type_ &&
+            current_return_type_->kind == TypeKind::Class) {
+            throw ReturnSignal{make_class_return_value(stmt)};
         }
         Value value;
         if (stmt->expr) value = eval(stmt->expr);
@@ -3149,24 +3392,62 @@ void Interpreter::Impl::eval_block(const StmtPtr& stmt) {
     pop_scope(true);
 }
 
+void Interpreter::Impl::eval_scoped_statement(const StmtPtr& stmt) {
+    push_scope();
+    try {
+        eval_statement(stmt);
+    } catch (const ExitSignal&) {
+        pop_scope(false);
+        throw;
+    } catch (const RuntimeFailure&) {
+        pop_scope(false);
+        throw;
+    } catch (...) {
+        pop_scope(true);
+        throw;
+    }
+    pop_scope(true);
+}
+
+Value Interpreter::Impl::eval_scoped_expression(const ExprPtr& expr) {
+    push_scope();
+    try {
+        Value value = eval(expr);
+        pop_scope(true);
+        return value;
+    } catch (const ExitSignal&) {
+        pop_scope(false);
+        throw;
+    } catch (const RuntimeFailure&) {
+        pop_scope(false);
+        throw;
+    } catch (...) {
+        pop_scope(true);
+        throw;
+    }
+}
+
 void Interpreter::Impl::eval_for(const StmtPtr& stmt) {
     push_scope();
     try {
         if (stmt->init) eval_statement(stmt->init);
         while (true) {
             if (stmt->cond) {
-                Value condition = eval(stmt->cond);
+                Value condition = eval_scoped_expression(stmt->cond);
                 if (!is_bool(condition.type)) fail("E_RUNTIME_CONDITION", "for condition is not bool");
                 if (condition.integer == 0) break;
             }
             try {
-                eval_statement(stmt->body);
+                eval_scoped_statement(stmt->body);
             } catch (const ContinueSignal&) {
                 // execute the step below
             } catch (const BreakSignal&) {
                 break;
             }
-            if (stmt->step) eval(stmt->step);
+            if (stmt->step) {
+                Value ignored = eval_scoped_expression(stmt->step);
+                (void)ignored;
+            }
         }
     } catch (const ExitSignal&) {
         pop_scope(false);
@@ -3201,10 +3482,29 @@ void Interpreter::Impl::eval_switch(const StmtPtr& stmt) {
     push_scope();
     try {
         if (match >= 0) {
-            for (std::size_t i = static_cast<std::size_t>(match); i < stmt->cases.size(); ++i) {
-                for (const StmtPtr& body : stmt->cases[i].statements) {
-                    eval_statement(body);
+            for (std::size_t i = static_cast<std::size_t>(match);
+                 i < stmt->cases.size(); ++i) {
+                // M1D-B2b: each case body has its own runtime scope so class
+                // return temporaries are destroyed at the end of that case
+                // (fallthrough included), matching the D17 lowering. break,
+                // continue and return still leave through the existing scope
+                // cleanup (which pops this case scope too).
+                push_scope();
+                try {
+                    for (const StmtPtr& body : stmt->cases[i].statements) {
+                        eval_statement(body);
+                    }
+                } catch (const ExitSignal&) {
+                    pop_scope(false);
+                    throw;
+                } catch (const RuntimeFailure&) {
+                    pop_scope(false);
+                    throw;
+                } catch (...) {
+                    pop_scope(true);
+                    throw;
                 }
+                pop_scope(true);
             }
         }
     } catch (const BreakSignal&) {
@@ -3262,6 +3562,11 @@ void Interpreter::Impl::setup() {
 
 void Interpreter::Impl::initialize_globals() {
     global_destruction_entries_.clear();
+    // M1D-B2b: the hidden module initializer is a scope of its own. Class
+    // return temporaries materialized while evaluating global initializers
+    // (for example class-returning call results passed to constructors) are
+    // destroyed at the end of this scope, before module teardown.
+    push_scope();
     for (const VariableDeclPtr& variable : globals_order_) {
         Value value = default_value(variable->type);
         globals_[variable->name] = make_cell(std::move(value));
@@ -3331,6 +3636,7 @@ void Interpreter::Impl::initialize_globals() {
         Value value = init_value(variable->type, variable->init);
         write_cell(globals_[variable->name], convert(value, variable->type));
     }
+    pop_scope(true);
 }
 
 int Interpreter::Impl::run() {

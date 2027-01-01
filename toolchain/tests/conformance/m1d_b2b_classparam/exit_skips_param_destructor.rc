@@ -1,0 +1,18 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        ~C() { print(300 + x); }
+    }
+}
+int f(C c) {
+    print(700);
+    exit(5);
+    return 0;
+}
+int main() {
+    C a(1);
+    f(a);
+    print(800);
+    return 0;
+}

@@ -1,0 +1,30 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        C(const C& o) : x(o.x + 10) { print(200 + x); }
+        ~C() { print(300 + x); }
+        int get() const { return x; }
+    }
+}
+C make(int v) {
+    C a(v);
+    return a;
+}
+C choose(int n) {
+    if (n == 0) { return make(1); }
+    if (n == 1) { return make(2); }
+    if (n == 2) { return make(3); }
+    return make(4);
+}
+int main() {
+    C a = choose(0);
+    print(a.get());
+    C b = choose(1);
+    print(b.get());
+    C c = choose(2);
+    print(c.get());
+    C d = choose(9);
+    print(d.get());
+    return 0;
+}
