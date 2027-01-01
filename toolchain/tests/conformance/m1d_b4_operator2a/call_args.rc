@@ -1,0 +1,22 @@
+class F {
+    int v;
+    public {
+        F(int x) : v(x) { }
+        int operator()() const { return v; }
+        int operator()(int a) const { return v + a; }
+        int operator()(int a, int b) const { return v + a * b; }
+        int operator()(int a, int b, int c) const { return v + a + b + c; }
+        void operator()(int a, int b, int c, int d) { v = a + b + c + d; }
+        int get() const { return v; }
+    }
+}
+int main() {
+    F f(10);
+    print(f());
+    print(f(1));
+    print(f(2, 3));
+    print(f(1, 2, 3));
+    f(1, 2, 3, 4);
+    print(f.get());
+    return 0;
+}

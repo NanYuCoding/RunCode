@@ -1,0 +1,11 @@
+// expected: E_PARSE_UNSUPPORTED_OPERATOR
+// The member and free spellings cannot coexist; the free operator[] is
+// rejected before any duplicate-signature comparison.
+class C {
+    int x;
+    public {
+        int operator[](int a) const { return x; }
+    }
+}
+int operator[](C& c, int a) { return a; }
+int main() { return 0; }

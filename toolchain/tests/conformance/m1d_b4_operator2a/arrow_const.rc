@@ -1,0 +1,21 @@
+struct T {
+    int v;
+}
+class C {
+    T t;
+    public {
+        C() { t.v = 9; }
+        T* operator->() { t.v = t.v + 1; return &t; }
+        const T* operator->() const { return &t; }
+    }
+}
+int main() {
+    C c;
+    const C& cc = c;
+    print(cc->v);
+    print(c->v);
+    print(cc->v);
+    const C fixed;
+    print(fixed->v);
+    return 0;
+}

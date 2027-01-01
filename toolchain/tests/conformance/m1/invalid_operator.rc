@@ -1,5 +1,7 @@
 // expected: E_PARSE_UNSUPPORTED_OPERATOR
-// Operator overloading phase 1 accepts arithmetic/comparison/bitwise/shift
-// operators; operator[] stays staged and keeps this rejection fixture.
-class C { int x; public { int operator[](int a) const { return x + a; } } }
+// Operator overloading phase 2a accepts the member forms of operator[],
+// operator() and operator->; the free spelling of operator[] stays rejected
+// because these three operators must be declared as class members.
+class C { int x; }
+int operator[](C c, int a) { return a; }
 int main() { return 0; }

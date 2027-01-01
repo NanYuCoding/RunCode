@@ -1,0 +1,17 @@
+// expected: E_SEMA_ACCESS
+// The member reached through operator-> still obeys field access control.
+class Secret {
+    private {
+        int v;
+    }
+    public {
+        Secret() : v(4) { }
+    }
+}
+class C {
+    Secret s;
+    public {
+        Secret* operator->() { return &s; }
+    }
+}
+int main() { C c; return c->v; }

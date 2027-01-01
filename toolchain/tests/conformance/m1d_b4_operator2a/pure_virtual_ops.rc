@@ -1,0 +1,27 @@
+struct T {
+    int v;
+}
+class Base {
+    public {
+        virtual int operator[](int i) const = 0;
+        virtual int operator()(int i) const = 0;
+        virtual T* operator->() = 0;
+    }
+}
+class Der : public Base {
+    T t;
+    public {
+        Der() { t.v = 7; }
+        int operator[](int i) const override { return 10 + i; }
+        int operator()(int i) const override { return 20 + i; }
+        T* operator->() override { return &t; }
+    }
+}
+int main() {
+    Der d;
+    Base& b = d;
+    print(b[2]);
+    print(b(3));
+    print(b->v);
+    return 0;
+}

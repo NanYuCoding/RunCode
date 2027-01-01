@@ -1,0 +1,13 @@
+// expected: E_SEMA_ACCESS
+// Access control filters a private operator-> candidate.
+struct T { int v; }
+class C {
+    T t;
+    private {
+        T* operator->() { return &t; }
+    }
+    public {
+        C() { t.v = 1; }
+    }
+}
+int main() { C c; return c->v; }

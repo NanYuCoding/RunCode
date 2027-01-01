@@ -1,0 +1,28 @@
+class Target {
+    int v;
+    public {
+        Target() : v(0) { }
+        int get() const { return v; }
+        void set(int x) { v = x; }
+    }
+}
+class B {
+    Target a;
+    public {
+        virtual Target* operator->() { return &a; }
+    }
+}
+class D : public B {
+    Target b;
+    public {
+        Target* operator->() override { return &b; }
+    }
+}
+int main() {
+    D d;
+    B& r = d;
+    r->set(6);
+    print(r->get());
+    print(d->get());
+    return 0;
+}

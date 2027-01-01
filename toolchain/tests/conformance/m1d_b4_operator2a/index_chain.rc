@@ -1,0 +1,15 @@
+class Box {
+    int v;
+    public {
+        Box(int x) : v(x) { }
+        Box operator[](int i) const { Box r(v + i); return r; }
+        int get() const { return v; }
+    }
+}
+int main() {
+    Box b(1);
+    print(b[2][3][4].get());
+    print(b[2].get());
+    print(b[0][0].get());
+    return 0;
+}

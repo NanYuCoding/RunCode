@@ -1,0 +1,23 @@
+class Cell {
+    int[3] data;
+    public {
+        Cell(int a, int b, int c) { data[0] = a; data[1] = b; data[2] = c; }
+        int& operator[](int i) { return data[i]; }
+        int operator[](int i) const { return data[i] * 10; }
+        int get(int i) const { return data[i]; }
+    }
+}
+int main() {
+    Cell c(1, 2, 3);
+    const Cell& cc = c;
+    print(c[1]);
+    print(cc[1]);
+    c[1] = 7;
+    print(c.get(1));
+    print(cc[1]);
+    c[0] = c[1] + c[2];
+    print(c[0]);
+    c[c[0] - 9] = 8;
+    print(c.get(1));
+    return 0;
+}

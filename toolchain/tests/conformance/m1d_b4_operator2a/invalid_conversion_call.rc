@@ -1,0 +1,10 @@
+// expected: E_PARSE_UNSUPPORTED_OPERATOR
+// The conversion spelling R operator() const stays staged; only the call
+// operator R operator()(Args...) is accepted.
+class C {
+    int x;
+    public {
+        int operator() const { return x; }
+    }
+}
+int main() { return 0; }

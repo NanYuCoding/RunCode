@@ -1,0 +1,14 @@
+class C {
+    public {
+        int operator()(int = 5, int = 3) const { return 8; }
+        int operator[](int) const { return 9; }
+    }
+}
+int main() {
+    C c;
+    print(c());
+    print(c(1));
+    print(c(1, 2));
+    print(c[0]);
+    return 0;
+}

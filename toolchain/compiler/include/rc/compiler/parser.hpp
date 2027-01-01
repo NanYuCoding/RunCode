@@ -43,12 +43,14 @@ private:
     void parse_class_members(ClassDeclPtr decl, Access access, bool allow_access_blocks);
     void parse_class_member(ClassDeclPtr decl, Access access);
     void parse_parameter_list(const FunctionDeclPtr& function);
-    // RC-EXP-06 phase 1: parse the operator symbol after the `operator`
-    // keyword. Accepted phase-1 symbols return their text ("+", "+=", "++"
-    // ...). Still-staged/forbidden spellings (`[]`, `()`, `->`, conversions,
-    // `&&`, `||`, `,`, `new`, `delete`) are rejected here with a stable
-    // diagnostic. `operator&` is accepted here; the checker rejects its
-    // unary-use spelling.
+    // RC-EXP-06: parse the operator symbol after the `operator` keyword.
+    // Phase 1 symbols return their text ("+", "+=", "++" ...); phase 2a adds
+    // "[]", "()" and "->". Still-staged/forbidden spellings (conversion
+    // operators, `&&`, `||`, `,`, `new`, `delete`) are rejected here with a
+    // stable diagnostic; the member-only rule for `[]`, `()`, `->` and the
+    // call-vs-conversion distinction for `()` are enforced by the callers.
+    // `operator&` is accepted here; the checker rejects its unary-use
+    // spelling.
     std::string parse_operator_name();
     void parse_member_init_list(const FunctionDeclPtr& function,
                                 const ClassDeclPtr& decl);

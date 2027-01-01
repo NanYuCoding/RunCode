@@ -1,7 +1,11 @@
+// expected: E_PARSE_UNSUPPORTED_OPERATOR
+// Phase 2a accepts the member operator->; the free spelling stays rejected
+// because operator-> must be declared as a class member.
 class C {
     int x;
     public {
-        int* operator->() { return &x; }
+        C* operator->() { return this; }
     }
 }
+int operator->(C c) { return 0; }
 int main() { return 0; }

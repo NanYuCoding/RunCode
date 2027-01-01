@@ -1,0 +1,9 @@
+// expected: E_SEMA_MISSING_ARGUMENT
+// A blank argument position must name a parameter with a default value.
+class C {
+    int x;
+    public {
+        int operator()(int a, int b) const { return x + a + b; }
+    }
+}
+int main() { C c; return c(, 2); }

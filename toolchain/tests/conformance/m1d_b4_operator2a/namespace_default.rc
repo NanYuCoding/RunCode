@@ -1,0 +1,17 @@
+namespace Math {
+    enum E {
+        A,
+        B,
+    }
+    class C {
+        public {
+            int operator()(E e = E::B) const { return (int)e + 10; }
+        }
+    }
+}
+int main() {
+    Math::C c;
+    print(c());
+    print(c(Math::E::A));
+    return 0;
+}

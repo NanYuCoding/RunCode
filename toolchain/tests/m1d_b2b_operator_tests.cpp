@@ -1,5 +1,5 @@
-// RC-EXP-06 operator overloading phase 1: cross-path parity over the
-// operator conformance manifest.
+// RC-EXP-06 operator overloading phase 1 / phase 2a: cross-path parity over
+// the operator conformance manifests (one manifest per slice).
 //
 // Every `run` row is compiled by the real front end, lowered to D17 RCIF1,
 // mapped to D37, emitted into a real RCS1 container, loaded/linked, verified,
@@ -9,13 +9,14 @@
 // RunCodeCompiler `aot` CLI and executed natively. `compile-error` rows must
 // fail in the front end with the manifest's canonical diagnostic code.
 //
-// The slice covers member and free arithmetic/comparison/bitwise/shift
+// The phase-1 slice covers member and free arithmetic/comparison/bitwise/shift
 // operators on classes and structs, user operator= compatibility, shared
 // member/free candidate ambiguity, mixed member/free conversion ranking,
 // operator== auto-provided != and user != precedence, compound assignment
 // mutation, prefix/postfix ++/--, reference returns and lvalue chaining,
 // const receivers, access control, virtual operators, namespaces, built-in
-// fallback, and forbidden/staged/malformed operator diagnostics.
+// fallback, and forbidden/staged/malformed operator diagnostics. The phase-2a
+// slice adds the member-only operator[] / operator() / operator-> surfaces.
 #include "rc/backend/d37_backend.hpp"
 #include "rc/backend/d37_verifier.hpp"
 #include "rc/backend/rcs_emitter.hpp"
@@ -323,6 +324,7 @@ std::string g_compiler_cli;
 std::string g_gcc;
 std::filesystem::path g_root;
 int g_counter = 0;
+std::string g_label = "M1D-B2b operator phase-1 parity tests";
 
 std::string choose_gcc(const std::string& given) {
     namespace fs = std::filesystem;
@@ -497,9 +499,12 @@ void run_compile_error_case(const CompileErrorCase& test) {
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::cerr << "usage: rc_m1d_b2b_operator_tests <compiler-cli> "
-                     "<cxx> <manifest.tsv>\n";
+        std::cerr << "usage: rc_*_operator_tests <compiler-cli> "
+                     "<cxx> <manifest.tsv> [label]\n";
         return 2;
+    }
+    if (argc >= 5 && argv[4] != nullptr && argv[4][0] != '\0') {
+        g_label = argv[4];
     }
     g_compiler_cli = argv[1];
     g_gcc = choose_gcc(argv[2]);
@@ -508,7 +513,7 @@ int main(int argc, char** argv) {
         _putenv_s("RC_AOT_CC", g_gcc.c_str());
 #endif
     } else {
-        std::cerr << "rc_m1d_b2b_operator_tests: no gcc-compatible "
+        std::cerr << "operator parity tests: no gcc-compatible "
                      "driver found; native AOT execution is skipped\n";
     }
     const std::filesystem::path manifest_path(argv[3]);
@@ -600,7 +605,7 @@ int main(int argc, char** argv) {
     std::error_code cleanup_error;
     std::filesystem::remove_all(g_root, cleanup_error);
 
-    std::cout << "M1D-B2b operator phase-1 parity tests: " << passed
+    std::cout << g_label << ": " << passed
               << " checks passed"
               << (failed == 0 ? "" : ", " + std::to_string(failed) + " failed")
               << '\n';

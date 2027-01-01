@@ -1,0 +1,14 @@
+class A {
+    public {
+        int operator()(int i) const { return 20 + i; }
+    }
+    private {
+        int operator()(double d) const { return 99; }
+    }
+}
+int main() {
+    A a;
+    char ch = 'A';
+    print(a(ch));
+    return 0;
+}

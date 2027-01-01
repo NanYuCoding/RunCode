@@ -1,0 +1,9 @@
+// expected: E_SEMA_MISSING_ARGUMENT
+// A single operator() overload reports the omitted required argument.
+class C {
+    int x;
+    public {
+        int operator()(int a, int b) const { return x + a + b; }
+    }
+}
+int main() { C c; return c(1); }

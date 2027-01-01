@@ -1,0 +1,9 @@
+// expected: E_SEMA_OPERATOR_SIGNATURE
+// A member operator-> takes no parameters.
+class C {
+    int x;
+    public {
+        int operator->(int a) { return a; }
+    }
+}
+int main() { return 0; }

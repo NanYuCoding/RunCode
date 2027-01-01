@@ -1,0 +1,9 @@
+// expected: E_SEMA_ARGUMENT_COUNT
+// A single operator() overload reports excess arguments.
+class C {
+    int x;
+    public {
+        int operator()(int a) const { return x + a; }
+    }
+}
+int main() { C c; return c(1, 2); }

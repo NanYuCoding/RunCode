@@ -1,0 +1,24 @@
+class Row {
+    int[2] d;
+    public {
+        int& operator[](int j) { return d[j]; }
+        int operator[](int j) const { return d[j]; }
+    }
+}
+class Grid {
+    Row[2] rows;
+    public {
+        Row& operator[](int i) { return rows[i]; }
+        const Row& operator[](int i) const { return rows[i]; }
+    }
+}
+int main() {
+    Grid g;
+    g[0][1] = 5;
+    g[1][0] = 7;
+    print(g[0][1]);
+    print(g[1][0]);
+    const Grid& cg = g;
+    print(cg[0][1]);
+    return 0;
+}

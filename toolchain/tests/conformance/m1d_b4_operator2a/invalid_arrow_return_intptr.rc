@@ -1,0 +1,9 @@
+// expected: E_SEMA_OPERATOR_SIGNATURE
+// A pointer to a non-class type cannot support member access.
+class C {
+    int x;
+    public {
+        int* operator->() { return &x; }
+    }
+}
+int main() { return 0; }

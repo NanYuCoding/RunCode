@@ -1,0 +1,12 @@
+// expected: E_SEMA_OPERATOR_SIGNATURE
+// A pointer-to-pointer result needs another built-in arrow that a pointer
+// does not supply.
+class Inner { int v; }
+Inner** gq;
+class C {
+    Inner in;
+    public {
+        Inner** operator->() { return gq; }
+    }
+}
+int main() { return 0; }

@@ -1,0 +1,22 @@
+class V {
+    int[3] d;
+    public {
+        int& operator[](int i) { return d[i]; }
+        int operator[](int i) const { return d[i]; }
+        int& operator()(int i) { return d[i]; }
+        int operator()(int i) const { return d[i]; }
+    }
+}
+int main() {
+    V v;
+    v[0] = 1;
+    v[0] += 4;
+    print(v[0]);
+    v[1] = v[0]++;
+    print(v[0]);
+    print(v[1]);
+    v(2) = 3;
+    v(2) += v(0);
+    print(v(2));
+    return 0;
+}

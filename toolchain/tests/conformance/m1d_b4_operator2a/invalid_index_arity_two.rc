@@ -1,0 +1,9 @@
+// expected: E_SEMA_OPERATOR_SIGNATURE
+// A member operator[] must take exactly one index parameter.
+class C {
+    int x;
+    public {
+        int operator[](int a, int b) const { return x; }
+    }
+}
+int main() { return 0; }

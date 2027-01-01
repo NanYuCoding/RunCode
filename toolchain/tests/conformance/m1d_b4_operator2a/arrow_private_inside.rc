@@ -1,0 +1,18 @@
+struct T {
+    int v;
+}
+class P {
+    T t;
+    private {
+        T* operator->() { return &t; }
+    }
+    public {
+        P() { t.v = 0; }
+        int touch() { P p; p->v = 7; print(p->v); return p->v; }
+    }
+}
+int main() {
+    P p;
+    print(p.touch());
+    return 0;
+}
