@@ -1,0 +1,19 @@
+// M1D-B2b: the class has a user copy constructor but no user move
+// constructor. A non-const class return temporary selects the implicit
+// memberwise move, so the user copy constructor must not run for the global
+// initialization (matching the local rvalue rule).
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { print(100 + x); }
+        C(const C& o) : x(o.x + 10) { print(200 + x); }
+        ~C() { print(400 + x); }
+        int get() const { return x; }
+    }
+}
+C make(int v) { C a(v); return a; }
+C g = make(3);
+int main() {
+    print(g.get());
+    return 0;
+}

@@ -5829,64 +5829,37 @@ bool Lowerer::emit_runtime_class_global_initializer(const GlobalEntry& global) {
         return !failed_;
     };
     if (global.decl->copy_init) {
-        // M1D-B2b module-scope class copy initialization. This mirrors the
-        // local copy path: a checker-selected user copy constructor is called
-        // through the ordinary hidden-constructor ABI; otherwise the implicit
-        // memberwise copy snapshots the source class value and copies only the
-        // declared fields. The object was zeroed by the init function's first
-        // pass, and no default constructor runs in either path. The static
-        // class id is written afterwards like every other class global.
+        // M1D-B2b module-scope class copy initialization. This shares the
+        // local copy-construction helper: a checker-selected user move/copy
+        // constructor is called through the ordinary hidden-constructor ABI;
+        // otherwise the implicit memberwise move/copy copies the declared
+        // fields. An rvalue source (a function/method call temporary or a
+        // method chain returning a class object) is materialized through the
+        // same class-source path as a local rvalue source, so its owning
+        // caller temporary is registered exactly once in the module-init scope
+        // and destroyed before module teardown. `C g = make();` and
+        // `C g(make());` therefore select a user move constructor or the
+        // implicit memberwise move (const rvalues fall back to copy) without
+        // running a default constructor; the object was zeroed by the init
+        // function's first pass. The static class id is written afterwards
+        // like every other class global.
         if (!global.decl->copy_source) {
             return fail(global.decl->location,
                         "class-object global '" + global.name +
                             "' is a copy initialization with no source "
                             "expression");
         }
-        if (global.decl->constructor) {
-            auto entry_found =
-                member_entry_by_decl_.find(global.decl->constructor.get());
-            if (entry_found == member_entry_by_decl_.end()) {
-                return fail(global.decl->location,
-                            "copy constructor of class '" + cls->name +
-                                "' has no M1D lowering entry");
-            }
-            const FunctionEntry& entry = entries_[entry_found->second];
-            const FunctionDecl& ctor = *global.decl->constructor;
-            if (ctor.params.size() != 1 || !ctor.params[0].type ||
-                ctor.params[0].type->kind != TypeKind::Reference) {
-                return fail(global.decl->location,
-                            "copy constructor of class '" + cls->name +
-                                "' does not have a single reference parameter");
-            }
-            if (!emit_root_address(root)) return false;
-            const std::string label = cls->name + "::" + cls->short_name;
-            if (!emit_bound_argument(global.decl->copy_source, true,
-                                     ctor.params[0], label, 0)) {
-                return false;
-            }
-            emit(rcif::Opcode::Call, 0,
-                 {rcif::Operand::symbol_id(entry.symbol_id)});
-            if (failed_) return false;
-        } else {
-            const std::uint64_t source_slot = local_count_;
-            ++local_count_;
-            if (!lower_value_as(global.decl->copy_source, class_type,
-                                global.decl->copy_source->location)) {
-                return false;
-            }
-            if (!emit_temp_store(source_slot, class_type)) return false;
-            const std::uint64_t target_address_slot = local_count_;
-            ++local_count_;
-            if (!emit_root_address(root)) return false;
-            if (!emit_temp_store(target_address_slot, object_pointer)) {
-                return false;
-            }
-            const bool source_const = global.decl->copy_source_const;
-            if (!emit_class_copy_fields(class_type, source_slot,
-                                        target_address_slot, true,
-                                        source_const, global.decl->location)) {
-                return false;
-            }
+        const std::uint64_t target_pointer_slot = local_count_;
+        ++local_count_;
+        if (!emit_root_address(root)) return false;
+        if (!emit_temp_store(target_pointer_slot, object_pointer)) {
+            return false;
+        }
+        if (!emit_class_construct_into_pointer(
+                target_pointer_slot, class_type, global.decl->copy_source,
+                global.decl->constructor, global.decl->copy_source_const,
+                global.decl->copy_rvalue, global.decl->location)) {
+            return false;
         }
         if (!emit_class_id_store_global(cls->name, global.symbol_id,
                                         global.decl->location)) {
@@ -9101,7 +9074,33 @@ bool Lowerer::lower_method_call(const ExprPtr& expression) {
                                 describe_type(receiver->type) +
                                 ", not a class object or class pointer");
             }
-            if (!emit_lvalue_address(receiver)) return false;
+            if (is_lvalue_expression(receiver)) {
+                if (!emit_lvalue_address(receiver)) return false;
+            } else {
+                // M1D-B2b: method calls on class rvalue temporaries
+                // (`make().m()`, chained class-returning method calls). The
+                // receiver is materialized into its owning caller temporary by
+                // the shared class-source helper: a class-by-value call result
+                // uses the temporary whose destructor is already registered in
+                // the current scope (exactly once), and the call binds `this`
+                // to that object so the hidden class id drives virtual
+                // dispatch and method side effects reach the temporary's
+                // destructor. The aggregate value left on the stack is
+                // discarded; the temporary's address is loaded for the call.
+                const TypePtr storage_type =
+                    makeClassType(receiver->type->name);
+                std::uint64_t receiver_address_slot = local_count_;
+                ++local_count_;
+                if (!emit_class_source_address(receiver, storage_type,
+                                               &receiver_address_slot,
+                                               receiver->location)) {
+                    return false;
+                }
+                if (!emit_temp_load(receiver_address_slot,
+                                    makePointer(storage_type))) {
+                    return false;
+                }
+            }
             // Class local storage and all its addresses use the non-const class
             // record (constructors/destructors always take C*); a const method
             // call converts the C* to const C* here.

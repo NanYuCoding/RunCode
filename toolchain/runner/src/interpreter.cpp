@@ -2841,8 +2841,25 @@ Value Interpreter::Impl::eval_call(const ExprPtr& expr) {
                 }
                 this_value = make_pointer_to(pointer.type, this_object);
             } else {
-                LValue receiver = eval_lvalue(member->lhs);
-                this_object = receiver.cell;
+                if (is_lvalue_expr(member->lhs)) {
+                    LValue receiver = eval_lvalue(member->lhs);
+                    this_object = receiver.cell;
+                } else {
+                    // M1D-B2b: a method call on a class rvalue temporary
+                    // (`make().m()`, chained class-returning method calls).
+                    // Evaluating the receiver materializes its class return
+                    // temporary and registers exactly one destructor in the
+                    // current scope; the carrier cell shares the temporary's
+                    // field cells, so method side effects reach the object
+                    // the destructor sees, and the dynamic class type on the
+                    // value drives virtual dispatch.
+                    Value receiver_value = eval(member->lhs);
+                    if (receiver_value.kind != ValueKind::Class) {
+                        fail("E_RUNTIME_CALL",
+                             "member call receiver is not a class object");
+                    }
+                    this_object = make_cell(receiver_value);
+                }
                 if (!this_object || !this_object->value.type) {
                     fail("E_RUNTIME_CALL", "member call receiver has no type");
                 }

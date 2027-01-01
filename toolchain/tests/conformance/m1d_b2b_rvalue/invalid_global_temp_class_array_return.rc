@@ -1,0 +1,10 @@
+// expected: E_SEMA_CLASS_RETURN
+// M1D-B2b: class arrays as return temporaries stay rejected, so they cannot be
+// used as module-scope class initialization sources.
+class C { int x; }
+C[2] makeArr() {
+    C[2] a;
+    return a;
+}
+C g = makeArr();
+int main() { return 0; }

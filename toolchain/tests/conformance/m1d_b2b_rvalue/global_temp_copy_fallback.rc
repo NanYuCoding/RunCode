@@ -1,0 +1,20 @@
+// M1D-B2b: const class return temporary. The non-const C(C&&) move
+// constructor cannot bind a const source, so the copy path selects the user
+// C(const C&) copy constructor (copy fallback per the existing move rules).
+// The temporary is still destroyed exactly once.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { print(100 + x); }
+        C(const C& o) : x(o.x + 10) { print(200 + x); }
+        C(C&& o) : x(o.x + 20) { print(300 + x); }
+        ~C() { print(400 + x); }
+        int get() const { return x; }
+    }
+}
+const C make(int v) { C a(v); return a; }
+C g = make(1);
+int main() {
+    print(g.get());
+    return 0;
+}

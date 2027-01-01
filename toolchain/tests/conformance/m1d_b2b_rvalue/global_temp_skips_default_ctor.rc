@@ -1,0 +1,20 @@
+// M1D-B2b: the class has an observable default constructor. Module-scope class
+// initialization from a return temporary must move/copy-construct the global
+// directly, never default-construct it and overwrite it; the default
+// constructor's marker (900) must not appear.
+class C {
+    int x;
+    public {
+        C() : x(99) { print(900); }
+        C(int v) : x(v) { print(100 + x); }
+        C(C&& o) : x(o.x + 20) { print(300 + x); }
+        ~C() { print(400 + x); }
+        int get() const { return x; }
+    }
+}
+C make(int v) { C a(v); return a; }
+C g = make(1);
+int main() {
+    print(g.get());
+    return 0;
+}

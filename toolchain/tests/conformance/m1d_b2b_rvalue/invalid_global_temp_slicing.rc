@@ -1,0 +1,11 @@
+// expected: E_SEMA_CLASS_INIT
+// M1D-B2b: a derived class return temporary cannot initialize a base class
+// global (slicing stays rejected).
+class C { int x; }
+class D : public C { int y; }
+D makeD() {
+    D t;
+    return t;
+}
+C g = makeD();
+int main() { return 0; }

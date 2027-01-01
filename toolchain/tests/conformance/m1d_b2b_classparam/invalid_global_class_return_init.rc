@@ -1,8 +1,12 @@
 // expected: E_SEMA_CLASS_INIT
+// M1D-B2b: module-scope class initialization from a same-type class-return
+// temporary is now accepted; a derived return temporary still slices and is
+// rejected here.
 class C { int x; }
-C make() {
-    C t;
+class D : public C { int y; }
+D makeD() {
+    D t;
     return t;
 }
-C g = make();
+C g = makeD();
 int main() { return 0; }

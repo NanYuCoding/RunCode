@@ -1,0 +1,23 @@
+// M1D-B2b: module-scope class initialization from a class-return temporary
+// (`C g = make();` and direct `C h(make());`). A user move constructor is
+// selected for both; each temporary is destroyed exactly once at the end of
+// the hidden module-init scope, before module teardown; both globals enter
+// normal teardown in reverse construction order.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { print(100 + x); }
+        C(const C& o) : x(o.x + 10) { print(200 + x); }
+        C(C&& o) : x(o.x + 20) { print(300 + x); }
+        ~C() { print(400 + x); }
+        int get() const { return x; }
+    }
+}
+C make(int v) { C a(v); return a; }
+C g = make(1);
+C h(make(2));
+int main() {
+    print(g.get());
+    print(h.get());
+    return 0;
+}

@@ -2852,9 +2852,11 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
         // `C g(a);` are accepted for a same-type class lvalue that is already
         // constructed at this point in the hidden module init function (a
         // previously declared module-scope class object, or a field/array
-        // element of one). A user copy constructor is selected when declared;
-        // otherwise the implicit memberwise copy is used, exactly as for local
-        // copy initialization. Different-type/slicing copies, initializer
+        // element of one), and for a same-type class rvalue returned by a
+        // function/method call (a temporary materialized at the declaration
+        // point). A user move/copy constructor is selected when declared;
+        // otherwise the implicit memberwise move/copy is used, exactly as for
+        // local copy initialization. Different-type/slicing copies, initializer
         // lists, class arrays and non-class values stay rejected.
         if (variable->init) {
             if (variable->init->kind == ExprKind::InitList) {
@@ -2868,7 +2870,7 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
                 source_type->name != type->name) {
                 error("E_SEMA_CLASS_INIT", variable->location,
                       "global class copy initialization of '" + variable->name +
-                          "' requires a same-type class lvalue");
+                          "' requires a same-type class source");
                 return;
             }
             if (!global_copy_source_constructed(variable->init)) {
@@ -2876,7 +2878,8 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
                       "global class copy initialization of '" + variable->name +
                           "' requires a source object that is already "
                           "constructed: a previously declared module-scope "
-                          "class object, or its field or class-array element; "
+                          "class object, its field or class-array element, or "
+                          "a class-returning call temporary; "
                           "pointer/reference-rooted sources are not supported");
                 return;
             }
@@ -2903,9 +2906,10 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
                               variable->name +
                               "' requires a source object that is already "
                               "constructed: a previously declared module-scope "
-                              "class object, or its field or class-array "
-                              "element; pointer/reference-rooted sources are "
-                              "not supported");
+                              "class object, its field or class-array element, "
+                              "or a class-returning call temporary; "
+                              "pointer/reference-rooted sources are not "
+                              "supported");
                     return;
                 }
                 if (!check_class_copy_init(class_it->second, variable,
@@ -5963,6 +5967,22 @@ bool Checker::global_copy_source_constructed(const ExprPtr& expr) const {
         return expr->lhs && expr->lhs->type &&
                expr->lhs->type->kind == TypeKind::Array &&
                global_copy_source_constructed(expr->lhs);
+    case ExprKind::Call: {
+        // M1D-B2b: a function/method call returning a class object by value
+        // materializes a fresh temporary at this point in the hidden module
+        // init function, so it does not depend on declaration order. This is
+        // the only acceptable call shape: a call returning a class reference
+        // (`C&` or `C&&`) aliases a target whose construction order is not
+        // known here, so it stays rejected like a reference global.
+        if (expr->indirect_call) {
+            TypePtr function = expr->lhs ? expr->lhs->type : nullptr;
+            return function && function->kind == TypeKind::Function &&
+                   function->element &&
+                   function->element->kind == TypeKind::Class;
+        }
+        return expr->callee && expr->callee->return_type &&
+               expr->callee->return_type->kind == TypeKind::Class;
+    }
     default:
         return false;
     }

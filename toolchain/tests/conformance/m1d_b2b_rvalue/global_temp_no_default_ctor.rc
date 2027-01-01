@@ -1,0 +1,18 @@
+// M1D-B2b: the class has no default constructor. `C g = make();` must not
+// default-construct and overwrite the global: the move constructor constructs
+// the global directly from the return temporary.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { print(100 + x); }
+        C(C&& o) : x(o.x + 20) { print(300 + x); }
+        ~C() { print(400 + x); }
+        int get() const { return x; }
+    }
+}
+C make(int v) { C a(v); return a; }
+C g = make(1);
+int main() {
+    print(g.get());
+    return 0;
+}

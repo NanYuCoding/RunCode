@@ -1,0 +1,25 @@
+// M1D-B2b: module-scope class initialization from a return temporary stays in
+// source order relative to earlier object-constructor globals and the existing
+// module-scope class copy initialization `C third = first;`. The return
+// temporary is destroyed at the end of the module-init scope, after every
+// initializer and before teardown; globals tear down in reverse order.
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { print(100 + x); }
+        C(const C& o) : x(o.x + 10) { print(200 + x); }
+        C(C&& o) : x(o.x + 20) { print(300 + x); }
+        ~C() { print(400 + x); }
+        int get() const { return x; }
+    }
+}
+C make(int v) { C a(v); return a; }
+C first(5);
+C second = make(1);
+C third = first;
+int main() {
+    print(first.get());
+    print(second.get());
+    print(third.get());
+    return 0;
+}

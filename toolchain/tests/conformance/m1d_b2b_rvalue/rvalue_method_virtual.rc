@@ -1,0 +1,30 @@
+// M1D-B2b: virtual method dispatch through a class return temporary. The
+// materialized temporary carries the derived hidden class id, so the generated
+// dispatcher picks the final overrider; the temporary then runs the derived
+// destructor chain exactly once.
+class B {
+    int b;
+    public {
+        B() : b(1) { }
+        virtual int get() const { return b + 100; }
+        virtual int tag() const { return 1; }
+        virtual int onlyBase() const { return b + 300; }
+        ~B() { print(700 + b); }
+    }
+}
+class D : public B {
+    int d;
+    public {
+        D(int v) : d(v) { }
+        virtual int get() const { return d + 200; }
+        virtual int tag() const { return 2; }
+        ~D() { print(800 + d); }
+    }
+}
+D makeD(int v) { D t(v); return t; }
+int main() {
+    print(makeD(3).get());
+    print(makeD(4).tag());
+    print(makeD(5).onlyBase());
+    return 0;
+}

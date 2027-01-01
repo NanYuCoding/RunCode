@@ -353,6 +353,38 @@ add_test(
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_move/manifest.tsv
 )
 
+# M1D-B2b class rvalue method calls and module-scope class initialization from a
+# class-return temporary: cross-path parity over the rvalue conformance
+# manifest. Every run row is compared across the AST interpreter, D37
+# verifier/VM/JIT and the native AOT CLI; every compile-error row must fail with
+# its canonical diagnostic.
+add_executable(rc_m1d_b2b_rvalue_tests m1d_b2b_rvalue_tests.cpp)
+target_link_libraries(
+    rc_m1d_b2b_rvalue_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_rvalue_tests
+    COMMAND rc_m1d_b2b_rvalue_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_rvalue/manifest.tsv
+)
+
+# M1D-B2b class rvalue method calls and module-scope class initialization
+# conformance (AST interpreter): rvalue receiver method calls, virtual dispatch,
+# scalar/class/reference/void returns, nested chains, scope-based temporary
+# lifetime, global initialization from return temporaries and the
+# still-rejected diagnostics.
+add_executable(rc_m1d_b2b_rvalue_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_m1d_b2b_rvalue_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_rvalue_conformance
+    COMMAND rc_m1d_b2b_rvalue_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_rvalue/manifest.tsv
+)
+
 add_executable(rc_isa_format_tests isa_tests.cpp)
 target_link_libraries(rc_isa_format_tests PRIVATE rc_format)
 add_test(NAME rc_isa_format_tests COMMAND rc_isa_format_tests)
