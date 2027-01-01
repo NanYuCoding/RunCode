@@ -1,18 +1,17 @@
 class C {
     int x;
     private {
-        C operator+(const C& o) const { C r(x + o.x + 100); return r; }
+        C operator+(int k) const { C r(x + k + 100); return r; }
     }
     public {
         C(int v) : x(v) { }
         int get() const { return x; }
     }
 }
-C operator+(const C& a, const C& b) { C r(a.get() + b.get()); return r; }
+C operator+(const C& a, long k) { C r(a.get() + (int)k); return r; }
 int main() {
     C a(1);
-    C b(2);
-    C c = a + b;
+    C c = a + 2;
     print(c.get());
     return 0;
 }

@@ -1,0 +1,9 @@
+class C {
+    int x;
+    public {
+        C(int v) : x(v) { }
+        C& operator+=(const C& o) { x = x + o.x; return *this; }
+    }
+}
+C& operator+=(C& a, const C& b) { a.x = a.x + b.x; return a; }
+int main() { return 0; }

@@ -258,6 +258,10 @@ bool Checker::check(bool require_main) {
     // been type-checked so the interpreter and every lowering path agree.
     check_class_value_copies();
 
+    // RC-EXP-06: the same effective operator signature may not be declared in
+    // both the member and the free form (declaration-time prohibition).
+    check_duplicate_operator_signatures();
+
     auto main_it = functions_.find("main");
     if (main_it != functions_.end() && !main_it->second.empty()) {
         if (main_it->second.size() > 1) {
@@ -7636,6 +7640,69 @@ void Checker::validate_operator_declaration(
             }
         }
         if (!has_class_or_struct_operand) operand_error();
+    }
+}
+
+void Checker::check_duplicate_operator_signatures() {
+    struct MemberOperatorSignature {
+        std::string name;
+        std::string owner_class;
+        std::vector<TypePtr> effective_params;
+    };
+    std::vector<MemberOperatorSignature> member_operators;
+    for (const TopDecl& top : program_.declarations) {
+        if (top.kind != TopKind::Class || !top.class_decl) continue;
+        for (const FunctionDeclPtr& method : top.class_decl->methods) {
+            if (!method || !method->is_operator || method->is_operator_assign) {
+                continue;
+            }
+            if (method->operator_name.empty() || method->operator_name == "=") {
+                continue;
+            }
+            // The implicit receiver is the first effective operand: C& for a
+            // non-const method, const C& for a const one. This is what makes
+            // `member operator+(const C&) const` collide with the free
+            // `operator+(const C&, const C&)`.
+            TypePtr receiver = makeClassType(top.class_decl->name);
+            receiver->is_const = method->is_const_method;
+            MemberOperatorSignature entry;
+            entry.name = method->operator_name;
+            entry.owner_class = top.class_decl->name;
+            entry.effective_params.push_back(makeReference(receiver, false));
+            for (const Param& param : method->params) {
+                entry.effective_params.push_back(param.type);
+            }
+            member_operators.push_back(std::move(entry));
+        }
+    }
+    if (member_operators.empty()) return;
+
+    for (const TopDecl& top : program_.declarations) {
+        if (top.kind != TopKind::Function || !top.function) continue;
+        const FunctionDeclPtr& function = top.function;
+        if (!function->is_operator || function->is_method) continue;
+        if (function->operator_name.empty() || function->operator_name == "=") {
+            continue;
+        }
+        std::vector<TypePtr> free_params;
+        free_params.reserve(function->params.size());
+        for (const Param& param : function->params) {
+            free_params.push_back(param.type);
+        }
+        for (const MemberOperatorSignature& member : member_operators) {
+            if (member.name != function->operator_name) continue;
+            if (member.effective_params.size() != free_params.size()) continue;
+            if (!same_signature_list(member.effective_params, free_params)) {
+                continue;
+            }
+            error("E_SEMA_FUNCTION_REDEFINITION", function->location,
+                  "operator" + function->operator_name +
+                      " has the same effective signature as a member operator "
+                      "of class '" + member.owner_class +
+                      "'; the member and free operator forms cannot both be "
+                      "declared");
+            break;
+        }
     }
 }
 
