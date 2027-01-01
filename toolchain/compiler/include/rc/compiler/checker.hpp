@@ -376,6 +376,15 @@ private:
     void validate_operator_declaration(const FunctionDeclPtr& decl,
                                        const std::vector<TypePtr>& param_types,
                                        bool member);
+    // RC-EXP-06 forbidden duplicate: the same effective signature may not be
+    // declared both as a member operator and as a free operator. The member
+    // form's effective parameter list is its implicit receiver (`C&` for a
+    // non-const method, `const C&` for a const one) followed by its explicit
+    // parameters; the free form's list is its declared parameters. Compared
+    // with the ordinary function-signature relation (same_signature_type), so
+    // a member `operator+(const C&) const` collides with free
+    // `operator+(const C&, const C&)` but not with `operator+(C, C)`.
+    void check_duplicate_operator_signatures();
 
     bool is_lvalue(const ExprPtr& expr) const;
     bool is_const_lvalue(const ExprPtr& expr) const;
