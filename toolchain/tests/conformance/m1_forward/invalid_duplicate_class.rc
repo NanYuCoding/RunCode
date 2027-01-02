@@ -1,0 +1,1 @@
+class C { int x; } class C { int y; } int main() { return 0; }

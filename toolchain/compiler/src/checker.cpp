@@ -285,13 +285,16 @@ bool Checker::check(bool require_main) {
         list.push_back(std::move(info));
     }
 
-    // Register every class name first so M1C class pointers/references and
-    // base clauses can refer to classes defined later. Bodies and layouts are
-    // still checked on demand (base-first) below.
+    // RC-DEC-01: register every class declaration (complete definition
+    // preferred) so a class base clause may name a class defined later without
+    // an earlier forward declaration. `classes_` is deliberately NOT filled
+    // here: it is the source-order view, so a forward declaration stays
+    // incomplete until its complete definition is checked.
     for (const TopDecl& top : program_.declarations) {
-        if (top.kind == TopKind::Class && top.class_decl) {
-            auto& info = classes_[top.class_decl->name];
-            if (!info.decl) info.decl = top.class_decl;
+        if (top.kind != TopKind::Class || !top.class_decl) continue;
+        auto& slot = class_decls_[top.class_decl->name];
+        if (!slot || (top.class_decl->complete && !slot->complete)) {
+            slot = top.class_decl;
         }
     }
 
@@ -501,6 +504,7 @@ void Checker::check_struct(StructDeclPtr decl) {
         }
         if (!candidate) {
             if (classes_.count(decl->base_name) ||
+                class_decls_.count(decl->base_name) ||
                 struct_decls_.count(decl->base_name) ||
                 enums_.count(decl->base_name) ||
                 type_decls_.count(decl->base_name)) {
@@ -927,7 +931,8 @@ const std::vector<Checker::FunctionInfo>* Checker::find_direct_functions(
 
 bool Checker::find_direct_type(const std::string& name) const {
     return structs_.count(name) || enums_.count(name) ||
-           type_decls_.count(name) || classes_.count(name);
+           type_decls_.count(name) || classes_.count(name) ||
+           class_decls_.count(name);
 }
 
 bool Checker::lookup_type_binding(const std::string& name, TypeBinding& out) const {
@@ -5283,69 +5288,113 @@ void Checker::check_class(ClassDeclPtr decl) {
     if (!decl) return;
     const std::string& name = decl->name;
 
-    auto existing = classes_.find(name);
-    if (existing != classes_.end() && existing->second.checked) {
-        if (existing->second.decl.get() == decl.get()) return;
-        error("E_SEMA_CLASS_REDEFINITION", decl->location,
-              "duplicate class definition: " + name);
-        return;
-    }
     if (structs_.count(name) || enums_.count(name) || type_decls_.count(name)) {
         error("E_SEMA_TYPE_CONFLICT", decl->location,
               "type name '" + name + "' is already a struct, enum or type");
         return;
     }
 
+    auto existing = classes_.find(name);
+    if (!decl->complete) {
+        // RC-DEC-01: `class C;` is a forward declaration. Repeated forward
+        // declarations are allowed; a forward declaration after the complete
+        // definition is not. The entry stays incomplete until the one complete
+        // definition is checked at its own source position.
+        if (existing != classes_.end()) {
+            if (existing->second.checked) {
+                error("E_SEMA_CLASS_REDEFINITION", decl->location,
+                      "forward declaration after class definition: " + name);
+                return;
+            }
+            if (!existing->second.decl) existing->second.decl = decl;
+        } else {
+            ClassInfo& info = classes_[name];
+            info.decl = decl;
+        }
+        return;
+    }
+
+    if (existing != classes_.end() && existing->second.checked) {
+        if (existing->second.decl.get() == decl.get()) return;
+        error("E_SEMA_CLASS_REDEFINITION", decl->location,
+              "duplicate class definition: " + name);
+        return;
+    }
+
     ClassInfo& info = classes_[name];
-    if (!info.decl) info.decl = decl;
     if (info.checking) {
         error("E_SEMA_INHERITANCE_CYCLE", decl->location,
               "class inheritance cycle involving '" + name + "'");
         return;
     }
-    if (info.decl.get() != decl.get()) {
+    if (info.decl && info.decl->complete && info.decl.get() != decl.get()) {
         error("E_SEMA_CLASS_REDEFINITION", decl->location,
               "duplicate class definition: " + name);
         return;
     }
-    info.checking = true;
+    // Replace a previously checked forward declaration with the complete
+    // definition at this point.
     info.decl = decl;
+    info.checking = true;
 
     const ClassInfo* base_info = nullptr;
     if (decl->has_base) {
+        ClassInfo* base_ptr = nullptr;
         auto base_it = classes_.find(decl->base_name);
-        if (base_it == classes_.end()) {
-            if (structs_.count(decl->base_name) ||
-                struct_decls_.count(decl->base_name) ||
-                enums_.count(decl->base_name) ||
-                type_decls_.count(decl->base_name)) {
-                error("E_SEMA_INHERITANCE_BASE", decl->location,
-                      "struct/enum/type inheritance is not supported; base '" +
-                          decl->base_name + "' is not a class");
-            } else {
-                error("E_SEMA_INHERITANCE_BASE", decl->location,
-                      "unknown base class '" + decl->base_name + "'");
-            }
-            info.checking = false;
-            return;
-        }
-        ClassInfo* base_ptr = &base_it->second;
-        if (base_ptr == &info || decl->base_name == name) {
-            error("E_SEMA_INHERITANCE_CYCLE", decl->location,
-                  "class '" + name + "' cannot derive from itself");
-            info.checking = false;
-            return;
-        }
-        if (!base_ptr->checked) {
-            if (base_ptr->checking) {
+        if (base_it != classes_.end()) {
+            base_ptr = &base_it->second;
+            if (base_ptr == &info || decl->base_name == name) {
                 error("E_SEMA_INHERITANCE_CYCLE", decl->location,
-                      "class inheritance cycle involving '" + name + "'");
+                      "class '" + name + "' cannot derive from itself");
                 info.checking = false;
                 return;
             }
-            check_class(base_ptr->decl);
+            if (!base_ptr->decl || !base_ptr->decl->complete) {
+                // A forward declaration was already checked: the base is
+                // incomplete at this definition point even if the complete
+                // definition follows later.
+                error("E_SEMA_INHERITANCE_BASE", decl->location,
+                      "base class '" + decl->base_name + "' is incomplete");
+                info.checking = false;
+                return;
+            }
+            if (!base_ptr->checked) {
+                if (base_ptr->checking) {
+                    error("E_SEMA_INHERITANCE_CYCLE", decl->location,
+                          "class inheritance cycle involving '" + name + "'");
+                    info.checking = false;
+                    return;
+                }
+                check_class(base_ptr->decl);
+            }
+        } else {
+            // No declaration checked yet: a class whose complete definition
+            // appears later without an earlier forward declaration resolves on
+            // demand (the pre-existing out-of-order class rule). A forward
+            // declaration seen earlier would have created the classes_ entry.
+            auto declaration_it = class_decls_.find(decl->base_name);
+            if (declaration_it == class_decls_.end() ||
+                !declaration_it->second || !declaration_it->second->complete) {
+                if (structs_.count(decl->base_name) ||
+                    struct_decls_.count(decl->base_name) ||
+                    enums_.count(decl->base_name) ||
+                    type_decls_.count(decl->base_name)) {
+                    error("E_SEMA_INHERITANCE_BASE", decl->location,
+                          "struct/enum/type inheritance is not supported; base '" +
+                              decl->base_name + "' is not a class");
+                } else {
+                    error("E_SEMA_INHERITANCE_BASE", decl->location,
+                          "unknown base class '" + decl->base_name + "'");
+                }
+                info.checking = false;
+                return;
+            }
+            check_class(declaration_it->second);
+            auto resolved_it = classes_.find(decl->base_name);
+            if (resolved_it != classes_.end()) base_ptr = &resolved_it->second;
         }
-        if (!base_ptr->checked || !base_ptr->decl || !base_ptr->decl->complete) {
+        if (!base_ptr || !base_ptr->checked || !base_ptr->decl ||
+            !base_ptr->decl->complete) {
             if (!diagnostics_.has_errors()) {
                 error("E_SEMA_INHERITANCE_BASE", decl->location,
                       "base class '" + decl->base_name + "' is incomplete");
@@ -6368,8 +6417,11 @@ bool Checker::valid_type_base(TypePtr type) const {
         return false;
     case TypeKind::Array:
         return type->array_size >= 0 && valid_array_element(type->element);
-    case TypeKind::Pointer:
     case TypeKind::Nominal:
+        // RC-TYP-06: a type Base must be complete; a forward-declared type
+        // (or a nominal whose own base is invalid) cannot be a base.
+        return type->is_complete && valid_type_base(type->element);
+    case TypeKind::Pointer:
     case TypeKind::Bool:
     case TypeKind::Char:
     case TypeKind::Short:
@@ -6823,6 +6875,19 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
                 *out = result;
                 return true;
             }
+            // A class declaration found before its source position was
+            // checked (out-of-order base resolution) still names the type.
+            auto class_decl_it = class_decls_.find(candidate);
+            if (class_decl_it != class_decls_.end() && class_decl_it->second) {
+                if (require_complete && !class_decl_it->second->complete) {
+                    error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
+                          "class '" + candidate + "' is incomplete");
+                }
+                TypePtr result = makeClassType(candidate);
+                result->is_complete = class_decl_it->second->complete;
+                *out = result;
+                return true;
+            }
             return false;
         };
         auto resolve_imported_type = [&](const std::string& import_target,
@@ -6915,19 +6980,30 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
 
     if (type->kind == TypeKind::Class) {
         auto it = classes_.find(type->name);
-        if (it == classes_.end()) {
+        if (it != classes_.end()) {
+            if (require_complete && !it->second.decl->complete &&
+                !it->second.checking) {
+                error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
+                      "class '" + type->name + "' is incomplete");
+            }
+            TypePtr result = makeClassType(type->name);
+            result->is_const = type->is_const;
+            result->is_complete = it->second.decl->complete;
+            return result;
+        }
+        auto declaration_it = class_decls_.find(type->name);
+        if (declaration_it == class_decls_.end() || !declaration_it->second) {
             error("E_SEMA_UNKNOWN_TYPE", SourceLocation{},
                   "unknown class '" + type->name + "'");
             return makeScalar(TypeKind::Int);
         }
-        if (require_complete && !it->second.decl->complete &&
-            !it->second.checking) {
+        if (require_complete && !declaration_it->second->complete) {
             error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
                   "class '" + type->name + "' is incomplete");
         }
         TypePtr result = makeClassType(type->name);
         result->is_const = type->is_const;
-        result->is_complete = it->second.decl->complete;
+        result->is_complete = declaration_it->second->complete;
         return result;
     }
 
@@ -6977,7 +7053,15 @@ int64_t Checker::size_of(TypePtr type) {
     case TypeKind::Long: return 8;
     case TypeKind::Float: return 4;
     case TypeKind::Double: return 8;
-    case TypeKind::Enum: return 4;
+    case TypeKind::Enum: {
+        auto it = enums_.find(type->name);
+        if (it == enums_.end() || !it->second.complete) {
+            error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
+                  "cannot take the size of incomplete enum '" + type->name + "'");
+            return 0;
+        }
+        return 4;
+    }
     case TypeKind::Pointer: return 8;
     case TypeKind::Reference: return 8;
     case TypeKind::Array:
@@ -6997,13 +7081,20 @@ int64_t Checker::size_of(TypePtr type) {
         return it->second->size;
     }
     case TypeKind::Class: {
+        ClassDeclPtr decl;
         auto it = classes_.find(type->name);
-        if (it == classes_.end() || !it->second.decl->complete) {
+        if (it != classes_.end()) {
+            decl = it->second.decl;
+        } else {
+            auto declaration_it = class_decls_.find(type->name);
+            if (declaration_it != class_decls_.end()) decl = declaration_it->second;
+        }
+        if (!decl || !decl->complete) {
             error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
                   "cannot take the size of incomplete class '" + type->name + "'");
             return 0;
         }
-        return it->second.decl->size;
+        return decl->size;
     }
     case TypeKind::Named:
         return 0;
@@ -7048,11 +7139,18 @@ int64_t Checker::align_of(TypePtr type) {
         return it->second->align;
     }
     case TypeKind::Class: {
+        ClassDeclPtr decl;
         auto it = classes_.find(type->name);
-        if (it == classes_.end() || !it->second.decl->complete) {
+        if (it != classes_.end()) {
+            decl = it->second.decl;
+        } else {
+            auto declaration_it = class_decls_.find(type->name);
+            if (declaration_it != class_decls_.end()) decl = declaration_it->second;
+        }
+        if (!decl || !decl->complete) {
             return 1;
         }
-        return it->second.decl->align;
+        return decl->align;
     }
     case TypeKind::Named:
         return 1;
@@ -9536,6 +9634,16 @@ TypePtr Checker::check_index(const ExprPtr& expr) {
                   "arithmetic (use unsigned char* for byte arithmetic)");
             return makeScalar(TypeKind::Void);
         }
+        if (base->element && !type_has_known_size(base->element)) {
+            // RC-DEC-01: indexing a pointer is pointer arithmetic and needs a
+            // complete pointee with a layout (stride). A forward-declared
+            // struct/class/type/enum pointee stays rejected.
+            error("E_SEMA_INDEX_BASE", expr->location,
+                  "cannot index a pointer to incomplete type '" +
+                      type_name(base->element) + "'; pointer arithmetic needs a "
+                      "complete pointee");
+            return makeScalar(TypeKind::Int);
+        }
         return base->element;
     }
     error("E_SEMA_INDEX_BASE", expr->location,
@@ -10285,6 +10393,18 @@ TypePtr Checker::check_binary(const ExprPtr& expr) {
         right = check_expr(expr->rhs);
     }
 
+    // RC-DEC-01: a binary operator on an incomplete value type needs its
+    // layout/underlying representation (and member operators are unavailable
+    // until the type is complete). Pointer operands are not affected: only
+    // the pointee's completeness matters for pointer arithmetic, which the
+    // pointer rules below check separately.
+    if (has_incomplete_value_type(left) || has_incomplete_value_type(right)) {
+        error("E_SEMA_INCOMPLETE_TYPE", expr->location,
+              "operator '" + expr->op +
+                  "' requires complete operand types");
+        return makeScalar(TypeKind::Int);
+    }
+
     if (expr->op == "&&" || expr->op == "||") {
         const bool left_null_zero = expr->lhs && expr->lhs->kind == ExprKind::NullLiteral &&
                                     expr->lhs->null_value;
@@ -10555,6 +10675,16 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
         error("E_SEMA_ASSIGN_CONST", expr->location,
               "cannot assign to a const object");
     }
+    // RC-DEC-01: writing an object requires its layout. A pointer/reference
+    // dereference of a forward-declared type forms an lvalue, but assigning to
+    // it (or from it by value) needs the complete type.
+    if (has_incomplete_value_type(target)) {
+        error("E_SEMA_INCOMPLETE_TYPE", expr->location,
+              "assignment target has an incomplete type " +
+                  type_name(target));
+        check_expr(expr->rhs);
+        return target;
+    }
     // RC-EXP-06 phase 1: `a += b` (and the other compound assignments) uses a
     // user operator+= when a class/struct operand is involved. The right
     // operand is checked once here (without a target, exactly like the
@@ -10700,6 +10830,13 @@ TypePtr Checker::check_assignment(const ExprPtr& expr) {
     }
 
     TypePtr source = check_expr(expr->rhs, expr->op == "=" ? target : nullptr);
+    if (has_incomplete_value_type(source)) {
+        error("E_SEMA_INCOMPLETE_TYPE", expr->rhs ? expr->rhs->location
+                                                  : expr->location,
+              "assignment source has an incomplete type " +
+                  type_name(source));
+        return target;
+    }
     // RC-EXP-06 phase 2b: a conversion function/constructor may turn a class
     // or struct value into the assignment target before the store.
     if (expr->op == "=" && !can_standard_implicit(expr->rhs, target)) {
@@ -11222,6 +11359,7 @@ TypePtr Checker::check_delete(const ExprPtr& expr) {
             return makeScalar(TypeKind::Void);
         }
         if ((pointee->kind == TypeKind::Struct ||
+             pointee->kind == TypeKind::Enum ||
              pointee->kind == TypeKind::Nominal) &&
             !pointee->is_complete) {
             error("E_SEMA_INCOMPLETE_TYPE", location,
@@ -11562,8 +11700,13 @@ bool Checker::is_integer(TypePtr type) const {
     case TypeKind::Short:
     case TypeKind::Int:
     case TypeKind::Long:
-    case TypeKind::Enum:
         return true;
+    case TypeKind::Enum: {
+        // RC-DEC-01: a forward-declared enum has no underlying integer
+        // representation yet; an incomplete enum value is not an integer.
+        auto it = enums_.find(type->name);
+        return it != enums_.end() && it->second.complete;
+    }
     default:
         return false;
     }
@@ -11612,14 +11755,53 @@ bool Checker::type_has_known_size(TypePtr type) const {
     }
     case TypeKind::Class: {
         auto it = classes_.find(type->name);
-        return it != classes_.end() && it->second.decl &&
-               it->second.decl->complete;
+        if (it != classes_.end()) {
+            return it->second.decl && it->second.decl->complete;
+        }
+        auto declaration_it = class_decls_.find(type->name);
+        return declaration_it != class_decls_.end() &&
+               declaration_it->second && declaration_it->second->complete;
     }
     case TypeKind::Nominal:
         return type->is_complete && type->element &&
                type_has_known_size(type->element);
     default:
         return true;
+    }
+}
+
+// RC-DEC-01: a value of a forward-declared named type has no layout,
+// underlying type or members yet. Pointer/reference layers are deliberately
+// skipped: they never require the target representation. The lookup uses the
+// source-order maps (structs_/enums_/classes_) so a type stays incomplete
+// until its complete definition is checked.
+bool Checker::has_incomplete_value_type(TypePtr type) const {
+    if (!type) return false;
+    switch (type->kind) {
+    case TypeKind::Struct: {
+        auto it = structs_.find(type->name);
+        return it == structs_.end() || !it->second || !it->second->complete;
+    }
+    case TypeKind::Enum: {
+        auto it = enums_.find(type->name);
+        return it == enums_.end() || !it->second.complete;
+    }
+    case TypeKind::Class: {
+        auto it = classes_.find(type->name);
+        if (it != classes_.end()) {
+            return !it->second.decl || !it->second.decl->complete;
+        }
+        auto declaration_it = class_decls_.find(type->name);
+        return declaration_it == class_decls_.end() ||
+               !declaration_it->second || !declaration_it->second->complete;
+    }
+    case TypeKind::Nominal:
+        return !type->is_complete ||
+               has_incomplete_value_type(type->element);
+    case TypeKind::Array:
+        return has_incomplete_value_type(type->element);
+    default:
+        return false;
     }
 }
 
@@ -12133,6 +12315,9 @@ bool Checker::can_implicit_numeric(TypePtr from, TypePtr to) const {
     if (is_integer(to)) {
         if (is_bool(from)) return false;
         if (is_enum(from) && !is_enum(to)) {
+            // RC-DEC-01: a forward-declared enum has no underlying integer
+            // representation to degrade to until its complete definition.
+            if (has_incomplete_value_type(from)) return false;
             // enum values degrade to their integer representation
             return to->kind == TypeKind::Int || to->kind == TypeKind::Long;
         }
@@ -12279,6 +12464,12 @@ bool Checker::can_explicit_cast(TypePtr from, TypePtr to) const {
             return false;
         }
         return can_explicit_cast(decay_array_type(from), to);
+    }
+    if (has_incomplete_value_type(from) || has_incomplete_value_type(to)) {
+        // RC-DEC-01: casting a value needs its layout/underlying
+        // representation; an incomplete type is only a pointer/reference
+        // target.
+        return false;
     }
     if (contains_class_value(from) || contains_class_value(to)) return false;
     if (same_type(from, to)) return true;

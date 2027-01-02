@@ -1,0 +1,1 @@
+enum E; using A E; A a; int main() { return 0; }

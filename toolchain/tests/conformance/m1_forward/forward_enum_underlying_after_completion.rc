@@ -1,0 +1,4 @@
+enum E;
+E* ge;
+enum E { A = 3, B = 7 }
+int main() { E e = E::B; ge = &e; E other = E::A; return (int)*ge + (int)other; }

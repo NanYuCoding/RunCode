@@ -1,0 +1,6 @@
+type T;
+type T;
+type T int
+T* gt;
+T id(T* p) { return *p; }
+int main() { T v = (T)6; gt = &v; return (int)id(gt); }

@@ -1,0 +1,1 @@
+type T; void f(T t); T g(); int main() { return 0; }

@@ -1,0 +1,1 @@
+enum E; int main() { E* p = new E; return 0; }

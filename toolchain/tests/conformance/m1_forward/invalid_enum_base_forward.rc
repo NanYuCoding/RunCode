@@ -1,0 +1,1 @@
+enum E; enum F : E {} int main() { return 0; }

@@ -1,0 +1,5 @@
+type T;
+type T int
+type U T
+U* gu;
+int main() { U u = (U)(T)8; gu = &u; return (int)(T)*gu; }

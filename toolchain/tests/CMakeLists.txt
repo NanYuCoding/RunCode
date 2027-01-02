@@ -836,3 +836,31 @@ add_test(
     COMMAND rc_using_alias_conformance
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/using_alias/manifest.tsv
 )
+
+# RC-DEC-01 forward declarations, cross-path parity: class/struct/type/enum
+# forward declarations and later completion, repeated forwards, reopened
+# namespaces, incomplete pointer/reference/field/global/function-signature/
+# using-alias uses, completion resolving later uses, the out-of-order base rule
+# and the rejected incomplete-type and redeclaration shapes. Run rows go
+# through the AST interpreter and the D17 RCIF1 -> D37 -> RCS1 -> verifier/
+# VM/JIT/AOT paths. The in-process AST and D17 record assertions pin the
+# parser flags and completed/opaque type record shapes.
+add_executable(rc_forward_decl_tests forward_decl_tests.cpp)
+target_link_libraries(
+    rc_forward_decl_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_forward_decl_tests
+    COMMAND rc_forward_decl_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1_forward/manifest.tsv
+)
+
+add_executable(rc_forward_decl_conformance conformance_runner.cpp)
+target_link_libraries(rc_forward_decl_conformance PRIVATE rc_compiler RunCodeRunner)
+add_test(
+    NAME rc_forward_decl_conformance
+    COMMAND rc_forward_decl_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1_forward/manifest.tsv
+)

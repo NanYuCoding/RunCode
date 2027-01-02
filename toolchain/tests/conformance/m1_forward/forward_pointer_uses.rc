@@ -1,0 +1,37 @@
+class C;
+struct S;
+type T;
+enum E;
+class D;
+struct Holder { C* c; S* s; T* t; E* e; D* d; }
+C* gc;
+S* gs;
+T* gt;
+E* ge;
+D* gd;
+C*[2] gcarr;
+C* cid(C* p) { return p; }
+S* sid(S* p) { return p; }
+T* tid(T* p) { return p; }
+E* eid(E* p) { return p; }
+D* did(D* p) { return p; }
+C& cref(C& r) { return r; }
+S& sref(S& r) { return r; }
+T& tref(T& r) { return r; }
+E& eref(E& r) { return r; }
+int(C*)* cfn;
+using CA C;
+using CB C*;
+using SA S;
+using TA T;
+using EA E;
+int main() {
+  C* c = nullptr; S* s = nullptr; T* t = nullptr; E* e = nullptr; D* d = nullptr;
+  Holder h = { c, s, t, e, d };
+  c = cid(c); s = sid(s); t = tid(t); e = eid(e); d = did(d);
+  CA* ca = c; CB cb = ca; SA* sa = s; TA* ta = t; EA* ea = e;
+  gc = ca; gs = sa; gt = ta; ge = ea; gd = d;
+  return (h.c == c && h.s == s && h.t == t && h.e == e && h.d == d &&
+          cb == c && ca == c && sa == s && ta == t && ea == e &&
+          gc == c && gs == s && gt == t && ge == e && gd == d) ? 0 : 1;
+}

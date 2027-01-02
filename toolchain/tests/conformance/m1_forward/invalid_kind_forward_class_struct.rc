@@ -1,0 +1,1 @@
+class C; struct C; int main() { return 0; }

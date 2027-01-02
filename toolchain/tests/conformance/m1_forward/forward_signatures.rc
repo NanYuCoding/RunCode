@@ -1,0 +1,12 @@
+class C;
+struct S;
+type T;
+enum E;
+C& cref(C& r);
+S& sref(S& r);
+T& tref(T& r);
+E& eref(E& r);
+int(C*)* cfn;
+int h(C* p);
+void take(C* p, S* s, T* t, E* e);
+int main() { return 0; }

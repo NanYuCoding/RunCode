@@ -1,0 +1,1 @@
+type T; enum T { A } int main() { return 0; }

@@ -1,0 +1,1 @@
+class C; using A C; A a; int main() { return 0; }

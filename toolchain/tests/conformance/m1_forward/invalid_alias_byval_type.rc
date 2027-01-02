@@ -1,0 +1,1 @@
+type T; using A T; A a; int main() { return 0; }

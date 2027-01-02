@@ -638,7 +638,7 @@ private:
         // TypeClass::Array stays storage-only with no value ABI.
         NominalArray,
         // M4: a named type that was forward-declared but never completed
-        // (struct/enum/type). It has no layout and is not a value: the only
+        // (struct/class/enum/type). It has no layout and is not a value: the only
         // representable uses are as a pointer target or a reference target,
         // where it becomes the canonical opaque D17 record described at
         // intern_named_type(). It is deliberately excluded from every
@@ -1966,10 +1966,14 @@ Lowerer::TypeClass Lowerer::named_type_class(const std::string& name,
     // where the pointee layout is never needed. The result depends on the
     // `through_pointer` path and must not be cached in cached_class (the
     // fixed-point sweep caches by-value Unsupported for the same entry).
-    // Forward-declared classes stay unsupported (not part of the M4 surface).
+    // RC-DEC-01: a forward-declared class is opaque exactly like a
+    // forward-declared struct/enum/type until the complete definition is
+    // checked; the complete definition later in the Program supplies the real
+    // record.
     if (!entry.complete) {
         if (entry.kind == NamedTypeEntry::Kind::Struct ||
             entry.kind == NamedTypeEntry::Kind::Enum ||
+            entry.kind == NamedTypeEntry::Kind::Class ||
             entry.kind == NamedTypeEntry::Kind::Nominal) {
             return through_pointer ? TypeClass::Opaque
                                    : TypeClass::Unsupported;
@@ -2216,12 +2220,15 @@ Lowerer::TypeClass Lowerer::classify_pointer_type(const TypePtr& type) {
                    ? TypeClass::Pointer
                    : TypeClass::Unsupported;
     }
-    case TypeKind::Class:
-        // Only the implicit `this` parameter and this->member chains create
-        // class pointers in M1B; the checker rejects user-declared C*/C&.
-        return named_type_class(element->name, true) == TypeClass::Struct
+    case TypeKind::Class: {
+        // A complete class pointer is an ordinary object pointer; a
+        // forward-declared (never-completed) class is an opaque pointer target
+        // exactly like a forward-declared struct.
+        const TypeClass named = named_type_class(element->name, true);
+        return (named == TypeClass::Struct || named == TypeClass::Opaque)
                    ? TypeClass::Pointer
                    : TypeClass::Unsupported;
+    }
     case TypeKind::Nominal: {
         const TypeClass named = named_type_class(element->name, true);
         return (named == TypeClass::NominalScalar ||
@@ -2452,16 +2459,16 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name, bool is_const)
     const TypeClass type_class = named_type_class(name);
     if (type_class == TypeClass::Unsupported) {
         // M4 canonical opaque record: a named type that was forward-declared
-        // but never completed (struct/enum/type) is interned as a
+        // but never completed (struct/class/enum/type) is interned as a
         // TypeKind::Nominal record with base_type_id = 0 and the declared name
         // in name_ref (+ kTypeFlagConst for a const-qualified use). It has no
         // layout and no value ABI; D17/D37 consumers resolve it to a non-value
         // "opaque" marker and may only use it as a pointer or reference target
         // (the pointer/reference itself stays an 8-byte handle). The declared
-        // kind (struct/enum/type) is intentionally not preserved: only the
-        // name identity matters and all three are equally opaque until
+        // kind (struct/class/enum/type) is intentionally not preserved: only
+        // the name identity matters and all four are equally opaque until
         // completion. `type T;` has no underlying type, so this is also the
-        // only representation that can be shared by all three.
+        // only representation that can be shared by all four.
         if (named_type_class(name, true) != TypeClass::Opaque) return 0;
         rcif::TypeRecord record;
         record.kind = rcif::TypeKind::Nominal;
@@ -4784,7 +4791,7 @@ bool Lowerer::validate_reference_type(const TypePtr& type,
     // pointer target would be. No by-value use is introduced.
     if (target_class == TypeClass::Unsupported &&
         (target->kind == TypeKind::Struct || target->kind == TypeKind::Enum ||
-         target->kind == TypeKind::Nominal) &&
+         target->kind == TypeKind::Class || target->kind == TypeKind::Nominal) &&
         named_type_class(target->name, true) == TypeClass::Opaque) {
         target_class = TypeClass::Opaque;
     }

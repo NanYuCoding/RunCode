@@ -1,0 +1,1 @@
+class C; void f(C c); C g(); int main() { return 0; }

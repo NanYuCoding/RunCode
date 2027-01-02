@@ -1115,10 +1115,19 @@ void Parser::parse_class() {
     type_names_.insert(qualified);
     class_names_.insert(qualified);
 
-    if (check(TokenKind::Semicolon)) {
-        fail(current().location, "E_PARSE_UNSUPPORTED_CLASS_FORWARD",
-             "class forward declarations are not supported in M1C; define the class in one place");
+    if (match(TokenKind::Semicolon)) {
+        // RC-DEC-01: `class C;` is a forward declaration. It introduces an
+        // incomplete type; the one complete definition (if any) may follow at
+        // top level/namespace scope. The parser records the declaration in
+        // Program order and the checker validates multiplicity and kind.
+        TopDecl top;
+        top.kind = TopKind::Class;
+        top.location = decl->location;
+        top.class_decl = decl;
+        program_.declarations.push_back(std::move(top));
+        return;
     }
+    decl->complete = true;
     if (check(TokenKind::Lt)) {
         fail(current().location, "E_PARSE_UNSUPPORTED_TEMPLATE",
              "class templates are not supported in M1C");

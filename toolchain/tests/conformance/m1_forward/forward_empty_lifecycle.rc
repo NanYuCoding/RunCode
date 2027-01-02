@@ -1,0 +1,9 @@
+class C;
+struct S;
+type T;
+enum E;
+class C {}
+struct S {}
+type T int
+enum E { A }
+int main() { C c; S s; T t = (T)0; E e = E::A; return (int)t + (int)e; }

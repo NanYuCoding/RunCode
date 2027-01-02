@@ -640,6 +640,11 @@ private:
     // True when a type has a known, positive byte size without emitting a
     // diagnostic. Used for pointer-stride validation.
     bool type_has_known_size(TypePtr type) const;
+    // RC-DEC-01: true when a by-value object of this type would need the
+    // layout/underlying representation of a forward-declared (incomplete)
+    // struct, class, enum or nominal type. Pointers and references are not
+    // inspected: they never need the target layout.
+    bool has_incomplete_value_type(TypePtr type) const;
     bool is_struct(TypePtr type) const;
     bool is_enum(TypePtr type) const;
     bool is_void(TypePtr type) const;
@@ -709,6 +714,13 @@ private:
     // whose full definition appears later (without an earlier forward
     // declaration) can be resolved on demand, as classes already are.
     std::unordered_map<std::string, StructDeclPtr> struct_decls_;
+    // Every declared class (complete definition preferred). `classes_` is
+    // populated in declaration order and is the source-order view used for
+    // completeness: a forward declaration leaves the entry incomplete, a later
+    // definition completes it. This pre-registered map exists only so a class
+    // base whose full definition appears later (without an earlier forward
+    // declaration) can be resolved on demand, mirroring struct_decls_.
+    std::unordered_map<std::string, ClassDeclPtr> class_decls_;
     // Struct definitions currently being checked, for inheritance-cycle and
     // incomplete-base diagnostics.
     std::unordered_set<std::string> structs_checking_;
