@@ -82,7 +82,7 @@ M0 范围、命令和限制见 MVP.md
   RunCodeCLI run-jit-rcs（RCS1 loader + D37 JIT stage 2C；完整 M0 正例集可执行）
   RunCodeCLI check / run / load-rcs / verify-rcs / run-rcs / run-jit-rcs
   M0 类型检查与 AST 解释执行
-  M1A class/object 前端与 AST 解释执行；M1B class 后端 parity；M1C 继承/virtual 前端+AST 解释器；M1D-A 非虚继承后端；M1D-B1 virtual dispatch 后端；M1D-B2a class heap new/delete；M1D-B2b 非 class new/new T[n]/统一 delete、class-object globals by value、fixed class arrays、heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b、M1D-B5 array decay、M1D-B6 pointer arithmetic
+  M1A class/object 前端与 AST 解释执行；M1B class 后端 parity；M1C 继承/virtual 前端+AST 解释器；M1D-A 非虚继承后端；M1D-B1 virtual dispatch 后端；M1D-B2a class heap new/delete；M1D-B2b 非 class new/new T[n]/统一 delete、class-object globals by value、fixed class arrays、heap class arrays、module teardown 与 local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b、M1D-B5 array decay、M1D-B6 pointer arithmetic、M1E string literals
   M0 测试（456 回归 / 317 conformance；class 拒绝负例已退役至 M1A）
   M1A 测试（86 回归 / 50 conformance；见 M1.md）
   M1B class 后端 parity 测试（656 checks；interpreter/RCIF/D37/RCS1/VM/JIT/AOT）
@@ -112,6 +112,7 @@ M0 范围、命令和限制见 MVP.md
   M1D-B4 operator overloading phase 2b 测试（1701 checks；conversion operators、explicit、constructor conversions）
   M1D-B5 array-to-pointer decay 测试（556 checks；array params、class-array pointer decay、non-decay exceptions）
   M1D-B6 pointer arithmetic / ordering 测试（505 checks；p+n/p-n/p-q、+=/++/--、relational、physical stride）
+  M1E native string literals 测试（624 checks；const char[N]、转义/UTF-8、char[] 推断、read-only、decay）
   ISA / RCIF1 / RCS1 格式编码与校验库（3 个格式测试）
   RCIF1 lowering 测试（3925 项断言；M0 正例 fixture 161/161 可 emit-rcif）
   D37 后端测试（619 项断言；D17 当前全部发射 opcode 已映射）
