@@ -1,0 +1,4 @@
+using MyInt int;
+alias MI MyInt;
+alias MI2 MI;
+int main() { MI2 x = 9; return x; }

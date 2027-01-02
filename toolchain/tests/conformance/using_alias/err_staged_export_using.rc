@@ -1,0 +1,3 @@
+int f(int x) { return x; }
+export alias A f;
+int main() { return 0; }

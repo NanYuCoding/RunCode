@@ -5664,6 +5664,8 @@ void Interpreter::Impl::eval_statement(const StmtPtr& stmt) {
         throw ExitSignal{static_cast<int>(value.integer & 0xFF)};
     }
     case StmtKind::Empty:
+    case StmtKind::Using:
+    case StmtKind::Alias:
         break;
     }
 }
@@ -5850,6 +5852,10 @@ void Interpreter::Impl::setup() {
             break;
         case TopKind::Variable:
             if (top.variable) globals_order_.push_back(top.variable);
+            break;
+        case TopKind::Using:
+        case TopKind::Alias:
+            // Declaration-only forms: the checker resolved every name use.
             break;
         }
     }

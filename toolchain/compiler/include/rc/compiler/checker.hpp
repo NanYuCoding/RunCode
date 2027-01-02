@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -51,6 +52,75 @@ private:
         std::string owner_class;
     };
 
+    // RC-DEC-08: transparent type alias / type-name import. `target_type` is
+    // the parsed type expression of `using A T;`; `target_name` is the final
+    // qualified name of an imported or aliased named type.
+    struct TypeBinding {
+        TypePtr target_type;
+        std::string target_name;
+    };
+
+    // RC-DEC-08: one name binding produced by `using <name>;` or `alias`.
+    // Bindings never create a symbol: they redirect lookup to the target.
+    struct NameBinding {
+        enum class Kind {
+            Symbol,            // variable / enum constant: `target`
+            FunctionSet,       // free-function overload set, resolved at use: `target`
+            SingletonFunction, // one selected free-function overload
+            NamespaceImport,   // namespace alias: `target`
+            MethodSet,         // all method overloads: `methods`, `owner_class`
+            SingletonMethod,   // one selected method overload
+            Field,             // member field: `field`, `owner_class`
+        };
+        Kind kind = Kind::Symbol;
+        std::string target;
+        std::string owner_class;
+        std::vector<FunctionInfo> functions;
+        std::vector<MethodInfo> methods;
+        Field field;
+        bool from_alias = false;
+        std::string declared_namespace;
+    };
+
+    struct LookupScope {
+        std::unordered_map<std::string, NameBinding> names;
+        std::unordered_map<std::string, TypeBinding> types;
+        std::vector<std::string> namespace_imports;
+        std::unordered_set<std::string> alias_names;
+    };
+
+    struct NameCandidate {
+        std::string name;
+        const NameBinding* binding = nullptr;
+        bool terminal = false;
+    };
+
+    // Classification of one alias/using target, computed at the declaration
+    // point from the declarations visible there.
+    struct TargetInfo {
+        enum class Kind {
+            None,
+            Type,
+            Namespace,
+            EnumConstant,
+            Symbol,
+            Function,
+            SingletonFunction,
+            Method,
+            SingletonMethod,
+            Field,
+            Special, // constructor / destructor / operator: alias forbidden
+        };
+        Kind kind = Kind::None;
+        TypePtr alias_type;
+        std::string type_target;
+        std::string target_name;
+        std::string owner_class;
+        std::vector<FunctionInfo> functions;
+        std::vector<MethodInfo> methods;
+        Field field;
+    };
+
     struct ClassInfo {
         ClassDeclPtr decl;
         // Visible methods: inherited overloads plus this class's own methods
@@ -63,6 +133,8 @@ private:
         MethodInfo dtor;
         bool checked = false;
         bool checking = false;
+        // RC-DEC-08: class-scope using/alias bindings.
+        LookupScope scope;
     };
 
     // RC-EXP-06 phase 1 operator overload resolution. Member candidates carry
@@ -79,6 +151,38 @@ private:
     enum class OperatorResolve { None, Selected, Error };
 
     void check_top(const TopDecl& top);
+    // RC-DEC-08 declaration checking. `local_name` is the spelling placed in
+    // the target scope (qualified for namespace scope, plain for block/class).
+    void check_using_decl(const UsingDeclPtr& decl, LookupScope& scope,
+                          const std::string& local_name);
+    void check_alias_decl(const AliasDeclPtr& decl, LookupScope& scope,
+                          const std::string& local_name);
+    void process_class_declaration_scope(ClassInfo& info, bool type_pass);
+    bool resolve_alias_target(const std::string& target,
+                              const std::string& declared_namespace,
+                              TargetInfo& out) const;
+    bool resolve_signature_params(const AliasSignature& signature,
+                                  std::vector<TypePtr>* out,
+                                  const SourceLocation& location);
+    const std::vector<FunctionInfo>* find_direct_functions(const std::string& name) const;
+    bool find_direct_type(const std::string& name) const;
+    TypePtr resolve_type_binding(const TypeBinding& binding, bool require_complete,
+                                 bool is_const, const SourceLocation& location);
+    bool lookup_type_binding(const std::string& name, TypeBinding& out) const;
+    // RC-DEC-08: `Alias::member` where Alias is a transparent enum type alias
+    // or an imported enum type name still reaches the enum's members.
+    bool enum_constant_through_type(const std::string& name, TypePtr* type,
+                                    std::string* resolved) const;
+    const NameBinding* find_name_binding_ptr(const std::string& name) const;
+    bool lookup_name_binding(const std::string& name, NameBinding& out) const;
+    std::vector<NameCandidate> name_candidates(const std::string& name) const;
+    void append_namespace_import_targets(std::vector<std::string>* out) const;
+    std::string active_class_scope() const;
+    LookupScope* active_class_scope_tables();
+    const LookupScope* active_class_scope_tables() const;
+    std::string last_component(const std::string& name) const;
+    static void add_name_binding(LookupScope& scope, const std::string& name,
+                                 NameBinding binding);
     void check_struct(StructDeclPtr decl);
     void check_enum(EnumDeclPtr decl);
     void check_type_decl(TypeDeclPtr decl);
@@ -604,6 +708,16 @@ private:
     std::unordered_map<std::string, std::vector<FunctionInfo>> functions_;
     std::unordered_map<std::string, VariableDeclPtr> globals_;
     std::vector<std::unordered_map<std::string, LocalInfo>> scopes_;
+
+    // RC-DEC-08 scoped using/alias tables. Namespace scopes are keyed by the
+    // namespace path ("" is the global namespace); block scope frames mirror
+    // scopes_; the class scope lives in ClassInfo::scope.
+    std::unordered_map<std::string, LookupScope> namespace_scopes_;
+    std::vector<LookupScope> block_scopes_;
+    // Set while a class body is being checked before member bodies (fields
+    // and signatures still see class-scope using/alias bindings).
+    std::string class_scope_name_;
+    int type_alias_depth_ = 0;
 
     TypePtr current_return_type_;
     std::string current_namespace_;

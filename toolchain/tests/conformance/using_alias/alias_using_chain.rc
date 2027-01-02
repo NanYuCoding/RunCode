@@ -1,0 +1,5 @@
+namespace A { int f(int a) { return a + 1; } }
+using A::f;
+alias g f;
+alias h g;
+int main() { return h(4); }

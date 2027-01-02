@@ -1,0 +1,7 @@
+class C {
+    public {
+        C() {}
+    }
+}
+alias A C::C;
+int main() { return 0; }

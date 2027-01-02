@@ -1,0 +1,68 @@
+# RC-DEC-07 / RC-DEC-08 using and alias declarations.
+# Columns: rule<TAB>file<TAB>mode<TAB>expected
+# Run rows are compared across the AST interpreter and the D17 RCIF1 -> D37 ->
+# RCS1 -> verifier/VM/JIT/AOT paths; compile-error rows must fail in the front
+# end with the listed canonical diagnostic.
+# --- transparent type aliases (using <alias> <type>;) ---
+RC-DEC-08	type_using_fields.rc	run	19
+RC-DEC-08	type_using_params_returns.rc	run	6
+RC-DEC-08	type_using_const_pointer_array.rc	run	16
+RC-DEC-08	type_using_class.rc	run	11
+RC-DEC-08	type_using_incomplete_pointer.rc	run	5
+RC-DEC-08	err_type_alias_same_overload.rc	compile-error	E_SEMA_FUNCTION_REDEFINITION
+RC-DEC-08	alias_chain_type.rc	run	9
+# --- namespace and member using (using <target>;) ---
+RC-DEC-07	namespace_using.rc	run	5
+RC-DEC-07	namespace_using_directive.rc	run	7
+RC-DEC-07	member_function_using.rc	run	11
+RC-DEC-07	member_using.rc	run	7
+RC-DEC-07	using_namespace_types.rc	run	5
+RC-DEC-07	namespace_using_nested.rc	run	5
+RC-DEC-07	namespace_reopen_using.rc	run	4
+# --- block / class scopes ---
+RC-DEC-08	block_class_using.rc	run	7
+RC-DEC-08	class_using_shadow.rc	run	11
+# --- bare alias: whole overload set, resolved at the use point ---
+RC-DEC-08	alias_bare_overload.rc	run	30
+RC-DEC-08	alias_bare_later_overload.rc	run	2
+RC-DEC-08	alias_using_chain.rc	run	5
+RC-DEC-08	alias_namespace_scope.rc	run	6
+RC-DEC-08	alias_qualified_target.rc	run	11
+RC-DEC-08	alias_global_variable.rc	run	7
+RC-DEC-08	alias_enum_constant.rc	run	1
+# --- signature alias: one matched overload, const receiver ---
+RC-DEC-08	alias_signature_const.rc	run	11
+RC-DEC-08	alias_bare_const_receiver.rc	run	3
+# --- class-scope method alias ---
+RC-DEC-08	class_method_alias.rc	run	11
+# --- alias to a member field / method ---
+RC-DEC-08	alias_field_method.rc	run	4
+# --- rejected spellings and diagnostics ---
+RC-DEC-08	err_using_equal.rc	compile-error	E_PARSE_USING_EQUAL
+RC-DEC-08	err_using_namespace.rc	compile-error	E_PARSE_USING_NAMESPACE
+RC-DEC-08	err_using_enum_member.rc	compile-error	E_SEMA_USING_ENUM_MEMBER
+RC-DEC-08	err_using_missing.rc	compile-error	E_SEMA_USING_TARGET
+RC-DEC-08	err_using_no_forward.rc	compile-error	E_SEMA_USING_TARGET
+RC-DEC-08	err_using_scope_leak.rc	compile-error	E_PARSE_EXPECTED_TOKEN
+RC-DEC-08	err_using_block_leak.rc	compile-error	E_PARSE_EXPECTED_TOKEN
+RC-DEC-08	err_using_namespace_member.rc	compile-error	E_SEMA_UNKNOWN_TYPE
+RC-DEC-08	err_alias_duplicate.rc	compile-error	E_SEMA_ALIAS_REDEFINITION
+RC-DEC-08	err_alias_bad_signature_variable.rc	compile-error	E_SEMA_ALIAS_SIGNATURE
+RC-DEC-08	err_alias_bad_signature_type.rc	compile-error	E_SEMA_ALIAS_SIGNATURE
+RC-DEC-08	err_alias_no_match.rc	compile-error	E_SEMA_ALIAS_NO_MATCH
+RC-DEC-08	err_alias_signature_frozen.rc	compile-error	E_SEMA_ARGUMENT_TYPE
+RC-DEC-08	err_alias_ctor.rc	compile-error	E_SEMA_ALIAS_CTOR_DTOR_OPERATOR
+RC-DEC-08	err_alias_dtor_qualified.rc	compile-error	E_SEMA_ALIAS_CTOR_DTOR_OPERATOR
+RC-DEC-08	err_alias_operator_qualified.rc	compile-error	E_SEMA_ALIAS_CTOR_DTOR_OPERATOR
+RC-DEC-08	err_alias_target_type_expression.rc	compile-error	E_PARSE_ALIAS_TARGET
+RC-DEC-08	err_alias_target_operator.rc	compile-error	E_SEMA_ALIAS_CTOR_DTOR_OPERATOR
+RC-DEC-08	err_alias_target_destructor.rc	compile-error	E_SEMA_ALIAS_CTOR_DTOR_OPERATOR
+RC-DEC-08	err_alias_target_missing.rc	compile-error	E_SEMA_ALIAS_TARGET
+RC-DEC-08	err_alias_no_forward.rc	compile-error	E_SEMA_ALIAS_TARGET
+RC-DEC-08	err_alias_variadic.rc	compile-error	E_PARSE_ALIAS_VARIADIC
+RC-DEC-08	err_alias_private_access.rc	compile-error	E_SEMA_ACCESS
+RC-DEC-08	err_alias_not_symbol.rc	compile-error	E_SEMA_UNDECLARED_FUNCTION
+RC-DEC-08	err_alias_block_leak.rc	compile-error	E_SEMA_UNDECLARED_FUNCTION
+# --- still-staged surfaces stay rejected ---
+RC-DEC-08	err_staged_static.rc	compile-error	E_PARSE_UNSUPPORTED_STATIC
+RC-DEC-08	err_staged_export_using.rc	compile-error	E_PARSE_UNSUPPORTED_MODULE

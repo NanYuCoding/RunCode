@@ -1,0 +1,4 @@
+type T;
+using PT T*;
+type T int
+int main() { T x = (T)5; PT p = &x; return (int)*p; }

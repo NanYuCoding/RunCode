@@ -1,0 +1,11 @@
+using Int int;
+using PInt Int*;
+using CInt const Int;
+struct S { Int a; PInt p; CInt c; }
+int main() {
+    Int x = 4;
+    PInt p = &x;
+    S s = {5, p, 6};
+    int sz = (int)sizeof(Int);
+    return sz + s.a + *s.p + s.c;
+}

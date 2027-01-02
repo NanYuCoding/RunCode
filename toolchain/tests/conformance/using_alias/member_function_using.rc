@@ -1,0 +1,4 @@
+namespace math { int add(int a, int b) { return a + b; } int mul(int a, int b) { return a * b; } }
+using math::add;
+using math::mul;
+int main() { return add(2, 3) + mul(2, 3); }

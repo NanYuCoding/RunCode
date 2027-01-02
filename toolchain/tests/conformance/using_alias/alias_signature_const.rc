@@ -1,0 +1,11 @@
+int f(int a) { return 1; }
+int f(double a) { return 2; }
+alias FI f(int);
+class C {
+    public {
+        int m(int x) const { return 10; }
+        int m(int x) { return 20; }
+    }
+}
+alias MC C::m(int) const;
+int main() { C c; return FI(1) + c.MC(0); }

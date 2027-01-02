@@ -1,0 +1,3 @@
+int f(int a) { return a; }
+alias X f(int, ...);
+int main() { return 0; }

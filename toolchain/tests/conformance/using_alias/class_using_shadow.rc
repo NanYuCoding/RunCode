@@ -1,0 +1,12 @@
+namespace A {
+    struct MyInt { int z; }
+    class C {
+        public {
+            using MyInt int;
+            MyInt v;
+            MyInt get() { return v; }
+        }
+    }
+    int run() { MyInt s = {3}; C c; c.v = 8; return s.z + c.get(); }
+}
+int main() { return A::run(); }

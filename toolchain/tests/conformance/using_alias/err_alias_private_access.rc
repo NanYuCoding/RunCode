@@ -1,0 +1,7 @@
+class C {
+    private {
+        int hidden(int x) { return x; }
+    }
+}
+alias H C::hidden(int);
+int main() { C c; return c.H(3); }

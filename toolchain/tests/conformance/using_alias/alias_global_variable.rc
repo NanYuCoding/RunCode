@@ -1,0 +1,3 @@
+int g = 7;
+alias GG g;
+int main() { return GG; }

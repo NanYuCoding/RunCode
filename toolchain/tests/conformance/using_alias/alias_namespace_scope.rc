@@ -1,0 +1,2 @@
+namespace A { int f(int a) { return a + 1; } alias g f; int run() { return g(5); } }
+int main() { return A::run(); }

@@ -1,0 +1,5 @@
+using Int int;
+int pick(Int x) { return 1; }
+int pick(double x) { return 2; }
+Int half(Int x) { return x / 2; }
+int main() { Int a = 7; return pick(a) + pick((double)a) + half(a); }

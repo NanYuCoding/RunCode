@@ -514,8 +514,7 @@ int main() {
         {"namespace_main", "namespace A { int main() { return 1; } } "
                            "int main() { return 0; }", true, 0},
         {"namespace_using", "namespace A { int f() { return 1; } } using A::f; "
-                            "int main() { return f(); }", false, 0,
-         "E_PARSE_UNSUPPORTED_ALIAS"},
+                            "int main() { return f(); }", true, 1},
         {"namespace_global_undeclared", "namespace A { int x = 1; } "
                                         "int main() { return x; }", false, 0,
          "E_SEMA_UNDECLARED_NAME"},

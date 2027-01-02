@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace rc {
@@ -227,6 +228,46 @@ struct InitDesignator {
     SourceLocation location;
 };
 
+// RC-DEC-08: `using` declarations. Two surface forms share one node:
+//   using <name> <type>;   is_alias_form = true, target_type set
+//   using <qualified>;     is_alias_form = false, target_name set
+// `name` is the declared alias name (qualified for namespace scope, plain for
+// block/class scope).
+struct UsingDecl {
+    bool is_alias_form = false;
+    std::string name;
+    TypePtr target_type;
+    std::string target_name;
+    std::string namespace_prefix;
+    SourceLocation location;
+    // Set once the checker has processed this declaration in its scope.
+    bool checked = false;
+};
+
+using UsingDeclPtr = std::shared_ptr<UsingDecl>;
+
+// RC-DEC-08 signature part of an `alias` declaration. The signature is only
+// parameter types plus the optional method `const`; return types and calling
+// conventions are not part of it. C-style trailing `...` is staged (the
+// parser rejects it explicitly).
+struct AliasSignature {
+    std::vector<TypePtr> params;
+    bool is_const = false;
+};
+
+struct AliasDecl {
+    std::string name;
+    std::string target;
+    bool has_signature = false;
+    AliasSignature signature;
+    std::string namespace_prefix;
+    SourceLocation location;
+    // Set once the checker has processed this declaration in its scope.
+    bool checked = false;
+};
+
+using AliasDeclPtr = std::shared_ptr<AliasDecl>;
+
 struct Expr {
     ExprKind kind = ExprKind::IntLiteral;
     SourceLocation location;
@@ -392,6 +433,10 @@ enum class StmtKind {
     Return,
     Exit,
     Empty,
+    // RC-DEC-08: scope-local using/alias declarations are declaration-only
+    // statements; they produce no code.
+    Using,
+    Alias,
 };
 
 struct SwitchCase {
@@ -416,6 +461,8 @@ struct Stmt {
     std::shared_ptr<Stmt> else_branch;
     std::shared_ptr<Stmt> body;
     std::vector<SwitchCase> cases;
+    UsingDeclPtr using_decl;
+    AliasDeclPtr alias_decl;
     // M1D-B2b: `return local;` where local is a non-parameter automatic class
     // object of the return type is an implicit-move context (the C++ return
     // rule; NRVO is not performed by RC, so the local is moved into the
@@ -576,6 +623,11 @@ struct ClassDecl {
     std::vector<FunctionDeclPtr> methods;  // ordinary methods declared here only
     std::vector<FunctionDeclPtr> ctors;
     FunctionDeclPtr dtor;
+    // RC-DEC-08: class-scope using/alias declarations. They are checked after
+    // the visible method set is built so method aliases can resolve to the
+    // whole current overload set.
+    std::vector<UsingDeclPtr> usings;
+    std::vector<AliasDeclPtr> aliases;
     // M1C inheritance and class specifiers.
     bool has_base = false;
     std::string base_name;        // qualified base class name
@@ -625,6 +677,9 @@ enum class TopKind {
     Class,
     Function,
     Variable,
+    // RC-DEC-08: declaration-only top-level forms.
+    Using,
+    Alias,
 };
 
 struct TopDecl {
@@ -636,10 +691,15 @@ struct TopDecl {
     ClassDeclPtr class_decl;
     FunctionDeclPtr function;
     VariableDeclPtr variable;
+    UsingDeclPtr using_decl;
+    AliasDeclPtr alias_decl;
 };
 
 struct Program {
     std::vector<TopDecl> declarations;
+    // RC-DEC-08: the set of declared namespace paths, so `using A;` can name
+    // an existing (even empty) namespace without relying on members.
+    std::unordered_set<std::string> namespaces;
 };
 
 } // namespace rc
