@@ -1,0 +1,8 @@
+class C {
+    public {
+        int m() const { return 1; }
+        int m() { return 2; }
+    }
+}
+alias M C::m;
+int main() { C c; const C& r = c; return c.M() + r.M(); }

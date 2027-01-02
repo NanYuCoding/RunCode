@@ -1,0 +1,19 @@
+using Outer int;
+class C {
+    public {
+        using Inner Outer;
+        Inner v;
+        Inner get() { return v; }
+    }
+}
+int main() {
+    Outer x = 1;
+    {
+        using Outer long;
+        Outer y = 2;
+        x = x + (int)y;
+    }
+    C c;
+    c.v = 4;
+    return x + c.get();
+}

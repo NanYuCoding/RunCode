@@ -4263,6 +4263,8 @@ void Lowerer::scan_stmt_for_host_values(const StmtPtr& statement,
     case StmtKind::Break:
     case StmtKind::Continue:
     case StmtKind::Empty:
+    case StmtKind::Using:
+    case StmtKind::Alias:
         break;
     }
 }
@@ -8411,6 +8413,8 @@ bool Lowerer::lower_statement(const StmtPtr& statement) {
     case StmtKind::Exit:
         return lower_exit(statement);
     case StmtKind::Empty:
+    case StmtKind::Using:
+    case StmtKind::Alias:
         return terminated_;
     }
     return fail(statement->location,

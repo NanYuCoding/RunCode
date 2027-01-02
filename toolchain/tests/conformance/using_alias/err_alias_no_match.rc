@@ -1,0 +1,3 @@
+int f(int a) { return a; }
+alias g f(double);
+int main() { return 0; }

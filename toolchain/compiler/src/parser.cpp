@@ -305,6 +305,7 @@ void Parser::parse_namespace() {
     const Token& name = expect(TokenKind::Identifier, "expected namespace name");
     expect(TokenKind::LBrace, "expected '{' after namespace name");
     namespace_stack_.push_back(name.text);
+    program_.namespaces.insert(current_namespace());
     while (!check(TokenKind::RBrace) && !check(TokenKind::End)) {
         parse_top_level();
     }
@@ -331,6 +332,14 @@ void Parser::parse_top_level() {
     }
     if (check(TokenKind::KwClass)) {
         parse_class();
+        return;
+    }
+    if (check(TokenKind::KwUsing)) {
+        parse_using(true);
+        return;
+    }
+    if (check(TokenKind::KwAlias)) {
+        parse_alias(true);
         return;
     }
 
@@ -644,6 +653,254 @@ void Parser::parse_type_decl() {
     program_.declarations.push_back(std::move(top));
 }
 
+bool Parser::target_is_type_name(const std::string& target) const {
+    return !lookup_type_name(target).empty();
+}
+
+bool Parser::type_expression_is_class(const TypePtr& type) const {
+    if (!type) return false;
+    return type->kind == TypeKind::Named && class_names_.count(type->name) != 0;
+}
+
+void Parser::record_alias_type_name(const std::string& alias_name,
+                                    bool qualify_alias, bool prefer_plain,
+                                    bool class_target) {
+    const std::string full = qualify_alias ? qualify_name(alias_name) : alias_name;
+    type_names_.insert(full);
+    if (prefer_plain) {
+        // Block/class scope: the plain spelling must win over any same-named
+        // namespace-qualified type.
+        preferred_type_names_[alias_name] = alias_name;
+    }
+    if (class_target) {
+        class_names_.insert(full);
+        if (prefer_plain) class_names_.insert(alias_name);
+    }
+}
+
+void Parser::record_namespace_type_imports(const std::string& target_namespace,
+                                            bool prefer_plain) {
+    // Candidate absolute spellings of the imported namespace, innermost first.
+    std::vector<std::string> candidates;
+    if (!namespace_stack_.empty()) {
+        std::string prefix;
+        for (std::size_t count = namespace_stack_.size(); count > 0; --count) {
+            prefix.clear();
+            for (std::size_t i = 0; i < count; ++i) {
+                if (!prefix.empty()) prefix += "::";
+                prefix += namespace_stack_[i];
+            }
+            candidates.push_back(prefix + "::" + target_namespace);
+        }
+    }
+    candidates.push_back(target_namespace);
+    std::vector<std::string> added;
+    for (const std::string& candidate : candidates) {
+        const std::string prefix = candidate + "::";
+        for (const std::string& type_name : type_names_) {
+            if (type_name.compare(0, prefix.size(), prefix) != 0) continue;
+            const std::string remainder = type_name.substr(prefix.size());
+            if (remainder.empty()) continue;
+            added.push_back(remainder);
+        }
+    }
+    // `using A::B;` also introduces the name B as a namespace alias, so
+    // `B::T` must parse as a type spelling for B's members.
+    const std::size_t separator = target_namespace.rfind("::");
+    const std::string visible_name =
+        separator == std::string::npos ? target_namespace
+                                       : target_namespace.substr(separator + 2);
+    std::vector<std::string> visible;
+    if (!visible_name.empty()) {
+        for (const std::string& remainder : added) {
+            visible.push_back(visible_name + "::" + remainder);
+        }
+    }
+    for (const std::string& remainder : added) {
+        type_names_.insert(remainder);
+        if (prefer_plain) preferred_type_names_[remainder] = remainder;
+    }
+    for (const std::string& name : visible) {
+        type_names_.insert(name);
+        if (prefer_plain) preferred_type_names_[name] = name;
+    }
+}
+
+UsingDeclPtr Parser::parse_using_decl(bool qualify_alias) {
+    expect(TokenKind::KwUsing, "expected 'using'");
+    if (check(TokenKind::KwNamespace)) {
+        fail(current().location, "E_PARSE_USING_NAMESPACE",
+             "using namespace is not supported; write 'using <namespace>;' to "
+             "bring a namespace's names into scope");
+    }
+    const SourceLocation location = current().location;
+    std::string name;
+    std::size_t end = 0;
+    if (!qualified_name_ahead(index_, name, end)) {
+        fail(current().location, "E_PARSE_EXPECTED_DECLARATION",
+             "expected a name after 'using'");
+    }
+    index_ = end;
+    if (check(TokenKind::Assign)) {
+        fail(current().location, "E_PARSE_USING_EQUAL",
+             "using does not use '='; write 'using <alias> <type>;'");
+    }
+    auto decl = std::make_shared<UsingDecl>();
+    decl->location = location;
+    decl->namespace_prefix = current_namespace();
+    bool alias_form = false;
+    if (!check(TokenKind::Semicolon)) {
+        if (!is_current_type_start() && !check(TokenKind::LParen)) {
+            fail(current().location, "E_PARSE_EXPECTED_TYPE",
+                 "expected a type after the using alias name, or ';' for an "
+                 "importing using-declaration");
+        }
+        alias_form = true;
+        decl->is_alias_form = true;
+        decl->target_type = parse_type();
+    }
+    if (!alias_form) {
+        expect(TokenKind::Semicolon, "expected ';' after using declaration");
+    } else {
+        expect(TokenKind::Semicolon, "expected ';' after using alias");
+    }
+    decl->name = qualify_alias ? qualify_name(name) : name;
+    if (alias_form) {
+        decl->is_alias_form = true;
+        record_alias_type_name(name, qualify_alias, !qualify_alias,
+                               type_expression_is_class(decl->target_type));
+    } else {
+        decl->target_name = name;
+        decl->is_alias_form = false;
+        // Register the local name when the target is a type so later
+        // declarations parse it. The semantic checker resolves the target.
+        if (target_is_type_name(name)) {
+            const std::string resolved = lookup_type_name(name);
+            const std::size_t separator = name.rfind("::");
+            const std::string local =
+                separator == std::string::npos ? name : name.substr(separator + 2);
+            record_alias_type_name(local, qualify_alias, !qualify_alias,
+                                   class_names_.count(resolved) != 0);
+        } else {
+            record_namespace_type_imports(name, !qualify_alias);
+        }
+    }
+    return decl;
+}
+
+AliasDeclPtr Parser::parse_alias_decl(bool qualify_alias) {
+    expect(TokenKind::KwAlias, "expected 'alias'");
+    const SourceLocation location = current().location;
+    const Token& alias_name = expect(TokenKind::Identifier, "expected alias name");
+    std::string target;
+    std::size_t end = 0;
+    // Destructor and operator targets are parsed so the checker can reject
+    // them with a stable semantic diagnostic instead of a parse error.
+    if (check(TokenKind::KwOperator)) {
+        const std::string symbol = parse_operator_name();
+        target = "operator" +
+                 (symbol == kConversionOperatorMarker ? std::string() : symbol);
+    } else if (check(TokenKind::Tilde)) {
+        consume();
+        const Token& name = expect(TokenKind::Identifier,
+                                   "expected destructor name after '~'");
+        target = "~" + name.text;
+    } else {
+        if (!qualified_name_ahead(index_, target, end)) {
+            fail(current().location, "E_PARSE_ALIAS_TARGET",
+                 "alias target must be an identifier or qualified name; type "
+                 "expressions use 'using <alias> <type>;'");
+        }
+        index_ = end;
+        if (check(TokenKind::Scope) &&
+            (peek(1).kind == TokenKind::Tilde ||
+             peek(1).kind == TokenKind::KwOperator)) {
+            consume();  // '::'
+            if (match(TokenKind::Tilde)) {
+                const Token& name = expect(TokenKind::Identifier,
+                                           "expected destructor name after '~'");
+                target += "::~" + name.text;
+            } else {
+                const std::string symbol = parse_operator_name();
+                target += "::operator" +
+                          (symbol == kConversionOperatorMarker ? std::string()
+                                                               : symbol);
+            }
+        }
+    }
+    auto decl = std::make_shared<AliasDecl>();
+    decl->location = location;
+    decl->name = qualify_alias ? qualify_name(alias_name.text) : alias_name.text;
+    decl->namespace_prefix = current_namespace();
+    decl->target = target;
+    if (check(TokenKind::LParen)) {
+        decl->has_signature = true;
+        consume();
+        if (!check(TokenKind::RParen)) {
+            while (true) {
+                if (check(TokenKind::Dot)) {
+                    fail(current().location, "E_PARSE_ALIAS_VARIADIC",
+                         "C-style variadic alias signatures ('...') are staged; "
+                         "C varargs are not supported yet");
+                }
+                TypePtr param = parse_type();
+                if (check(TokenKind::Identifier)) {
+                    fail(current().location, "E_PARSE_ALIAS_SIGNATURE",
+                         "an alias signature lists parameter types only; names "
+                         "and defaults are not allowed");
+                }
+                decl->signature.params.push_back(std::move(param));
+                if (!match(TokenKind::Comma)) break;
+            }
+        }
+        expect(TokenKind::RParen, "expected ')' after alias signature");
+        if (match(TokenKind::KwConst)) decl->signature.is_const = true;
+    }
+    expect(TokenKind::Semicolon, "expected ';' after alias declaration");
+    // Alias to a type name makes the alias a type spelling for the parser.
+    if (!decl->has_signature && target_is_type_name(target)) {
+        record_alias_type_name(alias_name.text, qualify_alias, !qualify_alias,
+                               class_names_.count(lookup_type_name(target)) != 0);
+    }
+    return decl;
+}
+
+void Parser::parse_using(bool qualify_alias) {
+    auto decl = parse_using_decl(qualify_alias);
+    TopDecl top;
+    top.kind = TopKind::Using;
+    top.location = decl->location;
+    top.using_decl = std::move(decl);
+    program_.declarations.push_back(std::move(top));
+}
+
+void Parser::parse_alias(bool qualify_alias) {
+    auto decl = parse_alias_decl(qualify_alias);
+    TopDecl top;
+    top.kind = TopKind::Alias;
+    top.location = decl->location;
+    top.alias_decl = std::move(decl);
+    program_.declarations.push_back(std::move(top));
+}
+
+StmtPtr Parser::parse_using_statement() {
+    auto decl = parse_using_decl(false);
+    auto stmt = std::make_shared<Stmt>();
+    stmt->kind = StmtKind::Using;
+    stmt->location = decl->location;
+    stmt->using_decl = std::move(decl);
+    return stmt;
+}
+
+StmtPtr Parser::parse_alias_statement() {
+    auto decl = parse_alias_decl(false);
+    auto stmt = std::make_shared<Stmt>();
+    stmt->kind = StmtKind::Alias;
+    stmt->location = decl->location;
+    stmt->alias_decl = std::move(decl);
+    return stmt;
+}
+
 bool Parser::out_of_line_definition_ahead() const {
     std::size_t i = index_;
     if (i >= tokens_.size() || tokens_[i].kind != TokenKind::Identifier) return false;
@@ -878,8 +1135,17 @@ void Parser::parse_class() {
         }
     }
     expect(TokenKind::LBrace, "expected '{' after class name");
+    // RC-DEC-08: class-scope using/alias type names are visible only inside
+    // the class body. Snapshot the parser's type-name state around the body.
+    const std::unordered_set<std::string> saved_type_names = type_names_;
+    const std::unordered_map<std::string, std::string> saved_preferred_types =
+        preferred_type_names_;
+    const std::unordered_set<std::string> saved_class_names = class_names_;
     parse_class_members(decl, Access::Public, true);
     expect(TokenKind::RBrace, "expected '}' after class body");
+    type_names_ = saved_type_names;
+    preferred_type_names_ = saved_preferred_types;
+    class_names_ = saved_class_names;
     // M1D-B2b: a scalar/reference field member initializer keeps the single
     // expression form; only a class-typed field parses a constructor argument
     // list. Field declarations may follow the constructor, so this is checked
@@ -965,9 +1231,11 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
              "type are still staged; declare an operator as 'R "
              "operator@(args)'");
     case TokenKind::KwUsing:
+        decl->usings.push_back(parse_using_decl(false));
+        return;
     case TokenKind::KwAlias:
-        fail(location, "E_PARSE_UNSUPPORTED_ALIAS",
-             "using/alias members are not supported in M1A");
+        decl->aliases.push_back(parse_alias_decl(false));
+        return;
     case TokenKind::KwClass:
     case TokenKind::KwStruct:
     case TokenKind::KwEnum:
@@ -1569,6 +1837,8 @@ ExprPtr Parser::parse_initializer() {
 }
 
 StmtPtr Parser::parse_statement() {
+    if (check(TokenKind::KwUsing)) return parse_using_statement();
+    if (check(TokenKind::KwAlias)) return parse_alias_statement();
     if (check(TokenKind::LBrace)) return parse_block();
     if (check(TokenKind::KwIf)) return parse_if();
     if (check(TokenKind::KwWhile)) return parse_while();
@@ -1636,6 +1906,11 @@ StmtPtr Parser::parse_block() {
     auto block = std::make_shared<Stmt>();
     block->kind = StmtKind::Block;
     block->location = location;
+    // RC-DEC-08: block-scope using/alias type names end with the block.
+    const std::unordered_set<std::string> saved_type_names = type_names_;
+    const std::unordered_map<std::string, std::string> saved_preferred_types =
+        preferred_type_names_;
+    const std::unordered_set<std::string> saved_class_names = class_names_;
     while (!check(TokenKind::RBrace)) {
         if (check(TokenKind::End)) {
             fail(current().location, "E_PARSE_UNTERMINATED_BLOCK",
@@ -1644,6 +1919,9 @@ StmtPtr Parser::parse_block() {
         block->statements.push_back(parse_statement());
     }
     expect(TokenKind::RBrace, "expected '}'");
+    type_names_ = saved_type_names;
+    preferred_type_names_ = saved_preferred_types;
+    class_names_ = saved_class_names;
     return block;
 }
 
@@ -1951,6 +2229,14 @@ TypePtr Parser::parse_base_type() {
         std::string name;
         std::size_t end = 0;
         if (qualified_name_ahead(index_, name, end)) {
+            // RC-DEC-08: a block/class-scope type alias spelling must resolve
+            // to its plain local name even when a namespace-qualified type of
+            // the same spelling exists.
+            auto preferred = preferred_type_names_.find(name);
+            if (preferred != preferred_type_names_.end()) {
+                index_ = end;
+                return makeNamedType(preferred->second);
+            }
             const std::string resolved = lookup_type_name(name);
             if (!resolved.empty()) {
                 index_ = end;

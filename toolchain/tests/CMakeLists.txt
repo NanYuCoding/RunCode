@@ -778,3 +778,30 @@ add_test(
             $<TARGET_FILE:RunCodeCompiler>
             ${CMAKE_CXX_COMPILER}
 )
+
+# RC-DEC-07 / RC-DEC-08 using and alias declarations, cross-path parity:
+# transparent type aliases, namespace/member/function using, block/class scope,
+# bare whole-overload-set aliases resolved at the use point (including later
+# target overloads), signature aliases with const receivers and the rejected
+# spellings/diagnostics. Run rows go through the AST interpreter and the D17
+# RCIF1 -> D37 -> RCS1 -> verifier/VM/JIT/AOT paths.
+add_executable(rc_using_alias_tests m1d_b2b_operator_tests.cpp)
+target_link_libraries(
+    rc_using_alias_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_using_alias_tests
+    COMMAND rc_using_alias_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/using_alias/manifest.tsv
+            "RC-DEC-07/RC-DEC-08 using/alias parity tests"
+)
+
+add_executable(rc_using_alias_conformance conformance_runner.cpp)
+target_link_libraries(rc_using_alias_conformance PRIVATE rc_compiler RunCodeRunner)
+add_test(
+    NAME rc_using_alias_conformance
+    COMMAND rc_using_alias_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/using_alias/manifest.tsv
+)

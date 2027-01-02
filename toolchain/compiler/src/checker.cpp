@@ -374,6 +374,31 @@ void Checker::check_top(const TopDecl& top) {
         current_namespace_ = previous;
         break;
     }
+    case TopKind::Using: {
+        std::string previous = current_namespace_;
+        if (top.using_decl)
+            current_namespace_ = top.using_decl->namespace_prefix;
+        if (top.using_decl) {
+            LookupScope& scope = namespace_scopes_[top.using_decl->namespace_prefix];
+            const std::string local = last_component(top.using_decl->name);
+            check_using_decl(top.using_decl, scope, local);
+            top.using_decl->checked = true;
+        }
+        current_namespace_ = previous;
+        break;
+    }
+    case TopKind::Alias: {
+        std::string previous = current_namespace_;
+        if (top.alias_decl) current_namespace_ = top.alias_decl->namespace_prefix;
+        if (top.alias_decl) {
+            LookupScope& scope = namespace_scopes_[top.alias_decl->namespace_prefix];
+            const std::string local = last_component(top.alias_decl->name);
+            check_alias_decl(top.alias_decl, scope, local);
+            top.alias_decl->checked = true;
+        }
+        current_namespace_ = previous;
+        break;
+    }
     }
 }
 
@@ -728,12 +753,926 @@ const Checker::ClassInfo* Checker::find_class(const std::string& name) const {
     return it == classes_.end() ? nullptr : &it->second;
 }
 
+std::string Checker::last_component(const std::string& name) const {
+    const std::size_t separator = name.rfind("::");
+    return separator == std::string::npos ? name : name.substr(separator + 2);
+}
+
+std::string Checker::active_class_scope() const {
+    if (!current_class_.empty()) return current_class_;
+    return class_scope_name_;
+}
+
+Checker::LookupScope* Checker::active_class_scope_tables() {
+    const std::string name = active_class_scope();
+    if (name.empty()) return nullptr;
+    auto it = classes_.find(name);
+    if (it == classes_.end()) return nullptr;
+    return &it->second.scope;
+}
+
+const Checker::LookupScope* Checker::active_class_scope_tables() const {
+    const std::string name = active_class_scope();
+    if (name.empty()) return nullptr;
+    auto it = classes_.find(name);
+    if (it == classes_.end()) return nullptr;
+    return &it->second.scope;
+}
+
+void Checker::add_name_binding(LookupScope& scope, const std::string& name,
+                               NameBinding binding) {
+    scope.names[name] = std::move(binding);
+}
+
+const std::vector<Checker::FunctionInfo>* Checker::find_direct_functions(
+    const std::string& name) const {
+    auto it = functions_.find(name);
+    if (it == functions_.end() || it->second.empty()) return nullptr;
+    return &it->second;
+}
+
+bool Checker::find_direct_type(const std::string& name) const {
+    return structs_.count(name) || enums_.count(name) ||
+           type_decls_.count(name) || classes_.count(name);
+}
+
+bool Checker::lookup_type_binding(const std::string& name, TypeBinding& out) const {
+    for (auto it = block_scopes_.rbegin(); it != block_scopes_.rend(); ++it) {
+        auto found = it->types.find(name);
+        if (found != it->types.end()) {
+            out = found->second;
+            return true;
+        }
+    }
+    if (const LookupScope* scope = active_class_scope_tables()) {
+        auto found = scope->types.find(name);
+        if (found != scope->types.end()) {
+            out = found->second;
+            return true;
+        }
+    }
+    for (const std::string& prefix : namespace_prefixes()) {
+        auto scope = namespace_scopes_.find(prefix);
+        if (scope == namespace_scopes_.end()) continue;
+        auto found = scope->second.types.find(name);
+        if (found != scope->second.types.end()) {
+            out = found->second;
+            return true;
+        }
+    }
+    return false;
+}
+
+const Checker::NameBinding* Checker::find_name_binding_ptr(
+    const std::string& name) const {
+    for (auto it = block_scopes_.rbegin(); it != block_scopes_.rend(); ++it) {
+        auto found = it->names.find(name);
+        if (found != it->names.end()) return &found->second;
+    }
+    if (const LookupScope* scope = active_class_scope_tables()) {
+        auto found = scope->names.find(name);
+        if (found != scope->names.end()) return &found->second;
+    }
+    for (const std::string& prefix : namespace_prefixes()) {
+        auto scope = namespace_scopes_.find(prefix);
+        if (scope == namespace_scopes_.end()) continue;
+        auto found = scope->second.names.find(name);
+        if (found != scope->second.names.end()) return &found->second;
+    }
+    return nullptr;
+}
+
+bool Checker::lookup_name_binding(const std::string& name,
+                                  NameBinding& out) const {
+    const NameBinding* binding = find_name_binding_ptr(name);
+    if (!binding) return false;
+    out = *binding;
+    return true;
+}
+
+void Checker::append_namespace_import_targets(std::vector<std::string>* out) const {
+    for (auto it = block_scopes_.rbegin(); it != block_scopes_.rend(); ++it) {
+        out->insert(out->end(), it->namespace_imports.begin(),
+                    it->namespace_imports.end());
+    }
+    if (const LookupScope* scope = active_class_scope_tables()) {
+        out->insert(out->end(), scope->namespace_imports.begin(),
+                    scope->namespace_imports.end());
+    }
+    for (const std::string& prefix : namespace_prefixes()) {
+        auto scope = namespace_scopes_.find(prefix);
+        if (scope == namespace_scopes_.end()) continue;
+        out->insert(out->end(), scope->second.namespace_imports.begin(),
+                    scope->second.namespace_imports.end());
+    }
+}
+
+std::vector<Checker::NameCandidate> Checker::name_candidates(
+    const std::string& name) const {
+    std::vector<NameCandidate> out;
+    auto push_imports = [&](const std::vector<std::string>& targets) {
+        for (const std::string& target : targets) {
+            // A name that the target namespace itself imports/aliases is part
+            // of the names the directive exposes.
+            auto scope = namespace_scopes_.find(target);
+            if (scope != namespace_scopes_.end()) {
+                auto found = scope->second.names.find(name);
+                if (found != scope->second.names.end()) {
+                    NameCandidate bound;
+                    bound.name = found->second.target.empty()
+                                     ? name
+                                     : found->second.target;
+                    bound.binding = &found->second;
+                    bound.terminal = true;
+                    out.push_back(std::move(bound));
+                    continue;
+                }
+            }
+            NameCandidate candidate;
+            candidate.name = target + "::" + name;
+            out.push_back(std::move(candidate));
+        }
+    };
+    auto push_binding = [&](const NameBinding& binding) {
+        NameCandidate candidate;
+        candidate.name = binding.target.empty() ? name : binding.target;
+        if (binding.kind == NameBinding::Kind::SingletonFunction &&
+            !binding.functions.empty() && binding.functions.front().decl) {
+            candidate.name = binding.functions.front().decl->name;
+        }
+        candidate.binding = &binding;
+        candidate.terminal = true;
+        out.push_back(std::move(candidate));
+    };
+    // A namespace alias used as a qualifier: `M::f` where M aliases a
+    // namespace resolves the whole qualified name under the alias target.
+    const std::size_t separator = name.find("::");
+    if (separator != std::string::npos) {
+        const std::string first = name.substr(0, separator);
+        NameBinding binding;
+        if (lookup_name_binding(first, binding) &&
+            binding.kind == NameBinding::Kind::NamespaceImport) {
+            NameCandidate candidate;
+            candidate.name = binding.target + "::" + name.substr(separator + 2);
+            candidate.terminal = true;
+            out.push_back(std::move(candidate));
+            return out;
+        }
+    }
+    for (auto it = block_scopes_.rbegin(); it != block_scopes_.rend(); ++it) {
+        auto found = it->names.find(name);
+        if (found != it->names.end()) {
+            push_binding(found->second);
+            return out;
+        }
+        push_imports(it->namespace_imports);
+    }
+    if (const LookupScope* scope = active_class_scope_tables()) {
+        auto found = scope->names.find(name);
+        if (found != scope->names.end()) {
+            push_binding(found->second);
+            return out;
+        }
+        push_imports(scope->namespace_imports);
+    }
+    for (const std::string& prefix : namespace_prefixes()) {
+        auto scope = namespace_scopes_.find(prefix);
+        if (scope != namespace_scopes_.end()) {
+            auto found = scope->second.names.find(name);
+            if (found != scope->second.names.end()) {
+                push_binding(found->second);
+                return out;
+            }
+        }
+        NameCandidate direct;
+        direct.name = prefix.empty() ? name : prefix + "::" + name;
+        out.push_back(std::move(direct));
+        if (scope != namespace_scopes_.end()) {
+            push_imports(scope->second.namespace_imports);
+        }
+    }
+    return out;
+}
+
+TypePtr Checker::resolve_type_binding(const TypeBinding& binding,
+                                      bool require_complete, bool is_const,
+                                      const SourceLocation& location) {
+    if (type_alias_depth_ > 64) {
+        error("E_SEMA_ALIAS_TYPE_CYCLE", location,
+              "type alias chain is cyclic or too deep");
+        return makeScalar(TypeKind::Int);
+    }
+    ++type_alias_depth_;
+    TypePtr result;
+    if (binding.target_type) {
+        result = resolve_type(binding.target_type, require_complete);
+    } else if (!binding.target_name.empty()) {
+        result = resolve_type(makeNamedType(binding.target_name),
+                              require_complete);
+    } else {
+        error("E_SEMA_UNKNOWN_TYPE", location, "unknown type");
+        result = makeScalar(TypeKind::Int);
+    }
+    --type_alias_depth_;
+    if (!result) return makeScalar(TypeKind::Int);
+    // A transparent alias must not share the alias target's top-level Type
+    // object: array-bound inference and const qualification mutate the use
+    // site, not the alias declaration.
+    result = std::make_shared<Type>(*result);
+    if (is_const) result->is_const = true;
+    return result;
+}
+
+bool Checker::resolve_signature_params(const AliasSignature& signature,
+                                       std::vector<TypePtr>* out,
+                                       const SourceLocation&) {
+    out->clear();
+    for (const TypePtr& param : signature.params) {
+        TypePtr resolved;
+        if (param && param->kind == TypeKind::Array) {
+            resolved = decay_array_type(resolve_type(param, false));
+        } else {
+            resolved = resolve_type(param, true);
+        }
+        out->push_back(resolved);
+    }
+    return true;
+}
+
+bool Checker::enum_constant_through_type(const std::string& name,
+                                          TypePtr* type,
+                                          std::string* resolved) const {
+    const std::size_t separator = name.rfind("::");
+    if (separator == std::string::npos) return false;
+    const std::string qualifier = name.substr(0, separator);
+    const std::string member = name.substr(separator + 2);
+    std::vector<std::string> enum_names;
+    auto collect_binding = [&](const TypeBinding& binding) {
+        if (!binding.target_name.empty()) enum_names.push_back(binding.target_name);
+        if (binding.target_type) {
+            if (binding.target_type->kind == TypeKind::Named) {
+                enum_names.push_back(binding.target_type->name);
+            } else if (!binding.target_type->name.empty()) {
+                enum_names.push_back(binding.target_type->name);
+            }
+        }
+    };
+    TypeBinding binding;
+    if (lookup_type_binding(qualifier, binding)) {
+        collect_binding(binding);
+        // Follow a chain of named type aliases without emitting diagnostics.
+        std::string next = binding.target_name;
+        for (int depth = 0; depth < 16 && !next.empty(); ++depth) {
+            TypeBinding step;
+            if (!lookup_type_binding(next, step)) break;
+            collect_binding(step);
+            next = step.target_name;
+        }
+    }
+    for (const std::string& prefix : namespace_prefixes()) {
+        const std::string candidate =
+            prefix.empty() ? qualifier : prefix + "::" + qualifier;
+        if (enums_.count(candidate)) enum_names.push_back(candidate);
+    }
+    std::vector<std::string> imports;
+    append_namespace_import_targets(&imports);
+    for (const std::string& target : imports) {
+        const std::string candidate = target + "::" + qualifier;
+        if (enums_.count(candidate)) enum_names.push_back(candidate);
+    }
+    for (const std::string& enum_name : enum_names) {
+        auto found = enum_constants_.find(enum_name + "::" + member);
+        if (found == enum_constants_.end()) continue;
+        *type = makeEnumType(enum_name);
+        if (resolved) *resolved = enum_name + "::" + member;
+        return true;
+    }
+    return false;
+}
+
+bool Checker::resolve_alias_target(const std::string& target,
+                                   const std::string& declared_namespace,
+                                   TargetInfo& out) const {
+    out = TargetInfo{};
+    if (target.empty()) return false;
+    {
+        const std::string tail = last_component(target);
+        const bool operator_spelling =
+            tail == "operator" ||
+            (tail.compare(0, 8, "operator") == 0 &&
+             (tail.size() == 8 ||
+              !((tail[8] >= 'a' && tail[8] <= 'z') ||
+                (tail[8] >= 'A' && tail[8] <= 'Z') ||
+                (tail[8] >= '0' && tail[8] <= '9') || tail[8] == '_')));
+        if ((!tail.empty() && tail.front() == '~') || operator_spelling) {
+            out.kind = TargetInfo::Kind::Special;
+            return true;
+        }
+    }
+
+    auto prefixes_of = [](const std::string& ns) {
+        std::vector<std::string> result;
+        if (ns.empty()) {
+            result.push_back("");
+            return result;
+        }
+        std::vector<std::string> parts;
+        std::size_t start = 0;
+        while (start <= ns.size()) {
+            const std::size_t end = ns.find("::", start);
+            parts.push_back(ns.substr(
+                start, end == std::string::npos ? std::string::npos : end - start));
+            if (end == std::string::npos) break;
+            start = end + 2;
+        }
+        std::vector<std::string> full;
+        std::string prefix;
+        for (const std::string& part : parts) {
+            if (!prefix.empty()) prefix += "::";
+            prefix += part;
+            full.push_back(prefix);
+        }
+        for (auto it = full.rbegin(); it != full.rend(); ++it) {
+            result.push_back(*it);
+        }
+        result.push_back("");
+        return result;
+    };
+
+    auto classify_name_binding = [&](const NameBinding& binding,
+                                     TargetInfo& dst) -> bool {
+        switch (binding.kind) {
+        case NameBinding::Kind::Symbol:
+            dst.kind = TargetInfo::Kind::Symbol;
+            dst.target_name = binding.target;
+            return true;
+        case NameBinding::Kind::FunctionSet:
+            dst.kind = TargetInfo::Kind::Function;
+            dst.target_name = binding.target;
+            if (const auto* list = find_direct_functions(binding.target)) {
+                dst.functions = *list;
+            }
+            return true;
+        case NameBinding::Kind::SingletonFunction:
+            dst.kind = TargetInfo::Kind::SingletonFunction;
+            dst.functions = binding.functions;
+            dst.target_name = binding.target;
+            if (!dst.functions.empty() && dst.functions.front().decl) {
+                dst.target_name = dst.functions.front().decl->name;
+            }
+            return true;
+        case NameBinding::Kind::NamespaceImport:
+            dst.kind = TargetInfo::Kind::Namespace;
+            dst.target_name = binding.target;
+            return true;
+        case NameBinding::Kind::MethodSet:
+            dst.kind = TargetInfo::Kind::Method;
+            dst.methods = binding.methods;
+            dst.owner_class = binding.owner_class;
+            dst.target_name = binding.target;
+            if (!binding.methods.empty() && binding.methods.front().decl &&
+                (binding.methods.front().decl->is_operator ||
+                 binding.methods.front().decl->is_constructor ||
+                 binding.methods.front().decl->is_destructor)) {
+                dst.kind = TargetInfo::Kind::Special;
+            }
+            return true;
+        case NameBinding::Kind::SingletonMethod:
+            dst.kind = TargetInfo::Kind::SingletonMethod;
+            dst.methods = binding.methods;
+            dst.owner_class = binding.owner_class;
+            dst.target_name = binding.target;
+            return true;
+        case NameBinding::Kind::Field:
+            dst.kind = TargetInfo::Kind::Field;
+            dst.field = binding.field;
+            dst.owner_class = binding.owner_class;
+            dst.target_name = binding.target;
+            return true;
+        }
+        return false;
+    };
+
+    auto classify_type_binding = [&](const TypeBinding& binding,
+                                     TargetInfo& dst) -> bool {
+        dst.kind = TargetInfo::Kind::Type;
+        dst.alias_type = binding.target_type;
+        dst.type_target = binding.target_name;
+        return true;
+    };
+
+    auto namespace_exists = [&](const std::string& candidate) -> bool {
+        if (candidate.empty()) return false;
+        if (program_.namespaces.count(candidate)) return true;
+        const std::string prefix = candidate + "::";
+        auto has_prefix = [&](const auto& table) {
+            for (const auto& entry : table) {
+                if (entry.first.compare(0, prefix.size(), prefix) == 0) return true;
+            }
+            return false;
+        };
+        if (has_prefix(functions_) || has_prefix(globals_) ||
+            has_prefix(enum_constants_) || has_prefix(structs_) ||
+            has_prefix(enums_) || has_prefix(type_decls_) ||
+            has_prefix(classes_)) {
+            return true;
+        }
+        for (const auto& entry : namespace_scopes_) {
+            if (entry.first == candidate ||
+                entry.first.compare(0, prefix.size(), prefix) == 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // A visible alias/using binding (or a type alias) shadows outer names.
+    {
+        TypeBinding type_binding;
+        if (lookup_type_binding(target, type_binding)) {
+            return classify_type_binding(type_binding, out);
+        }
+        if (const NameBinding* binding = find_name_binding_ptr(target)) {
+            return classify_name_binding(*binding, out);
+        }
+    }
+
+    const std::vector<std::string> prefixes = prefixes_of(declared_namespace);
+    const std::size_t separator = target.rfind("::");
+    if (separator != std::string::npos) {
+        const std::string owner = target.substr(0, separator);
+        const std::string member = target.substr(separator + 2);
+        // A namespace-scope alias/using member named with a qualifier.
+        for (const std::string& prefix : prefixes) {
+            const std::string owner_candidate =
+                prefix.empty() ? owner : prefix + "::" + owner;
+            auto scope = namespace_scopes_.find(owner_candidate);
+            if (scope == namespace_scopes_.end()) continue;
+            auto type_found = scope->second.types.find(member);
+            if (type_found != scope->second.types.end()) {
+                return classify_type_binding(type_found->second, out);
+            }
+            auto name_found = scope->second.names.find(member);
+            if (name_found != scope->second.names.end()) {
+                return classify_name_binding(name_found->second, out);
+            }
+        }
+        // A class-qualified member target.
+        bool class_found = false;
+        for (const std::string& prefix : prefixes) {
+            const std::string owner_candidate =
+                prefix.empty() ? owner : prefix + "::" + owner;
+            auto class_it = classes_.find(owner_candidate);
+            if (class_it == classes_.end()) continue;
+            class_found = true;
+            const ClassInfo& info = class_it->second;
+            if (member == info.decl->short_name || !member.empty() &&
+                member.front() == '~') {
+                out.kind = TargetInfo::Kind::Special;
+                return true;
+            }
+            if (member == "operator" ||
+                member.compare(0, 8, "operator") == 0) {
+                out.kind = TargetInfo::Kind::Special;
+                return true;
+            }
+            if (const auto* methods = find_class_methods(info, member)) {
+                out.kind = TargetInfo::Kind::Method;
+                out.methods = *methods;
+                out.owner_class = owner_candidate;
+                out.target_name = owner_candidate + "::" + member;
+                if (!out.methods.empty() && out.methods.front().decl &&
+                    (out.methods.front().decl->is_operator ||
+                     out.methods.front().decl->is_constructor ||
+                     out.methods.front().decl->is_destructor)) {
+                    out.kind = TargetInfo::Kind::Special;
+                }
+                return true;
+            }
+            if (const Field* field = find_class_field(info, member)) {
+                out.kind = TargetInfo::Kind::Field;
+                out.field = *field;
+                out.owner_class = owner_candidate;
+                out.target_name = owner_candidate + "::" + member;
+                return true;
+            }
+            break;
+        }
+        if (class_found) return false;
+    }
+
+    // Unqualified target inside a class: own method/field, constructor name.
+    if (separator == std::string::npos) {
+        const std::string active_class = active_class_scope();
+        if (!active_class.empty()) {
+            auto class_it = classes_.find(active_class);
+            if (class_it != classes_.end()) {
+                const ClassInfo& info = class_it->second;
+                if (target == info.decl->short_name) {
+                    // The injected class name denotes the type itself; a
+                    // constructor is only reachable through the qualified
+                    // `C::C` spelling and is rejected there.
+                    out.kind = TargetInfo::Kind::Type;
+                    out.type_target = active_class;
+                    return true;
+                }
+                if (target == "operator" ||
+                    target.compare(0, 8, "operator") == 0) {
+                    out.kind = TargetInfo::Kind::Special;
+                    return true;
+                }
+                if (const auto* methods = find_class_methods(info, target)) {
+                    out.kind = TargetInfo::Kind::Method;
+                    out.methods = *methods;
+                    out.owner_class = active_class;
+                    out.target_name = active_class + "::" + target;
+                    if (!out.methods.empty() && out.methods.front().decl &&
+                        (out.methods.front().decl->is_operator ||
+                         out.methods.front().decl->is_constructor ||
+                         out.methods.front().decl->is_destructor)) {
+                        out.kind = TargetInfo::Kind::Special;
+                    }
+                    return true;
+                }
+                if (const Field* field = find_class_field(info, target)) {
+                    out.kind = TargetInfo::Kind::Field;
+                    out.field = *field;
+                    out.owner_class = active_class;
+                    out.target_name = active_class + "::" + target;
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Ordinary qualified-name lookup relative to the declaration namespace.
+    for (const std::string& prefix : prefixes) {
+        const std::string candidate =
+            prefix.empty() ? target : prefix + "::" + target;
+        if (find_direct_type(candidate)) {
+            out.kind = TargetInfo::Kind::Type;
+            out.type_target = candidate;
+            return true;
+        }
+        if (const auto* functions = find_direct_functions(candidate)) {
+            out.kind = TargetInfo::Kind::Function;
+            out.target_name = candidate;
+            out.functions = *functions;
+            return true;
+        }
+        if (globals_.count(candidate)) {
+            out.kind = TargetInfo::Kind::Symbol;
+            out.target_name = candidate;
+            return true;
+        }
+        if (enum_constants_.count(candidate)) {
+            out.kind = TargetInfo::Kind::EnumConstant;
+            out.target_name = candidate;
+            return true;
+        }
+        if (namespace_exists(candidate)) {
+            out.kind = TargetInfo::Kind::Namespace;
+            out.target_name = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+void Checker::check_using_decl(const UsingDeclPtr& decl, LookupScope& scope,
+                               const std::string& local_name) {
+    if (!decl) return;
+    if (decl->is_alias_form) {
+        // Validate the alias target at the declaration point (no forward
+        // promotion); the parsed type expression is re-resolved at each use so
+        // incomplete targets may complete later.
+        resolve_type(decl->target_type, false);
+        TypeBinding binding;
+        binding.target_type = decl->target_type;
+        scope.types[local_name] = std::move(binding);
+        return;
+    }
+    TargetInfo info;
+    if (!resolve_alias_target(decl->target_name, decl->namespace_prefix, info) ||
+        info.kind == TargetInfo::Kind::None) {
+        error("E_SEMA_USING_TARGET", decl->location,
+              "using target '" + decl->target_name + "' was not found");
+        return;
+    }
+    switch (info.kind) {
+    case TargetInfo::Kind::Type: {
+        TypeBinding binding;
+        binding.target_type = info.alias_type;
+        binding.target_name = info.type_target;
+        scope.types[local_name] = std::move(binding);
+        return;
+    }
+    case TargetInfo::Kind::Namespace: {
+        if (decl->target_name == local_name) {
+            // `using A;` is a namespace import: names of A become visible
+            // unqualified in this scope.
+            scope.namespace_imports.push_back(info.target_name);
+        } else {
+            NameBinding binding;
+            binding.kind = NameBinding::Kind::NamespaceImport;
+            binding.target = info.target_name;
+            binding.declared_namespace = decl->namespace_prefix;
+            add_name_binding(scope, local_name, std::move(binding));
+        }
+        return;
+    }
+    case TargetInfo::Kind::EnumConstant:
+        error("E_SEMA_USING_ENUM_MEMBER", decl->location,
+              "using cannot introduce the enum member '" + decl->target_name +
+                  "'; use 'Enum::member'");
+        return;
+    case TargetInfo::Kind::Special:
+        error("E_SEMA_USING_TARGET", decl->location,
+              "using cannot target a constructor, destructor or operator");
+        return;
+    case TargetInfo::Kind::Symbol:
+    case TargetInfo::Kind::Function: {
+        NameBinding binding;
+        binding.kind = info.kind == TargetInfo::Kind::Function
+                           ? NameBinding::Kind::FunctionSet
+                           : NameBinding::Kind::Symbol;
+        binding.target = info.target_name;
+        binding.declared_namespace = decl->namespace_prefix;
+        add_name_binding(scope, local_name, std::move(binding));
+        return;
+    }
+    case TargetInfo::Kind::SingletonFunction: {
+        NameBinding binding;
+        binding.kind = NameBinding::Kind::SingletonFunction;
+        binding.target = info.target_name;
+        binding.functions = info.functions;
+        binding.declared_namespace = decl->namespace_prefix;
+        add_name_binding(scope, local_name, std::move(binding));
+        return;
+    }
+    case TargetInfo::Kind::Method:
+    case TargetInfo::Kind::SingletonMethod: {
+        NameBinding binding;
+        binding.kind = info.kind == TargetInfo::Kind::Method
+                           ? NameBinding::Kind::MethodSet
+                           : NameBinding::Kind::SingletonMethod;
+        binding.target = info.target_name;
+        binding.owner_class = info.owner_class;
+        binding.methods = info.methods;
+        binding.declared_namespace = decl->namespace_prefix;
+        add_name_binding(scope, local_name, std::move(binding));
+        return;
+    }
+    case TargetInfo::Kind::Field: {
+        NameBinding binding;
+        binding.kind = NameBinding::Kind::Field;
+        binding.target = info.target_name;
+        binding.owner_class = info.owner_class;
+        binding.field = info.field;
+        binding.declared_namespace = decl->namespace_prefix;
+        add_name_binding(scope, local_name, std::move(binding));
+        return;
+    }
+    case TargetInfo::Kind::None:
+        break;
+    }
+}
+
+void Checker::check_alias_decl(const AliasDeclPtr& decl, LookupScope& scope,
+                               const std::string& local_name) {
+    if (!decl) return;
+    if (scope.alias_names.count(local_name)) {
+        error("E_SEMA_ALIAS_REDEFINITION", decl->location,
+              "alias name '" + local_name +
+                  "' is already declared in this scope; an alias name cannot "
+                  "be overloaded or declared twice");
+        return;
+    }
+    // Mark the name before resolving the target so a second declaration is
+    // still a duplicate even when this one's target is invalid.
+    scope.alias_names.insert(local_name);
+    TargetInfo info;
+    if (!resolve_alias_target(decl->target, decl->namespace_prefix, info) ||
+        info.kind == TargetInfo::Kind::None) {
+        error("E_SEMA_ALIAS_TARGET", decl->location,
+              "alias target '" + decl->target + "' was not found");
+        return;
+    }
+    if (info.kind == TargetInfo::Kind::Special) {
+        error("E_SEMA_ALIAS_CTOR_DTOR_OPERATOR", decl->location,
+              "alias cannot target a constructor, destructor or operator");
+        return;
+    }
+    if (decl->has_signature) {
+        if (info.kind != TargetInfo::Kind::Function &&
+            info.kind != TargetInfo::Kind::SingletonFunction &&
+            info.kind != TargetInfo::Kind::Method &&
+            info.kind != TargetInfo::Kind::SingletonMethod) {
+            error("E_SEMA_ALIAS_SIGNATURE", decl->location,
+                  "an alias signature is only allowed for a function or method "
+                  "overload set; '" + decl->target +
+                      "' is not an overloadable target");
+            return;
+        }
+        std::vector<TypePtr> params;
+        resolve_signature_params(decl->signature, &params, decl->location);
+        if (info.kind == TargetInfo::Kind::Function ||
+            info.kind == TargetInfo::Kind::SingletonFunction) {
+            if (decl->signature.is_const) {
+                error("E_SEMA_ALIAS_NO_MATCH", decl->location,
+                      "no overload of '" + decl->target +
+                          "' matches the alias signature (a free function has "
+                          "no const receiver)");
+                return;
+            }
+            std::vector<FunctionInfo> matches;
+            for (const FunctionInfo& function : info.functions) {
+                if (same_signature_list(function.param_types, params)) {
+                    matches.push_back(function);
+                }
+            }
+            if (matches.empty()) {
+                error("E_SEMA_ALIAS_NO_MATCH", decl->location,
+                      "no overload of '" + decl->target +
+                          "' matches the alias signature");
+                return;
+            }
+            if (matches.size() > 1) {
+                error("E_SEMA_ALIAS_AMBIGUOUS", decl->location,
+                      "the alias signature matches more than one overload of '" +
+                          decl->target + "'");
+                return;
+            }
+            NameBinding binding;
+            binding.kind = NameBinding::Kind::SingletonFunction;
+            binding.functions = std::move(matches);
+            binding.target = binding.functions.front().decl
+                                 ? binding.functions.front().decl->name
+                                 : decl->target;
+            binding.from_alias = true;
+            binding.declared_namespace = decl->namespace_prefix;
+            add_name_binding(scope, local_name, std::move(binding));
+            return;
+        }
+        std::vector<MethodInfo> matches;
+        for (const MethodInfo& method : info.methods) {
+            if (method.is_const != decl->signature.is_const) continue;
+            if (same_signature_list(method.param_types, params)) {
+                matches.push_back(method);
+            }
+        }
+        if (matches.empty()) {
+            error("E_SEMA_ALIAS_NO_MATCH", decl->location,
+                  "no overload of '" + decl->target +
+                      "' matches the alias signature");
+            return;
+        }
+        if (matches.size() > 1) {
+            error("E_SEMA_ALIAS_AMBIGUOUS", decl->location,
+                  "the alias signature matches more than one method overload of '" +
+                      decl->target + "'");
+            return;
+        }
+        NameBinding binding;
+        binding.kind = NameBinding::Kind::SingletonMethod;
+        binding.methods = std::move(matches);
+        binding.owner_class = info.owner_class;
+        binding.target = info.target_name;
+        binding.from_alias = true;
+        binding.declared_namespace = decl->namespace_prefix;
+        add_name_binding(scope, local_name, std::move(binding));
+        return;
+    }
+
+    NameBinding binding;
+    binding.from_alias = true;
+    binding.declared_namespace = decl->namespace_prefix;
+    binding.target = info.target_name;
+    switch (info.kind) {
+    case TargetInfo::Kind::Type: {
+        TypeBinding type_binding;
+        type_binding.target_type = info.alias_type;
+        type_binding.target_name = info.type_target;
+        scope.types[local_name] = std::move(type_binding);
+        return;
+    }
+    case TargetInfo::Kind::Namespace:
+        binding.kind = NameBinding::Kind::NamespaceImport;
+        break;
+    case TargetInfo::Kind::EnumConstant:
+    case TargetInfo::Kind::Symbol:
+        binding.kind = NameBinding::Kind::Symbol;
+        break;
+    case TargetInfo::Kind::Function:
+        binding.kind = NameBinding::Kind::FunctionSet;
+        break;
+    case TargetInfo::Kind::SingletonFunction:
+        binding.kind = NameBinding::Kind::SingletonFunction;
+        binding.functions = info.functions;
+        break;
+    case TargetInfo::Kind::Method:
+        binding.kind = NameBinding::Kind::MethodSet;
+        binding.owner_class = info.owner_class;
+        binding.methods = info.methods;
+        break;
+    case TargetInfo::Kind::SingletonMethod:
+        binding.kind = NameBinding::Kind::SingletonMethod;
+        binding.owner_class = info.owner_class;
+        binding.methods = info.methods;
+        break;
+    case TargetInfo::Kind::Field:
+        binding.kind = NameBinding::Kind::Field;
+        binding.owner_class = info.owner_class;
+        binding.field = info.field;
+        break;
+    case TargetInfo::Kind::Special:
+    case TargetInfo::Kind::None:
+        return;
+    }
+    add_name_binding(scope, local_name, std::move(binding));
+}
+
+void Checker::process_class_declaration_scope(ClassInfo& info, bool type_pass) {
+    if (!info.decl) return;
+    const auto& usings = info.decl->usings;
+    const auto& aliases = info.decl->aliases;
+    auto before = [](const SourceLocation& a, const SourceLocation& b) {
+        if (a.line != b.line) return a.line < b.line;
+        return a.column < b.column;
+    };
+    std::size_t using_index = 0;
+    std::size_t alias_index = 0;
+    while (using_index < usings.size() || alias_index < aliases.size()) {
+        const bool take_using =
+            alias_index >= aliases.size() ||
+            (using_index < usings.size() &&
+             !before(aliases[alias_index]->location,
+                     usings[using_index]->location));
+        if (take_using) {
+            const UsingDeclPtr& decl = usings[using_index++];
+            if (!decl || decl->checked) continue;
+            bool process = !type_pass;
+            if (type_pass) {
+                if (decl->is_alias_form) {
+                    process = true;
+                } else {
+                    TargetInfo target_info;
+                    if (resolve_alias_target(decl->target_name,
+                                             decl->namespace_prefix,
+                                             target_info) &&
+                        (target_info.kind == TargetInfo::Kind::Type ||
+                         target_info.kind == TargetInfo::Kind::Namespace)) {
+                        process = true;
+                    }
+                }
+            }
+            if (!process) continue;
+            check_using_decl(decl, info.scope, last_component(decl->name));
+            decl->checked = true;
+        } else {
+            const AliasDeclPtr& decl = aliases[alias_index++];
+            if (!decl || decl->checked) continue;
+            bool process = !type_pass;
+            if (type_pass && !decl->has_signature) {
+                TargetInfo target_info;
+                if (resolve_alias_target(decl->target, decl->namespace_prefix,
+                                         target_info) &&
+                    (target_info.kind == TargetInfo::Kind::Type ||
+                     target_info.kind == TargetInfo::Kind::Namespace)) {
+                    process = true;
+                }
+            }
+            if (!process) continue;
+            check_alias_decl(decl, info.scope, last_component(decl->name));
+            decl->checked = true;
+        }
+    }
+}
+
 const Field* Checker::find_class_field(const ClassInfo& info,
                                        const std::string& name) const {
     const std::vector<Field>& fields =
         info.decl->all_fields.empty() ? info.decl->fields : info.decl->all_fields;
     for (const Field& field : fields) {
         if (field.name == name) return &field;
+    }
+    // RC-DEC-08: a class-scope field alias, or a using/alias that targets this
+    // class's field, is a transparent member name. A field alias targeting a
+    // base-class field is inherited like the field itself.
+    auto owner_ok = [&](const std::string& owner) {
+        return owner == info.decl->name ||
+               class_derives_from(info.decl->name, owner);
+    };
+    auto own = info.scope.names.find(name);
+    if (own != info.scope.names.end() &&
+        own->second.kind == NameBinding::Kind::Field &&
+        owner_ok(own->second.owner_class)) {
+        return &own->second.field;
+    }
+    const NameBinding* binding = find_name_binding_ptr(name);
+    if (binding && binding->kind == NameBinding::Kind::Field &&
+        owner_ok(binding->owner_class)) {
+        return &binding->field;
     }
     return nullptr;
 }
@@ -749,8 +1688,29 @@ const Field* Checker::find_own_class_field(const ClassInfo& info,
 const std::vector<Checker::MethodInfo>* Checker::find_class_methods(
     const ClassInfo& info, const std::string& name) const {
     auto it = info.methods.find(name);
-    if (it == info.methods.end() || it->second.empty()) return nullptr;
-    return &it->second;
+    if (it != info.methods.end() && !it->second.empty()) return &it->second;
+    // RC-DEC-08: class-scope method aliases (or a using/alias targeting this
+    // class's method) resolve to the target overload set. A base-class method
+    // alias is inherited by derived receivers.
+    auto owner_ok = [&](const std::string& owner) {
+        return owner == info.decl->name ||
+               class_derives_from(info.decl->name, owner);
+    };
+    auto own = info.scope.names.find(name);
+    if (own != info.scope.names.end() &&
+        (own->second.kind == NameBinding::Kind::MethodSet ||
+         own->second.kind == NameBinding::Kind::SingletonMethod) &&
+        owner_ok(own->second.owner_class)) {
+        return &own->second.methods;
+    }
+    const NameBinding* binding = find_name_binding_ptr(name);
+    if (binding &&
+        (binding->kind == NameBinding::Kind::MethodSet ||
+         binding->kind == NameBinding::Kind::SingletonMethod) &&
+        owner_ok(binding->owner_class)) {
+        return &binding->methods;
+    }
+    return nullptr;
 }
 
 bool Checker::class_has_method_named(const ClassInfo& info, const std::string& name) const {
@@ -3654,6 +4614,8 @@ void Checker::check_class_copy_stmt(const StmtPtr& stmt,
     case StmtKind::Break:
     case StmtKind::Continue:
     case StmtKind::Empty:
+    case StmtKind::Using:
+    case StmtKind::Alias:
         break;
     }
 }
@@ -3775,6 +4737,7 @@ void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info
     current_class_ = info.decl->name;
     current_method_is_const_ = decl->is_const_method;
     scopes_.clear();
+    block_scopes_.clear();
     push_scope();
     for (const Param& param : decl->params) {
         TypePtr target = strip_reference(param.type);
@@ -4145,6 +5108,7 @@ void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info
 
     pop_scope();
     scopes_.clear();
+    block_scopes_.clear();
     current_return_type_.reset();
     current_class_ = saved_class;
     current_method_is_const_ = saved_const;
@@ -4230,6 +5194,29 @@ void Checker::check_class(ClassDeclPtr decl) {
         }
         base_info = base_ptr;
     }
+
+    // RC-DEC-08: class-scope using/alias declarations are visible while the
+    // fields and member signatures are checked. Set up the class scope for
+    // the remainder of this call (restored on every exit path by the guard).
+    struct ClassScopeGuard {
+        std::string* namespace_slot;
+        std::string* class_slot;
+        std::string saved_namespace;
+        std::string saved_class;
+        ~ClassScopeGuard() {
+            *namespace_slot = saved_namespace;
+            *class_slot = saved_class;
+        }
+    } class_scope_guard{&current_namespace_, &class_scope_name_,
+                        current_namespace_, class_scope_name_};
+    {
+        const std::size_t namespace_separator = name.rfind("::");
+        current_namespace_ = namespace_separator == std::string::npos
+                                 ? ""
+                                 : name.substr(0, namespace_separator);
+    }
+    class_scope_name_ = name;
+    process_class_declaration_scope(info, true);
 
     // Fields and layout: base fields come first, then fields declared here.
     std::unordered_set<std::string> field_names;
@@ -4752,6 +5739,10 @@ void Checker::check_class(ClassDeclPtr decl) {
     }
     info.methods = std::move(merged);
     info.own_methods = std::move(own_methods);
+
+    // RC-DEC-08: the visible method set is now built; finish the class-scope
+    // using/alias declarations (method/field/function bindings).
+    process_class_declaration_scope(info, false);
 
     bool has_pure = false;
     for (const auto& entry : info.methods) {
@@ -5568,44 +6559,175 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
         return out;
     }
     if (type->kind == TypeKind::Named) {
-        auto struct_it = structs_.find(type->name);
-        if (struct_it != structs_.end()) {
-            TypePtr result = resolve_struct(struct_it->second, require_complete);
-            result->is_const = type->is_const;
-            return result;
-        }
-        auto enum_it = enums_.find(type->name);
-        if (enum_it != enums_.end()) {
-            TypePtr result = resolve_enum(enum_it->second.decl, require_complete);
-            result->is_const = type->is_const;
-            return result;
-        }
-        auto nominal_it = type_decls_.find(type->name);
-        if (nominal_it != type_decls_.end()) {
-            if (require_complete && !nominal_it->second->complete) {
-                error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
-                      "type '" + type->name + "' is incomplete");
+        // RC-DEC-08: transparent `using`/`alias` type names and using-namespace
+        // type imports redirect to the target type. The lookup is scope
+        // ordered: block bindings, class bindings, then each enclosing
+        // namespace's bindings -> imports -> direct members.
+        // A namespace alias used as a type qualifier (`B::T` where B aliases a
+        // namespace) resolves the qualified type under the alias target.
+        {
+            const std::size_t separator = type->name.find("::");
+            if (separator != std::string::npos) {
+                const std::string first = type->name.substr(0, separator);
+                NameBinding binding;
+                if (lookup_name_binding(first, binding) &&
+                    binding.kind == NameBinding::Kind::NamespaceImport) {
+                    if (type_alias_depth_ > 64) {
+                        error("E_SEMA_ALIAS_TYPE_CYCLE", SourceLocation{},
+                              "namespace alias chain is cyclic or too deep");
+                        return makeScalar(TypeKind::Int);
+                    }
+                    TypePtr target = makeNamedType(
+                        binding.target + "::" + type->name.substr(separator + 2));
+                    target->is_const = type->is_const;
+                    ++type_alias_depth_;
+                    TypePtr result = resolve_type(target, require_complete);
+                    --type_alias_depth_;
+                    return result;
+                }
+                // A namespace-scope type alias reached through the parser's
+                // qualified spelling (e.g. an unqualified use inside `A`
+                // resolves to `A::N`). A using alias is a current-scope name,
+                // so it is only reachable from its own namespace or a nested
+                // one; `A::N` from an unrelated namespace stays invalid.
+                const std::size_t last = type->name.rfind("::");
+                const std::string namespace_part = type->name.substr(0, last);
+                const std::string local = type->name.substr(last + 2);
+                auto scope = namespace_scopes_.find(namespace_part);
+                const bool namespace_visible =
+                    namespace_part.empty() || current_namespace_ == namespace_part ||
+                    (current_namespace_.size() > namespace_part.size() &&
+                     current_namespace_.compare(0, namespace_part.size(),
+                                                namespace_part) == 0 &&
+                     current_namespace_.compare(namespace_part.size(), 2, "::") == 0);
+                if (scope != namespace_scopes_.end() && namespace_visible) {
+                    auto binding = scope->second.types.find(local);
+                    if (binding != scope->second.types.end()) {
+                        return resolve_type_binding(binding->second,
+                                                    require_complete, type->is_const,
+                                                    SourceLocation{});
+                    }
+                }
             }
-            TypePtr result = makeNominalType(type->name, nominal_it->second->underlying,
-                                             nominal_it->second->complete);
-            result->is_const = type->is_const;
-            return result;
         }
-        auto class_it = classes_.find(type->name);
-        if (class_it != classes_.end()) {
-            // A class's own member signatures may use the class by value
-            // (operator+, C f(C), ...) while its body is still being checked.
-            // The class is incomplete only to unrelated code; inside its own
-            // check_class pass it is usable in signatures.
-            if (require_complete && !class_it->second.decl->complete &&
-                !class_it->second.checking) {
-                error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
-                      "class '" + type->name + "' is incomplete");
+        auto with_const = [&](TypePtr result) {
+            if (!result) return result;
+            if (type->is_const) {
+                result = std::make_shared<Type>(*result);
+                result->is_const = true;
             }
-            TypePtr result = makeClassType(type->name);
-            result->is_const = type->is_const;
-            result->is_complete = class_it->second.decl->complete;
             return result;
+        };
+        auto resolve_direct_named = [&](const std::string& candidate,
+                                        TypePtr* out) -> bool {
+            auto struct_it = structs_.find(candidate);
+            if (struct_it != structs_.end()) {
+                *out = resolve_struct(struct_it->second, require_complete);
+                return true;
+            }
+            auto enum_it = enums_.find(candidate);
+            if (enum_it != enums_.end()) {
+                *out = resolve_enum(enum_it->second.decl, require_complete);
+                return true;
+            }
+            auto nominal_it = type_decls_.find(candidate);
+            if (nominal_it != type_decls_.end()) {
+                if (require_complete && !nominal_it->second->complete) {
+                    error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
+                          "type '" + candidate + "' is incomplete");
+                }
+                *out = makeNominalType(candidate, nominal_it->second->underlying,
+                                       nominal_it->second->complete);
+                return true;
+            }
+            auto class_it = classes_.find(candidate);
+            if (class_it != classes_.end()) {
+                // A class's own member signatures may use the class by value
+                // (operator+, C f(C), ...) while its body is still being
+                // checked. The class is incomplete only to unrelated code;
+                // inside its own check_class pass it is usable in signatures.
+                if (require_complete && !class_it->second.decl->complete &&
+                    !class_it->second.checking) {
+                    error("E_SEMA_INCOMPLETE_TYPE", SourceLocation{},
+                          "class '" + candidate + "' is incomplete");
+                }
+                TypePtr result = makeClassType(candidate);
+                result->is_complete = class_it->second.decl->complete;
+                *out = result;
+                return true;
+            }
+            return false;
+        };
+        auto resolve_imported_type = [&](const std::string& import_target,
+                                         TypePtr* out) -> bool {
+            auto scope = namespace_scopes_.find(import_target);
+            if (scope != namespace_scopes_.end()) {
+                auto binding = scope->second.types.find(type->name);
+                if (binding != scope->second.types.end()) {
+                    *out = resolve_type_binding(binding->second, require_complete,
+                                                type->is_const, SourceLocation{});
+                    return true;
+                }
+            }
+            const std::string candidate =
+                type->name.empty() ? import_target
+                                   : import_target + "::" + type->name;
+            if (find_direct_type(candidate)) {
+                return resolve_direct_named(candidate, out);
+            }
+            return false;
+        };
+
+        for (auto it = block_scopes_.rbegin(); it != block_scopes_.rend(); ++it) {
+            auto binding = it->types.find(type->name);
+            if (binding != it->types.end()) {
+                return resolve_type_binding(binding->second, require_complete,
+                                            type->is_const, SourceLocation{});
+            }
+            for (const std::string& import_target : it->namespace_imports) {
+                TypePtr imported;
+                if (resolve_imported_type(import_target, &imported)) {
+                    return with_const(imported);
+                }
+            }
+        }
+        if (const LookupScope* scope = active_class_scope_tables()) {
+            auto binding = scope->types.find(type->name);
+            if (binding != scope->types.end()) {
+                return resolve_type_binding(binding->second, require_complete,
+                                            type->is_const, SourceLocation{});
+            }
+            for (const std::string& import_target : scope->namespace_imports) {
+                TypePtr imported;
+                if (resolve_imported_type(import_target, &imported)) {
+                    return with_const(imported);
+                }
+            }
+        }
+        for (const std::string& prefix : namespace_prefixes()) {
+            auto scope = namespace_scopes_.find(prefix);
+            if (scope != namespace_scopes_.end()) {
+                auto binding = scope->second.types.find(type->name);
+                if (binding != scope->second.types.end()) {
+                    return resolve_type_binding(binding->second, require_complete,
+                                                type->is_const, SourceLocation{});
+                }
+                for (const std::string& import_target :
+                     scope->second.namespace_imports) {
+                    TypePtr imported;
+                    if (resolve_imported_type(import_target, &imported)) {
+                        return with_const(imported);
+                    }
+                }
+            }
+            const std::string candidate =
+                prefix.empty() ? type->name : prefix + "::" + type->name;
+            if (find_direct_type(candidate)) {
+                TypePtr result;
+                if (resolve_direct_named(candidate, &result)) {
+                    return with_const(result);
+                }
+            }
         }
         error("E_SEMA_UNKNOWN_TYPE", SourceLocation{},
               "unknown type '" + type->name + "'");
@@ -5776,6 +6898,7 @@ int64_t Checker::align_of(TypePtr type) {
 
 void Checker::check_function_body(FunctionDeclPtr decl) {
     scopes_.clear();
+    block_scopes_.clear();
     push_scope();
     for (const Param& param : decl->params) {
         TypePtr target = strip_reference(param.type);
@@ -5799,6 +6922,7 @@ void Checker::check_function_body(FunctionDeclPtr decl) {
 
     pop_scope();
     scopes_.clear();
+    block_scopes_.clear();
     current_return_type_.reset();
     current_class_ = saved_class;
     current_method_is_const_ = saved_const;
@@ -6066,6 +7190,24 @@ void Checker::check_stmt(const StmtPtr& stmt) {
     }
     case StmtKind::Empty:
         break;
+    case StmtKind::Using: {
+        if (!stmt->using_decl) break;
+        if (block_scopes_.empty()) block_scopes_.emplace_back();
+        LookupScope& scope = block_scopes_.back();
+        const std::string local = last_component(stmt->using_decl->name);
+        check_using_decl(stmt->using_decl, scope, local);
+        stmt->using_decl->checked = true;
+        break;
+    }
+    case StmtKind::Alias: {
+        if (!stmt->alias_decl) break;
+        if (block_scopes_.empty()) block_scopes_.emplace_back();
+        LookupScope& scope = block_scopes_.back();
+        const std::string local = last_component(stmt->alias_decl->name);
+        check_alias_decl(stmt->alias_decl, scope, local);
+        stmt->alias_decl->checked = true;
+        break;
+    }
     }
 }
 
@@ -6887,30 +8029,35 @@ TypePtr Checker::check_expr(const ExprPtr& expr, TypePtr target) {
                 }
             }
         }
-        std::vector<std::string> candidates;
-        for (const std::string& prefix : namespace_prefixes()) {
-            candidates.push_back(prefix.empty() ? expr->name : prefix + "::" + expr->name);
-        }
-        for (const std::string& candidate : candidates) {
-            auto global = globals_.find(candidate);
-            if (global != globals_.end()) {
-                expr->resolved_name = candidate;
-                expr->type = strip_reference(global->second->type);
-                return expr->type;
+        for (const NameCandidate& candidate : name_candidates(expr->name)) {
+            const bool singleton_function =
+                candidate.binding &&
+                candidate.binding->kind == NameBinding::Kind::SingletonFunction;
+            const std::vector<FunctionInfo>* function_list = nullptr;
+            if (singleton_function) {
+                function_list = &candidate.binding->functions;
+            } else {
+                auto global = globals_.find(candidate.name);
+                if (global != globals_.end()) {
+                    expr->resolved_name = candidate.name;
+                    expr->type = strip_reference(global->second->type);
+                    return expr->type;
+                }
+                int64_t value = 0;
+                TypePtr enum_type = enum_constant_type(candidate.name, &value);
+                if (enum_type) {
+                    expr->resolved_name = candidate.name;
+                    expr->type = enum_type;
+                    return expr->type;
+                }
+                function_list = find_direct_functions(candidate.name);
             }
-            int64_t value = 0;
-            TypePtr enum_type = enum_constant_type(candidate, &value);
-            if (enum_type) {
-                expr->resolved_name = candidate;
-                expr->type = enum_type;
-                return expr->type;
-            }
-            auto function_it = functions_.find(candidate);
-            if (function_it != functions_.end()) {
+            if (function_list && !function_list->empty()) {
                 TypePtr function_target = target_function_type(target);
                 const FunctionInfo* chosen = select_function(
-                    candidate, function_it->second, function_target, expr->location);
-                expr->resolved_name = candidate;
+                    candidate.name, *function_list, function_target,
+                    expr->location);
+                expr->resolved_name = candidate.name;
                 expr->function_ref = true;
                 if (!chosen) {
                     expr->type = makeScalar(TypeKind::Int);
@@ -6918,6 +8065,18 @@ TypePtr Checker::check_expr(const ExprPtr& expr, TypePtr target) {
                 }
                 expr->callee = chosen->decl;
                 expr->type = function_type_of(*chosen);
+                return expr->type;
+            }
+            if (candidate.terminal) break;
+        }
+        // RC-DEC-08: an enum type reached through a using/alias type name
+        // still reaches that enum's members (`E::Red`).
+        if (expr->name.find("::") != std::string::npos) {
+            TypePtr enum_type;
+            std::string resolved;
+            if (enum_constant_through_type(expr->name, &enum_type, &resolved)) {
+                expr->resolved_name = resolved;
+                expr->type = enum_type;
                 return expr->type;
             }
         }
@@ -7242,10 +8401,29 @@ std::string Checker::resolve_enum_name(const std::string& name) const {
 
 const std::vector<Checker::FunctionInfo>* Checker::find_functions(
     const std::string& name) const {
-    for (const std::string& prefix : namespace_prefixes()) {
-        const std::string candidate = prefix.empty() ? name : prefix + "::" + name;
-        auto it = functions_.find(candidate);
-        if (it != functions_.end()) return &it->second;
+    for (const NameCandidate& candidate : name_candidates(name)) {
+        if (candidate.binding) {
+            switch (candidate.binding->kind) {
+            case NameBinding::Kind::SingletonFunction:
+                if (!candidate.binding->functions.empty()) {
+                    return &candidate.binding->functions;
+                }
+                return nullptr;
+            case NameBinding::Kind::FunctionSet:
+                return find_direct_functions(candidate.name);
+            case NameBinding::Kind::Symbol:
+            case NameBinding::Kind::NamespaceImport:
+            case NameBinding::Kind::MethodSet:
+            case NameBinding::Kind::SingletonMethod:
+            case NameBinding::Kind::Field:
+                return nullptr;
+            }
+            return nullptr;
+        }
+        if (const auto* list = find_direct_functions(candidate.name)) {
+            return list;
+        }
+        if (candidate.terminal) return nullptr;
     }
     return nullptr;
 }
@@ -7496,13 +8674,13 @@ TypePtr Checker::check_call(const ExprPtr& expr) {
             LocalInfo local;
             bool resolvable_value = lookup_local(lhs_name, local);
             if (!resolvable_value) {
-                for (const std::string& prefix : namespace_prefixes()) {
-                    const std::string candidate =
-                        prefix.empty() ? lhs_name : prefix + "::" + lhs_name;
-                    if (globals_.count(candidate) || enum_constants_.count(candidate)) {
+                for (const NameCandidate& candidate : name_candidates(lhs_name)) {
+                    if (globals_.count(candidate.name) ||
+                        enum_constants_.count(candidate.name)) {
                         resolvable_value = true;
                         break;
                     }
+                    if (candidate.terminal) break;
                 }
             }
             if (!resolvable_value) {
@@ -8077,6 +9255,10 @@ TypePtr Checker::check_member(const ExprPtr& expr) {
                       "field '" + expr->name + "' of class '" + object_type->name +
                           "' is not accessible here");
             }
+            // RC-DEC-08: a field alias is transparent. Rewrite the member
+            // name to the target field so every downstream path (interpreter,
+            // RCIF lowering, D37) sees the real member name and layout slot.
+            expr->name = field->name;
             if (field->type && field->type->kind == TypeKind::Reference) {
                 return field->type->element ? field->type->element : field->type;
             }
@@ -10176,10 +11358,12 @@ bool Checker::declare_local(const std::string& name, TypePtr type, bool is_const
 
 void Checker::push_scope() {
     scopes_.emplace_back();
+    block_scopes_.emplace_back();
 }
 
 void Checker::pop_scope() {
     if (!scopes_.empty()) scopes_.pop_back();
+    if (!block_scopes_.empty()) block_scopes_.pop_back();
 }
 
 TypePtr Checker::type_of_named(const std::string&, const SourceLocation&) {

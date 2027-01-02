@@ -1,0 +1,2 @@
+namespace B { int f(int x) { return x; } alias g f; }
+int main() { return B::g(1); }

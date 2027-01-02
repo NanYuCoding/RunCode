@@ -1,0 +1,2 @@
+using nope;
+int main() { return 0; }

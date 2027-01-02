@@ -1,0 +1,13 @@
+using Int int;
+using Arr Int[3];
+using Fn Int(Int);
+using CInt const Int;
+int inc(Int x) { return x + 1; }
+int main() {
+    Arr a = {1, 2, 3};
+    Fn f = inc;
+    CInt c = 4;
+    Int x = 5;
+    Int* p = &x;
+    return a[0] + a[2] + f(2) + c + *p;
+}

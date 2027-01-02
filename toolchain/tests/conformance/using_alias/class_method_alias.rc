@@ -1,0 +1,9 @@
+class C {
+    public {
+        int m(int x) const { return x + 1; }
+        int m(int x) { return x + 2; }
+        alias g m(int) const;
+        int call() { return g(5); }
+    }
+}
+int main() { C c; return c.g(4) + c.call(); }

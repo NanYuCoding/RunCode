@@ -1,0 +1,2 @@
+namespace A { using N int; }
+int main() { N x = 1; return x; }

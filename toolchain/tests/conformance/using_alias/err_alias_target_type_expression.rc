@@ -1,0 +1,2 @@
+alias A int;
+int main() { return 0; }

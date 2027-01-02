@@ -1,0 +1,4 @@
+using MyInt int;
+int f(MyInt x) { return 1; }
+int f(int x) { return 2; }
+int main() { return 0; }

@@ -1,0 +1,9 @@
+class C {
+    public {
+        int x;
+        int m(int a) { return a + 1; }
+    }
+}
+alias F C::x;
+alias M C::m(int);
+int main() { C c; c.F = 3; return c.M(c.F); }

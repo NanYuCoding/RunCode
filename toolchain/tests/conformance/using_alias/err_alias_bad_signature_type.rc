@@ -1,0 +1,3 @@
+struct S { int x; }
+alias X S(int);
+int main() { return 0; }

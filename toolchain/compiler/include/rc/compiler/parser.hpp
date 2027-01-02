@@ -5,6 +5,7 @@
 #include "rc/compiler/lexer.hpp"
 
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -36,6 +37,24 @@ private:
 
     void parse_top_level();
     void parse_namespace();
+    // RC-DEC-08: declaration forms. `qualify_alias` is true at top level and
+    // namespace scope (the alias name becomes a namespace member name) and
+    // false in class and block scopes (plain local/member names).
+    void parse_using(bool qualify_alias);
+    void parse_alias(bool qualify_alias);
+    StmtPtr parse_using_statement();
+    StmtPtr parse_alias_statement();
+    UsingDeclPtr parse_using_decl(bool qualify_alias);
+    AliasDeclPtr parse_alias_decl(bool qualify_alias);
+    // Record the local spelling of a type alias/import so later declarations
+    // parse the name as a type. Namespace-scope names are qualified; block and
+    // class names are plain and shadow through preferred_type_names_.
+    void record_alias_type_name(const std::string& alias_name, bool qualify_alias,
+                                bool prefer_plain, bool class_target);
+    bool target_is_type_name(const std::string& target) const;
+    bool type_expression_is_class(const TypePtr& type) const;
+    void record_namespace_type_imports(const std::string& target_namespace,
+                                       bool prefer_plain);
     void parse_struct();
     void parse_enum();
     void parse_type_decl();
@@ -123,6 +142,9 @@ private:
     // declaration (`C g(int)` still parses as a function).
     std::unordered_set<std::string> class_names_;
     std::vector<std::string> namespace_stack_;
+    // RC-DEC-08: local type-alias spellings whose parser lookup must prefer
+    // the plain spelling over a same-named namespace-qualified type.
+    std::unordered_map<std::string, std::string> preferred_type_names_;
 };
 
 } // namespace rc

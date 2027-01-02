@@ -1,0 +1,2 @@
+alias A nope;
+int main() { return 0; }

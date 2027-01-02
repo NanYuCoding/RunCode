@@ -1,0 +1,9 @@
+class C {
+    public {
+        int x;
+        int m(int a) { return a + x; }
+    }
+}
+using C::x;
+using C::m;
+int main() { C c; c.x = 2; return c.m(3) + c.x; }

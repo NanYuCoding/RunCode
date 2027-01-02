@@ -1,0 +1,7 @@
+class C {
+    public {
+        int x;
+    }
+}
+alias A ~C;
+int main() { return 0; }

@@ -1,0 +1,2 @@
+int f(int x) { return x; }
+int main() { { alias g f; } return g(1); }
