@@ -232,7 +232,7 @@ The evidence counts below are the baseline audit's `P/N` manifest-row counts.
 | `RC-TYP-04` | 18/16 | partial | Function types, function values, function pointers, calls, target selection, and function values as variables/parameters/returns/globals/struct fields are implemented and evidenced (34 rows). Missing C varargs `R(S, ...)`, calling-convention prefixes, and method pointers (classes absent). |
 | `RC-TYP-05` | 1/0 | partial | Basic enum, `Enum::Member`, `enum E;` forward. No underlying integer, base enum, or base-member copy (`out-of-M0`). |
 | `RC-TYP-06` | 4/3 | partial | `type` over scalar, pointer, fixed array, or existing type; forward; nominal-only explicit conversion; function-pointer `type` base. No method-pointer base (`out-of-M0`). |
-| `RC-TYP-07` | 1/0 | partial | struct/enum/type forward declarations and complete definitions. No class, no inheritance (`out-of-M0`). `struct_enum.rc` tests complete struct/enum only, not forwards. |
+| `RC-TYP-07` | 1/0 | partial | struct/enum/type/class forward declarations and complete definitions; class/struct/type/enum lifecycle and incomplete-use rules were added by M1H (inheritance by M1C/M1G). `struct_enum.rc` tests complete struct/enum only, not forwards. |
 | `RC-TYP-08` | 1/2 | partial | Const-drop rejection and `const void` rejection are fixed and evidenced. Still no `const (T*)` pointer-const form and no const methods/`this` (`out-of-M0`). |
 | `RC-TYP-09` | 1/3 | partial | Implicit narrowing, pointer-`0`, and const-drop rejections are fixed; function pointer conversions and comparisons exist. No user-defined conversions, class/value slicing, or array decay (`out-of-M0`). |
 | `RC-TYP-10` | 2/2 | partial | `sizeof(type)`/`sizeof(expr)`, function-pointer `sizeof`, and rejection of `sizeof` on function values. `countof`/`alignof` are still absent (`out-of-M0`); no positive `sizeof(expr)` fixture. |
@@ -498,7 +498,7 @@ not those pipeline gaps.
 - `toolchain/tests/CMakeLists.txt` registers the M0 tests
   (`rc_m0_tests`, `rc_m0_conformance`) plus the M1A/M1C tests,
   M1B backend parity, and the format/backend suites;
-  `ctest --test-dir toolchain/build` reports 69/69 passed.
+  `ctest --test-dir toolchain/build` reports 71/71 passed.
 - Those 317 rows are all RC-rule rows: the single original `M0-SCOPE`
   `invalid_class.rc` row was retired under M1A (classes now belong to the M1A
   surface). The 317 rows cover **36 distinct rule IDs** (299 fixture files).
@@ -513,12 +513,12 @@ not those pipeline gaps.
   `m0_tests.cpp`; the M1A/M1D counts live in `M1.md`.
 - Backend test counts at this revision: RCIF1 lowering 3925, D37 backend 619,
   D37 verifier 641 (161/161 M0 positives), D37 VM 1615 (160 run + 1 check),
-  D37 JIT 2954 (160 run + 1 check), AOT 4405 (160/160), `ctest` 69/69.
+  D37 JIT 2954 (160 run + 1 check), AOT 4405 (160/160), `ctest` 71/71.
 - `toolchain/PENDING.md` §11 is current: M0 frontend/type-check/interpreter,
   RCIF1/RCS1 lowering and formats, loader/linker stage 1, D37
   backend/verifier/VM/JIT, AOT, Builder object/link/build, and the
   M1A-M1D-B2a class backend surface and M1D-B2b non-class new/new[]/delete,
-  class-object globals, fixed/heap class arrays, module teardown and local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b、M1D-B5 array decay、M1D-B6 pointer arithmetic、M1D-B2b full vtable/typeinfo、M1E string literals、M1F using/alias、M1G struct inheritance are implemented;
+  class-object globals, fixed/heap class arrays, module teardown and local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b、M1D-B5 array decay、M1D-B6 pointer arithmetic、M1D-B2b full vtable/typeinfo、M1E string literals、M1F using/alias、M1G struct inheritance、M1H forward declarations are implemented;
   , general operator overloads other than `operator=`, full
   user-facing RTTI/typeinfo library, real RELOCS/cross-module rewriting, and real Debugger
   functionality remain pending.
