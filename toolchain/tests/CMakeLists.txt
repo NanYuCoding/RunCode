@@ -247,6 +247,37 @@ add_test(
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_structclass/manifest.tsv
 )
 
+# RC-CLS-01/RC-CLS-05 struct inheritance: cross-path parity over the
+# struct-inheritance conformance manifest. Every run case is compared across the
+# AST interpreter, D37 verifier/VM/JIT and the native AOT CLI; every
+# compile-error case must fail with its canonical diagnostic.
+add_executable(rc_m1d_b2b_structinherit_tests m1d_b2b_structinherit_tests.cpp)
+target_link_libraries(
+    rc_m1d_b2b_structinherit_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_structinherit_tests
+    COMMAND rc_m1d_b2b_structinherit_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_structinherit/manifest.tsv
+)
+
+# RC-CLS-01/RC-CLS-05 struct inheritance conformance (AST interpreter): layout,
+# EBO/sizeof, base/derived field access, aggregate and designated initialization,
+# arrays/class arrays/class fields, globals/module init/teardown, heap,
+# copy/move/assignment, value slicing, params/returns, overloads, explicit
+# pointer conversions and the still-rejected diagnostics.
+add_executable(rc_m1d_b2b_structinherit_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_m1d_b2b_structinherit_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_m1d_b2b_structinherit_conformance
+    COMMAND rc_m1d_b2b_structinherit_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b2b_structinherit/manifest.tsv
+)
+
 # M1D-B2b class-typed fixed-array fields inside structs with implicit struct
 # lifetime: cross-path parity over the struct-class-array-field conformance
 # manifest. Every run case is compared across the AST interpreter, D37

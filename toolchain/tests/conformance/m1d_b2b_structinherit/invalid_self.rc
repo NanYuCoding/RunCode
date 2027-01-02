@@ -1,0 +1,2 @@
+struct A : A { int x; }
+int main() { return 0; }

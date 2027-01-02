@@ -1,0 +1,3 @@
+struct Base { int x; }
+class Derived : Base { public { int y; } }
+int main() { return 0; }

@@ -1,0 +1,10 @@
+struct Inner { int p; int q; }
+struct Base { Inner in; int x; }
+struct Derived : Base { int z; }
+int main() {
+    Derived d = { .z = 3, .in = { 4, 5 }, .x = 1 };
+    print(d.in.p + d.in.q + d.x + d.z);
+    Base b = { .in = { .q = 8 }, .x = 2 };
+    print(b.in.p + b.in.q + b.x);
+    return 0;
+}

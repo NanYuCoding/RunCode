@@ -499,8 +499,36 @@ void Parser::parse_struct() {
 
     decl->complete = true;
     if (check(TokenKind::Colon)) {
-        fail(current().location, "E_PARSE_UNSUPPORTED_INHERITANCE",
-             "struct inheritance is not supported; use class inheritance in M1C");
+        consume();
+        // RC-CLS-01/RC-CLS-05: struct inheritance is implicit public; access
+        // specifiers and virtual bases are not part of the form.
+        if (check(TokenKind::KwPublic) || check(TokenKind::KwPrivate) ||
+            check(TokenKind::KwProtected)) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_INHERITANCE",
+                 "struct inheritance is implicitly public; do not write an "
+                 "access specifier");
+        }
+        if (check(TokenKind::Identifier) && current().text == "virtual") {
+            fail(current().location, "E_PARSE_UNSUPPORTED_INHERITANCE",
+                 "virtual base classes are not supported for structs");
+        }
+        if (!check(TokenKind::Identifier)) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_INHERITANCE",
+                 "expected a base struct name after ':'");
+        }
+        std::string base_text = consume().text;
+        while (match(TokenKind::Scope)) {
+            const Token& part = expect(TokenKind::Identifier,
+                                       "expected base struct name after '::'");
+            base_text += "::";
+            base_text += part.text;
+        }
+        decl->has_base = true;
+        decl->base_name = qualify_name(base_text);
+        if (check(TokenKind::Comma)) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_INHERITANCE",
+                 "multiple inheritance is not supported; a struct has one base");
+        }
     }
     expect(TokenKind::LBrace, "expected '{' after struct name");
     while (!check(TokenKind::RBrace)) {

@@ -1,0 +1,43 @@
+class C {
+    public {
+        int v;
+        C() : v(1) { print(1); }
+        C(const C& o) : v(o.v + 10) { print(2); }
+        C(C&& o) : v(o.v + 100) { print(4); }
+        C& operator=(const C& o) { v = o.v + 20; print(5); return *this; }
+        C& operator=(C&& o) { v = o.v + 200; print(6); return *this; }
+        ~C() { print(3); }
+    }
+}
+struct Base { int x; C c; }
+struct Derived : Base { int z; }
+Derived make() {
+    Derived d;
+    d.x = 7;
+    d.z = 9;
+    return d;
+}
+int main() {
+    Derived d;
+    d.x = 2;
+    d.z = 3;
+    Base b;
+    b = d;
+    print(b.x + b.c.v);
+    Base b2 = d;
+    print(b2.c.v);
+    Base b3 = make();
+    print(b3.x + b3.c.v);
+    Base b4;
+    b4 = make();
+    print(b4.c.v);
+    Derived d2 = d;
+    print(d2.x + d2.z);
+    Derived d3;
+    print(d3.x + d3.z);
+    d3 = d;
+    print(d3.x + d3.z);
+    Derived d4 = make();
+    print(d4.x + d4.z);
+    return 0;
+}

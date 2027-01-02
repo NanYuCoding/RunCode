@@ -1,0 +1,12 @@
+struct Base { int x; int y; }
+struct Derived : Base { int z; }
+int main() {
+    Derived d = { 1, 2, 3 };
+    Derived* p = &d;
+    Base* q = (Base*)p;
+    q->x = 10;
+    Base& r = *(Base*)&d;
+    r.y = 20;
+    print(d.x + d.y + d.z + q->x + r.y);
+    return 0;
+}

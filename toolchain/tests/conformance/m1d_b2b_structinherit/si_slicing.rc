@@ -1,0 +1,13 @@
+struct Base { int x; int y; }
+struct Derived : Base { int z; }
+Base pass(Base b) { return b; }
+int main() {
+    Derived d = { 1, 2, 3 };
+    Base a = d;
+    Base c;
+    c = d;
+    Base[2] arr = { d, a };
+    Base e = pass(d);
+    print(a.x + a.y + c.x + c.y + arr[0].y + arr[1].x + e.x + e.y);
+    return 0;
+}

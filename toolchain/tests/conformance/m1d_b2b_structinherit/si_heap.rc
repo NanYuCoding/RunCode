@@ -1,0 +1,27 @@
+class C {
+    public {
+        int v;
+        C() : v(1) { print(1); }
+        C(const C& o) : v(o.v) { print(2); }
+        ~C() { print(3); }
+    }
+}
+struct Base { int x; C c; }
+struct Derived : Base { int z; }
+int main() {
+    Derived* p = new Derived;
+    p->x = 4;
+    p->z = 5;
+    Base* q = (Base*)p;
+    Base a = *q;
+    print(a.x + a.c.v + p->z);
+    Derived* arr = new Derived[2];
+    arr[1].x = 8;
+    arr[1].z = 9;
+    Base[2] out = { arr[0], arr[1] };
+    print(out[1].x + out[1].c.v + arr[1].z);
+    delete arr;
+    delete p;
+    print(a.c.v);
+    return 0;
+}

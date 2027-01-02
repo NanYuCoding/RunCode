@@ -1,0 +1,12 @@
+struct A { int x; }
+struct B : A { int y; }
+struct C : B { int z; }
+int main() {
+    C c = { 1, 2, 3 };
+    A a = c;
+    B b = c;
+    print(a.x + b.x + b.y);
+    C d = { .z = 9, .y = 8, .x = 7 };
+    print(d.x + d.y + d.z);
+    return 0;
+}
