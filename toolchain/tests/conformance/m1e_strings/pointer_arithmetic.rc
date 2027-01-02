@@ -1,0 +1,33 @@
+// RC-EXP-04 / RC-TYP-02: pointer arithmetic over decoded string bytes and
+// pointer-to-array arithmetic over the whole literal object.
+int main() {
+    const char[4]* pa = &"abc";
+    const char* p = &(*pa)[0];
+    if (p + 1 != &(*pa)[1]) { return 1; }
+    if (p + 2 != &(*pa)[2]) { return 2; }
+    if (p + 3 != &(*pa)[3]) { return 3; }
+    if (&(*pa)[1] - p != 1) { return 4; }
+    if ((*pa)[3] != 0) { return 5; }
+    if (p + 3 - p != 3) { return 6; }
+    if (!(p < p + 1)) { return 7; }
+    if (!(p + 1 > p)) { return 8; }
+    if (p <= p) { } else { return 9; }
+    if (p + 3 <= p) { return 10; }
+    if (pa + 1 - pa != 1) { return 11; }
+    if (!(pa < pa + 1)) { return 12; }
+    const char* q = p;
+    q += 2;
+    if (q != p + 2) { return 13; }
+    if (*q != 99) { return 14; }
+    q -= 2;
+    if (q != p) { return 15; }
+    q++;
+    if (q != p + 1) { return 16; }
+    --q;
+    if (q != p) { return 17; }
+    if ((char*)p + 1 != (char*)(p + 1)) { return 18; }
+    if ((char*)(pa + 1) - (char*)pa != 4) { return 19; }
+    if ((char*)(p + 1) - (char*)p != 1) { return 20; }
+    if (&(*pa)[2] - p != 2) { return 21; }
+    return 0;
+}

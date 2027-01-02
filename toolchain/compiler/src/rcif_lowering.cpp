@@ -526,9 +526,14 @@ private:
         // They have no source declaration (`decl` is null), are always
         // runtime-initialized by the hidden module init function, and are
         // never destroyed by the hidden teardown function.
-        enum class SyntheticKind { None, Vtable, Typeinfo };
+        enum class SyntheticKind { None, Vtable, Typeinfo, String };
         SyntheticKind synthetic = SyntheticKind::None;
         std::string synthetic_class;
+        // M1E: decoded bytes of a hidden string-literal global. The global
+        // type is const char[bytes + 1]; the hidden module init function
+        // stores the bytes and leaves the terminating NUL (and any padding)
+        // zero.
+        std::string string_value;
     };
 
     // One vtable slot identity. Slots are created once by the class that first
@@ -938,6 +943,21 @@ private:
     // Create the hidden `$vtable$<Class>` / `$typeinfo$<Class>` globals after
     // collect_globals() has assigned ids/symbols to the source globals.
     bool collect_virtual_globals();
+    // M1E: every string literal that remains an expression (array-initializer
+    // uses were rewritten to ordinary aggregate initializers by the checker)
+    // gets a hidden static read-only char[N] global. The scan runs before the
+    // global table is finalized and before any function is lowered, so the
+    // literal's address is an ordinary ADDR_GLOBAL chain and all engines see
+    // the same object. sizeof operands are not evaluated and create no global.
+    bool collect_string_globals();
+    void scan_string_expr(const ExprPtr& expression);
+    void scan_string_stmt(const StmtPtr& statement);
+    void scan_string_variable(const VariableDeclPtr& variable);
+    void scan_string_function(const FunctionDeclPtr& function);
+    // Emit the hidden init function's stores for one string global: each
+    // decoded byte as a signed char element, followed by the zero terminator
+    // and zero padding already present from the initial zero pass.
+    bool emit_string_global_initializer(const GlobalEntry& global);
     bool lower_vtable_thunk(const FunctionEntry& entry);
     // Store the address of the class's vtable address point (slot 0) into the
     // object's vptr field (field 0). No-op for classes without a virtual layout.
@@ -1518,6 +1538,9 @@ private:
     // M1D-B2b: materialized struct-by-value call result expression -> caller
     // temporary slot (only for structs that store class objects by value).
     std::unordered_map<const Expr*, std::uint64_t> struct_call_temp_slots_;
+    // M1E: string literal expression -> index into globals_ of its hidden
+    // static read-only char[N] object.
+    std::unordered_map<const Expr*, std::size_t> string_globals_;
 
     // Function-local lowering state.
     const FunctionEntry* current_entry_ = nullptr;
@@ -1557,6 +1580,9 @@ bool Lowerer::run() {
     // function symbol, including the synthesized wrappers).
     if (!collect_host_value_wrappers()) return false;
     if (!collect_globals()) return false;
+    // Hidden string-literal globals follow the source globals (and precede
+    // the vtable/typeinfo globals) so their ids/symbols are deterministic.
+    if (!collect_string_globals()) return false;
     // Hidden `$vtable$<Class>` / `$typeinfo$<Class>` globals follow the source
     // globals so their ids/symbols are deterministic.
     if (!collect_virtual_globals()) return false;
@@ -3614,6 +3640,9 @@ bool Lowerer::is_lvalue_expression(const ExprPtr& expression) const {
     switch (expression->kind) {
     case ExprKind::Name:
         return true;
+    case ExprKind::StringLiteral:
+        // M1E: the literal is backed by a static read-only global object.
+        return true;
     case ExprKind::Index:
         return true;
     case ExprKind::Member:
@@ -3644,6 +3673,20 @@ bool Lowerer::emit_lvalue_address(const ExprPtr& expression) {
         }
         if (!lower_assignment(expression, false, true)) return false;
         return !failed_;
+    }
+    if (expression->kind == ExprKind::StringLiteral) {
+        auto found = string_globals_.find(expression.get());
+        if (found == string_globals_.end()) {
+            return fail(expression->location,
+                        "string literal has no materialized static storage in "
+                        "the RCIF lowering pass");
+        }
+        const GlobalEntry& global = globals_[found->second];
+        AddressRoot root;
+        root.is_global = true;
+        root.symbol_id = global.symbol_id;
+        root.type = global.type;
+        return emit_root_address(root);
     }
     if (expression->kind == ExprKind::Name) {
         LocalSlot slot;
@@ -6547,6 +6590,167 @@ bool Lowerer::collect_virtual_globals() {
     return true;
 }
 
+// M1E: materialize every string literal expression as a hidden static
+// read-only char[N] global. `sizeof("...")` is compile-time and the operand is
+// never lowered, so it creates no global. The scan is purely syntactic and
+// runs over the checked program in source order.
+bool Lowerer::collect_string_globals() {
+    string_globals_.clear();
+    for (const TopDecl& top : program_.declarations) {
+        switch (top.kind) {
+        case TopKind::Variable:
+            scan_string_variable(top.variable);
+            break;
+        case TopKind::Function:
+            scan_string_function(top.function);
+            break;
+        case TopKind::Class:
+            if (top.class_decl) {
+                for (const FunctionDeclPtr& method : top.class_decl->methods) {
+                    scan_string_function(method);
+                }
+                for (const FunctionDeclPtr& ctor : top.class_decl->ctors) {
+                    scan_string_function(ctor);
+                }
+                scan_string_function(top.class_decl->dtor);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return true;
+}
+
+void Lowerer::scan_string_variable(const VariableDeclPtr& variable) {
+    if (!variable) return;
+    scan_string_expr(variable->init);
+    scan_string_expr(variable->copy_source);
+    for (const ExprPtr& arg : variable->ctor_args) {
+        scan_string_expr(arg);
+    }
+}
+
+void Lowerer::scan_string_function(const FunctionDeclPtr& function) {
+    if (!function) return;
+    for (const Param& param : function->params) {
+        scan_string_expr(param.default_value);
+    }
+    for (const MemberInit& init : function->member_inits) {
+        scan_string_expr(init.value);
+        for (const ExprPtr& arg : init.args) {
+            scan_string_expr(arg);
+        }
+    }
+    for (const StmtPtr& stmt : function->body) {
+        scan_string_stmt(stmt);
+    }
+}
+
+void Lowerer::scan_string_stmt(const StmtPtr& statement) {
+    if (!statement) return;
+    scan_string_variable(statement->var);
+    scan_string_expr(statement->expr);
+    scan_string_expr(statement->cond);
+    scan_string_expr(statement->step);
+    scan_string_stmt(statement->init);
+    scan_string_stmt(statement->then_branch);
+    scan_string_stmt(statement->else_branch);
+    scan_string_stmt(statement->body);
+    for (const StmtPtr& child : statement->statements) {
+        scan_string_stmt(child);
+    }
+    for (const SwitchCase& case_item : statement->cases) {
+        scan_string_expr(case_item.label);
+        for (const StmtPtr& child : case_item.statements) {
+            scan_string_stmt(child);
+        }
+    }
+}
+
+void Lowerer::scan_string_expr(const ExprPtr& expression) {
+    if (!expression) return;
+    if (expression->kind == ExprKind::Sizeof) {
+        // sizeof is compile-time; its operand is never evaluated.
+        return;
+    }
+    if (expression->kind == ExprKind::StringLiteral) {
+        if (string_globals_.count(expression.get()) != 0) return;
+        GlobalEntry global;
+        global.name = "$string$" +
+                      std::to_string(string_globals_.size() + 1);
+        if (expression->type && expression->type->kind == TypeKind::Array) {
+            global.type = expression->type;
+        } else {
+            TypePtr element = makeScalar(TypeKind::Char);
+            element->is_const = true;
+            global.type = makeArray(
+                std::move(element),
+                static_cast<std::int64_t>(expression->string_value.size()) + 1);
+        }
+        global.synthetic = GlobalEntry::SyntheticKind::String;
+        global.string_value = expression->string_value;
+        global.global_id = static_cast<std::uint64_t>(globals_.size()) + 1;
+        global.symbol_id =
+            static_cast<std::uint64_t>(entries_.size()) + global.global_id;
+        const std::size_t index = globals_.size();
+        globals_.push_back(std::move(global));
+        string_globals_.emplace(expression.get(), index);
+        return;
+    }
+    scan_string_expr(expression->lhs);
+    scan_string_expr(expression->rhs);
+    scan_string_expr(expression->third);
+    for (const ExprPtr& arg : expression->args) {
+        scan_string_expr(arg);
+    }
+    scan_string_expr(expression->array_count);
+    for (const InitDesignator& designator : expression->designators) {
+        scan_string_expr(designator.index);
+    }
+}
+
+// M1E: initialize one hidden string global. The first pass of the hidden
+// module init function already zeroed it, so only the decoded bytes need
+// stores; the terminating NUL and any padding remain zero. Each byte is a
+// signed char element, exactly like the checker's rewritten array initializer.
+bool Lowerer::emit_string_global_initializer(const GlobalEntry& global) {
+    if (!global.type || global.type->kind != TypeKind::Array ||
+        !global.type->element ||
+        global.type->element->kind != TypeKind::Char) {
+        return fail(SourceLocation{},
+                    "internal lowering error: string global '" + global.name +
+                        "' has no char array type");
+    }
+    auto list = std::make_shared<Expr>();
+    list->kind = ExprKind::InitList;
+    list->location = SourceLocation{};
+    const std::size_t capacity =
+        global.type->array_size > 0
+            ? static_cast<std::size_t>(global.type->array_size)
+            : 0;
+    const std::size_t count =
+        global.string_value.size() < capacity ? global.string_value.size()
+                                             : capacity;
+    for (std::size_t i = 0; i < count; ++i) {
+        auto item = std::make_shared<Expr>();
+        item->kind = ExprKind::IntLiteral;
+        item->location = SourceLocation{};
+        item->type = makeScalar(TypeKind::Char);
+        const unsigned char byte =
+            static_cast<unsigned char>(global.string_value[i]);
+        item->int_value = byte >= 0x80u
+                              ? static_cast<std::int64_t>(byte) - 256
+                              : static_cast<std::int64_t>(byte);
+        list->args.push_back(std::move(item));
+    }
+    AddressRoot root;
+    root.is_global = true;
+    root.symbol_id = global.symbol_id;
+    root.type = global.type;
+    return emit_array_initializer_list(root, global.type, list, {});
+}
+
 // Push the address of the class's vtable address point: &$vtable$C[1], typed
 // `void**`. Storing that address is the object's vptr; vtable[-1] (the array's
 // element 0) is the typeinfo descriptor and vtable[0] is the first slot.
@@ -7808,6 +8012,15 @@ bool Lowerer::lower_global_init_function() {
         auto info = virtual_classes_.find(global.synthetic_class);
         if (info == virtual_classes_.end()) continue;
         if (!emit_vtable_initializer(info->second)) {
+            builder_ = nullptr;
+            return false;
+        }
+    }
+    // M1E: string literal storage is filled before any source global's
+    // initializer can decay it to a pointer or read its characters.
+    for (const GlobalEntry& global : globals_) {
+        if (global.synthetic != GlobalEntry::SyntheticKind::String) continue;
+        if (!emit_string_global_initializer(global)) {
             builder_ = nullptr;
             return false;
         }
@@ -13435,6 +13648,99 @@ bool Lowerer::emit_constructor_member_initializers(const FunctionDecl& decl) {
             continue;
         }
         const TypePtr storage_type = field_storage_type(owner_type, field.type);
+        if (field.type && field.type->kind == TypeKind::Array &&
+            selected && selected->value &&
+            selected->value->kind == ExprKind::InitList) {
+            // M1E: a char array field initialized from a string literal. The
+            // checker rewrote the literal into an ordinary positional
+            // initializer list. Plain arrays have no whole-value ABI, so every
+            // element is stored through the field's element address; omitted
+            // elements (the terminating NUL and any padding) are written as
+            // zero. Only character elements are handled by this path.
+            if (!storage_type || storage_type->kind != TypeKind::Array ||
+                !storage_type->element ||
+                storage_type->element->kind != TypeKind::Char) {
+                return fail(selected->value->location,
+                            "array field '" + field.name +
+                                "' in a constructor member initializer list "
+                                "must have character elements");
+            }
+            const TypePtr element_type = storage_type->element;
+            const int64_t count = storage_type->array_size;
+            if (count < 0) {
+                return fail(selected->value->location,
+                            "array field '" + field.name +
+                                "' has no fixed size");
+            }
+            const TypePtr field_pointer_type = makePointer(storage_type);
+            const std::uint64_t field_pointer_slot = local_count_;
+            ++local_count_;
+            if (!emit_this_pointer(class_this_type(cls->name, false),
+                                   selected->value->location)) {
+                return false;
+            }
+            const std::uint64_t field_pointer_type_id =
+                value_type_id(field_pointer_type);
+            if (failed_) return false;
+            emit(rcif::Opcode::AddrField, field_pointer_type_id,
+                 {rcif::Operand::immediate(field_index)});
+            if (!emit_temp_store(field_pointer_slot, field_pointer_type)) {
+                return false;
+            }
+            // Map positional/designated initializer elements to field indices.
+            std::vector<ExprPtr> supplied(
+                static_cast<std::size_t>(count));
+            for (std::size_t k = 0; k < selected->value->args.size(); ++k) {
+                const int64_t target =
+                    initializer_target_index(selected->value, k);
+                if (target < 0 || target >= count) {
+                    return fail(selected->value->args[k]
+                                    ? selected->value->args[k]->location
+                                    : selected->value->location,
+                                "initializer target is out of range for array "
+                                "field '" + field.name + "'");
+                }
+                supplied[static_cast<std::size_t>(target)] =
+                    selected->value->args[k];
+            }
+            const TypePtr index_type = makeScalar(TypeKind::Int);
+            const std::uint64_t index_type_id = intern_scalar_type(index_type);
+            if (failed_) return false;
+            const std::uint64_t element_type_id = value_type_id(element_type);
+            if (failed_) return false;
+            const std::uint64_t element_pointer_id =
+                intern_pointer_type(element_type_id);
+            if (failed_) return false;
+            for (int64_t i = 0; i < count; ++i) {
+                const ExprPtr& item = supplied[static_cast<std::size_t>(i)];
+                if (item && item->kind == ExprKind::InitList) {
+                    return fail(item->location,
+                                "nested initializer lists are not supported for "
+                                "array field '" + field.name + "'");
+                }
+                if (item) {
+                    if (!lower_value_as(item, element_type,
+                                        item->location)) {
+                        return false;
+                    }
+                } else if (!emit_zero_constant(element_type,
+                                               selected->value->location)) {
+                    return false;
+                }
+                if (!emit_temp_load(field_pointer_slot, field_pointer_type)) {
+                    return false;
+                }
+                const std::uint64_t index_constant = intern_i64_constant(
+                    index_type, static_cast<std::int64_t>(i));
+                if (failed_) return false;
+                emit(rcif::Opcode::Const, index_type_id,
+                     {rcif::Operand::const_id(index_constant)});
+                emit(rcif::Opcode::AddrElem, element_pointer_id);
+                emit(rcif::Opcode::Store, 0);
+                if (failed_) return false;
+            }
+            continue;
+        }
         if (field.type && field.type->kind == TypeKind::Reference) {
             // Class reference field: store the address of the referred object.
             if (!emit_reference_address(selected->value, field.type->element,
@@ -13739,6 +14045,16 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
              {rcif::Operand::const_id(constant_id)});
         return true;
     }
+    case ExprKind::StringLiteral:
+        // M1E: a string literal's array object has no whole-array value ABI.
+        // Value contexts are pointers (decay via emit_array_decay), indexing
+        // and address-of use emit_lvalue_address, and sizeof never lowers the
+        // operand. Reaching here would mean an unsupported whole-array value.
+        return fail(expression->location,
+                    "string literal of type " +
+                        describe_type(expression->type) +
+                        " has no whole-array value in the RCIF lowering pass; "
+                        "use indexing, decay to const char* or sizeof");
     case ExprKind::NullLiteral:
         if (expression->null_value) {
             const TypeClass null_class = classify_type(expression->type);

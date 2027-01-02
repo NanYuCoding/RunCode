@@ -1,0 +1,33 @@
+// RC-TYP-02 / RC-EXP-04: a string literal decays to const char* in pointer
+// contexts: initialization, assignment, arguments, returns, ternary, casts
+// and pointer arithmetic. Element addresses use the literal object itself.
+const char* identity(const char* s) { return s; }
+int first_byte(const char* s) { return s[0]; }
+int main() {
+    const char* p = "abc";
+    if (p[0] != 97) { return 1; }
+    if (p[1] != 98) { return 2; }
+    if (*(p + 2) != 99) { return 3; }
+    if (p[3] != 0) { return 4; }
+    if (p + 3 - p != 3) { return 5; }
+    if (identity("xyz")[1] != 121) { return 6; }
+    if (first_byte("Q") != 81) { return 7; }
+    const char* t = true ? "yes" : "no";
+    if (t[0] != 121) { return 8; }
+    const char* c = (const char*)"cast";
+    if (c[0] != 99) { return 9; }
+    const char* e = &"edge"[0];
+    if (e[0] != 101) { return 10; }
+    if (e[3] != 101) { return 11; }
+    if (e[4] != 0) { return 12; }
+    const char* assigned = nullptr;
+    assigned = "later";
+    if (assigned[0] != 108) { return 13; }
+    if (assigned[4] != 114) { return 14; }
+    if (assigned[5] != 0) { return 15; }
+    if (sizeof(p) != 8) { return 16; }
+    if (*("abc" + 1) != 98) { return 17; }
+    if (("abc" + 2)[0] != 99) { return 18; }
+    if (("abc" + 1)[0] != 98) { return 19; }
+    return 0;
+}

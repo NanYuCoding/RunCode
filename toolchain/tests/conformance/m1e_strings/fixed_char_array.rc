@@ -1,0 +1,35 @@
+// RC-LEX-06 / RC-TYP-02: a string literal initializes a fixed char[N] array
+// without decay. The target must hold every byte plus the NUL; larger arrays
+// are zero padded. A non-const target array is writable.
+int main() {
+    char[4] b = "abc";
+    if (sizeof(b) != 4) { return 1; }
+    if (b[0] != 97) { return 2; }
+    if (b[1] != 98) { return 3; }
+    if (b[2] != 99) { return 4; }
+    if (b[3] != 0) { return 5; }
+    b[0] = 120;
+    if (b[0] != 120) { return 6; }
+    const char[6] c = "abc";
+    if (sizeof(c) != 6) { return 7; }
+    if (c[0] != 97) { return 8; }
+    if (c[2] != 99) { return 9; }
+    if (c[3] != 0) { return 10; }
+    if (c[4] != 0) { return 11; }
+    if (c[5] != 0) { return 12; }
+    const char[4] d = "a\0b";
+    if (d[0] != 97) { return 13; }
+    if (d[1] != 0) { return 14; }
+    if (d[2] != 98) { return 15; }
+    if (d[3] != 0) { return 16; }
+    char[6] e = "ab";
+    if (e[0] != 97) { return 17; }
+    if (e[1] != 98) { return 18; }
+    if (e[2] != 0) { return 19; }
+    if (e[5] != 0) { return 20; }
+    const char[3] f = "";
+    if (f[0] != 0) { return 21; }
+    if (f[1] != 0) { return 22; }
+    if (f[2] != 0) { return 23; }
+    return 0;
+}

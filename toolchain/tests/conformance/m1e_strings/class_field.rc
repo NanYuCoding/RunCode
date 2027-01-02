@@ -1,0 +1,32 @@
+// String literals initialize char[N] fields through constructor member
+// initializers; const fields reject writes, non-const fields are writable.
+class Tagged {
+    const char[4] tag;
+    char[4] mutable_tag;
+    Tagged() : tag("abc"), mutable_tag("xyz") {}
+    int first() const { return tag[0]; }
+    const char* name() const { return "tagged"; }
+}
+Tagged global_tagged;
+int main() {
+    Tagged tagged;
+    if (tagged.tag[0] != 97) { return 1; }
+    if (tagged.tag[1] != 98) { return 2; }
+    if (tagged.tag[2] != 99) { return 3; }
+    if (tagged.tag[3] != 0) { return 4; }
+    if (tagged.mutable_tag[0] != 120) { return 5; }
+    if (tagged.mutable_tag[2] != 122) { return 6; }
+    if (tagged.mutable_tag[3] != 0) { return 7; }
+    tagged.mutable_tag[1] = 81;
+    if (tagged.mutable_tag[1] != 81) { return 8; }
+    if (tagged.first() != 97) { return 9; }
+    if (sizeof(tagged.tag) != 4) { return 10; }
+    if (sizeof(tagged.mutable_tag) != 4) { return 11; }
+    if (tagged.name()[0] != 116) { return 12; }
+    if (tagged.name()[5] != 100) { return 13; }
+    if (tagged.name()[6] != 0) { return 14; }
+    if (global_tagged.tag[1] != 98) { return 15; }
+    if (global_tagged.tag[3] != 0) { return 16; }
+    if (global_tagged.mutable_tag[0] != 120) { return 17; }
+    return 0;
+}

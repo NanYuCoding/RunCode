@@ -1,0 +1,36 @@
+// RC-LEX-06 / RC-TYP-02: a char[N] field initialized from a string literal
+// keeps the [N] size and NUL; a non-const field is writable, a const field
+// is read-only (the write rejection itself is a compile-error fixture).
+struct Record {
+    const char[6] tag;
+    int number;
+    char[4] mutable_tag;
+}
+int main() {
+    Record record = {"hello", 7, "abc"};
+    if (sizeof(record.tag) != 6) { return 1; }
+    if (sizeof(record.mutable_tag) != 4) { return 2; }
+    if (record.tag[0] != 104) { return 3; }
+    if (record.tag[4] != 111) { return 4; }
+    if (record.tag[5] != 0) { return 5; }
+    if (record.number != 7) { return 6; }
+    if (record.mutable_tag[2] != 99) { return 7; }
+    if (record.mutable_tag[3] != 0) { return 8; }
+    record.mutable_tag[0] = 120;
+    if (record.mutable_tag[0] != 120) { return 9; }
+    Record other = {"hi", 3, "xy"};
+    if (other.tag[0] != 104) { return 10; }
+    if (other.tag[1] != 105) { return 11; }
+    if (other.tag[2] != 0) { return 12; }
+    if (other.tag[5] != 0) { return 13; }
+    if (other.mutable_tag[2] != 0) { return 14; }
+    if (other.number != 3) { return 15; }
+    Record designated = { .tag = "hey", .number = 9 };
+    if (designated.tag[0] != 104) { return 16; }
+    if (designated.tag[1] != 101) { return 17; }
+    if (designated.tag[2] != 121) { return 18; }
+    if (designated.tag[3] != 0) { return 19; }
+    if (designated.number != 9) { return 20; }
+    if (designated.mutable_tag[0] != 0) { return 21; }
+    return 0;
+}

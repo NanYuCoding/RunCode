@@ -1,0 +1,1 @@
+int main() { char* p; p = "abc"; return 0; }

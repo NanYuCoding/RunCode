@@ -1,0 +1,32 @@
+// RC-LEX-06: adjacent string literals concatenate after each literal is
+// decoded, then the implicit terminator is appended once.
+int main() {
+    if (sizeof("ab" "cd") != 5) { return 1; }
+    const char* p = "ab" "cd";
+    if (p[0] != 97) { return 2; }
+    if (p[1] != 98) { return 3; }
+    if (p[2] != 99) { return 4; }
+    if (p[3] != 100) { return 5; }
+    if (p[4] != 0) { return 6; }
+    if (sizeof("a" "\0" "b") != 4) { return 7; }
+    const char* q = "a" "\0" "b";
+    if (q[0] != 97) { return 8; }
+    if (q[1] != 0) { return 9; }
+    if (q[2] != 98) { return 10; }
+    if (q[3] != 0) { return 11; }
+    if (sizeof("\x41" "BC") != 4) { return 12; }
+    const char* r = "\x41" "BC";
+    if (r[0] != 65) { return 13; }
+    if (r[1] != 66) { return 14; }
+    if (r[2] != 67) { return 15; }
+    if (r[3] != 0) { return 16; }
+    if (sizeof("line\n" "two") != 9) { return 17; }
+    if (sizeof("" "") != 1) { return 18; }
+    const char* s = "one"
+                    "two"
+                    "three";
+    if (sizeof("one" "two" "three") != 12) { return 19; }
+    if (s[7] != 104) { return 20; }
+    if (s[11] != 0) { return 21; }
+    return 0;
+}

@@ -1,0 +1,29 @@
+// A string literal passed as an argument or returned from a function decays
+// to const char*; one literal expression keeps one static object, so repeated
+// calls return the same address.
+const char* hello() { return "hello"; }
+const char* pick(bool yes) { return yes ? "yes" : "no"; }
+int second_byte(const char[4] text) { return text[1]; }
+int contains_zero(const char* s, int n) {
+    for (int i = 0; i < n; i++) {
+        if (s[i] == 0) { return i; }
+    }
+    return n;
+}
+int main() {
+    const char* a = hello();
+    const char* b = hello();
+    if (a != b) { return 1; }
+    if (a[0] != 104) { return 2; }
+    if (a[4] != 111) { return 3; }
+    if (a[5] != 0) { return 4; }
+    const char* yes = pick(true);
+    const char* no = pick(false);
+    if (yes[0] != 121) { return 5; }
+    if (no[0] != 110) { return 6; }
+    if (yes + 3 != &yes[3]) { return 7; }
+    if (contains_zero("abc", 4) != 3) { return 8; }
+    if (contains_zero("a\0b", 4) != 1) { return 9; }
+    if (second_byte("abc") != 98) { return 10; }
+    return 0;
+}

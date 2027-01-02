@@ -1,0 +1,26 @@
+// Nested aggregate initializers pass string literals down to char[N] fields,
+// locally and at module scope (the hidden module init function initializes the
+// global array's elements from their string fields).
+struct Named {
+    const char[4] tag;
+    char[4] mutable_tag;
+    int number;
+}
+Named[2] global_named = {{"ab", "xy", 1}, {"cd", "zw", 2}};
+int main() {
+    Named[2] local_named = {{"ef", "pq", 3}, {"gh", "rs", 4}};
+    if (global_named[0].tag[0] != 97) { return 1; }
+    if (global_named[0].tag[2] != 0) { return 2; }
+    if (global_named[0].tag[3] != 0) { return 3; }
+    if (global_named[1].tag[1] != 100) { return 4; }
+    if (global_named[1].number != 2) { return 5; }
+    if (global_named[0].mutable_tag[1] != 121) { return 6; }
+    if (local_named[0].tag[0] != 101) { return 7; }
+    if (local_named[0].tag[2] != 0) { return 8; }
+    if (local_named[1].tag[1] != 104) { return 9; }
+    if (local_named[1].mutable_tag[1] != 115) { return 10; }
+    if (local_named[1].number != 4) { return 11; }
+    local_named[0].mutable_tag[0] = 65;
+    if (local_named[0].mutable_tag[0] != 65) { return 12; }
+    return 0;
+}

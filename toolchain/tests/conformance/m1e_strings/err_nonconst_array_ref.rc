@@ -1,0 +1,1 @@
+int main() { char[4]& r = "abc"; return 0; }

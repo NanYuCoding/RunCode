@@ -1,0 +1,69 @@
+# M1E RC native string literals (RC-LEX-06 / RC-TYP-02 / RC-EXP-04).
+# Columns: rule<TAB>file<TAB>mode<TAB>expected
+# Run rows are compared across the AST interpreter, D17 RCIF1 -> D37 -> RCS1,
+# the verifier, the D37 VM, the D37 JIT and the native AOT CLI; compile-error
+# rows must fail in the front end with the listed canonical diagnostic.
+# --- literal type, sizeof, indexing, embedded NUL, storage ---
+RC-LEX-06	literal_sizeof.rc	run	0
+RC-LEX-06	escapes_embedded_nul.rc	run	0
+RC-LEX-06	storage_local_global.rc	run	0
+# --- escapes: simple, octal, longest hex, universal character names ---
+RC-LEX-06	escapes_simple.rc	run	0
+RC-LEX-06	escapes_octal.rc	run	0
+RC-LEX-06	escapes_hex.rc	run	0
+RC-LEX-06	escapes_unicode.rc	run	0
+RC-LEX-06	escapes_char_literal.rc	run	0
+# --- adjacent string literal concatenation ---
+RC-LEX-06	adjacent_concat.rc	run	0
+# --- const char[] inference and fixed char[N] initialization ---
+RC-LEX-06	infer_const_char_array.rc	run	0
+RC-LEX-06	fixed_char_array.rc	run	0
+RC-LEX-06	char_array_writable.rc	run	0
+# --- decay to const char*, pointer arithmetic, &array, pointer-to-array ---
+RC-TYP-02	decay_pointer.rc	run	0
+RC-EXP-04	pointer_arithmetic.rc	run	0
+RC-TYP-02	pointer_to_array.rc	run	0
+RC-TYP-02	function_param_return.rc	run	0
+RC-TYP-02	default_argument.rc	run	0
+RC-TYP-02	array_of_pointers.rc	run	0
+RC-TYP-02	const_ref_binding.rc	run	0
+# --- class/struct fields ---
+RC-LEX-06	struct_field.rc	run	0
+RC-LEX-06	struct_array_field.rc	run	0
+RC-LEX-06	class_field.rc	run	0
+RC-TYP-02	pointer_fields.rc	run	0
+# --- lexer diagnostics: invalid escape, numeric value, scalar value ---
+RC-LEX-06	err_unknown_escape.rc	compile-error	E_LEX_BAD_ESCAPE
+RC-LEX-06	err_hex_missing.rc	compile-error	E_LEX_BAD_ESCAPE
+RC-LEX-06	err_hex_overflow.rc	compile-error	E_LEX_ESCAPE_RANGE
+RC-LEX-06	err_octal_overflow.rc	compile-error	E_LEX_ESCAPE_RANGE
+RC-LEX-06	err_ucn_surrogate.rc	compile-error	E_LEX_UNICODE_SCALAR
+RC-LEX-06	err_ucn_out_of_range.rc	compile-error	E_LEX_UNICODE_SCALAR
+RC-LEX-06	err_ucn_short.rc	compile-error	E_LEX_BAD_ESCAPE
+RC-LEX-06	err_unterminated_string.rc	compile-error	E_LEX_UNTERMINATED_STRING
+RC-LEX-06	err_char_ucn_multibyte.rc	compile-error	E_LEX_UNTERMINATED_CHAR
+RC-LEX-06	err_char_multiple.rc	compile-error	E_LEX_UNTERMINATED_CHAR
+RC-LEX-06	err_char_hex_overflow.rc	compile-error	E_LEX_ESCAPE_RANGE
+RC-LEX-06	err_char_unknown_escape.rc	compile-error	E_LEX_BAD_ESCAPE
+# --- initialization: short arrays, unsigned char, const drop ---
+RC-LEX-06	err_too_small_array.rc	compile-error	E_SEMA_STRING_INIT
+RC-LEX-06	err_too_small_nonconst.rc	compile-error	E_SEMA_STRING_INIT
+RC-LEX-06	err_unsigned_char_array.rc	compile-error	E_SEMA_INITIALIZER_TYPE
+RC-TYP-02	err_drop_const_init.rc	compile-error	E_SEMA_INITIALIZER_TYPE
+RC-TYP-02	err_drop_const_assign.rc	compile-error	E_SEMA_ASSIGN_TYPE
+RC-TYP-02	err_nonconst_array_ref.rc	compile-error	E_SEMA_REFERENCE_CONST
+# --- read-only rejection: literal storage and const char arrays ---
+RC-LEX-06	err_write_literal_element.rc	compile-error	E_SEMA_ASSIGN_CONST
+RC-LEX-06	err_write_literal_deref.rc	compile-error	E_SEMA_ASSIGN_CONST
+RC-LEX-06	err_write_literal_pointer_index.rc	compile-error	E_SEMA_ASSIGN_CONST
+RC-LEX-06	err_write_const_char_array.rc	compile-error	E_SEMA_ASSIGN_CONST
+RC-LEX-06	err_write_const_char_array_pointer.rc	compile-error	E_SEMA_ASSIGN_CONST
+RC-LEX-06	err_inc_const_char_array.rc	compile-error	E_SEMA_INCDEC_CONST
+RC-LEX-06	err_literal_assignment.rc	compile-error	E_SEMA_ASSIGN_CONST
+# --- still-staged surfaces stay rejected ---
+M1E-STAGED	err_staged_text_type.rc	compile-error	E_PARSE_EXPECTED_TOKEN
+M1E-STAGED	err_staged_countof.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
+M1E-STAGED	err_staged_static_local.rc	compile-error	E_PARSE_EXPECTED_EXPRESSION
+M1E-STAGED	err_staged_c_style_array.rc	compile-error	E_PARSE_EXPECTED_TOKEN
+M1E-STAGED	err_staged_embed.rc	compile-error	E_PARSE_EXPECTED_EXPRESSION
+M1E-STAGED	err_staged_include.rc	compile-error	E_PARSE_EXPECTED_DECLARATION

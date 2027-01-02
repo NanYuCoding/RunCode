@@ -81,6 +81,30 @@ bool is_digit(char c) {
     return c >= '0' && c <= '9';
 }
 
+bool is_octal_digit(char c) {
+    return c >= '0' && c <= '7';
+}
+
+// RC-LEX-06: universal character names are encoded into the literal as UTF-8
+// bytes. The caller has already validated the code point is a scalar value.
+void append_utf8(std::string& out, unsigned int code_point) {
+    if (code_point < 0x80u) {
+        out.push_back(static_cast<char>(code_point));
+    } else if (code_point < 0x800u) {
+        out.push_back(static_cast<char>(0xC0u | (code_point >> 6)));
+        out.push_back(static_cast<char>(0x80u | (code_point & 0x3Fu)));
+    } else if (code_point < 0x10000u) {
+        out.push_back(static_cast<char>(0xE0u | (code_point >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((code_point >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (code_point & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (code_point >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((code_point >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((code_point >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (code_point & 0x3Fu)));
+    }
+}
+
 bool is_hex_digit(char c) {
     return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
@@ -581,41 +605,145 @@ Token Lexer::scan_char() {
         return token;
     }
 
-    char value = '\0';
-    if (peek() == '\\') {
-        advance();
-        if (at_end()) {
-            error("E_LEX_UNTERMINATED_CHAR", token.location, "unterminated character literal");
-            token.kind = TokenKind::CharLiteral;
-            return token;
+    // RC-LEX-06: the content is decoded with the same escape rules as a
+    // string literal and must yield exactly one byte. A direct character is
+    // copied as its UTF-8 bytes, so a multi-byte source character is rejected
+    // by the one-byte requirement.
+    std::string bytes;
+    while (!at_end() && peek() != '\'' && peek() != '\n') {
+        if (peek() == '\\') {
+            advance();
+            decode_escape(bytes, token.location);
+        } else {
+            bytes.push_back(advance());
         }
-        char escaped = advance();
-        switch (escaped) {
-        case 'n': value = '\n'; break;
-        case 't': value = '\t'; break;
-        case 'r': value = '\r'; break;
-        case '0': value = '\0'; break;
-        case '\\': value = '\\'; break;
-        case '\'': value = '\''; break;
-        case '"': value = '"'; break;
-        default:
-            error("E_LEX_BAD_ESCAPE", token.location, "unsupported character escape");
-            value = escaped;
-            break;
-        }
-    } else {
-        value = advance();
     }
 
     if (peek() != '\'') {
         error("E_LEX_UNTERMINATED_CHAR", token.location, "character literal must contain one character");
         while (!at_end() && peek() != '\'' && peek() != '\n') advance();
+        if (peek() == '\'') advance();
+        token.kind = TokenKind::CharLiteral;
+        token.int_value = bytes.empty()
+                              ? 0
+                              : static_cast<unsigned char>(bytes.front());
+        return token;
     }
-    if (peek() == '\'') advance();
+    advance(); // closing quote
+
+    if (bytes.size() != 1) {
+        error("E_LEX_UNTERMINATED_CHAR", token.location,
+              "character literal must decode to exactly one byte");
+    }
 
     token.kind = TokenKind::CharLiteral;
-    token.int_value = static_cast<unsigned char>(value);
+    token.int_value = bytes.empty() ? 0
+                                    : static_cast<unsigned char>(bytes.front());
     return token;
+}
+
+// RC-LEX-06 escape decoding shared by string and character literals:
+//   simple escapes: \' \" \? \\ \a \b \f \n \r \t \v
+//   octal:  \ooo, 1-3 digits, one byte
+//   hex:    \x followed by the longest run of hex digits, one byte
+//   UCN:    \uXXXX / \UXXXXXXXX, a Unicode scalar value encoded as UTF-8
+// Unknown escapes, numeric escapes above 0xFF and non-scalar UCNs are errors.
+void Lexer::decode_escape(std::string& out, const SourceLocation& location) {
+    if (at_end()) {
+        error("E_LEX_BAD_ESCAPE", location, "incomplete escape sequence");
+        return;
+    }
+    const char escaped = advance();
+    switch (escaped) {
+    case '\'': out.push_back('\''); return;
+    case '"': out.push_back('"'); return;
+    case '?': out.push_back('?'); return;
+    case '\\': out.push_back('\\'); return;
+    case 'a': out.push_back('\a'); return;
+    case 'b': out.push_back('\b'); return;
+    case 'f': out.push_back('\f'); return;
+    case 'n': out.push_back('\n'); return;
+    case 'r': out.push_back('\r'); return;
+    case 't': out.push_back('\t'); return;
+    case 'v': out.push_back('\v'); return;
+    case '0': case '1': case '2': case '3':
+    case '4': case '5': case '6': case '7': {
+        unsigned int value = static_cast<unsigned int>(escaped - '0');
+        int digits = 1;
+        while (digits < 3 && !at_end() && is_octal_digit(peek())) {
+            value = value * 8u + static_cast<unsigned int>(advance() - '0');
+            ++digits;
+        }
+        if (value > 0xFFu) {
+            error("E_LEX_ESCAPE_RANGE", location,
+                  "octal escape value exceeds 0xFF");
+            out.push_back(static_cast<char>(value & 0xFFu));
+            return;
+        }
+        out.push_back(static_cast<char>(value));
+        return;
+    }
+    case 'x': {
+        if (at_end() || !is_hex_digit(peek())) {
+            error("E_LEX_BAD_ESCAPE", location,
+                  "hex escape requires at least one hexadecimal digit");
+            // Keep one recovery byte so a character literal does not report a
+            // second, misleading width diagnostic.
+            out.push_back('x');
+            return;
+        }
+        unsigned int value = 0;
+        bool overflow = false;
+        while (!at_end() && is_hex_digit(peek())) {
+            const unsigned int digit =
+                static_cast<unsigned int>(hex_value(advance()));
+            if (value <= 0xFFu) {
+                value = value * 16u + digit;
+                if (value > 0xFFu) overflow = true;
+            } else {
+                overflow = true;
+            }
+        }
+        if (overflow) {
+            error("E_LEX_ESCAPE_RANGE", location,
+                  "hex escape value exceeds 0xFF");
+            out.push_back(static_cast<char>(value & 0xFFu));
+            return;
+        }
+        out.push_back(static_cast<char>(value));
+        return;
+    }
+    case 'u':
+    case 'U': {
+        const int needed = escaped == 'u' ? 4 : 8;
+        unsigned int value = 0;
+        int got = 0;
+        while (got < needed && !at_end() && is_hex_digit(peek())) {
+            value = value * 16u +
+                    static_cast<unsigned int>(hex_value(advance()));
+            ++got;
+        }
+        if (got != needed) {
+            error("E_LEX_BAD_ESCAPE", location,
+                  "universal character name requires exactly " +
+                      std::to_string(needed) + " hexadecimal digits");
+            out.push_back('?');
+            return;
+        }
+        if (value > 0x10FFFFu || (value >= 0xD800u && value <= 0xDFFFu)) {
+            error("E_LEX_UNICODE_SCALAR", location,
+                  "universal character name is not a Unicode scalar value");
+            out.push_back('?');
+            return;
+        }
+        append_utf8(out, value);
+        return;
+    }
+    default:
+        error("E_LEX_BAD_ESCAPE", location, "unsupported escape sequence");
+        out.push_back(escaped);
+        return;
+    }
 }
 
 Token Lexer::scan_string() {
@@ -624,6 +752,8 @@ Token Lexer::scan_string() {
     const std::size_t start = index_;
     advance(); // quote
 
+    std::string decoded;
+    bool closed = false;
     while (!at_end() && peek() != '"') {
         if (peek() == '\n') {
             error("E_LEX_UNTERMINATED_STRING", token.location, "unterminated string literal");
@@ -631,14 +761,21 @@ Token Lexer::scan_string() {
         }
         if (peek() == '\\') {
             advance();
-            if (!at_end()) advance();
+            decode_escape(decoded, token.location);
         } else {
-            advance();
+            decoded.push_back(advance());
         }
     }
-    if (peek() == '"') advance();
+    if (!at_end() && peek() == '"') {
+        advance();
+        closed = true;
+    }
+    if (!closed && at_end()) {
+        error("E_LEX_UNTERMINATED_STRING", token.location, "unterminated string literal");
+    }
     token.kind = TokenKind::StringLiteral;
     token.text = std::string(source_.substr(start, index_ - start));
+    token.string_value = std::move(decoded);
     return token;
 }
 

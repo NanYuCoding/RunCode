@@ -137,6 +137,10 @@ struct Token {
     bool is_unsigned_literal = false;
     bool is_float_literal = false;
     bool is_int64_min_magnitude = false;
+    // String literals: decoded bytes (escapes resolved, UTF-8 encoded).
+    // Embedded NUL bytes are part of the value. `text` keeps the raw source
+    // spelling of the token for diagnostics.
+    std::string string_value;
     // Integer literal whose magnitude is in [2^63, 2^64-1].  The bits are
     // stored in int_value; the checker interprets them as an unsigned value
     // when the target is unsigned long.  is_int64_min_magnitude marks the
@@ -162,6 +166,10 @@ private:
     Token scan_number();
     Token scan_char();
     Token scan_string();
+    // Decode one backslash escape (index_ is just past the backslash) and
+    // append its bytes to `out`. Reports E_LEX_BAD_ESCAPE /
+    // E_LEX_ESCAPE_RANGE / E_LEX_UNICODE_SCALAR for malformed escapes.
+    void decode_escape(std::string& out, const SourceLocation& location);
 
     void error(const std::string& code, const SourceLocation& location, const std::string& message);
 

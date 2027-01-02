@@ -1,0 +1,1 @@
+int main() { unsigned char[4] u = "abc"; return 0; }
