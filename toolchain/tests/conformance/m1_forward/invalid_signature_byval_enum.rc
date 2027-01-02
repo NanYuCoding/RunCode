@@ -1,0 +1,1 @@
+enum E; void f(E e); E g(); int main() { return 0; }

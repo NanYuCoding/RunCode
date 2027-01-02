@@ -1,0 +1,1 @@
+struct A; struct B : A {} struct A { int x; } int main() { return 0; }

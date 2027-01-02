@@ -1,0 +1,1 @@
+struct S; int main() { S* p = nullptr; return p->x; }

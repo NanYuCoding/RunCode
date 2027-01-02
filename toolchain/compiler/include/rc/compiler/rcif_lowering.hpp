@@ -105,7 +105,7 @@
 //     write, `&r`, index, member and call use goes through that address. The
 //     checker-resolved target type is used for the target value; the internal
 //     local slot is a Pointer(target) binding. See "Lvalue references" below;
-//   * top-level struct/enum/type declarations, with:
+//   * top-level struct/class/enum/type declarations, with:
 //       - struct fields that are supported scalars, enums, nominal-scalar
 //         types, other structs, pointers to representable pointees (including
 //         function pointers), function values, base-pointer nominals (the
@@ -128,7 +128,7 @@
 //         M0 arrays are one-dimensional); nominal structs keep their value-only
 //         zero/copy behavior and have no field access or ABI;
 //       - forward declarations: the complete definition is used when present.
-//         A never-completed struct/enum/type is representable only as a
+//         A never-completed struct/class/enum/type is representable only as a
 //         pointer or reference target (M4): the pointer/reference keeps its
 //         normal 8-byte representation and the target is interned as the
 //         canonical opaque record below. Any by-value/array/sizeof use stays
@@ -450,8 +450,8 @@
 //     nominal structs as parameters/returns/arguments (no ABI); struct casts;
 //     structs in arithmetic or conditions;
 //   * pointers to reference, nominal-composite or otherwise unrepresentable
-//     types (never-completed struct/enum/type targets are supported as opaque
-//     pointer targets; see "Opaque never-completed types" below);
+//     types (never-completed struct/class/enum/type targets are supported as
+//     opaque pointer targets; see "Opaque never-completed types" below);
 //   * dereference, member access and indexing through void* (member access is
 //     rejected by the checker; the lowerer rejects dereference and indexing,
 //     which the checker currently permits);
@@ -1054,9 +1054,10 @@
 // pointer to it, a field/element of it, a by-value parameter/return, a global
 // or sizeof) is rejected. Pointers and references to it remain ordinary 8-byte
 // handles; their pointee identity is the opaque record. The declared kind
-// (struct/enum/type) is intentionally dropped because all three have identical
-// opaque semantics and `type T;` has no underlying type. Never-completed named
-// types are interned lazily, only when used as a pointer/reference target, and
+// (struct/class/enum/type) is intentionally dropped because all four have
+// identical opaque semantics and `type T;` has no underlying type.
+// Never-completed named types are interned lazily, only when used as a
+// pointer/reference target, and
 // are not added to the named-type dependency order. Rvalue-reference
 // parameters with opaque targets lower as addresses; an rvalue-reference
 // *return* to an opaque target is rejected with E_LOWER_UNSUPPORTED because

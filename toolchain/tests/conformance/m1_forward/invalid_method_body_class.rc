@@ -1,0 +1,1 @@
+class C { public { void f() { class D; } } } int main() { return 0; }

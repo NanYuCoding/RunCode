@@ -1,0 +1,1 @@
+class C; int main() { C* p = nullptr; p = p + 1; return 0; }

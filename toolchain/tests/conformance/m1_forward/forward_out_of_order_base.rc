@@ -1,0 +1,5 @@
+class D : C {}
+class C { public { int x; } }
+struct ST : SS {}
+struct SS { int x; }
+int main() { D d; ST t = {5}; return (int)sizeof(D) + t.x; }

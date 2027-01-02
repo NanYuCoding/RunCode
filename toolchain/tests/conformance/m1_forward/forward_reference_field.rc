@@ -1,0 +1,3 @@
+class C;
+class X { C& r; public { X(C& c) : r(c) { } } }
+int main() { return 0; }

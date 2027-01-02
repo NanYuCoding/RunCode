@@ -1,0 +1,6 @@
+class C;
+C* forward_only(C* p) { return p; }
+C* gp;
+class C { public { int x; C(int v) : x(v) { } int get() const { return x; } } }
+C* get_global() { return gp; }
+int main() { C c(42); gp = forward_only(&c); return get_global()->get(); }

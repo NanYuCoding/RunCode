@@ -1,0 +1,6 @@
+class C;
+using AliasC C;
+using AliasCP C*;
+AliasC* gp;
+class C { public { int x; C(int v) : x(v) { } int get() const { return x; } } }
+int main() { C c(11); gp = &c; AliasCP p = gp; return p->get(); }

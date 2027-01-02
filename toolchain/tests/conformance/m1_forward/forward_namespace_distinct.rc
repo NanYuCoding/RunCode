@@ -1,0 +1,4 @@
+namespace N { class C; }
+class C { public { int x; C(int v) : x(v) { } int get() const { return x; } } }
+N::C* np;
+int main() { C c(4); int z = (np == nullptr ? 0 : 1); return c.get() + z; }

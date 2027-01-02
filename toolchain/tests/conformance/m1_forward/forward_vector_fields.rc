@@ -1,0 +1,19 @@
+class Node;
+struct List { Node* head; Node* tail; }
+struct Pair { List* list; Node* first; }
+class Node { public { int value; Node* next; Node(int v) : value(v), next(nullptr) { } int get() const { return value; } } }
+List* gl;
+int main() {
+  Node a(3);
+  Node b(4);
+  Node c(5);
+  a.next = &b;
+  b.next = &c;
+  List l = { &a, &c };
+  Pair p = { &l, &a };
+  gl = &l;
+  int sum = 0;
+  Node* it = gl->head;
+  while (it != nullptr) { sum = sum + it->get(); it = it->next; }
+  return sum + p.first->get() + p.list->tail->get();
+}

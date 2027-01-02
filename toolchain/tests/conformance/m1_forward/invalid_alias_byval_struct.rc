@@ -1,0 +1,1 @@
+struct S; using A S; A a; int main() { return 0; }

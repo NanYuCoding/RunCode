@@ -1,0 +1,1 @@
+type T; class T { int x; } int main() { return 0; }

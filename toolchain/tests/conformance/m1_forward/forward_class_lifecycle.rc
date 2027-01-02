@@ -1,0 +1,6 @@
+class C;
+class C;
+class C { public { int x; C(int v) : x(v) { } int get() const { return x; } } }
+C* gp;
+C* id(C* p) { return p; }
+int main() { C c(9); gp = id(&c); return gp->get(); }

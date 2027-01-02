@@ -1,0 +1,1 @@
+type T; T[3] a; int main() { return 0; }

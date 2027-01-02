@@ -1,0 +1,1 @@
+type T; struct X { T t; } int main() { return 0; }

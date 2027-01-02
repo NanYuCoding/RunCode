@@ -1,0 +1,9 @@
+namespace N { class C; }
+namespace N { struct S; }
+namespace N { type T; }
+namespace N { enum E; }
+namespace N { class C { public { int x; C(int v) : x(v) { } int get() const { return x; } } } }
+namespace N { struct S { int x; } }
+namespace N { type T int }
+namespace N { enum E { A = 4 } }
+int main() { N::C c(3); N::S s = {2}; N::T t = (N::T)1; return c.get() + s.x + (int)t + (int)N::E::A; }

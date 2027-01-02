@@ -1,0 +1,1 @@
+type T; int main() { T* p = new T; return 0; }

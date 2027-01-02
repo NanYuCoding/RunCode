@@ -1,0 +1,6 @@
+struct S;
+struct S;
+struct S { int x; int y; }
+S* gs;
+S* id(S* p) { return p; }
+int main() { S s = {3, 4}; gs = id(&s); return gs->x + gs->y; }
