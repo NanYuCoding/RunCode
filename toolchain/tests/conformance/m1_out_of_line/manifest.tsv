@@ -1,0 +1,32 @@
+# RC-DEC-01/RC-CLS-04 out-of-line member definitions and declaration-only members.
+# run rows are compared across the AST interpreter, D17/D37/RCS1, verifier,
+# VM, JIT and AOT; compile-error rows pin the canonical front-end diagnostic.
+RC-CLS-04	methods.rc	run	3
+RC-CLS-03	ctor_init_base.rc	run	10
+RC-CLS-03	dtor_private.rc	run	7
+RC-CLS-06	virtual_dispatch.rc	run	2
+RC-CLS-04	operators.rc	run	23
+RC-CLS-04	operator_arrow.rc	run	8
+RC-CLS-04	conversions.rc	run	10
+RC-DEC-07	namespace_qualified.rc	run	9
+RC-DEC-07	namespace_inside.rc	run	6
+RC-DEC-01	declaration_only_unused.rc	run	0
+RC-DEC-01	duplicate_declarations.rc	run	5
+RC-DEC-01	declaration_then_inline_definition.rc	run	6
+RC-DEC-01	before_complete.rc	compile-error	E_SEMA_INCOMPLETE_TYPE
+RC-CLS-04	undeclared_member.rc	compile-error	E_SEMA_UNKNOWN_MEMBER
+RC-CLS-04	duplicate_definition.rc	compile-error	E_SEMA_FUNCTION_REDEFINITION
+RC-CLS-04	inline_then_definition.rc	compile-error	E_SEMA_FUNCTION_REDEFINITION
+RC-CLS-04	const_mismatch.rc	compile-error	E_SEMA_FUNCTION_REDEFINITION
+RC-CLS-04	return_mismatch.rc	compile-error	E_SEMA_OVERLOAD_RETURN
+RC-CLS-04	param_mismatch.rc	compile-error	E_SEMA_FUNCTION_REDEFINITION
+RC-CLS-04	ctor_param_mismatch.rc	compile-error	E_SEMA_UNKNOWN_MEMBER
+RC-CLS-06	pure_definition.rc	compile-error	E_SEMA_PURE_WITH_BODY
+RC-CLS-04	deleted_definition.rc	compile-error	E_SEMA_DELETED_FUNCTION
+RC-CLS-01	struct_method_definition.rc	compile-error	E_SEMA_MEMBER_STRUCT
+RC-CLS-04	conversion_target_mismatch.rc	compile-error	E_SEMA_FUNCTION_REDEFINITION
+RC-CLS-05	default_argument_definition.rc	compile-error	E_SEMA_METHOD_DEFAULT
+RC-CLS-04	ctor_with_return_type.rc	compile-error	E_PARSE_EXPECTED_FUNCTION_BODY
+RC-CLS-04	inherited_method_definition.rc	compile-error	E_SEMA_UNKNOWN_MEMBER
+RC-CLS-03	destructor_order.rc	run	24
+RC-CLS-06	virtual_undefined_base.rc	run	7

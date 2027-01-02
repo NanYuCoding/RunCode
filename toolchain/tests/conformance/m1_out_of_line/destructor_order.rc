@@ -1,0 +1,19 @@
+// out-of-line construction/destruction order across base and derived
+int g = 0;
+class Base {
+    public {
+        Base();
+        virtual ~Base();
+    }
+}
+class Derived : public Base {
+    public {
+        Derived();
+        ~Derived() override;
+    }
+}
+Base::Base() { g = g + 1; }
+Base::~Base() { g = g * 2; }
+Derived::Derived() : Base() { g = g * 2; }
+Derived::~Derived() { g = g + 10; }
+int main() { { Derived d; } return g; }

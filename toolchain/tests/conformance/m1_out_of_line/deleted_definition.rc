@@ -1,0 +1,4 @@
+class C { public { C(); C& operator=(const C& other) = delete; } }
+C::C() { }
+C& C::operator=(const C& other) { return *this; }
+int main() { return 0; }

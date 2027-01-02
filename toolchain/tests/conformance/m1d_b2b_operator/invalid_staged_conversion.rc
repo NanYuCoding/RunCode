@@ -1,7 +1,8 @@
+// Staged: operators without an explicit return type stay rejected.
 class C {
     int x;
     public {
-        operator int() const { return x; }
+        operator+(C rhs) const { return *this; }
     }
 }
 int main() { return 0; }

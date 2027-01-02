@@ -1,0 +1,3 @@
+struct S { int x; }
+void S::f() { }
+int main() { return 0; }

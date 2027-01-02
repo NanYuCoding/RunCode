@@ -1,0 +1,12 @@
+// declaration-only non-pure members may remain undefined when unused
+class Pending {
+    public {
+        int f() const;
+        virtual int g();
+        Pending(int v);
+        ~Pending();
+        int operator[](int i) const;
+        operator int() const;
+    }
+}
+int main() { return 0; }

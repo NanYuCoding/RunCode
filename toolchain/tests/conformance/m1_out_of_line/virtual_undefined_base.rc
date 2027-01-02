@@ -1,0 +1,6 @@
+// an undefined virtual declaration in the base is never called: the derived
+// out-of-line override supplies the final overrider
+class Base { public { virtual int f(); } }
+class Derived : public Base { public { int f() override; } }
+int Derived::f() { return 7; }
+int main() { Derived d; Base* p = &d; return p->f(); }

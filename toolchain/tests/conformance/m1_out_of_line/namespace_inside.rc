@@ -1,0 +1,13 @@
+// out-of-line definitions written inside the class's namespace
+namespace N {
+    class C {
+        int x;
+        public {
+            C(int v);
+            int get() const;
+        }
+    }
+    C::C(int v) : x(v) { }
+    int C::get() const { return x; }
+}
+int main() { N::C c(6); return c.get(); }

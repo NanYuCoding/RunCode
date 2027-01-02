@@ -376,6 +376,10 @@ void Checker::check_top(const TopDecl& top) {
         check_class(top.class_decl);
         break;
     case TopKind::Function: {
+        if (top.function && top.function->is_out_of_line) {
+            check_out_of_line_definition(top.function);
+            break;
+        }
         std::string previous = current_namespace_;
         if (top.function) current_namespace_ = top.function->namespace_prefix;
         check_function(top.function);
@@ -4863,6 +4867,11 @@ void Checker::check_class_value_copies() {
             check_class_copy_class(top.class_decl);
             break;
         case TopKind::Function:
+            if (top.function && top.function->is_out_of_line) {
+                // The definition's body was attached to the in-class
+                // declaration and is walked through its TopKind::Class entry.
+                break;
+            }
             current_class_.clear();
             current_method_is_const_ = false;
             check_class_copy_function(top.function);
@@ -5282,6 +5291,321 @@ void Checker::check_member_function(const FunctionDeclPtr& decl, ClassInfo& info
     current_return_type_.reset();
     current_class_ = saved_class;
     current_method_is_const_ = saved_const;
+}
+
+bool Checker::merge_member_declaration(FunctionDecl& target, FunctionDecl& source,
+                                       bool adopt_definition) {
+    if (target.params.size() != source.params.size()) {
+        error("E_SEMA_FUNCTION_REDEFINITION", source.location,
+              "member declaration parameters do not match the earlier declaration");
+        return false;
+    }
+    for (std::size_t i = 0; i < target.params.size(); ++i) {
+        Param& old_param = target.params[i];
+        Param& new_param = source.params[i];
+        if (old_param.default_value && new_param.default_value) {
+            error("E_SEMA_DEFAULT_REDEFINITION", new_param.location,
+                  "default argument for parameter " + std::to_string(i + 1) +
+                      " is specified more than once");
+            return false;
+        }
+        // A later declaration may add a default the earlier one did not have;
+        // both forms then carry the same default (the free-function rule).
+        if (old_param.default_value && !new_param.default_value) {
+            new_param.default_value = old_param.default_value;
+        } else if (!old_param.default_value && new_param.default_value) {
+            old_param.default_value = new_param.default_value;
+        }
+    }
+    target.is_virtual = target.is_virtual || source.is_virtual;
+    target.is_override = target.is_override || source.is_override;
+    target.is_final = target.is_final || source.is_final;
+    target.is_explicit = target.is_explicit || source.is_explicit;
+    if (adopt_definition) {
+        // Keep the declaration object identity (and its access/location), but
+        // adopt the definition's parameter names, body and constructor
+        // initializer list so the body is checked and lowered against the
+        // declaration that introduced the member.
+        target.params = source.params;
+        target.body = source.body;
+        target.has_body = source.has_body;
+        target.member_inits = source.member_inits;
+        target.is_deleted = source.is_deleted;
+    }
+    return true;
+}
+
+void Checker::check_constructor_const_field_inits(const FunctionDeclPtr& ctor,
+                                                  const ClassInfo& info) {
+    if (!ctor) return;
+    for (const Field& field : info.decl->fields) {
+        if (!field.is_const && field.type->kind != TypeKind::Reference) continue;
+        bool initialized = false;
+        for (const MemberInit& init : ctor->member_inits) {
+            if (!init.is_base && init.field == field.name) {
+                initialized = true;
+                break;
+            }
+        }
+        if (!initialized) {
+            error("E_SEMA_CONST_FIELD_INIT", ctor->location,
+                  "const field '" + field.name +
+                      "' must be initialized in the constructor initializer list");
+        }
+    }
+}
+
+void Checker::check_out_of_line_definition(FunctionDeclPtr decl) {
+    if (!decl) return;
+    const std::string owner = decl->owner_class;
+    auto class_it = classes_.find(owner);
+    if (class_it == classes_.end() || !class_it->second.checked ||
+        !class_it->second.decl || !class_it->second.decl->complete) {
+        error("E_SEMA_INCOMPLETE_TYPE", decl->location,
+              "out-of-line definition of class '" + owner +
+                  "' requires the complete class definition first");
+        return;
+    }
+    ClassInfo& info = class_it->second;
+
+    const std::string saved_namespace = current_namespace_;
+    const std::string saved_class = current_class_;
+    const bool saved_const = current_method_is_const_;
+    const std::string saved_class_scope = class_scope_name_;
+    struct DefinitionScopeGuard {
+        std::string* namespace_slot;
+        std::string* class_slot;
+        std::string* class_scope_slot;
+        bool* const_slot;
+        std::string saved_namespace;
+        std::string saved_class;
+        std::string saved_class_scope;
+        bool saved_const;
+        ~DefinitionScopeGuard() {
+            *namespace_slot = saved_namespace;
+            *class_slot = saved_class;
+            *class_scope_slot = saved_class_scope;
+            *const_slot = saved_const;
+        }
+    } guard{&current_namespace_, &current_class_, &class_scope_name_,
+            &current_method_is_const_, saved_namespace, saved_class,
+            saved_class_scope, saved_const};
+    const std::size_t namespace_separator = owner.rfind("::");
+    current_namespace_ = namespace_separator == std::string::npos
+                             ? ""
+                             : owner.substr(0, namespace_separator);
+    class_scope_name_ = owner;
+
+    TypePtr return_type;
+    if (decl->is_constructor || decl->is_destructor) {
+        decl->return_type = makeScalar(TypeKind::Void);
+        return_type = decl->return_type;
+    } else {
+        if (contains_auto(decl->return_type)) {
+            error("E_SEMA_AUTO_SCOPE", decl->location,
+                  "auto is not allowed in member function return types");
+            return;
+        }
+        return_type = resolve_type(decl->return_type, true);
+        if (!return_type) return;
+        decl->return_type = return_type;
+        if (contains_class_value(return_type) &&
+            return_type->kind != TypeKind::Class) {
+            error("E_SEMA_CLASS_RETURN", decl->location,
+                  "class arrays cannot be returned by value in M1C: " +
+                      decl->name + " (return a class pointer, reference or single class object)");
+            return;
+        }
+        if (return_type->kind == TypeKind::Array) {
+            error("E_SEMA_FUNCTION_RETURN_ARRAY", decl->location,
+                  "member function '" + decl->name +
+                      "' cannot return an array; return a pointer or a struct instead");
+            return;
+        }
+    }
+
+    std::vector<TypePtr> param_types;
+    std::unordered_set<std::string> param_names;
+    for (Param& param : decl->params) {
+        if (contains_auto(param.type)) {
+            error("E_SEMA_AUTO_SCOPE", param.location,
+                  "auto is not allowed in parameter types");
+        }
+        TypePtr resolved;
+        if (param.type && param.type->kind == TypeKind::Array) {
+            resolved = decay_array_type(resolve_type(param.type, false));
+        } else {
+            resolved = resolve_type(param.type, true);
+        }
+        if (!resolved) return;
+        param.type = resolved;
+        if (contains_class_value(resolved) &&
+            resolved->kind != TypeKind::Class) {
+            error("E_SEMA_CLASS_PARAM", param.location,
+                  "class arrays cannot be passed by value in M1C: " + decl->name +
+                      " (pass a class pointer or reference)");
+        }
+        if (resolved->kind == TypeKind::Void) {
+            error("E_SEMA_PARAM_VOID", param.location,
+                  "a parameter cannot have type void");
+        }
+        if (resolved->kind == TypeKind::Array) {
+            error("E_SEMA_PARAM_ARRAY", param.location,
+                  "array parameters are not supported in M0; use a pointer");
+        } else if (is_plain_array_rvalue_reference(resolved)) {
+            error("E_SEMA_PARAM_ARRAY", param.location,
+                  "plain-array rvalue-reference parameters are not supported in M0; "
+                  "arrays have no value ABI");
+        }
+        if (!param_names.insert(param.name).second) {
+            error("E_SEMA_PARAM_DUPLICATE", param.location,
+                  "duplicate parameter '" + param.name + "'");
+        }
+        if (param.default_value) {
+            // The in-class declaration owns default arguments; an out-of-line
+            // definition is a later declaration and must not repeat or add
+            // them beyond the staged member-default surface.
+            error("E_SEMA_METHOD_DEFAULT", param.location,
+                  "default arguments cannot be given on an out-of-line member "
+                  "definition");
+        }
+        param_types.push_back(resolved);
+    }
+
+    if (decl->is_constructor) {
+        for (const MethodInfo& ctor : info.ctors) {
+            if (!ctor.decl) continue;
+            if (!same_signature_list(ctor.param_types, param_types)) continue;
+            FunctionDeclPtr target = ctor.decl;
+            if (target->is_deleted) {
+                error("E_SEMA_DELETED_FUNCTION", decl->location,
+                      "cannot define deleted constructor of class '" + owner + "'");
+                return;
+            }
+            if (target->has_body) {
+                error("E_SEMA_FUNCTION_REDEFINITION", decl->location,
+                      "duplicate definition of constructor of class '" + owner + "'");
+                return;
+            }
+            if (!merge_member_declaration(*target, *decl, true)) return;
+            check_constructor_const_field_inits(target, info);
+            check_member_function(target, info, saved_class);
+            return;
+        }
+        error("E_SEMA_UNKNOWN_MEMBER", decl->location,
+              "class '" + owner +
+                  "' has no constructor matching this out-of-line definition");
+        return;
+    }
+
+    if (decl->is_destructor) {
+        FunctionDeclPtr target = info.decl->dtor;
+        if (!target) {
+            error("E_SEMA_UNKNOWN_MEMBER", decl->location,
+                  "class '" + owner + "' has no destructor declaration");
+            return;
+        }
+        if (target->is_deleted) {
+            error("E_SEMA_DELETED_FUNCTION", decl->location,
+                  "cannot define deleted destructor of class '" + owner + "'");
+            return;
+        }
+        if (target->is_pure) {
+            error("E_SEMA_PURE_WITH_BODY", decl->location,
+                  "a pure virtual destructor cannot have an out-of-line definition");
+            return;
+        }
+        if (target->has_body) {
+            error("E_SEMA_FUNCTION_REDEFINITION", decl->location,
+                  "duplicate definition of destructor of class '" + owner + "'");
+            return;
+        }
+        if (!param_types.empty()) {
+            error("E_SEMA_ARGUMENT_COUNT", decl->location,
+                  "a destructor definition takes no parameters");
+            return;
+        }
+        if (!merge_member_declaration(*target, *decl, true)) return;
+        check_member_function(target, info, saved_class);
+        return;
+    }
+
+    std::string key;
+    if (decl->is_conversion) {
+        TypePtr conversion_target = strip_reference(return_type);
+        if (conversion_target && conversion_target->is_const) {
+            conversion_target = std::make_shared<Type>(*conversion_target);
+            conversion_target->is_const = false;
+        }
+        key = "conv|" + signature_type_key(conversion_target);
+    } else {
+        key = method_signature_key(param_types, decl->is_const_method);
+    }
+    auto own_it = info.own_methods.find(decl->name);
+    if (own_it == info.own_methods.end()) {
+        error("E_SEMA_UNKNOWN_MEMBER", decl->location,
+              "class '" + owner + "' has no member function '" + decl->name +
+                  "' to define out of line");
+        return;
+    }
+    const MethodInfo* matched = nullptr;
+    for (const MethodInfo& method : own_it->second) {
+        if (method.decl && method.decl->signature_key == key) {
+            matched = &method;
+            break;
+        }
+    }
+    if (!matched) {
+        error("E_SEMA_FUNCTION_REDEFINITION", decl->location,
+              "out-of-line definition of '" + owner + "::" + decl->name +
+                  "' does not match any declaration in the class");
+        return;
+    }
+    FunctionDeclPtr target = matched->decl;
+    const bool same_kind =
+        target->is_operator == decl->is_operator &&
+        target->is_conversion == decl->is_conversion &&
+        target->operator_name == decl->operator_name &&
+        target->is_operator_assign == decl->is_operator_assign;
+    if (!same_kind) {
+        error("E_SEMA_FUNCTION_REDEFINITION", decl->location,
+              "out-of-line definition of '" + owner + "::" + decl->name +
+                  "' changes the declared member kind");
+        return;
+    }
+    if (target->is_conversion &&
+        target->is_const_method != decl->is_const_method) {
+        error("E_SEMA_FUNCTION_REDEFINITION", decl->location,
+              "out-of-line definition of conversion function of class '" + owner +
+                  "' does not match the declared const qualifier");
+        return;
+    }
+    if (!same_type(target->return_type, return_type)) {
+        error("E_SEMA_OVERLOAD_RETURN", decl->location,
+              "out-of-line definition of '" + owner + "::" + decl->name +
+                  "' must keep the declared return type");
+        return;
+    }
+    if (target->is_deleted) {
+        error("E_SEMA_DELETED_FUNCTION", decl->location,
+              "cannot define deleted member function '" + owner + "::" +
+                  decl->name + "'");
+        return;
+    }
+    if (target->is_pure) {
+        error("E_SEMA_PURE_WITH_BODY", decl->location,
+              "a pure virtual member function cannot have an out-of-line "
+              "definition: " + owner + "::" + decl->name);
+        return;
+    }
+    if (target->has_body) {
+        error("E_SEMA_FUNCTION_REDEFINITION", decl->location,
+              "duplicate definition of member function '" + owner + "::" +
+                  decl->name + "'");
+        return;
+    }
+    if (!merge_member_declaration(*target, *decl, true)) return;
+    check_member_function(target, info, saved_class);
 }
 
 void Checker::check_class(ClassDeclPtr decl) {
@@ -5707,6 +6031,10 @@ void Checker::check_class(ClassDeclPtr decl) {
 
     // Ordinary methods, including overloads and overrides.
     std::unordered_map<std::string, std::vector<MethodInfo>> own_methods;
+    // RC-DEC-01: a repeated member declaration before the one definition is
+    // merged into the first declaration object; the dropped declaration stays
+    // out of the class's lowered member list.
+    std::unordered_set<const FunctionDecl*> dropped_methods;
     for (const FunctionDeclPtr& method : decl->methods) {
         if (!method) continue;
         method->owner_class = name;
@@ -5841,38 +6169,106 @@ void Checker::check_class(ClassDeclPtr decl) {
 
         auto& overloads = own_methods[method->name];
         bool duplicate = false;
-        for (const MethodInfo& previous : overloads) {
-            if (previous.decl && previous.decl->signature_key == method->signature_key) {
-                if (!same_type(previous.return_type, info_entry.return_type)) {
-                    error("E_SEMA_OVERLOAD_RETURN", method->location,
-                          "overloads cannot differ only by return type: " + method->name);
-                } else {
-                    error("E_SEMA_FUNCTION_REDEFINITION", method->location,
-                          "duplicate member function definition: " + method->name);
-                }
-                duplicate = true;
+        for (MethodInfo& previous : overloads) {
+            if (!previous.decl || previous.decl->signature_key != method->signature_key) {
+                continue;
+            }
+            duplicate = true;
+            dropped_methods.insert(method.get());
+            if (bad_return) break;
+            if (!same_type(previous.return_type, info_entry.return_type)) {
+                error("E_SEMA_OVERLOAD_RETURN", method->location,
+                      "overloads cannot differ only by return type: " + method->name);
                 break;
             }
+            FunctionDecl& old_decl = *previous.decl;
+            const bool same_kind =
+                old_decl.is_operator == method->is_operator &&
+                old_decl.is_conversion == method->is_conversion &&
+                old_decl.operator_name == method->operator_name &&
+                old_decl.is_operator_assign == method->is_operator_assign &&
+                old_decl.is_const_method == method->is_const_method &&
+                old_decl.is_pure == method->is_pure;
+            if (!same_kind) {
+                error("E_SEMA_FUNCTION_REDEFINITION", method->location,
+                      "repeated member declaration of '" + method->name +
+                          "' disagrees with the earlier declaration");
+                break;
+            }
+            const bool old_defined = old_decl.has_body || old_decl.is_deleted;
+            const bool new_defined = method->has_body || method->is_deleted;
+            if (old_defined && new_defined) {
+                error("E_SEMA_FUNCTION_REDEFINITION", method->location,
+                      "duplicate member function definition: " + method->name);
+                break;
+            }
+            if (old_defined && !new_defined) {
+                error("E_SEMA_DECL_AFTER_DEFINITION", method->location,
+                      "declaration after definition of member function '" +
+                          method->name + "'");
+                break;
+            }
+            if (!merge_member_declaration(old_decl, *method, new_defined)) break;
+            break;
         }
         if (!duplicate && !bad_return) overloads.push_back(std::move(info_entry));
+    }
+    if (!dropped_methods.empty()) {
+        std::vector<FunctionDeclPtr> kept;
+        kept.reserve(decl->methods.size());
+        for (const FunctionDeclPtr& method : decl->methods) {
+            if (!method || dropped_methods.count(method.get()) == 0) {
+                kept.push_back(method);
+            }
+        }
+        decl->methods = std::move(kept);
     }
 
     // Constructors, including overloads (constructors are not inherited).
     {
-        std::unordered_set<std::string> ctor_signatures;
+        std::unordered_set<const FunctionDecl*> dropped_ctors;
         for (const FunctionDeclPtr& ctor : decl->ctors) {
             if (!ctor) continue;
             ctor->owner_class = name;
             MethodInfo info_entry;
             prepare_signature(ctor, info_entry, true, false);
             info_entry.owner_class = name;
-            std::string key = method_signature_key(info_entry.param_types, false);
-            if (!ctor_signatures.insert(key).second) {
-                error("E_SEMA_FUNCTION_REDEFINITION", ctor->location,
-                      "duplicate constructor definition in class '" + name + "'");
+            const std::string key =
+                method_signature_key(info_entry.param_types, false);
+            MethodInfo* previous_match = nullptr;
+            for (MethodInfo& previous : info.ctors) {
+                if (previous.decl &&
+                    method_signature_key(previous.param_types, false) == key) {
+                    previous_match = &previous;
+                    break;
+                }
+            }
+            if (previous_match) {
+                FunctionDecl& old_decl = *previous_match->decl;
+                dropped_ctors.insert(ctor.get());
+                const bool old_defined = old_decl.has_body || old_decl.is_deleted;
+                const bool new_defined = ctor->has_body || ctor->is_deleted;
+                if (old_defined && new_defined) {
+                    error("E_SEMA_FUNCTION_REDEFINITION", ctor->location,
+                          "duplicate constructor definition in class '" + name + "'");
+                } else if (old_defined && !new_defined) {
+                    error("E_SEMA_DECL_AFTER_DEFINITION", ctor->location,
+                          "constructor declaration after definition in class '" +
+                              name + "'");
+                } else if (!merge_member_declaration(old_decl, *ctor, new_defined)) {
+                    // Diagnostic already emitted.
+                }
                 continue;
             }
             info.ctors.push_back(std::move(info_entry));
+        }
+        if (!dropped_ctors.empty()) {
+            std::vector<FunctionDeclPtr> kept;
+            kept.reserve(decl->ctors.size());
+            for (const FunctionDeclPtr& ctor : decl->ctors) {
+                if (!ctor || dropped_ctors.count(ctor.get()) == 0) kept.push_back(ctor);
+            }
+            decl->ctors = std::move(kept);
         }
     }
 
@@ -5918,21 +6314,12 @@ void Checker::check_class(ClassDeclPtr decl) {
     }
 
     // Const fields must be initialized by every constructor. A deleted copy or
-    // move constructor has no body and cannot initialize anything.
+    // move constructor has no body and cannot initialize anything. A
+    // declaration-only constructor is checked when its out-of-line definition
+    // supplies the initializer list (check_out_of_line_definition).
     for (const MethodInfo& ctor : info.ctors) {
-        if (ctor.decl && ctor.decl->is_deleted) continue;
-        for (const Field& field : decl->fields) {
-            if (!field.is_const && field.type->kind != TypeKind::Reference) continue;
-            bool initialized = false;
-            for (const MemberInit& init : ctor.decl->member_inits) {
-                if (!init.is_base && init.field == field.name) initialized = true;
-            }
-            if (!initialized) {
-                error("E_SEMA_CONST_FIELD_INIT", ctor.decl->location,
-                      "const field '" + field.name +
-                          "' must be initialized in the constructor initializer list");
-            }
-        }
+        if (!ctor.decl || ctor.decl->is_deleted || !ctor.decl->has_body) continue;
+        check_constructor_const_field_inits(ctor.decl, info);
     }
 
     // Merge own methods into the inherited visible set.

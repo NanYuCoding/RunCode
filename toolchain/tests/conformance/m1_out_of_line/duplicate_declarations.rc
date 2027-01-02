@@ -1,0 +1,16 @@
+// repeated member declarations before the one out-of-line definition
+class C {
+    public {
+        int x;
+        C();
+        C();
+        ~C();
+        ~C();
+        int f();
+        int f();
+    }
+}
+C::C() : x(5) { }
+C::~C() { }
+int C::f() { return x; }
+int main() { C c; return c.f(); }

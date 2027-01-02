@@ -1,0 +1,15 @@
+// out-of-line member operators: binary +, indexing and call
+class Vec {
+    public {
+        int x;
+        Vec(int v);
+        Vec operator+(Vec other) const;
+        int operator[](int i) const;
+        int operator()(int a) const;
+    }
+}
+Vec::Vec(int v) : x(v) { }
+Vec Vec::operator+(Vec other) const { Vec r(x + other.x); return r; }
+int Vec::operator[](int i) const { return x + i; }
+int Vec::operator()(int a) const { return x * a; }
+int main() { Vec a(3); Vec b(4); Vec c = a + b; return c[2] + c(2); }

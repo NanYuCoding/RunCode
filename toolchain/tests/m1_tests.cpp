@@ -491,7 +491,7 @@ int run_unit_cases() {
          "int main() { return 0; }",
          false, 0, "E_PARSE_UNSUPPORTED_OPERATOR"},
         {"class_conversion_operator_rejected",
-         "class C { int x; public { operator int() const { return x; } } } "
+         "class C { int x; public { operator+(C rhs) const { return *this; } } } "
          "int main() { return 0; }",
          false, 0, "E_PARSE_UNSUPPORTED_OPERATOR"},
         {"class_template_rejected",
@@ -579,12 +579,13 @@ int run_unit_cases() {
          "class C { int x; public { void f(int x = 1) { } } } int main() { return 0; }",
          false, 0, "E_SEMA_METHOD_DEFAULT"},
         {"class_method_decl_only_rejected",
-         "class C { int x; public { int f() const; } } int main() { return 0; }", false, 0,
-         "E_PARSE_UNSUPPORTED_OUT_OF_LINE"},
+         "class C { int x; public { int f(); } } int C::f() const { return x; } "
+         "int main() { return 0; }",
+         false, 0, "E_SEMA_FUNCTION_REDEFINITION"},
         {"class_out_of_line_definition_rejected",
          "class C { int x; public { int f(); } } int C::f() { return x; } "
-         "int main() { return 0; }",
-         false, 0, "E_PARSE_UNSUPPORTED_OUT_OF_LINE"},
+         "int C::f() { return x; } int main() { return 0; }",
+         false, 0, "E_SEMA_FUNCTION_REDEFINITION"},
         {"class_deleted_method_rejected",
          "class C { int x; public { void f() = delete; } } int main() { return 0; }",
          false, 0, "E_PARSE_DELETED_FUNCTION"},

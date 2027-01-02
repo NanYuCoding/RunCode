@@ -189,6 +189,24 @@ private:
     void check_class(ClassDeclPtr decl);
     void check_member_function(const FunctionDeclPtr& decl, ClassInfo& info,
                                const std::string& previous_class);
+    // RC-DEC-01/RC-CLS-04: a qualified definition after the complete class
+    // (`R C::f(...) { ... }`). The definition is matched against the in-class
+    // declaration (name, parameter types, const, return type and kind), the
+    // body is attached to that declaration, and the body is checked in the
+    // class scope. It does not create a new member or a free function.
+    void check_out_of_line_definition(FunctionDeclPtr decl);
+    // RC-DEC-01: repeated member declarations before the one definition. The
+    // declarations must agree on signature/return/kind; defaults merge with the
+    // free-function rules. `adopt_definition` copies the definition (body or
+    // `= delete`) into the retained declaration. Returns false after emitting
+    // a diagnostic.
+    bool merge_member_declaration(FunctionDecl& target, FunctionDecl& source,
+                                  bool adopt_definition);
+    // A constructor's const/reference fields must be initialized by its
+    // initializer list. Declaration-only constructors are checked when the
+    // out-of-line definition supplies the list.
+    void check_constructor_const_field_inits(const FunctionDeclPtr& ctor,
+                                             const ClassInfo& info);
     void check_function(FunctionDeclPtr decl);
     void check_global_variable(VariableDeclPtr variable);
 

@@ -864,3 +864,31 @@ add_test(
     COMMAND rc_forward_decl_conformance
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1_forward/manifest.tsv
 )
+
+# RC-DEC-01/RC-CLS-04 declaration-only non-pure class members and qualified
+# out-of-line member definitions: methods, const methods, constructors with
+# base/field initializer lists, destructors, virtual overrides, member
+# operators/conversions, namespaces, private access, undefined declarations and
+# the rejected duplicate/mismatch/order/delete/pure/struct forms. Run rows go
+# through the AST interpreter and the D17 RCIF1 -> D37 -> RCS1 -> verifier/
+# VM/JIT/AOT paths; the in-process assertions pin declaration merging, attached
+# bodies and declaration-only lowering behavior.
+add_executable(rc_out_of_line_tests out_of_line_tests.cpp)
+target_link_libraries(
+    rc_out_of_line_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_out_of_line_tests
+    COMMAND rc_out_of_line_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1_out_of_line/manifest.tsv
+)
+
+add_executable(rc_out_of_line_conformance conformance_runner.cpp)
+target_link_libraries(rc_out_of_line_conformance PRIVATE rc_compiler RunCodeRunner)
+add_test(
+    NAME rc_out_of_line_conformance
+    COMMAND rc_out_of_line_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1_out_of_line/manifest.tsv
+)

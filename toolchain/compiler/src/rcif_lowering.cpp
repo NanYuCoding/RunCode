@@ -4207,6 +4207,10 @@ bool Lowerer::collect_functions() {
                 return fail(top.location,
                             "top-level function declaration is incomplete and cannot be lowered");
             }
+            // An out-of-line member definition is attached to its in-class
+            // declaration by the checker; the class walk lowers it, never the
+            // free-function path.
+            if (top.function->is_out_of_line || top.function->is_method) continue;
             // A build-time declaration without a body is not emitted. Calls
             // that only see such a declaration fail in lower_call().
             if (!top.function->has_body) continue;
@@ -4488,6 +4492,7 @@ bool Lowerer::collect_host_value_wrappers() {
         switch (top.kind) {
         case TopKind::Function:
             if (!top.function) break;
+            if (top.function->is_out_of_line || top.function->is_method) break;
             for (const Param& param : top.function->params) {
                 scan_expr_for_host_values(param.default_value, order);
             }
@@ -6632,7 +6637,7 @@ bool Lowerer::collect_virtual_tables() {
                 continue;
             }
             const FunctionDecl* over = final_overrider(name, *slot.decl);
-            if (over && !over->is_pure) {
+            if (over && !over->is_pure && over->has_body) {
                 FunctionDeclPtr hidden = make_slot_thunk_decl(slot);
                 FunctionEntry entry;
                 entry.decl = hidden;
@@ -6764,7 +6769,10 @@ bool Lowerer::collect_string_globals() {
             scan_string_variable(top.variable);
             break;
         case TopKind::Function:
-            scan_string_function(top.function);
+            if (top.function && !top.function->is_out_of_line &&
+                !top.function->is_method) {
+                scan_string_function(top.function);
+            }
             break;
         case TopKind::Class:
             if (top.class_decl) {
@@ -7178,14 +7186,37 @@ bool Lowerer::lower_vtable_thunk(const FunctionEntry& entry) {
         }
     } else if (entry.vtable_thunk ==
                FunctionEntry::VtableThunkKind::Destructor) {
-        if (!emit_class_destruction_chain(entry.vtable_class,
-                                          emit_this_call_argument,
-                                          entry.decl->location)) {
+        // A virtual destructor that is declared but never defined leaves the
+        // vtable entry undefined (a class that is actually constructed or
+        // destroyed fails when its destruction chain is lowered). Keep the
+        // unused class's vtable table well-formed with the same trap as a pure
+        // virtual slot instead of fabricating an empty destructor body.
+        bool undefined_destructor = false;
+        std::string current_class = entry.vtable_class;
+        for (int guard = 0; guard < 64 && !current_class.empty(); ++guard) {
+            const ClassDecl* cls = class_decl_by_name(current_class);
+            if (!cls) break;
+            if (cls->dtor && !cls->dtor->is_pure && !cls->dtor->has_body) {
+                undefined_destructor = true;
+                break;
+            }
+            if (!cls->has_base) break;
+            current_class = cls->base_name;
+        }
+        if (undefined_destructor) {
+            if (!emit_pure_virtual_trap(entry.decl->location)) {
+                builder_ = nullptr;
+                return false;
+            }
+        } else if (!emit_class_destruction_chain(entry.vtable_class,
+                                                 emit_this_call_argument,
+                                                 entry.decl->location)) {
             builder_ = nullptr;
             return false;
+        } else {
+            emit(rcif::Opcode::Ret, 0);
+            terminated_ = true;
         }
-        emit(rcif::Opcode::Ret, 0);
-        terminated_ = true;
     } else {
         auto found = member_entry_by_decl_.find(entry.vtable_target);
         if (found == member_entry_by_decl_.end()) {
@@ -11256,7 +11287,12 @@ bool Lowerer::emit_class_destruction_chain(
                     "internal lowering error: unknown class '" + class_name +
                         "' in destructor chain");
     }
-    if (cls->dtor && !cls->dtor->is_pure && cls->dtor->has_body) {
+    if (cls->dtor && !cls->dtor->is_pure) {
+        if (!cls->dtor->has_body) {
+            return fail(location,
+                        "destructor of class '" + class_name +
+                            "' is declared but has no definition");
+        }
         auto entry_found = member_entry_by_decl_.find(cls->dtor.get());
         if (entry_found == member_entry_by_decl_.end()) {
             return fail(location,
@@ -13389,7 +13425,10 @@ bool Lowerer::class_has_destructor_chain(const std::string& class_name) const {
         for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
             const ClassDecl* cls = class_decl_by_name(current);
             if (!cls) return false;
-            if (cls->dtor && !cls->dtor->is_pure && cls->dtor->has_body) {
+            // A declared non-pure destructor needs the chain even before its
+            // out-of-line definition is attached: emitting the chain then
+            // reports the missing definition instead of silently skipping it.
+            if (cls->dtor && !cls->dtor->is_pure) {
                 return true;
             }
             for (const Field& field : cls->fields) {
@@ -13975,11 +14014,12 @@ bool Lowerer::collect_class_members() {
             // M1D-B2b: a deleted special member has no body and no lowering
             // entry; selecting it is rejected by the checker before lowering.
             if (member && member->is_deleted) return true;
-            if (!member || !member->has_body) {
-                return fail(member ? member->location : cls->location,
-                            "class member '" + cls->name +
-                                "' has no body and cannot be lowered");
-            }
+            // RC-DEC-01: a non-pure declaration without a body stays
+            // undefined, exactly like a free-function declaration: no hidden
+            // implementation entry is emitted and a use fails while lowering
+            // (never a fabricated body).
+            if (!member) return true;
+            if (!member->has_body) return true;
             auto hidden = std::make_shared<FunctionDecl>(*member);
             hidden->name = "$class$" + cls->name + "$" + member->name + "$" +
                            std::to_string(entries_.size());
