@@ -1,0 +1,77 @@
+// RC-TYP-10: alignof for scalar primitives (signed and unsigned), pointers,
+// references, arrays, enums, type aliases and both type and expression
+// operands.
+enum Color { Red, Green, Blue }
+type ID int
+using AliasInt int;
+using AliasRow int[5];
+type Row int[4]
+struct Empty { }
+
+void check(bool ok, int code) { if (!ok) { exit(code); } }
+
+int main() {
+    bool b = true;
+    char c = 1;
+    short s = 1;
+    int i = 1;
+    long l = 1;
+    float f = 1.0;
+    double d = 1.0;
+    unsigned char uc = 1;
+    unsigned short us = 1;
+    unsigned int ui = 1;
+    unsigned long ul = 1;
+    int[3] arr = { 1, 2, 3 };
+    int[2] small = { 1, 2 };
+    int* p = &i;
+    int& r = i;
+    Color color = Color::Red;
+
+    check(alignof(bool) == 1, 1);
+    check(alignof(char) == 1, 2);
+    check(alignof(short) == 2, 3);
+    check(alignof(int) == 4, 4);
+    check(alignof(long) == 8, 5);
+    check(alignof(float) == 4, 6);
+    check(alignof(double) == 8, 7);
+    check(alignof(unsigned char) == 1, 8);
+    check(alignof(unsigned short) == 2, 9);
+    check(alignof(unsigned int) == 4, 10);
+    check(alignof(unsigned long) == 8, 11);
+    check(alignof(int*) == 8, 12);
+    check(alignof(int&) == 8, 13);
+    check(alignof(void*) == 8, 14);
+    check(alignof(int[3]) == 4, 15);
+    check(alignof(char[5]) == 1, 16);
+    check(alignof(short[2]) == 2, 17);
+    check(alignof(double[2]) == 8, 18);
+    check(alignof(int*[2]) == 8, 19);
+    check(alignof(Color) == 4, 20);
+    check(alignof(ID) == 4, 21);
+    check(alignof(AliasInt) == 4, 22);
+    check(alignof(Empty) == 1, 23);
+    check(alignof(b) == 1, 24);
+    check(alignof(c) == 1, 25);
+    check(alignof(s) == 2, 26);
+    check(alignof(i) == 4, 27);
+    check(alignof(l) == 8, 28);
+    check(alignof(f) == 4, 29);
+    check(alignof(d) == 8, 30);
+    check(alignof(uc) == 1, 31);
+    check(alignof(us) == 2, 32);
+    check(alignof(ui) == 4, 33);
+    check(alignof(ul) == 8, 34);
+    check(alignof(arr) == 4, 35);
+    check(alignof(small) == 4, 36);
+    check(alignof(p) == 8, 37);
+    check(alignof(r) == 4, 38); // expression type strips the reference
+    check(alignof(color) == 4, 39);
+    check(alignof(1) == 4, 40);
+    check(alignof(1.0) == 8, 41);
+    check(alignof("abc") == 1, 42);
+    check(alignof(Row) == 4, 43);
+    check(alignof(AliasRow) == 4, 44);
+    check(alignof(int&&) == 8, 45);
+    return 0;
+}

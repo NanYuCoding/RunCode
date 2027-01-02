@@ -892,3 +892,36 @@ add_test(
     COMMAND rc_out_of_line_conformance
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1_out_of_line/manifest.tsv
 )
+
+# RC-TYP-10 countof/alignof focused suite: checker result types (unsigned
+# long), expression/type operand recording, array-bound resolution, the D17
+# compile-time const representation and rejected/staged forms, plus the
+# cross-path and AST-interpreter conformance over the focused manifest.
+add_executable(rc_countof_alignof_tests countof_alignof_tests.cpp)
+target_link_libraries(
+    rc_countof_alignof_tests PRIVATE rc_compiler rc_format RunCodeRunner
+)
+add_test(NAME rc_countof_alignof_tests COMMAND rc_countof_alignof_tests)
+
+add_executable(rc_countof_alignof_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_countof_alignof_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_countof_alignof_conformance
+    COMMAND rc_countof_alignof_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/countof_alignof/manifest.tsv
+)
+
+add_executable(rc_countof_alignof_parity m1d_b2b_operator_tests.cpp)
+target_link_libraries(
+    rc_countof_alignof_parity PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_countof_alignof_parity
+    COMMAND rc_countof_alignof_parity
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/countof_alignof/manifest.tsv
+            "RC-TYP-10 countof/alignof parity tests"
+)

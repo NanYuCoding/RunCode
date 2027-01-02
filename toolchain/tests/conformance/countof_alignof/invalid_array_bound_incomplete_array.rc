@@ -1,0 +1,2 @@
+// expected: E_SEMA_INCOMPLETE_ARRAY
+int main() { int[countof(int[])] a; return 0; }

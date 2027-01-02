@@ -468,6 +468,8 @@ private:
     TypePtr check_assignment(const ExprPtr& expr);
     TypePtr check_cast(const ExprPtr& expr);
     TypePtr check_sizeof(const ExprPtr& expr);
+    TypePtr check_countof(const ExprPtr& expr);
+    TypePtr check_alignof(const ExprPtr& expr);
     TypePtr check_incdec(const ExprPtr& expr);
     TypePtr check_new(const ExprPtr& expr);
     TypePtr check_delete(const ExprPtr& expr);

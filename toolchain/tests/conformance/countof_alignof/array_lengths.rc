@@ -1,0 +1,73 @@
+// RC-TYP-10: sizeof/countof/alignof results as array lengths in local,
+// global, struct-field and class-field array types, and sizeof/countof of the
+// resulting array types.
+struct S { int a; double b; }
+struct Holder { int[countof(S)] nums; double[alignof(char)] chars; }
+class CBox { public { int[alignof(S) / 4] v; int[sizeof(short)] s; } }
+int[3] ga = { 1, 2, 3 };
+int[countof(ga)] gb = { 1, 2, 3 };
+int[alignof(double)] gc = { 1, 2, 3, 4, 5, 6, 7, 8 };
+int[sizeof(int)] gd = { 1, 2, 3, 4 };
+int[countof(ga) * 2] ge = { 1, 2, 3, 4, 5, 6 };
+unsigned long g_align = alignof(S);
+unsigned long g_count = countof(ga);
+type RowByCount int[countof(ga)]
+using AliasByAlign int[alignof(double)];
+
+void check(bool ok, int code) { if (!ok) { exit(code); } }
+
+int main() {
+    int[countof(ga)] a = { 1, 2, 3 };
+    int[alignof(double)] b = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    int[sizeof(int)] c = { 1, 2, 3, 4 };
+    int[countof("hello")] d = { 1, 2, 3, 4, 5, 6 };
+    int[countof(ga) * 2] e = { 1, 2, 3, 4, 5, 6 };
+    RowByCount rb = { 1, 2, 3 };
+    AliasByAlign ab = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    int[3] local_a = { 1, 2, 3 };
+    int[countof(local_a)] local_b = { 1, 2, 3 };
+    int[alignof(local_a)] local_c = { 1, 2, 3, 4 };
+    Holder h;
+    CBox box;
+
+    check(countof(a) == 3, 1);
+    check(sizeof(a) == 12, 2);
+    check(countof(b) == 8, 3);
+    check(sizeof(b) == 32, 4);
+    check(countof(c) == 4, 5);
+    check(sizeof(c) == 16, 6);
+    check(countof(d) == 6, 7);
+    check(countof(e) == 6, 8);
+    check(countof(gb) == 3, 9);
+    check(sizeof(gb) == 12, 10);
+    check(countof(gc) == 8, 11);
+    check(sizeof(gc) == 32, 12);
+    check(countof(gd) == 4, 13);
+    check(sizeof(gd) == 16, 14);
+    check(countof(ge) == 6, 15);
+    check(sizeof(ge) == 24, 16);
+    check(g_align == 8, 17);
+    check(g_count == 3, 18);
+    check(countof(h.nums) == 1, 19);
+    check(sizeof(h.nums) == 4, 20);
+    check(countof(h.chars) == 1, 21);
+    check(sizeof(h.chars) == 8, 22);
+    check(countof(box.v) == 2, 23);
+    check(sizeof(box.v) == 8, 24);
+    check(countof(box.s) == 2, 25);
+    check(sizeof(box.s) == 8, 26);
+    check(sizeof(int[countof(ga)]) == 12, 27);
+    check(countof(int[countof(ga)]) == 3, 28);
+    check(sizeof(int[alignof(S) / 4]) == 8, 29);
+    check(countof(int[alignof(S) / 4]) == 2, 30);
+    check(countof(int[sizeof(short)]) == 2, 31);
+    check(countof(rb) == 3, 32);
+    check(sizeof(rb) == 12, 33);
+    check(countof(ab) == 8, 34);
+    check(sizeof(ab) == 32, 35);
+    check(countof(local_b) == 3, 36);
+    check(sizeof(local_b) == 12, 37);
+    check(countof(local_c) == 4, 38);
+    check(sizeof(local_c) == 16, 39);
+    return 0;
+}

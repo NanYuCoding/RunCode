@@ -1,0 +1,2 @@
+// expected: E_SEMA_COUNTOF_VOID
+int main() { return (int)countof(void); }

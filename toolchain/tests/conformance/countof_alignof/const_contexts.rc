@@ -1,0 +1,49 @@
+// RC-TYP-10: countof/alignof/sizeof in constant-expression contexts: global
+// initializers, default arguments, switch case labels of the matching
+// unsigned long type, designated array indexes, arithmetic and conditions.
+struct P { int a; double b; }
+int[3] ga = { 1, 2, 3 };
+unsigned long g_count = countof(ga);
+unsigned long g_align = alignof(P);
+unsigned long g_size = sizeof(P);
+unsigned long g_sum = countof(ga) + alignof(P) * 2;
+
+unsigned long dflt(unsigned long n = alignof(P)) { return n; }
+unsigned long dflt2(unsigned long n = countof(ga) + 1) { return n; }
+
+int pick(unsigned long v) {
+    switch (v) {
+        case countof(ga): return 10;
+        case alignof(P): return 20;
+        case sizeof(int): return 30;
+        default: return 0;
+    }
+}
+
+void check(bool ok, int code) { if (!ok) { exit(code); } }
+
+int main() {
+    int[countof(ga)] arr = { 1, 2, 3 };
+    int[6] d = { [countof(ga)] = 7 };
+    check(g_count == 3, 1);
+    check(g_align == 8, 2);
+    check(g_size == 16, 3);
+    check(g_sum == 19, 4);
+    check(dflt() == 8, 5);
+    check(dflt2() == 4, 6);
+    check(pick(countof(ga)) == 10, 7);
+    check(pick(alignof(P)) == 20, 8);
+    check(pick(sizeof(int)) == 30, 9);
+    check(pick(9) == 0, 10);
+    check(d[countof(ga)] == 7, 11);
+    check(arr[countof(ga) - 1] == 3, 12);
+    check(countof(ga) == 3, 13);
+    check(alignof(P) == 8, 14);
+    check(countof(ga) + alignof(P) == 11, 15);
+    check(countof(ga) < alignof(P), 16);
+    check(alignof(P) != 4, 17);
+    if (countof(ga) == 3 && alignof(P) == 8) { } else { exit(18); }
+    check((countof(ga) > 2 ? 1 : 0) == 1, 19);
+    check(alignof(P) == 8, 20);
+    return 0;
+}

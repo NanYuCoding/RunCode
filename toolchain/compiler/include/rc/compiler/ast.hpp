@@ -12,6 +12,8 @@ namespace rc {
 
 struct FunctionDecl;
 using FunctionDeclPtr = std::shared_ptr<FunctionDecl>;
+struct Expr;
+using ExprPtr = std::shared_ptr<Expr>;
 
 enum class TypeKind {
     Void,
@@ -42,6 +44,10 @@ struct Type {
     bool is_complete = false;
     bool is_rvalue = false;
     int64_t array_size = -1;
+    // RC-TYP-10: a non-literal array bound is parsed into this constant
+    // expression and evaluated by the checker (resolve_type). Resolved array
+    // types never carry it: array_size is the fixed result.
+    ExprPtr array_bound;
     std::shared_ptr<Type> element;
     // Function types only: element is the return type, params are the parameter types.
     std::vector<std::shared_ptr<Type>> params;
@@ -195,6 +201,12 @@ enum class ExprKind {
     Member,
     Cast,
     Sizeof,
+    // RC-TYP-10: countof(expr|type) and alignof(type|expr) are compile-time
+    // unsigned long constants for the currently implemented (fixed) forms.
+    // The operand is held exactly like Sizeof: target_type for a type operand,
+    // lhs for an expression operand; it is never evaluated.
+    Countof,
+    Alignof,
     IncDec,
     This,
     InitList,
@@ -378,8 +390,6 @@ struct Expr {
     bool value_copy_source_const = false;
     bool value_copy_source_rvalue = false;
 };
-
-using ExprPtr = std::shared_ptr<Expr>;
 
 struct VariableDecl {
     TypePtr type;

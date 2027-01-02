@@ -1,0 +1,76 @@
+// RC-TYP-10: alignof for structs/classes, empty aggregates, inheritance and
+// EBO, and arrays of aggregates. The convention is the source-visible layout
+// used by sizeof (logical class layout; a virtual class's own fields decide
+// its source size/alignment).
+struct Empty { }
+struct OneInt { int a; }
+struct OneChar { char c; }
+struct Mixed { char c; double d; }
+struct Base { int b; }
+struct Derived : Base { char c; }
+struct BaseChar { char c; }
+struct DerivedInt : BaseChar { int x; }
+struct EboEmpty { }
+struct EboDerived : EboEmpty { int x; }
+struct OnlyEbo : EboEmpty { }
+struct EmptyArray { Empty[3] e; }
+struct ClassArray { Empty[2] e; int x; }
+class CEmpty { public { int f() { return 0; } } }
+class CInt { public { int v; int f() { return 0; } } }
+class CDouble { public { double d; int f() { return 0; } } }
+class CBase { public { int b; } }
+class CDerived : CBase { public { char c; } }
+class CVirtual { public { virtual int f() { return 1; } } }
+class CArray { public { int[3] v; } }
+class CClassField { public { CDouble inner; } }
+
+void check(bool ok, int code) { if (!ok) { exit(code); } }
+
+int main() {
+    OneInt one;
+    Mixed mixed;
+    Derived derived;
+    CInt ci;
+    CDouble cd;
+    CVirtual cv;
+    check(alignof(Empty) == 1, 1);
+    check(alignof(OneInt) == 4, 2);
+    check(alignof(OneChar) == 1, 3);
+    check(alignof(Mixed) == 8, 4);
+    check(alignof(Base) == 4, 5);
+    check(alignof(Derived) == 4, 6);
+    check(alignof(BaseChar) == 1, 7);
+    check(alignof(DerivedInt) == 4, 8);
+    check(alignof(EboEmpty) == 1, 9);
+    check(alignof(EboDerived) == 4, 10);
+    check(alignof(OnlyEbo) == 1, 11);
+    check(alignof(EmptyArray) == 1, 12);
+    check(alignof(ClassArray) == 4, 13);
+    check(alignof(CEmpty) == 1, 14);
+    check(alignof(CInt) == 4, 15);
+    check(alignof(CDouble) == 8, 16);
+    check(alignof(CBase) == 4, 17);
+    check(alignof(CDerived) == 4, 18);
+    check(alignof(CVirtual) == sizeof(CVirtual), 19);
+    check(sizeof(CVirtual) == 1, 20);
+    check(alignof(CArray) == 4, 21);
+    check(alignof(CClassField) == 8, 22);
+    check(alignof(Empty[4]) == 1, 23);
+    check(alignof(OneInt[2]) == 4, 24);
+    check(alignof(Mixed[2]) == 8, 25);
+    check(alignof(CInt[2]) == 4, 26);
+    check(alignof(CDouble[2]) == 8, 27);
+    check(alignof(CEmpty[2]) == 1, 28);
+    check(alignof(Derived[2]) == 4, 29);
+    check(alignof(EboDerived[2]) == 4, 30);
+    check(alignof(one) == 4, 31);
+    check(alignof(mixed) == 8, 32);
+    check(alignof(derived) == 4, 33);
+    check(alignof(ci) == 4, 34);
+    check(alignof(cd) == 8, 35);
+    check(alignof(cv) == 1, 36);
+    check(alignof(CVirtual*) == 8, 37);
+    check(alignof(OneInt*) == 8, 38);
+    check(alignof(void*) == 8, 39);
+    return 0;
+}

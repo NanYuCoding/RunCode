@@ -1,0 +1,2 @@
+// expected: E_SEMA_AUTO_DEDUCTION
+int main() { int[3] a = { 1, 2, 3 }; auto[countof(a)] b = { 1, 2, 3 }; return 0; }
