@@ -235,7 +235,7 @@ The evidence counts below are the baseline audit's `P/N` manifest-row counts.
 | `RC-TYP-07` | 1/0 | partial | struct/enum/type/class forward declarations and complete definitions; class/struct/type/enum lifecycle and incomplete-use rules were added by M1H (inheritance by M1C/M1G). `struct_enum.rc` tests complete struct/enum only, not forwards. |
 | `RC-TYP-08` | 1/2 | partial | Const-drop rejection and `const void` rejection are fixed and evidenced. Still no `const (T*)` pointer-const form and no const methods/`this` (`out-of-M0`). |
 | `RC-TYP-09` | 1/3 | partial | Implicit narrowing, pointer-`0`, and const-drop rejections are fixed; function pointer conversions and comparisons exist. No user-defined conversions, class/value slicing, or array decay (`out-of-M0`). |
-| `RC-TYP-10` | 2/2 | partial | `sizeof(type)`/`sizeof(expr)`, function-pointer `sizeof`, and rejection of `sizeof` on function values. `countof`/`alignof` are still absent (`out-of-M0`); no positive `sizeof(expr)` fixture. |
+| `RC-TYP-10` | 2/2 | partial | `sizeof(type)`/`sizeof(expr)`, function-pointer `sizeof`, and rejection of `sizeof` on function values. `countof`/`alignof` were added by M1J; no positive `sizeof(expr)` fixture. |
 | `RC-DEC-01` | 1/0 | partial | Function declaration/definition, type/struct/enum forwards and definitions. No class, methods, constructors/destructors, operators, `= delete`, or `= 0` (`out-of-M0`). |
 | `RC-DEC-02` | 1/0 | partial | `const` variables/references work. `static` is rejected entirely (`out-of-M0`); no static-local persistence, init-once, or reverse destruction. |
 | `RC-DEC-03` | 5/7 | full | `auto`, `auto*`, `auto&`, `auto[]`, including `auto` from function values; illegal contexts rejected. 12 fixtures. |
@@ -244,7 +244,7 @@ The evidence counts below are the baseline audit's `P/N` manifest-row counts.
 | `RC-DEC-05` | 7/5 | partial | Defaults in any position, empty slots, compile-time constants, missing-argument errors, zero-arg priority, all-default ambiguity. Reference-parameter defaults rejected as an M0 simplification; C varargs absent. |
 | `RC-DEC-07` | 9/0 | full | Nested/merged namespaces, `::`, ASCII canonical names; function fixtures in namespaces added. `using` belongs to `RC-DEC-08`. |
 | `RC-EXP-01` | 1/0 | full | Static types, compile-time checking, lvalue/rvalue model. No runtime polymorphic typecast (unsupported). |
-| `RC-EXP-02` | 1/0 | partial | Literals, names, calls, members, unary/binary, ternary, assignment, cast, `sizeof`. Missing `new/delete`, `countof/alignof`, `typeof/typecast`, lambda, pack expansion. |
+| `RC-EXP-02` | 1/0 | partial | Literals, names, calls, members, unary/binary, ternary, assignment, cast, `sizeof`. `countof`/`alignof` were added by M1J; missing `new/delete`, `typeof/typecast`, lambda, pack expansion. |
 | `RC-EXP-03` | 1/0 | partial | `.`, `->`, and `(*p).` are implemented. No `operator->` or `this->`, no class bare members. `struct_enum.rc` only exercises `p.a`; no arrow/deref. |
 | `RC-EXP-04` | 4/5 | partial | Direct calls, function-value calls, and function-pointer calls are implemented and evidenced. No methods, constructors, operators, method values, or `#cmd` (`out-of-M0`). |
 | `RC-EXP-09` | 1/0 | full | Left-to-right operands, bool short-circuit, one-branch `?:`, RHS-before-LHS assignment, LHS evaluated once. `eval_order.rc` tests only short-circuit. |
@@ -498,7 +498,7 @@ not those pipeline gaps.
 - `toolchain/tests/CMakeLists.txt` registers the M0 tests
   (`rc_m0_tests`, `rc_m0_conformance`) plus the M1A/M1C tests,
   M1B backend parity, and the format/backend suites;
-  `ctest --test-dir toolchain/build` reports 73/73 passed.
+  `ctest --test-dir toolchain/build` reports 76/76 passed.
 - Those 317 rows are all RC-rule rows: the single original `M0-SCOPE`
   `invalid_class.rc` row was retired under M1A (classes now belong to the M1A
   surface). The 317 rows cover **36 distinct rule IDs** (299 fixture files).
@@ -513,12 +513,12 @@ not those pipeline gaps.
   `m0_tests.cpp`; the M1A/M1D counts live in `M1.md`.
 - Backend test counts at this revision: RCIF1 lowering 3925, D37 backend 619,
   D37 verifier 641 (161/161 M0 positives), D37 VM 1615 (160 run + 1 check),
-  D37 JIT 2954 (160 run + 1 check), AOT 4405 (160/160), `ctest` 73/73.
+  D37 JIT 2954 (160 run + 1 check), AOT 4405 (160/160), `ctest` 76/76.
 - `toolchain/PENDING.md` §11 is current: M0 frontend/type-check/interpreter,
   RCIF1/RCS1 lowering and formats, loader/linker stage 1, D37
   backend/verifier/VM/JIT, AOT, Builder object/link/build, and the
   M1A-M1D-B2a class backend surface and M1D-B2b non-class new/new[]/delete,
-  class-object globals, fixed/heap class arrays, module teardown and local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b、M1D-B5 array decay、M1D-B6 pointer arithmetic、M1D-B2b full vtable/typeinfo、M1E string literals、M1F using/alias、M1G struct inheritance、M1H forward declarations、M1I out-of-line definitions are implemented;
+  class-object globals, fixed/heap class arrays, module teardown and local class copy init/assignment、class-typed fields、class-array fields、class-typed struct fields、class-array fields in structs、global class copy init、class-by-value params/returns、class move construction、class rvalue method calls、return-temporary global init、user copy/move assignment/=delete、M1D-B3 designated initializers、M1D-B4 operator overloading phase 1/phase 2a/phase 2b、M1D-B5 array decay、M1D-B6 pointer arithmetic、M1D-B2b full vtable/typeinfo、M1E string literals、M1F using/alias、M1G struct inheritance、M1H forward declarations、M1I out-of-line definitions、M1J countof/alignof are implemented;
   , general operator overloads other than `operator=`, full
   user-facing RTTI/typeinfo library, real RELOCS/cross-module rewriting, and real Debugger
   functionality remain pending.
