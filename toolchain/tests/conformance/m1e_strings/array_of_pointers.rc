@@ -1,0 +1,18 @@
+// A string literal can initialize a pointer array element (decay in each
+// aggregate initializer), both locally and at module scope.
+const char*[] global_names = {"one", "two", "three"};
+int main() {
+    if (sizeof(global_names) != 24) { return 1; }
+    if (global_names[0][0] != 111) { return 2; }
+    if (global_names[0][2] != 101) { return 3; }
+    if (global_names[1][0] != 116) { return 4; }
+    if (global_names[1][3] != 0) { return 5; }
+    if (global_names[2][4] != 101) { return 6; }
+    if (global_names[2][5] != 0) { return 7; }
+    const char*[] local_names = {"alpha", "beta"};
+    if (sizeof(local_names) != 16) { return 8; }
+    if (local_names[0][4] != 97) { return 9; }
+    if (local_names[1][1] != 101) { return 10; }
+    if (local_names[1][4] != 0) { return 11; }
+    return 0;
+}

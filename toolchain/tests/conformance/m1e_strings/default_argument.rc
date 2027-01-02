@@ -1,0 +1,12 @@
+// A string literal is a compile-time constant default argument value; the
+// default decays to const char* at each call site that omits the argument.
+int first_byte(const char* s = "default") { return s[0]; }
+int at_offset(const char* s = "other", int offset = 2) { return s[offset]; }
+int main() {
+    if (first_byte() != 100) { return 1; }
+    if (first_byte("z") != 122) { return 2; }
+    if (at_offset() != 104) { return 3; }
+    if (at_offset("abc") != 99) { return 4; }
+    if (at_offset("abc", 1) != 98) { return 5; }
+    return 0;
+}

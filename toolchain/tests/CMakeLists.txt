@@ -444,6 +444,36 @@ add_test(
             ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1d_b6_ptrarith/manifest.tsv
 )
 
+# M1E RC native string literals (RC-LEX-06 / RC-TYP-02 / RC-EXP-04): decoded
+# escapes, UTF-8 encoding, embedded NUL, const char[N] typing, sizeof/indexing,
+# adjacent literal concatenation, const char[] inference, fixed char[N]
+# initialization, decay to const char*, pointer arithmetic, &array and
+# pointer-to-array, local/global/field storage, read-only rejection and the
+# still-staged surfaces. The same cross-path harness is reused with the string
+# manifest and its own label, plus the AST-interpreter conformance runner.
+add_executable(rc_m1e_string_tests m1d_b2b_operator_tests.cpp)
+target_link_libraries(
+    rc_m1e_string_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_m1e_string_tests
+    COMMAND rc_m1e_string_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1e_strings/manifest.tsv
+            "M1E native string literal parity tests"
+)
+
+add_executable(rc_m1e_string_conformance conformance_runner.cpp)
+target_link_libraries(
+    rc_m1e_string_conformance PRIVATE rc_compiler RunCodeRunner
+)
+add_test(
+    NAME rc_m1e_string_conformance
+    COMMAND rc_m1e_string_conformance
+            ${CMAKE_CURRENT_SOURCE_DIR}/conformance/m1e_strings/manifest.tsv
+)
+
 # M1D-B2b module teardown (class-object global destructors) parity: D17 -> D37
 # -> RCS1 -> verifier/VM/JIT and the native AOT CLI, compared with the AST
 # interpreter on printed destructor order, normal return, explicit exit and

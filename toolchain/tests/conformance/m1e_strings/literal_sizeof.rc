@@ -1,0 +1,21 @@
+// RC-LEX-06: a string literal has type const char[N], N = decoded bytes + 1.
+// sizeof sees the whole array (no decay) and embedded NUL counts.
+unsigned long global_size = sizeof("abc");
+int main() {
+    if (global_size != 4) { return 15; }
+    if (sizeof("") != 1) { return 1; }
+    if (sizeof("A") != 2) { return 2; }
+    if (sizeof("abc") != 4) { return 3; }
+    if (sizeof("a\0b") != 4) { return 4; }
+    if (sizeof("a\0b\0") != 5) { return 5; }
+    if ("abc"[0] != 97) { return 6; }
+    if ("abc"[1] != 98) { return 7; }
+    if ("abc"[2] != 99) { return 8; }
+    if ("abc"[3] != 0) { return 9; }
+    if ("a\0b"[1] != 0) { return 10; }
+    if ("a\0b"[2] != 98) { return 11; }
+    if ("a\0b"[3] != 0) { return 12; }
+    if (sizeof("abc"[1]) != 1) { return 13; }
+    if (sizeof(&"abc"[0]) != 8) { return 14; }
+    return 0;
+}

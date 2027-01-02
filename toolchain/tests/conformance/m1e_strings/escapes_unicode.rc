@@ -1,0 +1,36 @@
+// RC-LEX-06: \uXXXX and \UXXXXXXXX are scalar values encoded as UTF-8 bytes;
+// direct UTF-8 characters in the source are copied byte for byte.
+int main() {
+    const char* u = "\u4F60\U0001F600";
+    if (sizeof("\u4F60\U0001F600") != 8) { return 1; }
+    if (u[0] != -28) { return 2; }
+    if (u[1] != -67) { return 3; }
+    if (u[2] != -96) { return 4; }
+    if (u[3] != -16) { return 5; }
+    if (u[4] != -97) { return 6; }
+    if (u[5] != -104) { return 7; }
+    if (u[6] != -128) { return 8; }
+    if (u[7] != 0) { return 9; }
+    if (sizeof("\u0041") != 2) { return 10; }
+    if ("\u0041"[0] != 65) { return 11; }
+    if (sizeof("\U00000041") != 2) { return 12; }
+    if ("\U00000041"[0] != 65) { return 13; }
+    if (sizeof("\u00E9") != 3) { return 14; }
+    if ("\u00E9"[0] != -61) { return 15; }
+    if ("\u00E9"[1] != -87) { return 16; }
+    if (sizeof("你") != 4) { return 17; }
+    if ("你"[0] != -28) { return 18; }
+    if ("你"[1] != -67) { return 19; }
+    if ("你"[2] != -96) { return 20; }
+    if (sizeof("\u4F60" "你") != 7) { return 21; }
+    if (sizeof("\u0000") != 2) { return 22; }
+    if ("\u0000"[0] != 0) { return 23; }
+    if (sizeof("a\u0000b") != 4) { return 24; }
+    if ("a\u0000b"[2] != 98) { return 25; }
+    if (sizeof("\uD7FF") != 4) { return 26; }
+    if (sizeof("\uE000") != 4) { return 27; }
+    if (sizeof("\U0010FFFF") != 5) { return 28; }
+    if ("\U0010FFFF"[0] != -12) { return 29; }
+    if ("\U0010FFFF"[1] != -113) { return 30; }
+    return 0;
+}

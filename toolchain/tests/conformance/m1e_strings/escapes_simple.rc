@@ -1,0 +1,20 @@
+// RC-LEX-06: all simple escapes in a string literal decode to their bytes.
+int main() {
+    if (sizeof("\'\"\?\\\a\b\f\n\r\t\v") != 12) { return 1; }
+    const char* p = "\'\"\?\\\a\b\f\n\r\t\v";
+    if (p[0] != 39) { return 2; }
+    if (p[1] != 34) { return 3; }
+    if (p[2] != 63) { return 4; }
+    if (p[3] != 92) { return 5; }
+    if (p[4] != 7) { return 6; }
+    if (p[5] != 8) { return 7; }
+    if (p[6] != 12) { return 8; }
+    if (p[7] != 10) { return 9; }
+    if (p[8] != 13) { return 10; }
+    if (p[9] != 9) { return 11; }
+    if (p[10] != 11) { return 12; }
+    if (p[11] != 0) { return 13; }
+    if (sizeof("\'") != 2) { return 14; }
+    if (sizeof("\\") != 2) { return 15; }
+    return 0;
+}

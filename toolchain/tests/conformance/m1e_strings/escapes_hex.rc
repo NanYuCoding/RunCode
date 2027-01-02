@@ -1,0 +1,22 @@
+// RC-LEX-06: \x takes the longest hex sequence and must fit one byte.
+// Decoding happens before adjacent-literal concatenation, so "\x4" "1" is
+// {0x04, '1'}, not {0x41}.
+int main() {
+    const char* p = "\x41\x42\x7F\x00\x00000041";
+    if (sizeof("\x41\x42\x7F\x00\x00000041") != 6) { return 1; }
+    if (p[0] != 65) { return 2; }
+    if (p[1] != 66) { return 3; }
+    if (p[2] != 127) { return 4; }
+    if (p[3] != 0) { return 5; }
+    if (p[4] != 65) { return 6; }
+    if (p[5] != 0) { return 7; }
+    if (sizeof("\x4" "1") != 3) { return 8; }
+    const char* q = "\x4" "1";
+    if (q[0] != 4) { return 9; }
+    if (q[1] != 49) { return 10; }
+    if (q[2] != 0) { return 11; }
+    if ("\x41" "B"[0] != 65) { return 12; }
+    if (sizeof("\xFF") != 2) { return 13; }
+    if ("\xFF"[0] != -1) { return 14; }
+    return 0;
+}

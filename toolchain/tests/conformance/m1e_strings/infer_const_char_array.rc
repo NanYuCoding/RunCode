@@ -1,0 +1,28 @@
+// RC-LEX-06 / RC-TYP-02: `const char[] s = "..."` infers N from the decoded
+// bytes plus the NUL terminator, locally and at module scope. A non-const
+// char[] copy is writable because it is a distinct array object.
+const char[] global_text = "hello";
+char[] global_copy = "copy";
+int main() {
+    if (sizeof(global_text) != 6) { return 1; }
+    if (global_text[0] != 104) { return 2; }
+    if (global_text[4] != 111) { return 3; }
+    if (global_text[5] != 0) { return 4; }
+    if (sizeof(global_copy) != 5) { return 5; }
+    global_copy[0] = 120;
+    if (global_copy[0] != 120) { return 6; }
+    global_copy[0] = 99;
+    const char[] s = "line\n\"quoted\"\\end";
+    if (sizeof(s) != 18) { return 7; }
+    if (s[4] != 10) { return 8; }
+    if (s[5] != 34) { return 9; }
+    if (s[8] != 111) { return 10; }
+    if (s[16] != 100) { return 11; }
+    if (s[17] != 0) { return 12; }
+    char[] b = "abc";
+    if (sizeof(b) != 4) { return 13; }
+    b[1] = 90;
+    if (b[1] != 90) { return 14; }
+    if (b[3] != 0) { return 15; }
+    return 0;
+}

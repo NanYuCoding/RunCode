@@ -1,0 +1,22 @@
+// RC-LEX-06: an embedded NUL from any escape spelling is a byte of the value;
+// the terminator is a separate implicit NUL.
+int main() {
+    const char[] s = "a\0b";
+    if (sizeof(s) != 4) { return 1; }
+    if (s[0] != 97) { return 2; }
+    if (s[1] != 0) { return 3; }
+    if (s[2] != 98) { return 4; }
+    if (s[3] != 0) { return 5; }
+    if (sizeof("\0") != 2) { return 6; }
+    if (sizeof("\00") != 2) { return 7; }
+    if (sizeof("\000") != 2) { return 8; }
+    if (sizeof("\x00") != 2) { return 9; }
+    if (sizeof("\0\0") != 3) { return 10; }
+    const char* p = "x\0\0y";
+    if (p[0] != 120) { return 11; }
+    if (p[1] != 0) { return 12; }
+    if (p[2] != 0) { return 13; }
+    if (p[3] != 121) { return 14; }
+    if (p[4] != 0) { return 15; }
+    return 0;
+}

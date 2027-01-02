@@ -1,0 +1,27 @@
+// String literal storage is static in both functions and module scope: the
+// same literal expression yields one object, and global arrays/pointers are
+// initialized by the hidden module init function exactly like locals.
+const char* global_pointer = "global";
+const char[] global_array = "array";
+const char[4]* global_array_pointer = &"ptr";
+int main() {
+    if (sizeof(global_array) != 6) { return 1; }
+    if (global_array[0] != 97) { return 2; }
+    if (global_array[4] != 121) { return 3; }
+    if (global_array[5] != 0) { return 4; }
+    if (global_pointer[0] != 103) { return 5; }
+    if (global_pointer[5] != 108) { return 6; }
+    if (global_pointer[6] != 0) { return 7; }
+    if ((*global_array_pointer)[0] != 112) { return 8; }
+    if ((*global_array_pointer)[2] != 114) { return 9; }
+    if ((*global_array_pointer)[3] != 0) { return 10; }
+    const char* local_pointer = "local";
+    if (local_pointer[0] != 108) { return 11; }
+    if (local_pointer[4] != 108) { return 12; }
+    if (local_pointer[5] != 0) { return 13; }
+    const char[] local_array = "localarray";
+    if (sizeof(local_array) != 11) { return 14; }
+    if (local_array[9] != 121) { return 15; }
+    if (local_array[10] != 0) { return 16; }
+    return 0;
+}

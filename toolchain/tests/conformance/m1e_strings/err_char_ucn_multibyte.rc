@@ -1,0 +1,1 @@
+int main() { char c = '\u4F60'; return 0; }

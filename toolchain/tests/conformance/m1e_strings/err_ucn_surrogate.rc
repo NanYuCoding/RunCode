@@ -1,0 +1,1 @@
+int main() { const char* p = "\uD800"; return 0; }

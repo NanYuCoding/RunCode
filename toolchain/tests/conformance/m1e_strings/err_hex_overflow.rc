@@ -1,0 +1,1 @@
+int main() { const char* p = "\x41B"; return 0; }

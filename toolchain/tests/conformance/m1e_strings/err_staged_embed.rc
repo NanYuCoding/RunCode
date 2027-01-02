@@ -1,0 +1,2 @@
+// Staged: embed is not implemented.
+int main() { embed "abc"; return 0; }

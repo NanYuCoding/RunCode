@@ -1,0 +1,29 @@
+// The storage of a string literal is read-only, but copying it into a
+// non-const char array (directly or through a pointer) is writable and must
+// not modify the literal object.
+void set_byte(char* p, int index, char value) {
+    p[index] = value;
+}
+int main() {
+    const char* literal = "abc";
+    char[4] copy = "abc";
+    copy[0] = 120;
+    if (copy[0] != 120) { return 1; }
+    if (literal[0] != 97) { return 2; }
+    if (copy[1] != 98) { return 3; }
+    if (copy[3] != 0) { return 4; }
+    char* p = copy;
+    p[2] = 89;
+    if (p[2] != 89) { return 5; }
+    if (copy[2] != 89) { return 6; }
+    set_byte(p, 1, 'Q');
+    if (copy[1] != 81) { return 7; }
+    char[] inferred = "xyz";
+    inferred[0] = 65;
+    if (inferred[0] != 65) { return 8; }
+    if (inferred[3] != 0) { return 9; }
+    const char[] const_copy = "xyz";
+    const char* q = const_copy;
+    if (q[0] != 120) { return 10; }
+    return 0;
+}

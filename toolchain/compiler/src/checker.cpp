@@ -59,6 +59,37 @@ TypePtr class_array_element(const TypePtr& type) {
     return type->element;
 }
 
+// M1E: a string literal initializes a char array when the element type is
+// (signed) char. RC has no `text` element type here and no unsigned-char
+// string initialization: the literal's element type is char.
+bool is_char_string_array_element(const TypePtr& element) {
+    return element && element->kind == TypeKind::Char && !element->is_unsigned;
+}
+
+// M1E: rewrite `char[N] x = "bytes"` (and the same form in aggregate/field
+// initializers) into the ordinary aggregate initializer the rest of the
+// front end, interpreter and lowering already understand. The decoded bytes
+// are the leading elements; the remaining elements (including the required
+// terminating NUL) stay zero because omitted aggregate elements are
+// zero-initialized. Each byte is written as its signed char value, matching
+// the literal's char element type (01 §1.6: numeric escapes use the one-byte
+// bit pattern and char is signed).
+void rewrite_string_literal_initializer(const ExprPtr& init) {
+    auto list = std::make_shared<Expr>();
+    list->kind = ExprKind::InitList;
+    list->location = init->location;
+    for (unsigned char byte : init->string_value) {
+        auto item = std::make_shared<Expr>();
+        item->kind = ExprKind::IntLiteral;
+        item->location = init->location;
+        item->int_value = byte >= 0x80u
+                              ? static_cast<int64_t>(byte) - 256
+                              : static_cast<int64_t>(byte);
+        list->args.push_back(std::move(item));
+    }
+    *init = *list;
+}
+
 // True when a class-array field element (or the field itself) is const for
 // implicit copy construction: `const C a[N]` makes every element a const
 // source, and so does a const containing object.
@@ -3462,6 +3493,7 @@ void Checker::check_class_copy_expr(const ExprPtr& expr) {
     case ExprKind::FloatLiteral:
     case ExprKind::BoolLiteral:
     case ExprKind::CharLiteral:
+    case ExprKind::StringLiteral:
     case ExprKind::NullLiteral:
     case ExprKind::Name:
     case ExprKind::This:
@@ -4772,15 +4804,26 @@ void Checker::check_global_variable(VariableDeclPtr variable) {
     }
 
     if (type->kind == TypeKind::Array && type->array_size < 0) {
-        if (!variable->init || variable->init->kind != ExprKind::InitList) {
-            error("E_SEMA_ARRAY_SIZE", variable->location,
-                  "array type requires a known size or an initializer list");
-            return;
+        if (variable->init &&
+            variable->init->kind == ExprKind::StringLiteral &&
+            is_char_string_array_element(type->element)) {
+            // M1E: global `const char[] s = "..."` infers N from the decoded
+            // bytes plus the terminating NUL, exactly like a local declaration.
+            type->array_size =
+                static_cast<int64_t>(variable->init->string_value.size()) + 1;
+            type->is_complete = true;
+        } else {
+            if (!variable->init ||
+                variable->init->kind != ExprKind::InitList) {
+                error("E_SEMA_ARRAY_SIZE", variable->location,
+                      "array type requires a known size or an initializer list");
+                return;
+            }
+            int64_t bound = 0;
+            if (!initializer_array_bound(variable->init, bound)) return;
+            type->array_size = bound;
+            type->is_complete = true;
         }
-        int64_t bound = 0;
-        if (!initializer_array_bound(variable->init, bound)) return;
-        type->array_size = bound;
-        type->is_complete = true;
     }
 
     type = resolve_type(type, true);
@@ -6056,15 +6099,24 @@ void Checker::check_variable_declaration(VariableDeclPtr decl, bool global) {
     }
 
     if (type->kind == TypeKind::Array && type->array_size < 0) {
-        if (!decl->init || decl->init->kind != ExprKind::InitList) {
-            error("E_SEMA_ARRAY_SIZE", decl->location,
-                  "array type requires a known size or an initializer list");
-            return;
+        if (decl->init && decl->init->kind == ExprKind::StringLiteral &&
+            is_char_string_array_element(type->element)) {
+            // M1E: `const char[] s = "..."` infers N from the decoded bytes
+            // plus the terminating NUL (01 §1.6).
+            type->array_size =
+                static_cast<int64_t>(decl->init->string_value.size()) + 1;
+            type->is_complete = true;
+        } else {
+            if (!decl->init || decl->init->kind != ExprKind::InitList) {
+                error("E_SEMA_ARRAY_SIZE", decl->location,
+                      "array type requires a known size or an initializer list");
+                return;
+            }
+            int64_t bound = 0;
+            if (!initializer_array_bound(decl->init, bound)) return;
+            type->array_size = bound;
+            type->is_complete = true;
         }
-        int64_t bound = 0;
-        if (!initializer_array_bound(decl->init, bound)) return;
-        type->array_size = bound;
-        type->is_complete = true;
     }
 
     type = resolve_type(type, true);
@@ -6425,6 +6477,46 @@ void Checker::check_initializer(TypePtr type, ExprPtr init) {
               "a reference cannot be initialized by value");
         return;
     }
+    if (init->kind == ExprKind::StringLiteral) {
+        // M1E: a string literal initializes a char array without decaying
+        // (RC-TYP-02). The array's size must hold every decoded byte plus the
+        // terminating NUL; larger fixed arrays are zero-filled by the ordinary
+        // aggregate initializer. A shorter array would have to drop bytes
+        // (including the NUL), so it is rejected rather than inventing a
+        // C++-only truncation rule.
+        TypePtr array_type = type;
+        if (type && type->kind == TypeKind::Nominal) {
+            array_type = nominal_array_base(type);
+        }
+        if (array_type && array_type->kind == TypeKind::Array) {
+            if (!is_char_string_array_element(array_type->element)) {
+                error("E_SEMA_INITIALIZER_TYPE", init->location,
+                      "a string literal can only initialize a char array");
+                return;
+            }
+            const int64_t needed =
+                static_cast<int64_t>(init->string_value.size()) + 1;
+            if (array_type->array_size < 0) {
+                error("E_SEMA_ARRAY_SIZE", init->location,
+                      "array size is unknown");
+                return;
+            }
+            if (array_type->array_size < needed) {
+                error("E_SEMA_STRING_INIT", init->location,
+                      "string literal needs " + std::to_string(needed) +
+                          " array elements including the terminating NUL, but "
+                          "the target array has " +
+                          std::to_string(array_type->array_size));
+                return;
+            }
+            rewrite_string_literal_initializer(init);
+            // Fall through: the rewritten initializer is an ordinary
+            // positional aggregate initializer list, validated by the array
+            // path below.
+        }
+        // Any other target type keeps the literal as an expression: pointer
+        // targets reach the ordinary array-to-pointer decay path.
+    }
 
     if (init->kind == ExprKind::InitList) {
         // A nominal over a fixed array shares the array's layout and supports
@@ -6736,6 +6828,17 @@ TypePtr Checker::check_expr(const ExprPtr& expr, TypePtr target) {
     case ExprKind::CharLiteral:
         expr->type = makeScalar(TypeKind::Char);
         return expr->type;
+    case ExprKind::StringLiteral: {
+        // RC-LEX-06: a string literal has type const char[N], where N is the
+        // decoded byte count plus the terminating NUL. The array is a static,
+        // read-only object; embedded NUL bytes count toward N.
+        TypePtr element = makeScalar(TypeKind::Char);
+        element->is_const = true;
+        expr->type = makeArray(
+            std::move(element),
+            static_cast<int64_t>(expr->string_value.size()) + 1);
+        return expr->type;
+    }
     case ExprKind::NullLiteral:
         expr->type = makeNullType();
         return expr->type;
@@ -6921,8 +7024,13 @@ bool Checker::is_constant_expression(const ExprPtr& expr) const {
     case ExprKind::FloatLiteral:
     case ExprKind::BoolLiteral:
     case ExprKind::CharLiteral:
+    case ExprKind::StringLiteral:
     case ExprKind::NullLiteral:
     case ExprKind::Sizeof:
+        // M1E: a string literal is a compile-time constant (its static storage
+        // is materialized by the module init function); this lets it be a
+        // default argument value. It still has no integer value, so it can
+        // never be an array length or case label.
         return true;
     case ExprKind::Name:
         return enum_constants_.count(expr->resolved_name.empty() ? expr->name
@@ -9802,6 +9910,10 @@ bool Checker::is_lvalue(const ExprPtr& expr) const {
     }
     case ExprKind::Index:
         return true;
+    case ExprKind::StringLiteral:
+        // M1E: string literals name static array objects; indexing, address-of
+        // and reference binding see that object (never an rvalue decay).
+        return true;
     case ExprKind::Member:
         return expr->arrow || is_lvalue(expr->lhs);
     case ExprKind::Call:
@@ -9938,6 +10050,10 @@ bool Checker::global_copy_source_constructed(const ExprPtr& expr) const {
 
 bool Checker::is_const_lvalue(const ExprPtr& expr) const {
     if (!expr) return false;
+    if (expr->kind == ExprKind::StringLiteral) {
+        // M1E: string literal storage is read-only (static, const char[N]).
+        return true;
+    }
     if (expr->kind == ExprKind::Call) {
         if (expr->indirect_call) {
             TypePtr function = expr->lhs ? expr->lhs->type : nullptr;
@@ -10497,7 +10613,15 @@ bool Checker::can_bind_reference(const ExprPtr& expr, TypePtr target) {
             return false;
         }
     }
-    if (!target->is_const && is_const_lvalue(expr)) {
+    // M1E: an array whose elements are const is a const object even though
+    // the array node itself carries no const flag (`const T[N]` qualifies the
+    // element type). This is what makes `const char[N]& r = "..."` and a
+    // const-element array parameter valid bindings.
+    const bool target_const =
+        target->is_const ||
+        (target->kind == TypeKind::Array && target->element &&
+         target->element->is_const);
+    if (!target_const && is_const_lvalue(expr)) {
         error("E_SEMA_REFERENCE_CONST", expr->location,
               "a non-const reference cannot bind to a const object");
         return false;

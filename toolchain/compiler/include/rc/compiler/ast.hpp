@@ -178,6 +178,11 @@ enum class ExprKind {
     FloatLiteral,
     BoolLiteral,
     CharLiteral,
+    // M1E: a double-quoted string literal, concatenated with adjacent string
+    // literals. Its checker type is const char[N] where N is the decoded byte
+    // count plus the terminating NUL; string_value holds those bytes (embedded
+    // NUL included). The literal is a static, read-only array lvalue.
+    StringLiteral,
     NullLiteral,
     Name,
     Unary,
@@ -250,6 +255,9 @@ struct Expr {
 
     std::string name;
     std::string resolved_name;
+    // StringLiteral only: decoded bytes (escapes resolved, UTF-8 encoded,
+    // embedded NUL included, no implicit terminator).
+    std::string string_value;
     std::string op;
     bool arrow = false;
     bool prefix = false;

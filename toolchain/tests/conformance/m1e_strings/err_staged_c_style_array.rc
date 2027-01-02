@@ -1,0 +1,2 @@
+// RC grammar spells arrays prefix-side only; C-style declarators stay rejected.
+int main() { char s[4] = "abc"; return 0; }

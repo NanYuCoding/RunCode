@@ -1,0 +1,1 @@
+int main() { const char[] s = "abc"; s[0]++; return 0; }

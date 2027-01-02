@@ -1,0 +1,2 @@
+// Staged: countof is not implemented (including its string form).
+int main() { return countof("abc"); }

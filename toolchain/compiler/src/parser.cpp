@@ -2490,8 +2490,16 @@ ExprPtr Parser::parse_primary() {
         return inner;
     }
     if (check(TokenKind::StringLiteral)) {
-        fail(current().location, "E_PARSE_UNSUPPORTED_STRING",
-             "string literals are not supported in M0");
+        // M1E: a string literal expression. Adjacent string literal tokens are
+        // concatenated into one value (RC-LEX-06); escapes were already
+        // decoded by the lexer, so the byte strings concatenate directly.
+        auto expr = std::make_shared<Expr>();
+        expr->kind = ExprKind::StringLiteral;
+        expr->location = current().location;
+        while (check(TokenKind::StringLiteral)) {
+            expr->string_value += consume().string_value;
+        }
+        return expr;
     }
     if (match(TokenKind::KwThis)) {
         auto expr = std::make_shared<Expr>();

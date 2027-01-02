@@ -1,0 +1,25 @@
+// A const char* field (struct aggregate initializer, constructor member
+// initializer) and a module-scope pointer accept a string literal through
+// ordinary array-to-pointer decay.
+struct Holder { const char* p; }
+class Wrapper {
+    const char* p;
+    Wrapper() : p("klass") {}
+    const char* text() const { return p; }
+}
+const char* global_text = "global";
+int main() {
+    Holder holder = {"field"};
+    if (holder.p[0] != 102) { return 1; }
+    if (holder.p[4] != 100) { return 2; }
+    if (holder.p[5] != 0) { return 3; }
+    Wrapper wrapper;
+    if (wrapper.p[0] != 107) { return 4; }
+    if (wrapper.p[4] != 115) { return 5; }
+    if (wrapper.p[5] != 0) { return 6; }
+    if (wrapper.text()[0] != 107) { return 7; }
+    if (global_text[0] != 103) { return 8; }
+    if (global_text[5] != 108) { return 9; }
+    if (global_text[6] != 0) { return 10; }
+    return 0;
+}

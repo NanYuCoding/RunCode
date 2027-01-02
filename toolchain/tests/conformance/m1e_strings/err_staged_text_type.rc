@@ -1,0 +1,2 @@
+// Staged: the text standard-library type is not implemented.
+int main() { text s = "abc"; return 0; }

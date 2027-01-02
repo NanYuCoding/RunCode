@@ -1,0 +1,1 @@
+int main() { const char* p = "\q"; return 0; }

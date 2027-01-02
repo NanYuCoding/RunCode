@@ -429,6 +429,11 @@ struct Interpreter::Impl {
     // Canonical cells for function pointers so that &f compares equal to &f.
     std::unordered_map<const FunctionDecl*, std::shared_ptr<Cell>> function_pointer_cells_;
     std::unordered_map<std::string, std::shared_ptr<Cell>> host_pointer_cells_;
+    // M1E: static storage for string literals, one cell per literal
+    // expression. The literal object is read-only (the checker rejects
+    // writes) and keeps its identity across evaluations, so a function that
+    // returns "..." always yields the same address.
+    std::unordered_map<const Expr*, std::shared_ptr<Cell>> string_literal_cells_;
 
     int call_depth_ = 0;
     std::size_t steps_ = 0;
@@ -658,6 +663,11 @@ struct Interpreter::Impl {
     // pre-decay size for the recursive interpreter.
     void decay_array_result(Value& value, const TypePtr& target);
     Value init_value(TypePtr type, const ExprPtr& init);
+    // M1E: the static read-only char[N] object of a string literal. The cell is
+    // created once per literal expression and reused, so decayed pointers stay
+    // comparable across evaluations and writes are impossible through the
+    // checker's const rules.
+    std::shared_ptr<Cell> string_literal_cell(const ExprPtr& expr);
     Value eval(const ExprPtr& expr);
     LValue eval_lvalue(const ExprPtr& expr);
     bool is_lvalue_expr(const ExprPtr& expr) const;
@@ -1647,6 +1657,39 @@ Value Interpreter::Impl::init_value(TypePtr type, const ExprPtr& init) {
         return convert(eval(init), type);
     }
     return convert(eval(init), type);
+}
+
+std::shared_ptr<Cell> Interpreter::Impl::string_literal_cell(
+    const ExprPtr& expr) {
+    auto found = string_literal_cells_.find(expr.get());
+    if (found != string_literal_cells_.end()) return found->second;
+    if (!expr || !expr->type || expr->type->kind != TypeKind::Array) {
+        fail("E_RUNTIME_TYPE", "string literal has no char array type");
+    }
+    Value value = default_value(expr->type);
+    if (value.kind != ValueKind::Array || !value.array) {
+        fail("E_RUNTIME_TYPE", "string literal has no array storage");
+    }
+    const TypePtr element_type =
+        expr->type->element ? expr->type->element : makeScalar(TypeKind::Char);
+    // Decoded bytes become the leading character elements. Each numeric escape
+    // is a one-byte bit pattern interpreted as signed char (01 §1.6); the
+    // remaining elements (the terminating NUL and any zero padding) were
+    // created as zero by default_value above.
+    for (std::size_t i = 0;
+         i < expr->string_value.size() && i < value.array->elements.size();
+         ++i) {
+        const unsigned char byte =
+            static_cast<unsigned char>(expr->string_value[i]);
+        const int64_t signed_value =
+            byte >= 0x80u ? static_cast<int64_t>(byte) - 256
+                          : static_cast<int64_t>(byte);
+        value.array->elements[i]->value =
+            make_int(element_type, signed_value);
+    }
+    auto cell = make_cell(value);
+    string_literal_cells_[expr.get()] = cell;
+    return cell;
 }
 
 void Interpreter::Impl::push_scope() {
@@ -4054,6 +4097,9 @@ bool Interpreter::Impl::is_lvalue_expr(const ExprPtr& expr) const {
     switch (expr->kind) {
     case ExprKind::Name:
         return true;
+    case ExprKind::StringLiteral:
+        // M1E: the literal names a static read-only array object.
+        return true;
     case ExprKind::Index:
         return true;
     case ExprKind::Member:
@@ -4115,6 +4161,15 @@ LValue Interpreter::Impl::eval_lvalue(const ExprPtr& expr) {
         }
         LValue result;
         result.cell = value.cell;
+        return result;
+    }
+
+    if (expr->kind == ExprKind::StringLiteral) {
+        // M1E: the static string object is an lvalue; indexing, address-of and
+        // reference binding observe its storage directly. The checker keeps
+        // every write path rejected through the literal's const element type.
+        LValue result;
+        result.cell = string_literal_cell(expr);
         return result;
     }
 
@@ -4295,6 +4350,10 @@ Value Interpreter::Impl::eval(const ExprPtr& expr) {
         return make_bool(expr->bool_value);
     case ExprKind::CharLiteral:
         return make_int(expr->type ? expr->type : makeScalar(TypeKind::Char), expr->int_value);
+    case ExprKind::StringLiteral:
+        // M1E: evaluate to the static read-only array value. Decay to a
+        // pointer happens in convert() when the context asks for one.
+        return read_cell(string_literal_cell(expr));
     case ExprKind::NullLiteral:
         return make_null(expr->type ? expr->type : makeNullType());
     case ExprKind::This: {
