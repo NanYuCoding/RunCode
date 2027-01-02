@@ -1,5 +1,7 @@
 #include "rc/compiler/rcif_lowering.hpp"
 
+#include "rc/format/typeinfo.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -45,7 +47,7 @@ bool is_supported_scalar_type(const TypePtr& type) {
 
 // M1D-B2b: a fixed one-dimensional array of class objects. Supported as a
 // local/module-scope object and as a class-array field of a class or struct;
-// the class-element D17 record carries the physical (virtual class-id
+// the class-element D17 record carries the physical (virtual vptr
 // included) layout used as the array stride.
 bool is_class_object_array_type(const TypePtr& type) {
     return type && type->kind == TypeKind::Array && type->element &&
@@ -488,25 +490,21 @@ private:
         std::uint64_t return_type_id = 0;
         std::vector<std::uint64_t> param_type_ids;
         std::uint64_t function_type_id = 0;
-        // M1D-B1: a synthesized virtual dispatcher. Its body is neither an
-        // AST function nor a hidden implementation: lower_dispatcher() emits
-        // class-id tests and direct calls to the final overriders.
-        bool is_dispatcher = false;
-        // The original (AST) virtual declaration this dispatcher serves,
-        // including a pure virtual method that has no hidden implementation.
-        const FunctionDecl* dispatch_method = nullptr;
-        // (dynamic class id, hidden final-overrider declaration) pairs.
-        std::vector<std::pair<std::uint64_t, const FunctionDecl*>>
-            dispatch_cases;
-        // M1D-B2a: a synthesized "deleting destructor" dispatcher for a class
-        // whose destructor is virtual. Its cases call the complete static
-        // destruction chain of each dynamic class (derived body first, then
-        // bases) because destructor bodies do not call their base destructors
-        // themselves.
-        bool is_destructor_dispatcher = false;
-        std::string destructor_dispatch_class;
-        std::vector<std::pair<std::uint64_t, std::string>>
-            destructor_dispatch_cases;
+        // Materialized vtable support: a synthesized function that fills one
+        // vtable slot (or traps a pure-virtual slot). Its body is neither an
+        // AST function nor a hidden implementation: lower_vtable_thunk() casts
+        // this, forwards the arguments and calls the final overrider's hidden
+        // implementation (or runs the complete destruction chain for a virtual
+        // destructor slot).
+        enum class VtableThunkKind { None, Method, Pure, Destructor };
+        VtableThunkKind vtable_thunk = VtableThunkKind::None;
+        // Slot whose signature this thunk implements (index into virtual_slots_).
+        std::size_t vtable_slot = 0;
+        // Final overrider for a Method thunk (the hidden implementation entry
+        // is resolved through member_entry_by_decl_ when lowering).
+        const FunctionDecl* vtable_target = nullptr;
+        // Class whose complete destruction chain a Destructor thunk runs.
+        std::string vtable_class;
     };
 
     struct GlobalEntry {
@@ -524,6 +522,51 @@ private:
         // storage type); `reference_target` is the referred class.
         bool reference = false;
         TypePtr reference_target;
+        // Materialized vtable/typeinfo globals synthesized by the lowerer.
+        // They have no source declaration (`decl` is null), are always
+        // runtime-initialized by the hidden module init function, and are
+        // never destroyed by the hidden teardown function.
+        enum class SyntheticKind { None, Vtable, Typeinfo };
+        SyntheticKind synthetic = SyntheticKind::None;
+        std::string synthetic_class;
+    };
+
+    // One vtable slot identity. Slots are created once by the class that first
+    // declares the virtual function; every derived class layout references the
+    // same slot and maps it to its own final overrider thunk.
+    struct VirtualSlotInfo {
+        std::string owner_class;
+        const FunctionDecl* decl = nullptr; // declaration that introduced the slot
+        std::string name;
+        std::string signature_key;
+        bool is_destructor = false;
+        bool is_const_method = false;
+        // Signature of the slot (declaring class this + declared parameters).
+        std::uint64_t return_type_id = 0;
+        std::uint64_t function_type_id = 0;
+        std::uint64_t function_pointer_type_id = 0;
+        // Position of this slot in the introducing class's vtable; base layout
+        // prefix means every derived class uses the same index.
+        std::size_t vtable_index = 0;
+        // Shared pure-virtual trap thunk entry, if any class needs one.
+        std::size_t trap_entry_index = static_cast<std::size_t>(-1);
+    };
+
+    // Per-class materialized vtable/typeinfo description.
+    struct VirtualClassInfo {
+        std::string name;
+        std::vector<std::size_t> slot_ids;
+        std::vector<std::size_t> entry_indices; // per slot -> entries_ index
+        std::size_t dtor_slot = static_cast<std::size_t>(-1); // index into slot_ids
+        std::uint64_t class_id = 0;
+        bool abstract = false;
+        bool final_class = false;
+        bool virtual_destructor = false;
+        std::string base_class;
+        // Indexes into globals_ of the hidden globals, filled by
+        // collect_virtual_globals().
+        std::size_t vtable_global = static_cast<std::size_t>(-1);
+        std::size_t typeinfo_global = static_cast<std::size_t>(-1);
     };
 
     // One deterministic IMPORTS record for a directly called host function.
@@ -777,7 +820,7 @@ private:
     const StructDecl* struct_decl_by_name(const std::string& name) const;
     // Emit the default construction of every class subobject in an aggregate
     // whose storage is already zeroed. Classes run their default-constructor
-    // chain and receive their most-derived class id; structs/arrays recurse in
+    // chain and receive their materialized vptr; structs/arrays recurse in
     // declaration/index order.
     bool emit_default_construct_aggregate(
         const TypePtr& type,
@@ -875,39 +918,59 @@ private:
         TypePtr value_type;
     };
     bool collect_class_members();
-    // M1D-B1: virtual-dispatch metadata. Every class in a single-inheritance
-    // hierarchy that contains a virtual surface gets a hidden class-id field
-    // at offset 0, and every virtual declaration gets a generated dispatcher.
+    // Materialized vtable/typeinfo metadata. Every class in a single-inheritance
+    // hierarchy that contains a virtual surface gets a vptr field at offset 0,
+    // a hidden vtable global and a hidden typeinfo descriptor global. The
+    // vtable layout is the base layout (base slots first) followed by each newly
+    // introduced virtual function in declaration order; overrides reuse the
+    // base slot. Every slot is filled with a generated thunk whose signature is
+    // the declaring class's virtual signature.
     bool assign_virtual_layout_classes();
     bool class_has_virtual_layout(const std::string& name) const;
     bool class_has_virtual_surface(const ClassDecl& cls) const;
     std::uint64_t class_id_of(const std::string& name) const;
     const FunctionDecl* final_overrider(const std::string& class_name,
                                         const FunctionDecl& method) const;
-    bool collect_virtual_dispatchers();
-    bool lower_dispatcher(const FunctionEntry& entry);
-    bool emit_class_id_store_this(const std::string& class_name,
-                                  const SourceLocation& location);
-    bool emit_class_id_store_slot(const std::string& class_name,
-                                  std::uint64_t slot,
-                                  const SourceLocation& location);
-    // M1D-B2b: a class-object global stores its most-derived class id through
-    // the global symbol address (the global analogue of the local slot store).
-    bool emit_class_id_store_global(const std::string& class_name,
-                                    std::uint64_t symbol_id,
-                                    const SourceLocation& location);
+    // Build the per-class vtable slot layouts and the thunk entries that fill
+    // them, and register the synthetic `$typeinfo` type. Called after
+    // collect_class_members() and before the hidden globals are created.
+    bool collect_virtual_tables();
+    // Create the hidden `$vtable$<Class>` / `$typeinfo$<Class>` globals after
+    // collect_globals() has assigned ids/symbols to the source globals.
+    bool collect_virtual_globals();
+    bool lower_vtable_thunk(const FunctionEntry& entry);
+    // Store the address of the class's vtable address point (slot 0) into the
+    // object's vptr field (field 0). No-op for classes without a virtual layout.
+    bool emit_vptr_store_this(const std::string& class_name,
+                              const SourceLocation& location);
+    bool emit_vptr_store_slot(const std::string& class_name,
+                              std::uint64_t slot,
+                              const SourceLocation& location);
+    // M1D-B2b: a class-object global stores its vptr through the global symbol
+    // address (the global analogue of the local slot store).
+    bool emit_vptr_store_global(const std::string& class_name,
+                                std::uint64_t symbol_id,
+                                const SourceLocation& location);
+    // Push the address of the class's vtable address point (vtable[0], i.e.
+    // &$vtable$Class[1]) as a `void**` value. The object's vptr field holds
+    // this address.
+    bool emit_vptr_value(const std::string& class_name,
+                         const SourceLocation& location);
+    // The vptr field type of a virtual-layout class: `void**` (a pointer to
+    // the vtable's `void*` slot element).
+    TypePtr vptr_value_type() const;
     // M1D-B2a heap new/delete helpers.
     bool class_has_virtual_destructor(const std::string& class_name) const;
-    bool emit_class_id_store_pointer(const std::string& class_name,
-                                     std::uint64_t slot,
-                                     const TypePtr& pointer_type,
-                                     const SourceLocation& location);
+    bool emit_vptr_store_pointer(const std::string& class_name,
+                                 std::uint64_t slot,
+                                 const TypePtr& pointer_type,
+                                 const SourceLocation& location);
     // M1D-B2b: copy only the declared class fields (base fields first, then
     // derived fields) from a class-value temporary into a target object
-    // addressed through a pointer temporary. The hidden class-id field and the
+    // addressed through a pointer temporary. The hidden vptr field and the
     // synthetic layout padding are deliberately not copied: copy construction
-    // sets the static class id afterwards, while copy assignment must preserve
-    // the target object's dynamic class id and any derived fields that share a
+    // sets the static class's vptr afterwards, while copy assignment must
+    // preserve the target object's vptr and any derived fields that share a
     // base subobject's tail padding. M1D-B2b class fields are copied through
     // their own copy semantics: copy construction calls the field class's user
     // copy constructor when one is viable (or recursively copies its fields
@@ -945,7 +1008,7 @@ private:
     // M1D-B2b: copy-construct a class object into `target_slot` from a class
     // source expression (an lvalue or class rvalue) using the checker-selected
     // user copy constructor, or the implicit memberwise copy when `selected`
-    // is null. No default constructor runs. The target's static class id is
+    // is null. No default constructor runs. The target's static vptr is
     // written afterwards. The target object is not registered for destruction;
     // the caller decides whether it is a parameter carrier, a return object or
     // a real local.
@@ -969,7 +1032,7 @@ private:
     // or heap storage that is already zeroed) from a source expression using
     // the checker-selected copy/move constructor, the implicit memberwise
     // move for a non-const rvalue with no user move constructor, or the
-    // implicit memberwise copy. Does not write the target class id; callers
+    // implicit memberwise copy. Does not write the target vptr; callers
     // do so after this helper returns.
     bool emit_class_construct_into_pointer(std::uint64_t target_pointer_slot,
                                            const TypePtr& class_type,
@@ -1006,7 +1069,7 @@ private:
     // pointer to the owner object in the requested pointer type (the object
     // may be `this`, a local/global/array element or a heap object). When
     // `init` selects a constructor the call uses its argument list; otherwise
-    // the field is default-constructed. The field's hidden class id is written
+    // the field is default-constructed. The field's hidden vptr is written
     // after construction when its class has a virtual layout.
     bool emit_class_field_construct(
         const std::string& owner_class, const Field& field,
@@ -1041,11 +1104,11 @@ private:
         const VariableDeclPtr& var, const std::string& class_name,
         const AddressRoot& root, std::uint64_t element_index,
         const SourceLocation& location);
-    // Store the most-derived class id into one class-array element.
-    bool emit_class_id_store_array_element(const std::string& class_name,
-                                           const AddressRoot& root,
-                                           std::uint64_t element_index,
-                                           const SourceLocation& location);
+    // Store the vptr into one class-array element.
+    bool emit_vptr_store_array_element(const std::string& class_name,
+                                       const AddressRoot& root,
+                                       std::uint64_t element_index,
+                                       const SourceLocation& location);
     bool lower_this_expression(const ExprPtr& expression);
     bool lower_method_call(const ExprPtr& expression);
     bool emit_bound_argument(const ExprPtr& argument, bool present,
@@ -1183,7 +1246,7 @@ private:
     bool emit_runtime_global_initializer(const GlobalEntry& global);
     // M1D-B2b: construct one class-object global in the hidden module init
     // function (selected constructor or the implicit default chain), then
-    // write its most-derived class id. Destructor-at-exit is not represented
+    // write its vptr. Destructor-at-exit is not represented
     // by the current init-only module lifecycle.
     bool emit_runtime_class_global_initializer(const GlobalEntry& global);
     // M1D-B2b: default-construct every element of a module-scope class array
@@ -1235,7 +1298,7 @@ private:
     // Validates an object pointer pointee for pointer arithmetic. The returned
     // checker-visible size is only a completeness guard; every engine derives
     // the physical stride from the D17 type record (a class record includes
-    // the hidden class-id field). void*, function pointers and references are
+    // the hidden vptr field). void*, function pointers and references are
     // rejected for hand-built Programs.
     bool pointer_arithmetic_stride(const TypePtr& pointer_type,
                                    const SourceLocation& location,
@@ -1269,6 +1332,17 @@ private:
                                   const SourceLocation& location,
                                   std::int64_t& size, std::int64_t& align,
                                   std::vector<std::string>& stack);
+    // D17 physical layout size (every nested polymorphic class contributes its
+    // vptr). Used for the materialized typeinfo descriptor's `size` field; the
+    // checker-visible sizeof of a virtual class stays the logical size.
+    bool compute_d17_type_size_impl(const TypePtr& type,
+                                    const SourceLocation& location,
+                                    std::int64_t& size, std::int64_t& align,
+                                    std::vector<std::string>& stack);
+    // Initializers for the hidden typeinfo/vtable globals, emitted into the
+    // hidden module init function before any source global is constructed.
+    bool emit_typeinfo_initializer(const VirtualClassInfo& info);
+    bool emit_vtable_initializer(const VirtualClassInfo& info);
     // Hidden local temporaries (no user-visible name; they count in
     // local_count). Values are moved through the normal local slot paths.
     bool emit_temp_store(std::uint64_t slot, const TypePtr& type);
@@ -1411,8 +1485,8 @@ private:
     // Flattened D17 field layout per class (see build_class_layouts).
     std::unordered_map<std::string, std::vector<Field>> class_layouts_;
     // M1D-B1 virtual layout: classes whose hierarchy contains a virtual
-    // surface carry the hidden class-id field at offset 0; class_ids_ maps
-    // those classes to the nonzero ids compared by generated dispatchers.
+    // surface carry the hidden vptr field at offset 0; class_ids_ maps
+    // those classes to the nonzero ids carried by their typeinfo descriptors.
     std::unordered_set<std::string> virtual_layout_classes_;
     std::unordered_map<std::string, std::uint64_t> class_ids_;
     std::unordered_map<std::string, std::int64_t> enum_constant_values_;
@@ -1432,10 +1506,12 @@ private:
     // map resolves it to the hidden entry (the hidden decl carries the extra
     // leading `this` parameter and a unique internal name).
     std::unordered_map<const FunctionDecl*, std::size_t> member_entry_by_decl_;
-    // Original virtual declaration -> its generated dispatcher entry.
-    std::unordered_map<const FunctionDecl*, std::size_t> dispatch_entry_by_decl_;
-    // M1D-B2a: static class name -> its deleting-destructor dispatcher entry.
-    std::unordered_map<std::string, std::size_t> dtor_dispatch_entry_by_class_;
+    // Materialized vtable/typeinfo metadata. Slots are in creation order;
+    // virtual_slot_by_decl_ maps every virtual method/destructor declaration
+    // (including pure and overriding declarations) to the slot it implements.
+    std::vector<VirtualSlotInfo> virtual_slots_;
+    std::unordered_map<std::string, VirtualClassInfo> virtual_classes_;
+    std::unordered_map<const FunctionDecl*, std::size_t> virtual_slot_by_decl_;
     // Materialized class-by-value call result expression -> caller temporary
     // slot. Used to move/copy-construct directly from the call temporary.
     std::unordered_map<const Expr*, std::uint64_t> class_call_temp_slots_;
@@ -1472,11 +1548,18 @@ bool Lowerer::run() {
     if (!finalize_named_type_classes()) return false;
     if (!collect_functions()) return false;
     if (!collect_class_members()) return false;
+    // Materialized vtables: slot layouts and the hidden thunk functions are
+    // collected before the host-value wrappers so every synthesized function
+    // still precedes the globals and keeps the global symbol ids unique.
+    if (!collect_virtual_tables()) return false;
     // Host-value wrappers are appended to entries_ before collect_globals so
     // the global symbol ids computed there stay unique (globals follow every
     // function symbol, including the synthesized wrappers).
     if (!collect_host_value_wrappers()) return false;
     if (!collect_globals()) return false;
+    // Hidden `$vtable$<Class>` / `$typeinfo$<Class>` globals follow the source
+    // globals so their ids/symbols are deterministic.
+    if (!collect_virtual_globals()) return false;
     if (!build_tables()) return false;
     for (std::size_t i = 0; i < entries_.size(); ++i) {
         if (!lower_function(entries_[i])) return false;
@@ -1586,8 +1669,8 @@ bool Lowerer::class_has_virtual_surface(const ClassDecl& cls) const {
                         cls.dtor->is_final || cls.dtor->is_pure);
 }
 
-// M1D-B1: a single-inheritance hierarchy that contains any virtual surface
-// gets one hidden class-id field at offset 0. Every class in that hierarchy
+// Materialized vtables: a single-inheritance hierarchy that contains any
+// virtual surface gets one hidden vptr field at offset 0. Every class in that hierarchy
 // (all ancestors and descendants, including otherwise non-virtual classes
 // used as bases of a virtual class) carries the field, so the base subobject
 // stays at offset 0 and class pointer/reference conversions remain no-op
@@ -1677,15 +1760,16 @@ bool Lowerer::build_class_layouts() {
         std::vector<Field> layout;
         const std::vector<Field>& source_fields =
             cls.all_fields.empty() ? cls.fields : cls.all_fields;
-        // M1D-B1: polymorphic-hierarchy classes carry a hidden 8-byte class-id
-        // field at offset 0. All declared fields (checker offsets + 8) stay
-        // naturally aligned because every M0/M1 field alignment divides 8.
+        // Materialized vtables: polymorphic-hierarchy classes carry a hidden
+        // 8-byte vptr field at offset 0 (pointing at the vtable address point).
+        // All declared fields (checker offsets + 8) stay naturally aligned
+        // because every M0/M1 field alignment divides 8.
         const bool has_class_id = class_has_virtual_layout(cls.name);
         std::int64_t cursor = 0;
         if (has_class_id) {
             Field hidden;
-            hidden.name = "$classid$";
-            hidden.type = makeScalar(TypeKind::Long);
+            hidden.name = "$vptr$";
+            hidden.type = vptr_value_type();
             hidden.offset = 0;
             hidden.owner_class = cls.name;
             hidden.location = cls.location;
@@ -2631,7 +2715,7 @@ TypePtr Lowerer::field_storage_type(const TypePtr& owner_type,
     // element, exactly like class-array locals/globals. Constructors and
     // destructors always receive C*, and the checker enforces declared
     // constness on every element/field use. The D17 array record then carries
-    // the physical nested class record (virtual hidden class-id and padding
+    // the physical nested class record (virtual hidden vptr and padding
     // included) as its element type and stride.
     if (is_class_object_array_type(field_type)) {
         return class_object_array_storage_type(field_type);
@@ -2951,7 +3035,7 @@ bool Lowerer::emit_class_array_field_initializer(
             return false;
         }
         if (class_has_virtual_layout(element_type->name)) {
-            if (!emit_class_id_store_pointer(element_type->name, target_slot,
+            if (!emit_vptr_store_pointer(element_type->name, target_slot,
                                              element_pointer_type,
                                              arg->location)) {
                 return false;
@@ -3077,7 +3161,7 @@ bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
                     return false;
                 }
                 if (class_has_virtual_layout(class_name)) {
-                    if (!emit_class_id_store_pointer(
+                    if (!emit_vptr_store_pointer(
                             class_name, target_slot, field_pointer_type,
                             value->location)) {
                         return false;
@@ -3452,7 +3536,7 @@ bool Lowerer::emit_array_initializer_list(const AddressRoot& root,
                     return false;
                 }
                 if (class_has_virtual_layout(element_type->name)) {
-                    if (!emit_class_id_store_pointer(
+                    if (!emit_vptr_store_pointer(
                             element_type->name, target_slot,
                             element_pointer_type, value->location)) {
                         return false;
@@ -5139,11 +5223,11 @@ bool Lowerer::compute_sizeof_type_impl(const TypePtr& type,
                             describe_type(type) +
                             " is not supported by the M0 RCIF lowering pass");
         }
-        // M1D-B1: a virtual-layout class has a hidden class-id field in its
-        // D17 record, but checker-visible sizeof stays the checker class size
+        // Materialized vtables: a virtual-layout class has a hidden vptr field in
+        // its D17 record, but checker-visible sizeof stays the checker class size
         // (the AST interpreter's sizeof) so virtual programs keep cross-path
         // parity. M1D-B2b class arrays are laid out by the D17 array record
-        // using the physical class record (hidden id included) as their
+        // using the physical class record (hidden vptr included) as their
         // ADDR_ELEM stride; sizeof(C[N]) remains the checker-visible logical
         // size * count and is not used as the element stride.
         if (class_has_virtual_layout(type->name)) {
@@ -5655,6 +5739,37 @@ bool Lowerer::build_tables() {
     }
     if (failed_) return false;
 
+    // Materialized vtable slots: the slot signature is the declaring class's
+    // this pointer followed by the declared parameters, with the declared
+    // return type. It is interned through the same function-type key as the
+    // thunk entries, so the vtable entry, LOAD_FUNC and CALL_INDIRECT all use
+    // one type id.
+    for (VirtualSlotInfo& slot : virtual_slots_) {
+        if (!slot.decl) continue;
+        const TypePtr this_type =
+            class_this_type(slot.owner_class, slot.is_const_method);
+        std::vector<std::uint64_t> param_type_ids;
+        param_type_ids.push_back(value_type_id(this_type));
+        if (failed_) return false;
+        for (const Param& param : slot.decl->params) {
+            param_type_ids.push_back(value_type_id(param.type));
+            if (failed_) return false;
+        }
+        const TypePtr& return_type = slot.decl->return_type;
+        const std::uint64_t return_type_id =
+            (return_type && return_type->kind == TypeKind::Void)
+                ? intern_void_type()
+                : value_type_id(return_type);
+        if (failed_) return false;
+        slot.return_type_id = return_type_id;
+        slot.function_type_id =
+            intern_function_type(return_type_id, param_type_ids);
+        if (failed_) return false;
+        slot.function_pointer_type_id =
+            intern_pointer_type(slot.function_type_id);
+        if (failed_) return false;
+    }
+
     // Phase 4: global types and initializer classification, in global
     // declaration order. Zero/constant scalar globals keep the existing
     // Zero/Const representation and intern their constants before any
@@ -5666,6 +5781,17 @@ bool Lowerer::build_tables() {
     global_table_ = rcif::GlobalTable{};
     global_init_func_id_ = static_cast<std::uint64_t>(entries_.size()) + 1;
     for (GlobalEntry& global : globals_) {
+        // Materialized vtable/typeinfo globals have no source declaration and
+        // no source initializer: they are zeroed and then filled by the hidden
+        // module init function, which must therefore always exist.
+        if (global.synthetic != GlobalEntry::SyntheticKind::None) {
+            global.type_id = value_type_id(global.type);
+            if (failed_) return false;
+            global.init_kind = rcif::GlobalInitKind::Function;
+            global.init_ref = global_init_func_id_;
+            global_init_needed_ = true;
+            continue;
+        }
         // A class reference global keeps its pointer storage type from
         // collect_globals(); class objects keep the non-const class storage
         // type selected there; all other globals use their declared type.
@@ -5837,7 +5963,8 @@ bool Lowerer::build_tables() {
     global_teardown_func_id_ = 0;
     for (const GlobalEntry& global : globals_) {
         if (global.reference) continue;
-        if (!global.decl->type) continue;
+        if (global.synthetic != GlobalEntry::SyntheticKind::None) continue;
+        if (!global.decl || !global.decl->type) continue;
         if (!type_needs_destruction(global.decl->type)) continue;
         global_teardown_needed_ = true;
         global_teardown_func_id_ =
@@ -5911,7 +6038,9 @@ bool Lowerer::populate_file() {
 // ---------------------------------------------------------------------------
 
 bool Lowerer::lower_function(const FunctionEntry& entry) {
-    if (entry.is_dispatcher) return lower_dispatcher(entry);
+    if (entry.vtable_thunk != FunctionEntry::VtableThunkKind::None) {
+        return lower_vtable_thunk(entry);
+    }
     current_entry_ = &entry;
     scopes_.clear();
     scopes_.emplace_back();
@@ -6032,7 +6161,7 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
         // whose destructor is running. The derived destructor is called first
         // by the local destruction chain, then each base destructor sets its
         // own id in turn.
-        if (!emit_class_id_store_this(entry.decl->owner_class,
+        if (!emit_vptr_store_this(entry.decl->owner_class,
                                       entry.decl->location)) {
             builder_ = nullptr;
             return false;
@@ -6095,12 +6224,476 @@ bool Lowerer::lower_function(const FunctionEntry& entry) {
     return true;
 }
 
-// M1D-B1: generated virtual dispatcher. The object's hidden class id (field 0
-// of every class in a virtual hierarchy) selects the final overrider; each
-// case calls the hidden implementation directly and returns its result with
-// the ordinary scalar/aggregate/reference ABI. Pure virtual declarations
-// (no implementation) only carry cases for concrete overriders; a mismatched
-// id reaches a deterministic runtime trap.
+/// ---------------------------------------------------------------------------
+// Materialized vtables / typeinfo and their thunks
+// ---------------------------------------------------------------------------
+
+TypePtr Lowerer::vptr_value_type() const {
+    // vptr points at vtable slot 0: a pointer to the `void*` slot element.
+    return makePointer(makePointer(makeScalar(TypeKind::Void)));
+}
+
+// M1D vtable materialization: build the slot layout of every class in a
+// virtual hierarchy and synthesize the thunk functions that fill each slot.
+// Slots are ordered base layout first; an override reuses the base slot and a
+// newly introduced virtual function (or the first virtual destructor) is
+// appended. The code is data-driven at run time through the materialized
+// vtable globals, so no virtual call is dispatched by a class-id test.
+bool Lowerer::collect_virtual_tables() {
+    virtual_slots_.clear();
+    virtual_classes_.clear();
+    virtual_slot_by_decl_.clear();
+
+    std::vector<std::string> class_names;
+    for (const std::string& name : named_order_) {
+        auto found = named_types_.find(name);
+        if (found == named_types_.end()) continue;
+        if (found->second.kind != NamedTypeEntry::Kind::Class) continue;
+        if (!found->second.class_decl || !found->second.complete) continue;
+        if (!class_has_virtual_layout(name)) continue;
+        class_names.push_back(name);
+    }
+    if (class_names.empty()) return true;
+
+    auto depth_of = [&](const std::string& name) {
+        int depth = 0;
+        std::string current = name;
+        for (int guard = 0; guard < 64 && !current.empty(); ++guard) {
+            const ClassDecl* cls = class_decl_by_name(current);
+            if (!cls) break;
+            if (!cls->has_base) break;
+            ++depth;
+            current = cls->base_name;
+        }
+        return depth;
+    };
+    // Bases first so a derived layout copies a completed base slot vector.
+    std::stable_sort(class_names.begin(), class_names.end(),
+                     [&](const std::string& a, const std::string& b) {
+                         return depth_of(a) < depth_of(b);
+                     });
+
+    for (const std::string& name : class_names) {
+        const ClassDecl* cls = class_decl_by_name(name);
+        if (!cls) {
+            return fail(SourceLocation{},
+                        "internal lowering error: virtual class '" + name +
+                            "' has no declaration");
+        }
+        VirtualClassInfo info;
+        info.name = name;
+        info.class_id = class_id_of(name);
+        info.abstract = cls->is_abstract;
+        info.final_class = cls->is_final;
+        info.base_class = cls->has_base ? cls->base_name : std::string();
+
+        if (cls->has_base) {
+            auto base = virtual_classes_.find(cls->base_name);
+            if (base == virtual_classes_.end()) {
+                return fail(cls->location,
+                            "virtual class '" + name +
+                                "' has no materialized base vtable for '" +
+                                cls->base_name + "'");
+            }
+            info.slot_ids = base->second.slot_ids;
+            info.dtor_slot = base->second.dtor_slot;
+        }
+
+        for (const FunctionDeclPtr& method : cls->methods) {
+            if (!method) continue;
+            if (!(method->is_virtual || method->is_override ||
+                  method->is_pure || method->is_final)) {
+                continue;
+            }
+            bool reused = false;
+            for (std::size_t i = 0; i < info.slot_ids.size(); ++i) {
+                const VirtualSlotInfo& existing =
+                    virtual_slots_[info.slot_ids[i]];
+                if (existing.is_destructor) continue;
+                if (existing.name == method->name &&
+                    existing.signature_key == method->signature_key) {
+                    virtual_slot_by_decl_[method.get()] = info.slot_ids[i];
+                    reused = true;
+                    break;
+                }
+            }
+            if (reused) continue;
+            VirtualSlotInfo slot;
+            slot.owner_class = name;
+            slot.decl = method.get();
+            slot.name = method->name;
+            slot.signature_key = method->signature_key;
+            slot.is_destructor = false;
+            slot.is_const_method = method->is_const_method;
+            slot.vtable_index = info.slot_ids.size();
+            virtual_slots_.push_back(slot);
+            const std::size_t slot_id = virtual_slots_.size() - 1;
+            info.slot_ids.push_back(slot_id);
+            virtual_slot_by_decl_[method.get()] = slot_id;
+        }
+
+        // Virtual destructor: the first class in the hierarchy that declares a
+        // virtual destructor introduces its slot; a derived virtual destructor
+        // overrides the inherited slot.
+        const FunctionDecl* dtor_decl = cls->dtor.get();
+        const bool own_virtual_dtor =
+            dtor_decl && (dtor_decl->is_virtual || dtor_decl->is_override ||
+                          dtor_decl->is_pure);
+        if (info.dtor_slot == static_cast<std::size_t>(-1)) {
+            if (own_virtual_dtor) {
+                VirtualSlotInfo slot;
+                slot.owner_class = name;
+                slot.decl = dtor_decl;
+                slot.name = "~" + cls->short_name;
+                slot.signature_key = "~dtor";
+                slot.is_destructor = true;
+                slot.is_const_method = false;
+                slot.vtable_index = info.slot_ids.size();
+                virtual_slots_.push_back(slot);
+                const std::size_t slot_id = virtual_slots_.size() - 1;
+                info.slot_ids.push_back(slot_id);
+                info.dtor_slot = info.slot_ids.size() - 1;
+                virtual_slot_by_decl_[dtor_decl] = slot_id;
+            }
+        } else if (own_virtual_dtor) {
+            virtual_slot_by_decl_[dtor_decl] = info.slot_ids[info.dtor_slot];
+        }
+        info.virtual_destructor =
+            info.dtor_slot != static_cast<std::size_t>(-1);
+        virtual_classes_.emplace(name, std::move(info));
+    }
+
+    // Synthesize one thunk per (class, slot) plus one shared pure trap per pure
+    // slot. Thunk signatures are the slot signatures, so every vtable entry has
+    // the same static type at the call site as at the table initializer.
+    auto add_entry = [&](FunctionEntry entry) -> std::size_t {
+        entry.func_id = static_cast<std::uint64_t>(entries_.size()) + 1;
+        entry.symbol_id = entry.func_id;
+        const std::string key = function_key(*entry.decl);
+        if (entry_index_by_key_.find(key) != entry_index_by_key_.end()) {
+            fail(entry.decl->location,
+                 "duplicate synthesized vtable thunk entry for '" +
+                     entry.decl->name + "'");
+            return static_cast<std::size_t>(-1);
+        }
+        entry_index_by_key_[key] = entries_.size();
+        entries_.push_back(std::move(entry));
+        return entries_.size() - 1;
+    };
+
+    auto make_slot_thunk_decl =
+        [&](const VirtualSlotInfo& slot) -> FunctionDeclPtr {
+        auto hidden = std::make_shared<FunctionDecl>(*slot.decl);
+        hidden->name = "$vthunk$" + slot.owner_class + "$" + slot.name + "$" +
+                       std::to_string(entries_.size());
+        hidden->has_body = true;
+        hidden->is_pure = false;
+        hidden->is_deleted = false;
+        hidden->is_virtual = false;
+        hidden->is_override = false;
+        hidden->is_final = false;
+        Param this_param;
+        this_param.name = "this";
+        this_param.type =
+            class_this_type(slot.owner_class, slot.is_const_method);
+        this_param.location = slot.decl->location;
+        hidden->params.insert(hidden->params.begin(), this_param);
+        return hidden;
+    };
+
+    for (const std::string& name : class_names) {
+        VirtualClassInfo& info = virtual_classes_.at(name);
+        info.entry_indices.reserve(info.slot_ids.size());
+        for (const std::size_t slot_id : info.slot_ids) {
+            VirtualSlotInfo& slot = virtual_slots_[slot_id];
+            if (slot.is_destructor) {
+                // Every class with a destructor slot needs its own
+                // complete-destruction thunk: the slot dispatches the dynamic
+                // class's derived body first, then the base chain.
+                FunctionDeclPtr hidden = make_slot_thunk_decl(slot);
+                hidden->name = "$vdtor$" + name + "$" +
+                               std::to_string(entries_.size());
+                FunctionEntry entry;
+                entry.decl = hidden;
+                entry.key = function_key(*hidden);
+                entry.vtable_thunk =
+                    FunctionEntry::VtableThunkKind::Destructor;
+                entry.vtable_slot = slot_id;
+                entry.vtable_class = name;
+                if (!validate_signature(*hidden)) return false;
+                const std::size_t index = add_entry(std::move(entry));
+                if (failed_) return false;
+                info.entry_indices.push_back(index);
+                continue;
+            }
+            const FunctionDecl* over = final_overrider(name, *slot.decl);
+            if (over && !over->is_pure) {
+                FunctionDeclPtr hidden = make_slot_thunk_decl(slot);
+                FunctionEntry entry;
+                entry.decl = hidden;
+                entry.key = function_key(*hidden);
+                entry.vtable_thunk = FunctionEntry::VtableThunkKind::Method;
+                entry.vtable_slot = slot_id;
+                entry.vtable_target = over;
+                if (!validate_signature(*hidden)) return false;
+                const std::size_t index = add_entry(std::move(entry));
+                if (failed_) return false;
+                info.entry_indices.push_back(index);
+            } else {
+                if (slot.trap_entry_index == static_cast<std::size_t>(-1)) {
+                    FunctionDeclPtr hidden = make_slot_thunk_decl(slot);
+                    hidden->name = "$vpure$" + slot.owner_class + "$" +
+                                   slot.name + "$" +
+                                   std::to_string(entries_.size());
+                    FunctionEntry entry;
+                    entry.decl = hidden;
+                    entry.key = function_key(*hidden);
+                    entry.vtable_thunk =
+                        FunctionEntry::VtableThunkKind::Pure;
+                    entry.vtable_slot = slot_id;
+                    if (!validate_signature(*hidden)) return false;
+                    const std::size_t index = add_entry(std::move(entry));
+                    if (failed_) return false;
+                    slot.trap_entry_index = index;
+                }
+                info.entry_indices.push_back(slot.trap_entry_index);
+            }
+        }
+    }
+
+    // Register the shared `$typeinfo` descriptor struct type. The field names,
+    // order and sizes are the frozen ABI documented in
+    // rc/format/typeinfo.hpp: kind, class_id, base_id, size, flags, base, name.
+    const std::string typeinfo_name = "$typeinfo";
+    if (named_types_.find(typeinfo_name) == named_types_.end()) {
+        auto decl = std::make_shared<StructDecl>();
+        decl->name = typeinfo_name;
+        decl->complete = true;
+        auto add_field = [&](const std::string& field_name,
+                             TypePtr field_type) {
+            Field field;
+            field.name = field_name;
+            field.type = std::move(field_type);
+            decl->fields.push_back(std::move(field));
+        };
+        add_field("kind", makeScalar(TypeKind::Long));
+        add_field("class_id", makeScalar(TypeKind::Long));
+        add_field("base_id", makeScalar(TypeKind::Long));
+        add_field("size", makeScalar(TypeKind::Long));
+        add_field("flags", makeScalar(TypeKind::Long));
+        add_field("base", makePointer(makeScalar(TypeKind::Void)));
+        add_field("name",
+                  makeArray(makeScalar(TypeKind::Char),
+                            static_cast<std::int64_t>(
+                                format::typeinfo::kNameSize)));
+        NamedTypeEntry entry;
+        entry.kind = NamedTypeEntry::Kind::Struct;
+        entry.name = typeinfo_name;
+        entry.complete = true;
+        entry.struct_decl = decl;
+        named_types_.emplace(typeinfo_name, std::move(entry));
+        // Interned after every source named type, so programs without virtual
+        // classes keep their exact source type-id order.
+        named_order_.push_back(typeinfo_name);
+    }
+    return true;
+}
+
+// Create the hidden globals after source globals are known: one `$vtable$C`
+// (void* array: descriptor first, then the virtual slots) and one
+// `$typeinfo$C` descriptor per class. Both are runtime-initialized by the hidden
+// module init function (there is no constant initializer for function
+// addresses or global addresses).
+bool Lowerer::collect_virtual_globals() {
+    if (virtual_classes_.empty()) return true;
+    const std::uint64_t entry_count =
+        static_cast<std::uint64_t>(entries_.size());
+    for (const std::string& name : named_order_) {
+        auto found = virtual_classes_.find(name);
+        if (found == virtual_classes_.end()) continue;
+        VirtualClassInfo& info = found->second;
+
+        GlobalEntry typeinfo_global;
+        typeinfo_global.name = "$typeinfo$" + name;
+        typeinfo_global.type = makeStructType("$typeinfo");
+        typeinfo_global.synthetic = GlobalEntry::SyntheticKind::Typeinfo;
+        typeinfo_global.synthetic_class = name;
+        typeinfo_global.global_id =
+            static_cast<std::uint64_t>(globals_.size()) + 1;
+        typeinfo_global.symbol_id =
+            entry_count + typeinfo_global.global_id;
+        info.typeinfo_global = globals_.size();
+        globals_.push_back(std::move(typeinfo_global));
+
+        // Slot 0 of the array is vtable[-1] (the descriptor pointer); slot 1 is
+        // the address point. A class with no virtual function slots still keeps
+        // one reserved zero element after the descriptor so the address point
+        // `&$vtable$C[1]` stays inside the array object.
+        const std::size_t array_length =
+            1 + std::max<std::size_t>(1, info.slot_ids.size());
+        GlobalEntry vtable_global;
+        vtable_global.name = "$vtable$" + name;
+        vtable_global.type =
+            makeArray(makePointer(makeScalar(TypeKind::Void)),
+                      static_cast<std::int64_t>(array_length));
+        vtable_global.synthetic = GlobalEntry::SyntheticKind::Vtable;
+        vtable_global.synthetic_class = name;
+        vtable_global.global_id =
+            static_cast<std::uint64_t>(globals_.size()) + 1;
+        vtable_global.symbol_id = entry_count + vtable_global.global_id;
+        info.vtable_global = globals_.size();
+        globals_.push_back(std::move(vtable_global));
+    }
+    return true;
+}
+
+// Push the address of the class's vtable address point: &$vtable$C[1], typed
+// `void**`. Storing that address is the object's vptr; vtable[-1] (the array's
+// element 0) is the typeinfo descriptor and vtable[0] is the first slot.
+bool Lowerer::emit_vptr_value(const std::string& class_name,
+                              const SourceLocation& location) {
+    if (!class_has_virtual_layout(class_name)) return true;
+    auto found = virtual_classes_.find(class_name);
+    if (found == virtual_classes_.end() ||
+        found->second.vtable_global == static_cast<std::size_t>(-1)) {
+        return fail(location,
+                    "internal lowering error: class '" + class_name +
+                        "' has no materialized vtable global");
+    }
+    const GlobalEntry& table = globals_[found->second.vtable_global];
+    const TypePtr array_type = table.type;
+    const std::uint64_t array_type_id = value_type_id(array_type);
+    if (failed_) return false;
+    const std::uint64_t array_pointer_id =
+        intern_pointer_type(array_type_id);
+    if (failed_) return false;
+    const TypePtr long_type = makeScalar(TypeKind::Long);
+    const std::uint64_t long_type_id = intern_scalar_type(long_type);
+    if (failed_) return false;
+    const std::uint64_t one = intern_i64_constant(long_type, 1);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrGlobal, array_pointer_id,
+         {rcif::Operand::symbol_id(table.symbol_id)});
+    emit(rcif::Opcode::Const, long_type_id,
+         {rcif::Operand::const_id(one)});
+    const std::uint64_t vptr_type_id = value_type_id(vptr_value_type());
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrElem, vptr_type_id);
+    return !failed_;
+}
+
+bool Lowerer::emit_vptr_store_this(const std::string& class_name,
+                                   const SourceLocation& location) {
+    if (!class_has_virtual_layout(class_name)) return true;
+    if (!emit_vptr_value(class_name, location)) return false;
+    if (!emit_this_pointer(class_this_type(class_name, false), location)) {
+        return false;
+    }
+    const std::uint64_t vptr_type_id = value_type_id(vptr_value_type());
+    if (failed_) return false;
+    const std::uint64_t field_pointer_type_id =
+        intern_pointer_type(vptr_type_id);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrField, field_pointer_type_id,
+         {rcif::Operand::immediate(0)});
+    emit(rcif::Opcode::Store, 0);
+    return !failed_;
+}
+
+bool Lowerer::emit_vptr_store_slot(const std::string& class_name,
+                                   std::uint64_t slot,
+                                   const SourceLocation& location) {
+    if (!class_has_virtual_layout(class_name)) return true;
+    if (!emit_vptr_value(class_name, location)) return false;
+    const TypePtr object_type = makeClassType(class_name);
+    const std::uint64_t object_type_id = value_type_id(object_type);
+    if (failed_) return false;
+    const std::uint64_t object_pointer_id =
+        intern_pointer_type(object_type_id);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrLocal, object_pointer_id,
+         {rcif::Operand::immediate(slot)});
+    const std::uint64_t vptr_type_id = value_type_id(vptr_value_type());
+    if (failed_) return false;
+    const std::uint64_t field_pointer_type_id =
+        intern_pointer_type(vptr_type_id);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrField, field_pointer_type_id,
+         {rcif::Operand::immediate(0)});
+    emit(rcif::Opcode::Store, 0);
+    return !failed_;
+}
+
+bool Lowerer::emit_vptr_store_global(const std::string& class_name,
+                                     std::uint64_t symbol_id,
+                                     const SourceLocation& location) {
+    if (!class_has_virtual_layout(class_name)) return true;
+    if (!emit_vptr_value(class_name, location)) return false;
+    const TypePtr object_type = makeClassType(class_name);
+    const std::uint64_t object_type_id = value_type_id(object_type);
+    if (failed_) return false;
+    const std::uint64_t object_pointer_id =
+        intern_pointer_type(object_type_id);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrGlobal, object_pointer_id,
+         {rcif::Operand::symbol_id(symbol_id)});
+    const std::uint64_t vptr_type_id = value_type_id(vptr_value_type());
+    if (failed_) return false;
+    const std::uint64_t field_pointer_type_id =
+        intern_pointer_type(vptr_type_id);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrField, field_pointer_type_id,
+         {rcif::Operand::immediate(0)});
+    emit(rcif::Opcode::Store, 0);
+    return !failed_;
+}
+
+bool Lowerer::emit_vptr_store_pointer(const std::string& class_name,
+                                      std::uint64_t slot,
+                                      const TypePtr& pointer_type,
+                                      const SourceLocation& location) {
+    if (!class_has_virtual_layout(class_name)) return true;
+    if (!emit_vptr_value(class_name, location)) return false;
+    if (!emit_temp_load(slot, pointer_type)) return false;
+    const std::uint64_t vptr_type_id = value_type_id(vptr_value_type());
+    if (failed_) return false;
+    const std::uint64_t field_pointer_type_id =
+        intern_pointer_type(vptr_type_id);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrField, field_pointer_type_id,
+         {rcif::Operand::immediate(0)});
+    emit(rcif::Opcode::Store, 0);
+    return !failed_;
+}
+
+bool Lowerer::emit_vptr_store_array_element(const std::string& class_name,
+                                            const AddressRoot& root,
+                                            std::uint64_t element_index,
+                                            const SourceLocation& location) {
+    if (!class_has_virtual_layout(class_name)) return true;
+    if (!emit_vptr_value(class_name, location)) return false;
+    AddressStep step;
+    step.kind = AddressStep::Kind::Element;
+    step.index = element_index;
+    if (!emit_path_address(root, {step})) return false;
+    const std::uint64_t vptr_type_id = value_type_id(vptr_value_type());
+    if (failed_) return false;
+    const std::uint64_t field_pointer_type_id =
+        intern_pointer_type(vptr_type_id);
+    if (failed_) return false;
+    emit(rcif::Opcode::AddrField, field_pointer_type_id,
+         {rcif::Operand::immediate(0)});
+    emit(rcif::Opcode::Store, 0);
+    return !failed_;
+}
+
+// Lower one synthesized vtable thunk. The body is the declaring class's virtual
+// signature and forwards to the final overrider's hidden implementation (with
+// the this cast to the overrider's class), runs the complete destruction chain
+// for a virtual destructor slot, or traps a pure-virtual slot.
+// Deterministic runtime trap for a pure-virtual vtable slot or an unreachable
+// vtable dispatch case: integer division by zero, the same observable failure
+// the previous class-id dispatchers used.
 bool Lowerer::emit_pure_virtual_trap(const SourceLocation& location) {
     (void)location;
     const TypePtr int_type = makeScalar(TypeKind::Int);
@@ -6124,7 +6717,7 @@ bool Lowerer::emit_pure_virtual_trap(const SourceLocation& location) {
     return !failed_;
 }
 
-bool Lowerer::lower_dispatcher(const FunctionEntry& entry) {
+bool Lowerer::lower_vtable_thunk(const FunctionEntry& entry) {
     current_entry_ = &entry;
     scopes_.clear();
     scopes_.emplace_back();
@@ -6145,23 +6738,24 @@ bool Lowerer::lower_dispatcher(const FunctionEntry& entry) {
     next_block_id_ = 1;
     builder_ = &builder;
 
-    // Ordinary parameter prologue: every parameter becomes a local slot so the
-    // forwarding copy below is a plain LOCAL push (a reference parameter's
-    // slot holds its target address, exactly like the hidden implementations).
+    // Ordinary parameter prologue: every parameter becomes a local slot. A
+    // reference parameter's local slot stores its target address.
     for (std::size_t i = 0; i < entry.decl->params.size(); ++i) {
         const Param& param = entry.decl->params[i];
-        LocalSlot slot;
+        LocalSlot local;
         const bool reference_param =
             param.type && param.type->kind == TypeKind::Reference;
-        slot.type = reference_param ? param.type->element : entry.param_types[i];
-        slot.slot = static_cast<std::uint64_t>(i);
-        slot.reference = reference_param;
-        declare_local(param.name, slot);
+        local.type =
+            reference_param ? param.type->element : entry.param_types[i];
+        local.slot = static_cast<std::uint64_t>(i);
+        local.reference = reference_param;
+        declare_local(param.name, local);
         ++local_count_;
         emit(rcif::Opcode::Arg, entry.param_type_ids[i],
              {rcif::Operand::immediate(static_cast<std::uint64_t>(i))});
         if (reference_param) {
-            const std::uint64_t target_type_id = value_type_id(slot.type);
+            const std::uint64_t target_type_id =
+                value_type_id(local.type);
             if (failed_) {
                 builder_ = nullptr;
                 return false;
@@ -6194,98 +6788,86 @@ bool Lowerer::lower_dispatcher(const FunctionEntry& entry) {
         emit(rcif::Opcode::Store, 0);
     }
 
-    const TypePtr long_type = makeScalar(TypeKind::Long);
-    const TypePtr bool_type = makeScalar(TypeKind::Bool);
-    const std::uint64_t long_type_id = intern_scalar_type(long_type);
-    const std::uint64_t bool_type_id = intern_scalar_type(bool_type);
-    if (failed_) {
-        builder_ = nullptr;
-        return false;
-    }
-    const std::uint64_t pointer_long_id =
-        intern_pointer_type(long_type_id);
-    if (failed_) {
-        builder_ = nullptr;
-        return false;
-    }
+    const TypePtr& return_type = entry.return_type;
+    const TypePtr& this_type = entry.decl->params[0].type;
 
-    const std::uint64_t id_slot = local_count_;
-    ++local_count_;
-    // id = this->$classid$ (field index 0).
-    emit(rcif::Opcode::Local, entry.param_type_ids[0],
-         {rcif::Operand::immediate(0)});
-    emit(rcif::Opcode::AddrField, pointer_long_id,
-         {rcif::Operand::immediate(0)});
-    emit(rcif::Opcode::Load, long_type_id);
-    emit(rcif::Opcode::AddrLocal, pointer_long_id,
-         {rcif::Operand::immediate(id_slot)});
-    emit(rcif::Opcode::Store, 0);
-    if (failed_) {
-        builder_ = nullptr;
-        return false;
-    }
+    auto emit_this_call_argument =
+        [&](const TypePtr& target, const SourceLocation& location) -> bool {
+        emit(rcif::Opcode::Local, entry.param_type_ids[0],
+             {rcif::Operand::immediate(0)});
+        if (!same_value_type(entry.param_types[0], target)) {
+            const std::uint64_t target_type_id = value_type_id(target);
+            if (failed_) return false;
+            emit(rcif::Opcode::Cast, target_type_id);
+            if (failed_) return false;
+        }
+        (void)location;
+        return !failed_;
+    };
 
-    const std::size_t case_count =
-        entry.is_destructor_dispatcher ? entry.destructor_dispatch_cases.size()
-                                       : entry.dispatch_cases.size();
-    std::vector<std::uint64_t> case_blocks;
-    for (std::size_t i = 0; i < case_count; ++i) {
-        case_blocks.push_back(allocate_block());
-    }
-    const std::uint64_t fail_block = allocate_block();
-    if (case_count == 0) {
-        // No concrete final overrider exists (a pure virtual declaration in an
-        // abstract-only hierarchy): branch straight to the trap/fallback block.
-        emit_br(fail_block);
-    }
-    for (std::size_t i = 0; i < case_count; ++i) {
-        const std::uint64_t next_test =
-            (i + 1 < case_count) ? allocate_block() : fail_block;
-        const std::uint64_t class_id =
-            entry.is_destructor_dispatcher
-                ? entry.destructor_dispatch_cases[i].first
-                : entry.dispatch_cases[i].first;
-        const std::uint64_t constant_id =
-            intern_i64_constant(long_type, static_cast<std::int64_t>(class_id));
-        if (failed_) {
+    if (entry.vtable_thunk == FunctionEntry::VtableThunkKind::Pure) {
+        if (!emit_pure_virtual_trap(entry.decl->location)) {
             builder_ = nullptr;
             return false;
         }
-        emit(rcif::Opcode::Local, long_type_id,
-             {rcif::Operand::immediate(id_slot)});
-        emit(rcif::Opcode::Const, long_type_id,
-             {rcif::Operand::const_id(constant_id)});
-        emit(rcif::Opcode::Eq, bool_type_id);
-        emit_cond_br(case_blocks[i], next_test);
-        if (next_test != fail_block) begin_block(next_test);
-    }
-    begin_block(fail_block);
-
-    auto emit_impl_call = [&](const FunctionDecl* impl) -> bool {
-        auto found = member_entry_by_decl_.find(impl);
-        if (found == member_entry_by_decl_.end()) {
-            return fail(impl ? impl->location : SourceLocation{},
-                        "internal lowering error: dispatcher target has no "
-                        "hidden implementation entry");
+    } else if (entry.vtable_thunk ==
+               FunctionEntry::VtableThunkKind::Destructor) {
+        if (!emit_class_destruction_chain(entry.vtable_class,
+                                          emit_this_call_argument,
+                                          entry.decl->location)) {
+            builder_ = nullptr;
+            return false;
         }
-        const FunctionEntry& impl_entry = entries_[found->second];
+        emit(rcif::Opcode::Ret, 0);
+        terminated_ = true;
+    } else {
+        auto found = member_entry_by_decl_.find(entry.vtable_target);
+        if (found == member_entry_by_decl_.end()) {
+            builder_ = nullptr;
+            return fail(entry.vtable_target
+                            ? entry.vtable_target->location
+                            : entry.decl->location,
+                        "internal lowering error: vtable final overrider has "
+                        "no hidden implementation entry");
+        }
+        const FunctionEntry& impl = entries_[found->second];
+        if (impl.decl->params.empty()) {
+            builder_ = nullptr;
+            return fail(entry.decl->location,
+                        "internal lowering error: hidden member function has "
+                        "no this parameter");
+        }
+        // this: the slot's declaring-class pointer cast to the overrider's.
         emit(rcif::Opcode::Local, entry.param_type_ids[0],
              {rcif::Operand::immediate(0)});
-        const TypePtr& impl_this = impl_entry.decl->params[0].type;
-        if (!same_value_type(entry.param_types[0], impl_this)) {
-            const std::uint64_t target_type_id = value_type_id(impl_this);
-            if (failed_) return false;
+        if (!same_value_type(this_type, impl.decl->params[0].type)) {
+            const std::uint64_t target_type_id =
+                value_type_id(impl.decl->params[0].type);
+            if (failed_) {
+                builder_ = nullptr;
+                return false;
+            }
             emit(rcif::Opcode::Cast, target_type_id);
+            if (failed_) {
+                builder_ = nullptr;
+                return false;
+            }
         }
         for (std::size_t j = 0; j + 1 < entry.decl->params.size(); ++j) {
             const Param& param = entry.decl->params[j + 1];
             if (param.type && param.type->kind == TypeKind::Reference) {
                 const std::uint64_t target_type_id =
                     value_type_id(param.type->element);
-                if (failed_) return false;
+                if (failed_) {
+                    builder_ = nullptr;
+                    return false;
+                }
                 const std::uint64_t pointer_type_id =
                     intern_pointer_type(target_type_id);
-                if (failed_) return false;
+                if (failed_) {
+                    builder_ = nullptr;
+                    return false;
+                }
                 emit(rcif::Opcode::Local, pointer_type_id,
                      {rcif::Operand::immediate(j + 1)});
             } else {
@@ -6294,21 +6876,26 @@ bool Lowerer::lower_dispatcher(const FunctionEntry& entry) {
             }
         }
         std::uint64_t call_type_id = 0;
-        const TypePtr& return_type = entry.return_type;
         const bool rvalue_return =
             return_type && return_type->kind == TypeKind::Reference &&
             return_type->is_rvalue;
         if (rvalue_return) {
             call_type_id = value_type_id(return_type->element);
-            if (failed_) return false;
+            if (failed_) {
+                builder_ = nullptr;
+                return false;
+            }
         } else if (!return_type || return_type->kind == TypeKind::Void) {
             call_type_id = 0;
         } else {
             call_type_id = entry.return_type_id;
         }
         emit(rcif::Opcode::Call, call_type_id,
-             {rcif::Operand::symbol_id(impl_entry.symbol_id)});
-        if (failed_) return false;
+             {rcif::Operand::symbol_id(impl.symbol_id)});
+        if (failed_) {
+            builder_ = nullptr;
+            return false;
+        }
         if (rvalue_return) {
             emit(rcif::Opcode::Ret, value_type_id(return_type->element));
         } else if (!return_type || return_type->kind == TypeKind::Void) {
@@ -6317,62 +6904,6 @@ bool Lowerer::lower_dispatcher(const FunctionEntry& entry) {
             emit(rcif::Opcode::Ret, entry.return_type_id);
         }
         terminated_ = true;
-        return !failed_;
-    };
-
-    // M1D-B2a deleting-destructor dispatcher case: run the complete destruction
-    // chain of the dynamic class selected by the class-id test. Destructor
-    // bodies do not call their base destructors, so the chain is emitted here.
-    auto emit_destructor_chain = [&](const std::string& chain_class) -> bool {
-        auto emit_this_parameter =
-            [&](const TypePtr& target,
-                const SourceLocation& target_location) -> bool {
-            (void)target_location;
-            emit(rcif::Opcode::Local, entry.param_type_ids[0],
-                 {rcif::Operand::immediate(0)});
-            if (!same_value_type(entry.param_types[0], target)) {
-                const std::uint64_t target_type_id = value_type_id(target);
-                if (failed_) return false;
-                emit(rcif::Opcode::Cast, target_type_id);
-                if (failed_) return false;
-            }
-            return !failed_;
-        };
-        return emit_class_destruction_chain(chain_class, emit_this_parameter,
-                                            entry.decl->location);
-    };
-
-    if (entry.is_destructor_dispatcher) {
-        if (!emit_pure_virtual_trap(entry.decl->location)) {
-            builder_ = nullptr;
-            return false;
-        }
-    } else if (entry.dispatch_method && !entry.dispatch_method->is_pure) {
-        if (!emit_impl_call(entry.dispatch_method)) {
-            builder_ = nullptr;
-            return false;
-        }
-    } else {
-        if (!emit_pure_virtual_trap(entry.decl->location)) {
-            builder_ = nullptr;
-            return false;
-        }
-    }
-
-    for (std::size_t i = 0; i < case_count; ++i) {
-        begin_block(case_blocks[i]);
-        if (entry.is_destructor_dispatcher) {
-            if (!emit_destructor_chain(
-                    entry.destructor_dispatch_cases[i].second)) {
-                builder_ = nullptr;
-                return false;
-            }
-            emit(rcif::Opcode::Ret, 0);
-            terminated_ = true;
-        } else if (!emit_impl_call(entry.dispatch_cases[i].second)) {
-            builder_ = nullptr;
-            return false;
-        }
     }
 
     builder.locals(local_count_);
@@ -6593,7 +7124,7 @@ bool Lowerer::emit_runtime_class_global_initializer(const GlobalEntry& global) {
         // `C g(make());` therefore select a user move constructor or the
         // implicit memberwise move (const rvalues fall back to copy) without
         // running a default constructor; the object was zeroed by the init
-        // function's first pass. The static class id is written afterwards
+        // function's first pass. The static vptr is written afterwards
         // like every other class global.
         if (!global.decl->copy_source) {
             return fail(global.decl->location,
@@ -6613,7 +7144,7 @@ bool Lowerer::emit_runtime_class_global_initializer(const GlobalEntry& global) {
                 global.decl->copy_rvalue, global.decl->location)) {
             return false;
         }
-        if (!emit_class_id_store_global(cls->name, global.symbol_id,
+        if (!emit_vptr_store_global(cls->name, global.symbol_id,
                                         global.decl->location)) {
             return false;
         }
@@ -6661,7 +7192,7 @@ bool Lowerer::emit_runtime_class_global_initializer(const GlobalEntry& global) {
             return false;
         }
     }
-    if (!emit_class_id_store_global(cls->name, global.symbol_id,
+    if (!emit_vptr_store_global(cls->name, global.symbol_id,
                                     global.decl->location)) {
         return false;
     }
@@ -6742,7 +7273,7 @@ bool Lowerer::emit_runtime_class_array_global_initializer(
                         global.decl->location)) {
                     return false;
                 }
-                if (!emit_class_id_store_array_element(
+                if (!emit_vptr_store_array_element(
                         cls->name, root,
                         static_cast<std::uint64_t>(target),
                         global.decl->location)) {
@@ -6766,7 +7297,7 @@ bool Lowerer::emit_runtime_class_array_global_initializer(
                 return false;
             }
             if (class_has_virtual_layout(cls->name)) {
-                if (!emit_class_id_store_pointer(cls->name, target_slot,
+                if (!emit_vptr_store_pointer(cls->name, target_slot,
                                                  element_pointer_type,
                                                  arg->location)) {
                     return false;
@@ -6780,7 +7311,7 @@ bool Lowerer::emit_runtime_class_array_global_initializer(
                                                       global.decl->location)) {
                 return false;
             }
-            if (!emit_class_id_store_array_element(cls->name, root, i,
+            if (!emit_vptr_store_array_element(cls->name, root, i,
                                                    global.decl->location)) {
                 return false;
             }
@@ -6792,11 +7323,431 @@ bool Lowerer::emit_runtime_class_array_global_initializer(
                                                       global.decl->location)) {
                 return false;
             }
-            if (!emit_class_id_store_array_element(cls->name, root, i,
+            if (!emit_vptr_store_array_element(cls->name, root, i,
                                                    global.decl->location)) {
                 return false;
             }
         }
+    }
+    return !failed_;
+}
+
+// D17 physical layout size (the same walk the D37/AOT layout performs over the
+// materialized type records). Unlike compute_sizeof_type_impl, a polymorphic
+// class always contributes its physical record (vptr + fields + padding), so a
+// nested polymorphic class field is sized correctly. The checker-visible
+// `sizeof` of a virtual class stays the logical class size.
+bool Lowerer::compute_d17_type_size_impl(const TypePtr& type,
+                                         const SourceLocation& location,
+                                         std::int64_t& size,
+                                         std::int64_t& align,
+                                         std::vector<std::string>& stack) {
+    if (!type) {
+        return fail(location, "typeinfo size operand has no resolved type");
+    }
+    const auto align_up = [](std::int64_t value, std::int64_t alignment) {
+        if (alignment <= 1) return value;
+        const std::int64_t remainder = value % alignment;
+        return remainder == 0 ? value : value + (alignment - remainder);
+    };
+    switch (type->kind) {
+    case TypeKind::Void:
+        size = 0;
+        align = 1;
+        return true;
+    case TypeKind::Bool:
+    case TypeKind::Char:
+        size = 1;
+        align = 1;
+        return true;
+    case TypeKind::Short:
+        size = 2;
+        align = 2;
+        return true;
+    case TypeKind::Int:
+    case TypeKind::Float:
+    case TypeKind::Enum:
+        size = 4;
+        align = 4;
+        return true;
+    case TypeKind::Long:
+    case TypeKind::Double:
+    case TypeKind::Pointer:
+    case TypeKind::Reference:
+    case TypeKind::Function:
+        size = 8;
+        align = 8;
+        return true;
+    case TypeKind::Array: {
+        if (!type->element) {
+            return fail(location,
+                        "typeinfo size of an array with no element type");
+        }
+        std::int64_t element_size = 0;
+        std::int64_t element_align = 1;
+        if (!compute_d17_type_size_impl(type->element, location,
+                                        element_size, element_align, stack)) {
+            return false;
+        }
+        if (type->array_size < 0) {
+            return fail(location,
+                        "typeinfo size of an array with unknown length");
+        }
+        size = type->array_size * element_size;
+        align = element_align;
+        return true;
+    }
+    case TypeKind::Class: {
+        const ClassDecl* decl = class_decl_by_name(type->name);
+        if (!decl) {
+            return fail(location,
+                        "typeinfo size of unknown class type " +
+                            describe_type(type));
+        }
+        const std::string key = "C:" + type->name;
+        if (std::find(stack.begin(), stack.end(), key) != stack.end()) {
+            return fail(location,
+                        "typeinfo size of class type " + describe_type(type) +
+                            " requires a recursive by-value layout");
+        }
+        stack.push_back(key);
+        const std::vector<Field>* layout = fields_for_type(type);
+        if (!layout) {
+            stack.pop_back();
+            return fail(location,
+                        "class type " + describe_type(type) +
+                            " has no materialized field layout");
+        }
+        if (layout->empty()) {
+            size = 1;
+            align = 1;
+            stack.pop_back();
+            return true;
+        }
+        std::int64_t offset = 0;
+        std::int64_t max_align = 1;
+        for (const Field& field : *layout) {
+            const TypePtr storage = field_storage_type(type, field.type);
+            std::int64_t field_size = 0;
+            std::int64_t field_align = 1;
+            if (!compute_d17_type_size_impl(storage, location, field_size,
+                                            field_align, stack)) {
+                stack.pop_back();
+                return false;
+            }
+            offset = align_up(offset, field_align);
+            offset += field_size;
+            if (field_align > max_align) max_align = field_align;
+        }
+        size = align_up(offset, max_align);
+        align = max_align;
+        stack.pop_back();
+        return true;
+    }
+    case TypeKind::Struct: {
+        auto found = named_types_.find(type->name);
+        if (found == named_types_.end() || !found->second.complete ||
+            !found->second.struct_decl) {
+            return fail(location,
+                        "typeinfo size of unknown struct type " +
+                            describe_type(type));
+        }
+        const StructDecl* decl = found->second.struct_decl.get();
+        if (decl->fields.empty()) {
+            size = 1;
+            align = 1;
+            return true;
+        }
+        std::int64_t offset = 0;
+        std::int64_t max_align = 1;
+        for (const Field& field : decl->fields) {
+            const TypePtr storage = field_storage_type(type, field.type);
+            std::int64_t field_size = 0;
+            std::int64_t field_align = 1;
+            if (!compute_d17_type_size_impl(storage, location, field_size,
+                                            field_align, stack)) {
+                return false;
+            }
+            offset = align_up(offset, field_align);
+            offset += field_size;
+            if (field_align > max_align) max_align = field_align;
+        }
+        size = align_up(offset, max_align);
+        align = max_align;
+        return true;
+    }
+    case TypeKind::Nominal: {
+        TypePtr underlying;
+        auto found = named_types_.find(type->name);
+        if (found != named_types_.end()) {
+            if (!found->second.complete || !found->second.type_decl) {
+                return fail(location,
+                            "typeinfo size of incomplete nominal type " +
+                                describe_type(type));
+            }
+            underlying = found->second.type_decl->underlying;
+        } else if (type->is_complete) {
+            underlying = type->element;
+        }
+        if (!underlying) {
+            return fail(location,
+                        "typeinfo size of nominal type " +
+                            describe_type(type) + " has no underlying type");
+        }
+        return compute_d17_type_size_impl(underlying, location, size, align,
+                                          stack);
+    }
+    default:
+        break;
+    }
+    return fail(location,
+                "typeinfo size of type " + describe_type(type) +
+                    " is not supported");
+}
+
+// Fill one hidden typeinfo descriptor: kind, class_id, base_id, physical size,
+// flags, base descriptor address and the NUL-terminated fully qualified name.
+bool Lowerer::emit_typeinfo_initializer(const VirtualClassInfo& info) {
+    if (info.typeinfo_global == static_cast<std::size_t>(-1)) return true;
+    const ClassDecl* cls = class_decl_by_name(info.name);
+    if (!cls) {
+        return fail(SourceLocation{},
+                    "internal lowering error: typeinfo class '" + info.name +
+                        "' has no declaration");
+    }
+    if (info.name.size() >= format::typeinfo::kNameSize) {
+        return fail(cls->location,
+                    "class name '" + info.name +
+                        "' is too long for the materialized typeinfo descriptor "
+                        "(limit " +
+                        std::to_string(format::typeinfo::kNameSize - 1) +
+                        " characters)");
+    }
+    const GlobalEntry& global = globals_[info.typeinfo_global];
+    const TypePtr typeinfo_type = makeStructType("$typeinfo");
+    const std::uint64_t typeinfo_type_id = value_type_id(typeinfo_type);
+    if (failed_) return false;
+    const TypePtr typeinfo_pointer_type = makePointer(typeinfo_type);
+    const std::uint64_t typeinfo_pointer_id =
+        intern_pointer_type(typeinfo_type_id);
+    if (failed_) return false;
+    const std::uint64_t void_pointer_id =
+        intern_pointer_type(intern_void_type());
+    if (failed_) return false;
+    const TypePtr long_type = makeScalar(TypeKind::Long);
+    const std::uint64_t long_type_id = intern_scalar_type(long_type);
+    if (failed_) return false;
+
+    // Local temporary holding the descriptor address.
+    const std::uint64_t target_slot = local_count_;
+    ++local_count_;
+    emit(rcif::Opcode::AddrGlobal, typeinfo_pointer_id,
+         {rcif::Operand::symbol_id(global.symbol_id)});
+    if (!emit_temp_store(target_slot, typeinfo_pointer_type)) return false;
+
+    auto emit_field_value = [&](std::size_t field_index,
+                                const TypePtr& field_type,
+                                const std::function<bool()>& emit_value) -> bool {
+        if (!emit_value()) return false;
+        if (!emit_temp_load(target_slot, typeinfo_pointer_type)) return false;
+        const std::uint64_t field_type_id = value_type_id(field_type);
+        if (failed_) return false;
+        const std::uint64_t field_pointer_id =
+            intern_pointer_type(field_type_id);
+        if (failed_) return false;
+        emit(rcif::Opcode::AddrField, field_pointer_id,
+             {rcif::Operand::immediate(field_index)});
+        emit(rcif::Opcode::Store, 0);
+        return !failed_;
+    };
+
+    auto emit_long_field = [&](std::size_t field_index,
+                               std::int64_t value) -> bool {
+        if (!emit_field_value(
+                field_index, long_type, [&]() -> bool {
+                    const std::uint64_t constant_id =
+                        intern_i64_constant(long_type, value);
+                    if (failed_) return false;
+                    emit(rcif::Opcode::Const, long_type_id,
+                         {rcif::Operand::const_id(constant_id)});
+                    return !failed_;
+                })) {
+            return false;
+        }
+        return true;
+    };
+
+    // kind / class_id / base_id / size / flags.
+    if (!emit_long_field(format::typeinfo::kFieldKind,
+                         cls->is_abstract
+                             ? static_cast<std::int64_t>(
+                                   format::typeinfo::kKindAbstractClass)
+                             : static_cast<std::int64_t>(
+                                   format::typeinfo::kKindClass))) {
+        return false;
+    }
+    if (!emit_long_field(format::typeinfo::kFieldClassId,
+                         static_cast<std::int64_t>(info.class_id))) {
+        return false;
+    }
+    std::int64_t base_id = 0;
+    const VirtualClassInfo* base_info = nullptr;
+    if (cls->has_base) {
+        auto base = virtual_classes_.find(cls->base_name);
+        if (base != virtual_classes_.end()) {
+            base_info = &base->second;
+            base_id = static_cast<std::int64_t>(base->second.class_id);
+        }
+    }
+    if (!emit_long_field(format::typeinfo::kFieldBaseId, base_id)) {
+        return false;
+    }
+    std::int64_t physical_size = 0;
+    std::int64_t physical_align = 1;
+    std::vector<std::string> stack;
+    if (!compute_d17_type_size_impl(makeClassType(info.name), cls->location,
+                                    physical_size, physical_align, stack)) {
+        return false;
+    }
+    if (!emit_long_field(format::typeinfo::kFieldSize, physical_size)) {
+        return false;
+    }
+    std::uint64_t flags = format::typeinfo::kFlagPolymorphic;
+    if (cls->is_final) flags |= format::typeinfo::kFlagFinal;
+    if (info.virtual_destructor) {
+        flags |= format::typeinfo::kFlagVirtualDestructor;
+    }
+    if (!emit_long_field(format::typeinfo::kFieldFlags,
+                         static_cast<std::int64_t>(flags))) {
+        return false;
+    }
+
+    // Base descriptor pointer (null stays zero from the initial zero pass).
+    if (base_info &&
+        base_info->typeinfo_global != static_cast<std::size_t>(-1)) {
+        const GlobalEntry& base_global = globals_[base_info->typeinfo_global];
+        if (!emit_field_value(
+                format::typeinfo::kFieldBase,
+                makePointer(makeScalar(TypeKind::Void)),
+                [&]() -> bool {
+                    emit(rcif::Opcode::AddrGlobal, typeinfo_pointer_id,
+                         {rcif::Operand::symbol_id(base_global.symbol_id)});
+                    emit(rcif::Opcode::Cast, void_pointer_id);
+                    if (failed_) return false;
+                    return !failed_;
+                })) {
+            return false;
+        }
+    }
+
+    // Name bytes, including the terminating NUL.
+    const TypePtr char_type = makeScalar(TypeKind::Char);
+    const std::uint64_t char_type_id = intern_scalar_type(char_type);
+    if (failed_) return false;
+    const std::uint64_t char_pointer_id = intern_pointer_type(char_type_id);
+    if (failed_) return false;
+    const TypePtr name_array_type = makeArray(
+        char_type, static_cast<std::int64_t>(format::typeinfo::kNameSize));
+    const std::uint64_t name_array_type_id = value_type_id(name_array_type);
+    if (failed_) return false;
+    const std::uint64_t name_array_pointer_id =
+        intern_pointer_type(name_array_type_id);
+    if (failed_) return false;
+    for (std::size_t i = 0; i <= info.name.size(); ++i) {
+        const std::int64_t code =
+            i < info.name.size()
+                ? static_cast<std::int64_t>(
+                      static_cast<unsigned char>(info.name[i]))
+                : 0;
+        const std::uint64_t char_constant =
+            intern_i64_constant(char_type, code);
+        if (failed_) return false;
+        emit(rcif::Opcode::Const, char_type_id,
+             {rcif::Operand::const_id(char_constant)});
+        const std::uint64_t index_constant =
+            intern_i64_constant(long_type, static_cast<std::int64_t>(i));
+        if (failed_) return false;
+        if (!emit_temp_load(target_slot, typeinfo_pointer_type)) return false;
+        emit(rcif::Opcode::AddrField, name_array_pointer_id,
+             {rcif::Operand::immediate(format::typeinfo::kFieldName)});
+        emit(rcif::Opcode::Const, long_type_id,
+             {rcif::Operand::const_id(index_constant)});
+        emit(rcif::Opcode::AddrElem, char_pointer_id);
+        emit(rcif::Opcode::Store, 0);
+        if (failed_) return false;
+    }
+    return !failed_;
+}
+
+// Fill one hidden vtable: element 0 is the typeinfo descriptor pointer (the
+// slot at vtable[-1]); elements 1..N hold the pointer to each slot thunk. The
+// object's vptr stores &element[1].
+bool Lowerer::emit_vtable_initializer(const VirtualClassInfo& info) {
+    if (info.vtable_global == static_cast<std::size_t>(-1)) return true;
+    const GlobalEntry& global = globals_[info.vtable_global];
+    if (info.typeinfo_global == static_cast<std::size_t>(-1)) return true;
+    const GlobalEntry& typeinfo_global = globals_[info.typeinfo_global];
+    const TypePtr table_type = global.type;
+    const std::uint64_t table_type_id = value_type_id(table_type);
+    if (failed_) return false;
+    const TypePtr table_pointer_type = makePointer(table_type);
+    const std::uint64_t table_pointer_id =
+        intern_pointer_type(table_type_id);
+    if (failed_) return false;
+    const std::uint64_t vptr_type_id = value_type_id(vptr_value_type());
+    if (failed_) return false;
+    const std::uint64_t void_pointer_id =
+        intern_pointer_type(intern_void_type());
+    if (failed_) return false;
+    const TypePtr long_type = makeScalar(TypeKind::Long);
+    const std::uint64_t long_type_id = intern_scalar_type(long_type);
+    if (failed_) return false;
+    const TypePtr typeinfo_type = makeStructType("$typeinfo");
+    const std::uint64_t typeinfo_pointer_id =
+        intern_pointer_type(value_type_id(typeinfo_type));
+    if (failed_) return false;
+
+    const std::uint64_t table_slot = local_count_;
+    ++local_count_;
+    emit(rcif::Opcode::AddrGlobal, table_pointer_id,
+         {rcif::Operand::symbol_id(global.symbol_id)});
+    if (!emit_temp_store(table_slot, table_pointer_type)) return false;
+
+    auto emit_table_slot_address = [&](std::uint64_t index) -> bool {
+        const std::uint64_t index_constant =
+            intern_i64_constant(long_type, static_cast<std::int64_t>(index));
+        if (failed_) return false;
+        if (!emit_temp_load(table_slot, table_pointer_type)) return false;
+        emit(rcif::Opcode::Const, long_type_id,
+             {rcif::Operand::const_id(index_constant)});
+        emit(rcif::Opcode::AddrElem, vptr_type_id);
+        return !failed_;
+    };
+
+    // vtable[0] = &$typeinfo$Class, stored as a void pointer.
+    emit(rcif::Opcode::AddrGlobal, typeinfo_pointer_id,
+         {rcif::Operand::symbol_id(typeinfo_global.symbol_id)});
+    emit(rcif::Opcode::Cast, void_pointer_id);
+    if (!emit_table_slot_address(0)) return false;
+    emit(rcif::Opcode::Store, 0);
+    if (failed_) return false;
+
+    // vtable[1 + slot] = pointer to the slot's thunk.
+    for (std::size_t index = 0; index < info.slot_ids.size(); ++index) {
+        const VirtualSlotInfo& slot = virtual_slots_[info.slot_ids[index]];
+        const FunctionEntry& thunk = entries_[info.entry_indices[index]];
+        if (slot.function_pointer_type_id == 0) {
+            return fail(SourceLocation{},
+                        "internal lowering error: vtable slot '" + slot.name +
+                            "' has no signature type");
+        }
+        emit(rcif::Opcode::LoadFunc, slot.function_pointer_type_id,
+             {rcif::Operand::symbol_id(thunk.symbol_id)});
+        emit(rcif::Opcode::Cast, void_pointer_id);
+        if (failed_) return false;
+        if (!emit_table_slot_address(1 + index)) return false;
+        emit(rcif::Opcode::Store, 0);
+        if (failed_) return false;
     }
     return !failed_;
 }
@@ -6833,14 +7784,38 @@ bool Lowerer::lower_global_init_function() {
         root.symbol_id = global.symbol_id;
         root.type = global.type;
         if (!emit_zero_aggregate(root, global.type, {},
-                                 global.decl->location)) {
+                                 global.decl
+                                     ? global.decl->location
+                                     : SourceLocation{})) {
             builder_ = nullptr;
             return false;
         }
     }
-    // Second pass: evaluate initializers in source order.
+    // Materialized typeinfo/vtable globals are filled before any source global
+    // is constructed: a user class global's constructor may make virtual calls,
+    // and those must see the finalized tables.
+    for (const GlobalEntry& global : globals_) {
+        if (global.synthetic != GlobalEntry::SyntheticKind::Typeinfo) continue;
+        auto info = virtual_classes_.find(global.synthetic_class);
+        if (info == virtual_classes_.end()) continue;
+        if (!emit_typeinfo_initializer(info->second)) {
+            builder_ = nullptr;
+            return false;
+        }
+    }
+    for (const GlobalEntry& global : globals_) {
+        if (global.synthetic != GlobalEntry::SyntheticKind::Vtable) continue;
+        auto info = virtual_classes_.find(global.synthetic_class);
+        if (info == virtual_classes_.end()) continue;
+        if (!emit_vtable_initializer(info->second)) {
+            builder_ = nullptr;
+            return false;
+        }
+    }
+    // Second pass: evaluate source initializers in source order.
     for (const GlobalEntry& global : globals_) {
         if (global.init_kind != rcif::GlobalInitKind::Function) continue;
+        if (global.synthetic != GlobalEntry::SyntheticKind::None) continue;
         if (!emit_runtime_global_initializer(global)) {
             builder_ = nullptr;
             return false;
@@ -6898,7 +7873,8 @@ bool Lowerer::lower_global_teardown_function() {
     for (auto it = globals_.rbegin(); it != globals_.rend(); ++it) {
         const GlobalEntry& global = *it;
         if (global.reference) continue;
-        if (!global.decl->type) continue;
+        if (global.synthetic != GlobalEntry::SyntheticKind::None) continue;
+        if (!global.decl || !global.decl->type) continue;
         DestructionEntry entry;
         entry.is_global = true;
         entry.global_symbol_id = global.symbol_id;
@@ -7997,126 +8973,11 @@ TypePtr Lowerer::class_this_type(const std::string& class_name,
     return makePointer(class_type);
 }
 
-bool Lowerer::emit_class_id_store_this(const std::string& class_name,
-                                       const SourceLocation& location) {
-    if (!class_has_virtual_layout(class_name)) return true;
-    const std::uint64_t id = class_id_of(class_name);
-    const TypePtr long_type = makeScalar(TypeKind::Long);
-    const std::uint64_t long_type_id = intern_scalar_type(long_type);
-    if (failed_) return false;
-    const std::uint64_t pointer_type_id =
-        intern_pointer_type(long_type_id);
-    if (failed_) return false;
-    const std::uint64_t constant_id =
-        intern_i64_constant(long_type, static_cast<std::int64_t>(id));
-    if (failed_) return false;
-    emit(rcif::Opcode::Const, long_type_id,
-         {rcif::Operand::const_id(constant_id)});
-    if (!emit_this_pointer(class_this_type(class_name, false), location)) {
-        return false;
-    }
-    emit(rcif::Opcode::AddrField, pointer_type_id,
-         {rcif::Operand::immediate(0)});
-    emit(rcif::Opcode::Store, 0);
-    return !failed_;
-}
-
-bool Lowerer::emit_class_id_store_slot(const std::string& class_name,
-                                       std::uint64_t slot,
-                                       const SourceLocation& location) {
-    if (!class_has_virtual_layout(class_name)) return true;
-    const std::uint64_t id = class_id_of(class_name);
-    const TypePtr long_type = makeScalar(TypeKind::Long);
-    const std::uint64_t long_type_id = intern_scalar_type(long_type);
-    if (failed_) return false;
-    const std::uint64_t pointer_type_id =
-        intern_pointer_type(long_type_id);
-    if (failed_) return false;
-    const std::uint64_t constant_id =
-        intern_i64_constant(long_type, static_cast<std::int64_t>(id));
-    if (failed_) return false;
-    emit(rcif::Opcode::Const, long_type_id,
-         {rcif::Operand::const_id(constant_id)});
-    const TypePtr object_type = makeClassType(class_name);
-    const std::uint64_t object_type_id = value_type_id(object_type);
-    if (failed_) return false;
-    const std::uint64_t object_pointer_id =
-        intern_pointer_type(object_type_id);
-    if (failed_) return false;
-    emit(rcif::Opcode::AddrLocal, object_pointer_id,
-         {rcif::Operand::immediate(slot)});
-    emit(rcif::Opcode::AddrField, pointer_type_id,
-         {rcif::Operand::immediate(0)});
-    emit(rcif::Opcode::Store, 0);
-    return !failed_;
-}
-
-// M1D-B2b: write the most-derived class id into a class-object global. The
-// storage type is the non-const class record (see collect_globals), so the
-// class-id field at offset 0 is reachable through the global symbol address.
-bool Lowerer::emit_class_id_store_global(const std::string& class_name,
-                                         std::uint64_t symbol_id,
-                                         const SourceLocation& location) {
-    (void)location;
-    if (!class_has_virtual_layout(class_name)) return true;
-    const std::uint64_t id = class_id_of(class_name);
-    const TypePtr long_type = makeScalar(TypeKind::Long);
-    const std::uint64_t long_type_id = intern_scalar_type(long_type);
-    if (failed_) return false;
-    const std::uint64_t pointer_type_id =
-        intern_pointer_type(long_type_id);
-    if (failed_) return false;
-    const std::uint64_t constant_id =
-        intern_i64_constant(long_type, static_cast<std::int64_t>(id));
-    if (failed_) return false;
-    emit(rcif::Opcode::Const, long_type_id,
-         {rcif::Operand::const_id(constant_id)});
-    const TypePtr object_type = makeClassType(class_name);
-    const std::uint64_t object_type_id = value_type_id(object_type);
-    if (failed_) return false;
-    const std::uint64_t object_pointer_id =
-        intern_pointer_type(object_type_id);
-    if (failed_) return false;
-    emit(rcif::Opcode::AddrGlobal, object_pointer_id,
-         {rcif::Operand::symbol_id(symbol_id)});
-    emit(rcif::Opcode::AddrField, pointer_type_id,
-         {rcif::Operand::immediate(0)});
-    emit(rcif::Opcode::Store, 0);
-    return !failed_;
-}
-
-// M1D-B2a: write the most-derived class id through a pointer temp slot (heap
-// construction uses a pointer, not an object local, as its storage).
-bool Lowerer::emit_class_id_store_pointer(const std::string& class_name,
-                                          std::uint64_t slot,
-                                          const TypePtr& pointer_type,
-                                          const SourceLocation& location) {
-    (void)location;
-    if (!class_has_virtual_layout(class_name)) return true;
-    const std::uint64_t id = class_id_of(class_name);
-    const TypePtr long_type = makeScalar(TypeKind::Long);
-    const std::uint64_t long_type_id = intern_scalar_type(long_type);
-    if (failed_) return false;
-    const std::uint64_t pointer_long_id =
-        intern_pointer_type(long_type_id);
-    if (failed_) return false;
-    const std::uint64_t constant_id =
-        intern_i64_constant(long_type, static_cast<std::int64_t>(id));
-    if (failed_) return false;
-    emit(rcif::Opcode::Const, long_type_id,
-         {rcif::Operand::const_id(constant_id)});
-    if (!emit_temp_load(slot, pointer_type)) return false;
-    emit(rcif::Opcode::AddrField, pointer_long_id,
-         {rcif::Operand::immediate(0)});
-    emit(rcif::Opcode::Store, 0);
-    return !failed_;
-}
-
 // M1D-B2b: copy the declared class fields from a class-value temporary into a
 // target object addressed through a pointer temporary. Synthetic padding and
-// the hidden class-id field are not copied, so a base-subobject assignment
+// the hidden vptr field are not copied, so a base-subobject assignment
 // never clobbers derived fields that share base tail padding and never changes
-// the target's dynamic class id.
+// the target's vptr.
 bool Lowerer::emit_class_copy_fields(const TypePtr& class_type,
                                      std::uint64_t source_slot,
                                      std::uint64_t target_address_slot,
@@ -8432,7 +9293,7 @@ bool Lowerer::emit_class_copy_object(const std::string& class_name,
             }
             if (constructing &&
                 class_has_virtual_layout(field.type->name)) {
-                if (!emit_class_id_store_pointer(
+                if (!emit_vptr_store_pointer(
                         field.type->name, target_field_slot,
                         field_object_pointer_type, location)) {
                     return false;
@@ -8658,7 +9519,7 @@ bool Lowerer::emit_default_construct_aggregate(
             ++local_count_;
             if (!emit_pointer(pointer_type, location)) return false;
             if (!emit_temp_store(slot, pointer_type)) return false;
-            if (!emit_class_id_store_pointer(type->name, slot, pointer_type,
+            if (!emit_vptr_store_pointer(type->name, slot, pointer_type,
                                              location)) {
                 return false;
             }
@@ -9137,7 +9998,7 @@ bool Lowerer::emit_struct_copy_object(const TypePtr& type,
                 return false;
             }
             if (constructing && class_has_virtual_layout(field.type->name)) {
-                if (!emit_class_id_store_pointer(
+                if (!emit_vptr_store_pointer(
                         field.type->name, target_field_slot,
                         field_object_pointer_type, location)) {
                     return false;
@@ -9415,7 +10276,7 @@ bool Lowerer::emit_class_array_field_copy(
             return false;
         }
         if (constructing && class_has_virtual_layout(element_type->name)) {
-            if (!emit_class_id_store_pointer(
+            if (!emit_vptr_store_pointer(
                     element_type->name, target_element_slot,
                     element_pointer_type, location)) {
                 return false;
@@ -9765,8 +10626,8 @@ bool Lowerer::emit_class_copy_construct_into(
         return false;
     }
     // Every copy/move-constructed object ends with its static (most-derived)
-    // class id, exactly like a constructor-initialized local.
-    if (!emit_class_id_store_slot(class_name, target_slot, location)) {
+    // vptr, exactly like a constructor-initialized local.
+    if (!emit_vptr_store_slot(class_name, target_slot, location)) {
         return false;
     }
     return true;
@@ -9930,7 +10791,7 @@ bool Lowerer::lower_ctor_call(const ExprPtr& expression) {
     emit(rcif::Opcode::Call, 0,
          {rcif::Operand::symbol_id(entry.symbol_id)});
     if (failed_) return false;
-    if (!emit_class_id_store_slot(class_name, slot, expression->location)) {
+    if (!emit_vptr_store_slot(class_name, slot, expression->location)) {
         return false;
     }
     if (!register_class_temp_slot(class_name, slot, expression->location)) {
@@ -10186,8 +11047,8 @@ bool Lowerer::emit_destructor_chain_via_address(
 
 // M1D-B2a: `new Class(args)` / `new Class`. D17 New allocates a zeroed object
 // of the class type and yields its pointer (D37 NEW_OBJECT); the hidden
-// constructor chain runs against that pointer and the most-derived class id is
-// written before the pointer is returned as the expression value.
+// constructor chain runs against that pointer and the vptr is written before
+// the pointer is returned as the expression value.
 bool Lowerer::lower_new_expression(const ExprPtr& expression) {
     if (!expression->target_type) {
         return fail(expression->location,
@@ -10335,7 +11196,7 @@ bool Lowerer::lower_new_expression(const ExprPtr& expression) {
     if (expression->is_array_new) {
         // M1D-B2b: `new C[n]`. Evaluate the count once, allocate n physical
         // class records (D17 NewArray), then default-construct each element in
-        // index order and write the most-derived class id. The count is kept in
+        // index order and write the vptr. The count is kept in
         // a long temp so the loop can use it after NewArray consumes the stack
         // value; the pointer temp yields the C* expression result.
         if (!expression->array_count) {
@@ -10435,17 +11296,21 @@ bool Lowerer::lower_new_expression(const ExprPtr& expression) {
             }
         }
         if (class_has_virtual_layout(cls->name)) {
-            if (!emit_long_constant(
-                    static_cast<std::int64_t>(class_id_of(cls->name)))) {
+            // Store the element's materialized vptr through its element
+            // address (field 0 of the dynamic class record).
+            if (!emit_vptr_value(cls->name, expression->location)) {
                 return false;
             }
             if (!emit_temp_load(pointer_slot, pointer_type)) return false;
             if (!emit_temp_load(index_slot, long_type)) return false;
             emit(rcif::Opcode::AddrElem, pointer_type_id);
-            const std::uint64_t pointer_long_id =
-                intern_pointer_type(long_type_id);
+            const std::uint64_t vptr_type_id =
+                value_type_id(vptr_value_type());
             if (failed_) return false;
-            emit(rcif::Opcode::AddrField, pointer_long_id,
+            const std::uint64_t vptr_field_pointer_id =
+                intern_pointer_type(vptr_type_id);
+            if (failed_) return false;
+            emit(rcif::Opcode::AddrField, vptr_field_pointer_id,
                  {rcif::Operand::immediate(0)});
             emit(rcif::Opcode::Store, 0);
             if (failed_) return false;
@@ -10534,7 +11399,7 @@ bool Lowerer::lower_new_expression(const ExprPtr& expression) {
         }
     }
 
-    if (!emit_class_id_store_pointer(cls->name, slot, pointer_type,
+    if (!emit_vptr_store_pointer(cls->name, slot, pointer_type,
                                      expression->location)) {
         return false;
     }
@@ -10544,7 +11409,7 @@ bool Lowerer::lower_new_expression(const ExprPtr& expression) {
 // M1D-B2a: `delete pointer`. The operand is evaluated once into a pointer
 // temp. Null deletes are no-ops (the destructor dispatch is guarded and D37
 // DELETE itself ignores a null pointer). A virtual destructor dispatches
-// through the generated deleting-destructor dispatcher; otherwise the static
+// through the materialized vtable destructor slot; otherwise the static
 // class's destruction chain runs. D17 Delete then releases the allocation.
 bool Lowerer::lower_delete_expression(const ExprPtr& expression) {
     if (!expression->lhs) {
@@ -10793,31 +11658,57 @@ bool Lowerer::lower_delete_expression(const ExprPtr& expression) {
             return !failed_;
         };
         if (class_has_virtual_destructor(static_class)) {
-            // A virtual destructor makes the dynamic element class (and thus
-            // its physical stride and destruction chain) a runtime property.
-            // Every class in the static class's hierarchy has a generated
-            // class id; branch on the first element's id and run the loop for
-            // that concrete class. Alloc-created arrays have one dynamic
-            // element class, so the first id selects the whole array. An
-            // unknown id reaches the same deterministic division-by-zero trap
-            // as the deleting-destructor dispatchers.
-            std::vector<std::string> candidates;
-            for (const std::string& name : named_order_) {
-                const NamedTypeEntry& entry = named_types_.at(name);
-                if (entry.kind != NamedTypeEntry::Kind::Class ||
-                    !entry.class_decl || !entry.complete) {
-                    continue;
-                }
-                if (!class_derives_from(name, static_class)) continue;
-                if (!class_has_virtual_layout(name)) continue;
-                if (class_id_of(name) == 0) continue;
-                candidates.push_back(name);
-            }
-            if (candidates.empty()) {
+            // Materialized vtable dispatch for delete: the element's vptr
+            // selects the complete-destructor thunk of the dynamic class, and
+            // the typeinfo descriptor reached through vtable[-1] supplies the
+            // dynamic element stride. This replaces the old class-id candidate
+            // search and works for every materialized class in the hierarchy,
+            // including a base-pointer delete of `new Derived[n]`.
+            auto info = virtual_classes_.find(static_class);
+            if (info == virtual_classes_.end() ||
+                info->second.dtor_slot == static_cast<std::size_t>(-1)) {
                 return fail(expression->location,
                             "delete of class '" + static_class +
-                                "' has no dynamic class candidates");
+                                "' has no materialized virtual destructor slot");
             }
+            const VirtualSlotInfo& dtor_slot_info =
+                virtual_slots_[info->second.slot_ids[info->second.dtor_slot]];
+            const std::uint64_t dtor_pointer_type_id =
+                dtor_slot_info.function_pointer_type_id;
+            if (dtor_pointer_type_id == 0) {
+                return fail(expression->location,
+                            "delete of class '" + static_class +
+                                "' has no materialized virtual destructor "
+                                "signature");
+            }
+            const TypePtr owner_this =
+                class_this_type(dtor_slot_info.owner_class, false);
+            const std::uint64_t owner_this_id = value_type_id(owner_this);
+            if (failed_) return false;
+            const std::uint64_t vptr_type_id =
+                value_type_id(vptr_value_type());
+            if (failed_) return false;
+            const std::uint64_t vptr_field_pointer_id =
+                intern_pointer_type(vptr_type_id);
+            if (failed_) return false;
+            const std::uint64_t void_pointer_type_id =
+                intern_pointer_type(intern_void_type());
+            if (failed_) return false;
+            const TypePtr typeinfo_pointer_type =
+                makePointer(makeStructType("$typeinfo"));
+            const std::uint64_t typeinfo_pointer_type_id =
+                intern_pointer_type(value_type_id(
+                    makeStructType("$typeinfo")));
+            if (failed_) return false;
+            const std::uint64_t long_pointer_type_id =
+                intern_pointer_type(long_type_id);
+            if (failed_) return false;
+            const TypePtr char_pointer_type =
+                makePointer(makeScalar(TypeKind::Char));
+            const std::uint64_t char_pointer_type_id =
+                value_type_id(char_pointer_type);
+            if (failed_) return false;
+
             const std::uint64_t dispatch_block = allocate_block();
             const std::uint64_t loop_end_block = allocate_block();
             if (!emit_temp_load(length_slot, long_type)) return false;
@@ -10825,45 +11716,80 @@ bool Lowerer::lower_delete_expression(const ExprPtr& expression) {
             emit(rcif::Opcode::Gt, bool_type_id);
             emit_cond_br(dispatch_block, loop_end_block);
             begin_block(dispatch_block);
-            const std::uint64_t id_slot = local_count_;
+
+            // Dynamic element stride = ((typeinfo*)vptr[-1])->size. vtable[-1]
+            // is one `void*` element before the vptr's address point.
+            const std::uint64_t stride_slot = local_count_;
             ++local_count_;
             if (!emit_temp_load(slot, pointer_type)) return false;
-            const std::uint64_t pointer_long_id =
-                intern_pointer_type(long_type_id);
-            if (failed_) return false;
-            emit(rcif::Opcode::AddrField, pointer_long_id,
+            emit(rcif::Opcode::AddrField, vptr_field_pointer_id,
                  {rcif::Operand::immediate(0)});
+            emit(rcif::Opcode::Load, vptr_type_id);
+            if (!emit_long_constant(1)) return false;
+            emit(rcif::Opcode::Sub, vptr_type_id);
+            if (failed_) return false;
+            emit(rcif::Opcode::Load, void_pointer_type_id);
+            emit(rcif::Opcode::Cast, typeinfo_pointer_type_id);
+            emit(rcif::Opcode::AddrField, long_pointer_type_id,
+                 {rcif::Operand::immediate(format::typeinfo::kFieldSize)});
             emit(rcif::Opcode::Load, long_type_id);
-            if (!emit_temp_store(id_slot, long_type)) return false;
-            std::vector<std::uint64_t> loop_blocks;
-            for (std::size_t i = 0; i < candidates.size(); ++i) {
-                loop_blocks.push_back(allocate_block());
-            }
-            const std::uint64_t trap_block = allocate_block();
-            for (std::size_t i = 0; i < candidates.size(); ++i) {
-                if (!emit_temp_load(id_slot, long_type)) return false;
-                if (!emit_long_constant(
-                        static_cast<std::int64_t>(class_id_of(candidates[i])))) {
-                    return false;
-                }
-                emit(rcif::Opcode::Eq, bool_type_id);
-                const bool has_next = i + 1 < candidates.size();
-                const std::uint64_t next_block =
-                    has_next ? allocate_block() : trap_block;
-                emit_cond_br(loop_blocks[i], next_block);
-                if (has_next) begin_block(next_block);
-            }
-            begin_block(trap_block);
-            if (!emit_pure_virtual_trap(expression->location)) return false;
-            for (std::size_t i = 0; i < candidates.size(); ++i) {
-                begin_block(loop_blocks[i]);
-                if (!emit_loop_for(
-                        candidates[i],
-                        makePointer(makeClassType(candidates[i])))) {
-                    return false;
-                }
-                emit_br(loop_end_block);
-            }
+            if (failed_) return false;
+            if (!emit_temp_store(stride_slot, long_type)) return false;
+
+            const std::uint64_t index_slot = local_count_;
+            ++local_count_;
+            if (!emit_temp_load(length_slot, long_type)) return false;
+            if (!emit_long_constant(1)) return false;
+            emit(rcif::Opcode::Sub, long_type_id);
+            if (!emit_temp_store(index_slot, long_type)) return false;
+
+            const std::uint64_t cond_block = allocate_block();
+            const std::uint64_t body_block = allocate_block();
+            emit_br(cond_block);
+            begin_block(cond_block);
+            if (!emit_temp_load(index_slot, long_type)) return false;
+            if (!emit_long_constant(0)) return false;
+            emit(rcif::Opcode::Ge, bool_type_id);
+            emit_cond_br(body_block, loop_end_block);
+            begin_block(body_block);
+
+            // Function value: the first element's vtable destructor slot.
+            if (!emit_temp_load(slot, pointer_type)) return false;
+            emit(rcif::Opcode::AddrField, vptr_field_pointer_id,
+                 {rcif::Operand::immediate(0)});
+            emit(rcif::Opcode::Load, vptr_type_id);
+            const std::uint64_t slot_index_constant = intern_i64_constant(
+                long_type,
+                static_cast<std::int64_t>(info->second.dtor_slot));
+            if (failed_) return false;
+            emit(rcif::Opcode::Const, long_type_id,
+                 {rcif::Operand::const_id(slot_index_constant)});
+            emit(rcif::Opcode::AddrElem, vptr_type_id);
+            emit(rcif::Opcode::Load, void_pointer_type_id);
+            emit(rcif::Opcode::Cast, dtor_pointer_type_id);
+            if (failed_) return false;
+
+            // this = (owner*)head + index * dynamic_stride bytes. The byte
+            // pointer arithmetic gives the dynamic class size a run-time
+            // stride; the pointer is cast to the destructor slot's owner this.
+            if (!emit_temp_load(slot, pointer_type)) return false;
+            emit(rcif::Opcode::Cast, char_pointer_type_id);
+            if (!emit_temp_load(index_slot, long_type)) return false;
+            if (!emit_temp_load(stride_slot, long_type)) return false;
+            emit(rcif::Opcode::Mul, long_type_id);
+            emit(rcif::Opcode::Add, char_pointer_type_id);
+            if (failed_) return false;
+            emit(rcif::Opcode::Cast, owner_this_id);
+            if (failed_) return false;
+            emit(rcif::Opcode::CallIndirect, 0,
+                 {rcif::Operand::immediate(1)});
+            if (failed_) return false;
+
+            if (!emit_temp_load(index_slot, long_type)) return false;
+            if (!emit_long_constant(1)) return false;
+            emit(rcif::Opcode::Sub, long_type_id);
+            if (!emit_temp_store(index_slot, long_type)) return false;
+            emit_br(cond_block);
             begin_block(loop_end_block);
         } else {
             if (!emit_loop_for(static_class, pointer_type)) return false;
@@ -10941,7 +11867,7 @@ bool Lowerer::emit_class_field_construct(
         // M1D-B2b: class-array fields have no constructor argument list. Every
         // element is default-constructed in index order at the field's
         // declaration point; a virtual-layout element then receives its
-        // most-derived class id. The element address is the field address +
+        // vptr. The element address is the field address +
         // the D17 array stride (the physical nested class record).
         if (init) {
             return fail(location,
@@ -11006,7 +11932,7 @@ bool Lowerer::emit_class_field_construct(
                 if (!emit_temp_store(element_slot, element_pointer_type)) {
                     return false;
                 }
-                if (!emit_class_id_store_pointer(element_type->name,
+                if (!emit_vptr_store_pointer(element_type->name,
                                                  element_slot,
                                                  element_pointer_type,
                                                  location)) {
@@ -11124,27 +12050,24 @@ bool Lowerer::emit_class_field_construct(
             return false;
         }
     }
-    // M1D-B2b: a virtual-layout class field stores its most-derived class id
-    // in its own hidden field. The constructor sets it too; writing it after
+    // M1D-B2b: a virtual-layout class field stores its vptr in its own hidden
+    // field. The constructor sets it too; writing it after
     // the implicit default chain keeps classes without a user constructor
     // consistent as well.
     if (class_has_virtual_layout(field.type->name)) {
-        const TypePtr long_type = makeScalar(TypeKind::Long);
-        const std::uint64_t long_type_id = intern_scalar_type(long_type);
-        if (failed_) return false;
-        const std::uint64_t pointer_long_id =
-            intern_pointer_type(long_type_id);
-        if (failed_) return false;
-        const std::uint64_t constant_id = intern_i64_constant(
-            long_type,
-            static_cast<std::int64_t>(class_id_of(field.type->name)));
-        if (failed_) return false;
-        emit(rcif::Opcode::Const, long_type_id,
-             {rcif::Operand::const_id(constant_id)});
+        // The field object is an actual object of the field's static class, so
+        // its vptr is the address point of that class's vtable.
+        if (!emit_vptr_value(field.type->name, location)) return false;
         if (!emit_field_address(nonconst_field_pointer, location)) {
             return false;
         }
-        emit(rcif::Opcode::AddrField, pointer_long_id,
+        const std::uint64_t vptr_type_id =
+            value_type_id(vptr_value_type());
+        if (failed_) return false;
+        const std::uint64_t vptr_field_pointer_id =
+            intern_pointer_type(vptr_type_id);
+        if (failed_) return false;
+        emit(rcif::Opcode::AddrField, vptr_field_pointer_id,
              {rcif::Operand::immediate(0)});
         emit(rcif::Opcode::Store, 0);
         if (failed_) return false;
@@ -11447,41 +12370,52 @@ bool Lowerer::lower_method_call(const ExprPtr& expression) {
         return fail(expression->location,
                     "member call has no selected member declaration");
     }
-    // M1D-B1: a virtual call goes through the generated dispatcher, which
-    // compares the object's hidden class id and calls the final overrider.
-    // A non-virtual call keeps the direct hidden-function entry.
+    const FunctionDecl& method = *expression->callee;
+    // A declared virtual function (including an override and a pure virtual)
+    // is dispatched through the materialized vtable: load the object's vptr,
+    // index the vtable slot named by the declaration, and call the function
+    // pointer stored there with CALL_INDIRECT. Every non-virtual call keeps the
+    // direct hidden-function call.
+    const bool virtual_call = method.is_virtual || method.is_override ||
+                              method.is_pure || method.is_final;
+
     std::size_t entry_index = 0;
-    if (expression->callee->is_virtual) {
-        auto found = dispatch_entry_by_decl_.find(expression->callee.get());
-        if (found == dispatch_entry_by_decl_.end()) {
+    std::size_t slot_id = static_cast<std::size_t>(-1);
+    TypePtr this_param;
+    if (virtual_call) {
+        auto slot_found = virtual_slot_by_decl_.find(expression->callee.get());
+        if (slot_found == virtual_slot_by_decl_.end()) {
             return fail(expression->location,
-                        "virtual member function '" +
-                            expression->callee->name +
-                            "' has no M1D-B lowering dispatcher");
+                        "virtual member function '" + method.name +
+                            "' has no materialized vtable slot");
         }
-        entry_index = found->second;
+        slot_id = slot_found->second;
+        const VirtualSlotInfo& slot = virtual_slots_[slot_id];
+        this_param =
+            class_this_type(slot.owner_class, slot.is_const_method);
     } else {
         auto entry_found =
             member_entry_by_decl_.find(expression->callee.get());
         if (entry_found == member_entry_by_decl_.end()) {
             return fail(expression->location,
-                        "member function '" + expression->callee->name +
+                        "member function '" + method.name +
                             "' has no M1B lowering entry");
         }
         entry_index = entry_found->second;
+        if (entries_[entry_index].decl->params.empty()) {
+            return fail(expression->location,
+                        "internal lowering error: hidden member function has no "
+                        "this parameter");
+        }
+        this_param = entries_[entry_index].decl->params[0].type;
     }
-    const FunctionEntry& entry = entries_[entry_index];
-    const FunctionDecl& method = *expression->callee;
-    if (entry.decl->params.empty()) {
-        return fail(expression->location,
-                    "internal lowering error: hidden member function has no "
-                    "this parameter");
-    }
-    const TypePtr& this_param = entry.decl->params[0].type;
 
-    if (expression->implicit_this) {
-        if (!emit_this_pointer(this_param, expression->location)) return false;
-    } else {
+    // Receiver evaluation (source order before the arguments). Leaves the
+    // converted this pointer on the stack.
+    auto emit_receiver_this = [&]() -> bool {
+        if (expression->implicit_this) {
+            return emit_this_pointer(this_param, expression->location);
+        }
         if (!expression->lhs ||
             expression->lhs->kind != ExprKind::Member ||
             !expression->lhs->lhs) {
@@ -11490,15 +12424,13 @@ bool Lowerer::lower_method_call(const ExprPtr& expression) {
         }
         const ExprPtr& receiver = expression->lhs->lhs;
         if (receiver->kind == ExprKind::This) {
-            if (!emit_this_pointer(this_param, expression->location)) {
-                return false;
-            }
-        } else if (receiver->type &&
-                   receiver->type->kind == TypeKind::Pointer) {
-            // M1D-A: p->f(), including a base method selected through a
-            // derived class pointer. The hidden function's explicit this
-            // parameter may name a base class and/or add const; the base
-            // subobject is at offset 0 so the conversion is a pointer CAST.
+            return emit_this_pointer(this_param, expression->location);
+        }
+        if (receiver->type && receiver->type->kind == TypeKind::Pointer) {
+            // p->f(), including a base method selected through a derived class
+            // pointer. The hidden function's explicit this parameter may name a
+            // base class and/or add const; the base subobject is at offset 0 so
+            // the conversion is a pointer CAST.
             if (!receiver->type->element ||
                 receiver->type->element->kind != TypeKind::Class) {
                 return fail(expression->location,
@@ -11513,49 +12445,90 @@ bool Lowerer::lower_method_call(const ExprPtr& expression) {
                     return false;
                 }
             }
+            return !failed_;
+        }
+        if (!receiver->type || receiver->type->kind != TypeKind::Class) {
+            return fail(expression->location,
+                        "member call receiver has type " +
+                            describe_type(receiver->type) +
+                            ", not a class object or class pointer");
+        }
+        if (is_lvalue_expression(receiver)) {
+            if (!emit_lvalue_address(receiver)) return false;
         } else {
-            if (!receiver->type || receiver->type->kind != TypeKind::Class) {
-                return fail(expression->location,
-                            "member call receiver has type " +
-                                describe_type(receiver->type) +
-                                ", not a class object or class pointer");
+            // Method calls on class rvalue temporaries: materialize the
+            // receiver into its owning caller temporary and bind `this` to that
+            // object so the vtable load and any method side effects reach the
+            // temporary's destructor.
+            const TypePtr storage_type = makeClassType(receiver->type->name);
+            std::uint64_t receiver_address_slot = local_count_;
+            ++local_count_;
+            if (!emit_class_source_address(receiver, storage_type,
+                                           &receiver_address_slot,
+                                           receiver->location)) {
+                return false;
             }
-            if (is_lvalue_expression(receiver)) {
-                if (!emit_lvalue_address(receiver)) return false;
-            } else {
-                // M1D-B2b: method calls on class rvalue temporaries
-                // (`make().m()`, chained class-returning method calls). The
-                // receiver is materialized into its owning caller temporary by
-                // the shared class-source helper: a class-by-value call result
-                // uses the temporary whose destructor is already registered in
-                // the current scope (exactly once), and the call binds `this`
-                // to that object so the hidden class id drives virtual
-                // dispatch and method side effects reach the temporary's
-                // destructor. The aggregate value left on the stack is
-                // discarded; the temporary's address is loaded for the call.
-                const TypePtr storage_type =
-                    makeClassType(receiver->type->name);
-                std::uint64_t receiver_address_slot = local_count_;
-                ++local_count_;
-                if (!emit_class_source_address(receiver, storage_type,
-                                               &receiver_address_slot,
-                                               receiver->location)) {
-                    return false;
-                }
-                if (!emit_temp_load(receiver_address_slot,
-                                    makePointer(storage_type))) {
-                    return false;
-                }
-            }
-            // Class local storage and all its addresses use the non-const class
-            // record (constructors/destructors always take C*); a const method
-            // call converts the C* to const C* here.
-            const TypePtr from =
-                makePointer(makeClassType(receiver->type->name));
-            if (!convert_to(from, this_param, expression->location)) {
+            if (!emit_temp_load(receiver_address_slot,
+                                makePointer(storage_type))) {
                 return false;
             }
         }
+        // Class local storage and all its addresses use the non-const class
+        // record (constructors/destructors always take C*); a const method call
+        // converts the C* to const C* here.
+        const TypePtr from = makePointer(makeClassType(receiver->type->name));
+        if (!convert_to(from, this_param, expression->location)) {
+            return false;
+        }
+        return !failed_;
+    };
+
+    std::uint64_t this_slot = 0;
+    if (virtual_call) {
+        this_slot = local_count_;
+        ++local_count_;
+        if (!emit_receiver_this()) return false;
+        if (!emit_temp_store(this_slot, this_param)) return false;
+
+        const VirtualSlotInfo& slot = virtual_slots_[slot_id];
+        if (slot.function_pointer_type_id == 0) {
+            return fail(expression->location,
+                        "virtual member function '" + method.name +
+                            "' has no materialized vtable signature");
+        }
+        const TypePtr long_type = makeScalar(TypeKind::Long);
+        const std::uint64_t long_type_id = intern_scalar_type(long_type);
+        if (failed_) return false;
+        const std::uint64_t vptr_type_id = value_type_id(vptr_value_type());
+        if (failed_) return false;
+        const std::uint64_t field_pointer_type_id =
+            intern_pointer_type(vptr_type_id);
+        if (failed_) return false;
+        const std::uint64_t void_pointer_type_id =
+            intern_pointer_type(intern_void_type());
+        if (failed_) return false;
+
+        // Load the vptr stored at object offset 0 and index the slot.
+        if (!emit_temp_load(this_slot, this_param)) return false;
+        emit(rcif::Opcode::AddrField, field_pointer_type_id,
+             {rcif::Operand::immediate(0)});
+        emit(rcif::Opcode::Load, vptr_type_id);
+        const std::uint64_t index_constant = intern_i64_constant(
+            long_type, static_cast<std::int64_t>(slot.vtable_index));
+        if (failed_) return false;
+        emit(rcif::Opcode::Const, long_type_id,
+             {rcif::Operand::const_id(index_constant)});
+        emit(rcif::Opcode::AddrElem, vptr_type_id);
+        if (failed_) return false;
+        emit(rcif::Opcode::Load, void_pointer_type_id);
+        if (failed_) return false;
+        emit(rcif::Opcode::Cast, slot.function_pointer_type_id);
+        if (failed_) return false;
+        // The this argument follows the function value in the CALL_INDIRECT
+        // stack shape; it is reloaded from the receiver temporary.
+        if (!emit_temp_load(this_slot, this_param)) return false;
+    } else {
+        if (!emit_receiver_this()) return false;
     }
 
     const std::string label = method.owner_class.empty()
@@ -11591,12 +12564,20 @@ bool Lowerer::lower_method_call(const ExprPtr& expression) {
         call_type_id = value_type_id(return_type->element);
     } else if (!return_type || return_type->kind == TypeKind::Void) {
         call_type_id = 0;
+    } else if (virtual_call) {
+        call_type_id = virtual_slots_[slot_id].return_type_id;
     } else {
-        call_type_id = entry.return_type_id;
+        call_type_id = entries_[entry_index].return_type_id;
     }
     if (failed_) return false;
-    emit(rcif::Opcode::Call, call_type_id,
-         {rcif::Operand::symbol_id(entry.symbol_id)});
+    if (virtual_call) {
+        emit(rcif::Opcode::CallIndirect, call_type_id,
+             {rcif::Operand::immediate(
+                 static_cast<std::uint64_t>(method.params.size()) + 1)});
+    } else {
+        emit(rcif::Opcode::Call, call_type_id,
+             {rcif::Operand::symbol_id(entries_[entry_index].symbol_id)});
+    }
     return !failed_;
 }
 
@@ -11731,7 +12712,7 @@ bool Lowerer::lower_class_local(const VariableDeclPtr& var) {
     // M1D-B1: every constructed local object ends with its most-derived class
     // id, including classes with no user constructor (the implicit default
     // path above emits no constructor call of its own).
-    if (!emit_class_id_store_slot(cls->name, slot, var->location)) {
+    if (!emit_vptr_store_slot(cls->name, slot, var->location)) {
         return false;
     }
 
@@ -11829,33 +12810,6 @@ bool Lowerer::emit_class_array_element_constructor(
     return emit_default_constructor_call(cls->name, emit_receiver, location);
 }
 
-bool Lowerer::emit_class_id_store_array_element(
-    const std::string& class_name, const AddressRoot& root,
-    std::uint64_t element_index, const SourceLocation& location) {
-    if (!class_has_virtual_layout(class_name)) return true;
-    const std::uint64_t id = class_id_of(class_name);
-    const TypePtr long_type = makeScalar(TypeKind::Long);
-    const std::uint64_t long_type_id = intern_scalar_type(long_type);
-    if (failed_) return false;
-    const std::uint64_t pointer_type_id =
-        intern_pointer_type(long_type_id);
-    if (failed_) return false;
-    const std::uint64_t constant_id =
-        intern_i64_constant(long_type, static_cast<std::int64_t>(id));
-    if (failed_) return false;
-    emit(rcif::Opcode::Const, long_type_id,
-         {rcif::Operand::const_id(constant_id)});
-    AddressStep step;
-    step.kind = AddressStep::Kind::Element;
-    step.index = element_index;
-    if (!emit_path_address(root, {step})) return false;
-    emit(rcif::Opcode::AddrField, pointer_type_id,
-         {rcif::Operand::immediate(0)});
-    emit(rcif::Opcode::Store, 0);
-    (void)location;
-    return !failed_;
-}
-
 bool Lowerer::lower_class_array_local(const VariableDeclPtr& var) {
     if (!is_class_object_array_type(var->type)) return false;
     if (class_local_unsafe_context_) {
@@ -11936,7 +12890,7 @@ bool Lowerer::lower_class_array_local(const VariableDeclPtr& var) {
                         var->location)) {
                     return false;
                 }
-                if (!emit_class_id_store_array_element(
+                if (!emit_vptr_store_array_element(
                         cls->name, root,
                         static_cast<std::uint64_t>(target),
                         var->location)) {
@@ -11960,7 +12914,7 @@ bool Lowerer::lower_class_array_local(const VariableDeclPtr& var) {
                 return false;
             }
             if (class_has_virtual_layout(cls->name)) {
-                if (!emit_class_id_store_pointer(cls->name, target_slot,
+                if (!emit_vptr_store_pointer(cls->name, target_slot,
                                                  element_pointer_type,
                                                  arg->location)) {
                     return false;
@@ -11974,7 +12928,7 @@ bool Lowerer::lower_class_array_local(const VariableDeclPtr& var) {
                                                       var->location)) {
                 return false;
             }
-            if (!emit_class_id_store_array_element(cls->name, root, i,
+            if (!emit_vptr_store_array_element(cls->name, root, i,
                                                    var->location)) {
                 return false;
             }
@@ -11985,7 +12939,7 @@ bool Lowerer::lower_class_array_local(const VariableDeclPtr& var) {
                                                       var->location)) {
                 return false;
             }
-            if (!emit_class_id_store_array_element(cls->name, root, i,
+            if (!emit_vptr_store_array_element(cls->name, root, i,
                                                    var->location)) {
                 return false;
             }
@@ -12201,10 +13155,10 @@ bool Lowerer::emit_constructor_member_initializers(const FunctionDecl& decl) {
         return fail(decl.location,
                     "constructor '" + decl.name + "' has no this parameter");
     }
-    // M1D-B1: a constructor's dynamic class id starts as the class whose body
-    // is executing (C++ current-class rule); a base constructor overwrites it
-    // with its own id, so it is written again after the base chain below.
-    if (!emit_class_id_store_this(cls->name, decl.location)) return false;
+    // A constructor's vptr starts as the class whose body is executing (C++
+    // current-class rule); a base constructor overwrites it with its own
+    // vtable, so it is written again after the base chain below.
+    if (!emit_vptr_store_this(cls->name, decl.location)) return false;
     const std::uint64_t this_type_id = value_type_id(this_slot.type);
     if (failed_) return false;
 
@@ -12305,7 +13259,7 @@ bool Lowerer::emit_constructor_member_initializers(const FunctionDecl& decl) {
     // The base constructor chain may have set its own id (and possibly run
     // virtual calls as the base); restore this class before field
     // initializers and the constructor body.
-    if (!emit_class_id_store_this(cls->name, decl.location)) return false;
+    if (!emit_vptr_store_this(cls->name, decl.location)) return false;
 
     const TypePtr owner_type = makeClassType(cls->name);
     const std::vector<Field>* all_fields = fields_for_type(owner_type);
@@ -12507,15 +13461,13 @@ bool Lowerer::emit_constructor_member_initializers(const FunctionDecl& decl) {
 }
 
 bool Lowerer::collect_class_members() {
-    dispatch_entry_by_decl_.clear();
     for (const TopDecl& top : program_.declarations) {
         if (top.kind != TopKind::Class || !top.class_decl) continue;
         const ClassDeclPtr& cls = top.class_decl;
         auto add_member = [&](const FunctionDeclPtr& member,
                               bool force_nonconst_this) -> bool {
-            // M1D-B1: a pure virtual member has no body and no hidden
-            // implementation entry; calls to it are served by the generated
-            // dispatcher (which only reaches concrete final overriders).
+            // A pure virtual member has no body and no hidden implementation entry;
+            // its vtable slot is filled by the generated pure-virtual trap thunk.
             if (member && member->is_pure) return true;
             // M1D-B2b: a deleted special member has no body and no lowering
             // entry; selecting it is rejected by the checker before lowering.
@@ -12564,7 +13516,6 @@ bool Lowerer::collect_class_members() {
             if (!add_member(cls->dtor, true)) return false;
         }
     }
-    if (!collect_virtual_dispatchers()) return false;
     return true;
 }
 
@@ -12585,132 +13536,6 @@ const FunctionDecl* Lowerer::final_overrider(
         current = cls->base_name;
     }
     return nullptr;
-}
-
-bool Lowerer::collect_virtual_dispatchers() {
-    // One dispatcher per virtual AST declaration, including pure virtual
-    // methods (which have no hidden implementation of their own). The
-    // dispatcher's this parameter names the declaring class; its cases cover
-    // every class in that hierarchy with a non-pure final overrider.
-    for (const TopDecl& top : program_.declarations) {
-        if (top.kind != TopKind::Class || !top.class_decl) continue;
-        const ClassDeclPtr& cls = top.class_decl;
-        for (const FunctionDeclPtr& method : cls->methods) {
-            if (!method || !method->is_virtual || method->is_deleted) continue;
-            if (dispatch_entry_by_decl_.find(method.get()) !=
-                dispatch_entry_by_decl_.end()) {
-                continue;
-            }
-            auto hidden = std::make_shared<FunctionDecl>(*method);
-            hidden->name = "$dispatch$" + cls->name + "$" + method->name + "$" +
-                           std::to_string(entries_.size());
-            Param this_param;
-            this_param.name = "this";
-            this_param.type =
-                class_this_type(cls->name, method->is_const_method);
-            this_param.location = method->location;
-            hidden->params.insert(hidden->params.begin(), this_param);
-            if (!validate_signature(*hidden)) return false;
-            const std::string key = function_key(*hidden);
-            if (entry_index_by_key_.find(key) != entry_index_by_key_.end()) {
-                return fail(method->location,
-                            "duplicate hidden virtual dispatcher entry for '" +
-                                cls->name + "::" + method->name + "'");
-            }
-            FunctionEntry entry;
-            entry.decl = hidden;
-            entry.key = key;
-            entry.func_id = static_cast<std::uint64_t>(entries_.size()) + 1;
-            entry.symbol_id = entry.func_id;
-            entry.is_dispatcher = true;
-            entry.dispatch_method = method.get();
-            for (const std::string& candidate_name : named_order_) {
-                const NamedTypeEntry& candidate =
-                    named_types_.at(candidate_name);
-                if (candidate.kind != NamedTypeEntry::Kind::Class ||
-                    !candidate.class_decl || !candidate.complete) {
-                    continue;
-                }
-                if (!class_has_virtual_layout(candidate_name)) continue;
-                if (!class_derives_from(candidate_name, cls->name)) continue;
-                const FunctionDecl* over =
-                    final_overrider(candidate_name, *method);
-                if (!over || over->is_pure) continue;
-                auto impl = member_entry_by_decl_.find(over);
-                if (impl == member_entry_by_decl_.end()) {
-                    return fail(over->location,
-                                "virtual final overrider '" + over->name +
-                                    "' of class '" + over->owner_class +
-                                    "' has no hidden lowering entry");
-                }
-                entry.dispatch_cases.emplace_back(
-                    class_id_of(candidate_name), over);
-            }
-            dispatch_entry_by_decl_[method.get()] = entries_.size();
-            entry_index_by_key_[key] = entries_.size();
-            entries_.push_back(std::move(entry));
-        }
-    }
-
-    // M1D-B2a: one deleting-destructor dispatcher for every class whose
-    // effective destructor is virtual. `delete p` through such a class calls
-    // this function; it selects the dynamic class by the hidden class-id field
-    // and runs that class's complete destruction chain. The dispatcher itself
-    // only calls existing hidden destructor bodies, so it adds no opcode.
-    for (const std::string& name : named_order_) {
-        const NamedTypeEntry& class_entry = named_types_.at(name);
-        if (class_entry.kind != NamedTypeEntry::Kind::Class ||
-            !class_entry.class_decl || !class_entry.complete) {
-            continue;
-        }
-        if (!class_has_virtual_destructor(name)) continue;
-        if (dtor_dispatch_entry_by_class_.find(name) !=
-            dtor_dispatch_entry_by_class_.end()) {
-            continue;
-        }
-        auto hidden = std::make_shared<FunctionDecl>();
-        hidden->return_type = makeScalar(TypeKind::Void);
-        hidden->name = "$dtordispatch$" + name + "$" +
-                       std::to_string(entries_.size());
-        hidden->has_body = true;
-        hidden->location = class_entry.class_decl->location;
-        Param this_param;
-        this_param.name = "this";
-        this_param.type = class_this_type(name, false);
-        this_param.location = hidden->location;
-        hidden->params.push_back(this_param);
-        if (!validate_signature(*hidden)) return false;
-        const std::string key = function_key(*hidden);
-        if (entry_index_by_key_.find(key) != entry_index_by_key_.end()) {
-            return fail(hidden->location,
-                        "duplicate deleting-destructor dispatcher for '" +
-                            name + "'");
-        }
-        FunctionEntry entry;
-        entry.decl = hidden;
-        entry.key = key;
-        entry.func_id = static_cast<std::uint64_t>(entries_.size()) + 1;
-        entry.symbol_id = entry.func_id;
-        entry.is_dispatcher = true;
-        entry.is_destructor_dispatcher = true;
-        entry.destructor_dispatch_class = name;
-        for (const std::string& candidate_name : named_order_) {
-            const NamedTypeEntry& candidate =
-                named_types_.at(candidate_name);
-            if (candidate.kind != NamedTypeEntry::Kind::Class ||
-                !candidate.class_decl || !candidate.complete) {
-                continue;
-            }
-            if (!class_has_virtual_layout(candidate_name)) continue;
-            if (!class_derives_from(candidate_name, name)) continue;
-            entry.destructor_dispatch_cases.emplace_back(
-                class_id_of(candidate_name), candidate_name);
-        }
-        dtor_dispatch_entry_by_class_[name] = entries_.size();
-        entry_index_by_key_[key] = entries_.size();
-        entries_.push_back(std::move(entry));
-    }
-    return true;
 }
 
 bool Lowerer::emit_array_decay(const ExprPtr& expression, const TypePtr& target,
@@ -13874,10 +14699,10 @@ bool Lowerer::pointer_arithmetic_stride(const TypePtr& pointer_type,
     }
     // Validate that the pointee is complete and has a positive physical
     // layout. The actual stride used by every engine comes from the D17 type
-    // record (a class record includes the hidden class-id field), so this
+    // record (a class record includes the hidden vptr field), so this
     // helper only guards hand-built Programs here. The logical sizeof value
     // is sufficient to prove the type is sized; virtual class records are
-    // physically larger by their hidden class id.
+    // physically larger by their vptr.
     std::int64_t size = 0;
     if (!compute_sizeof_type(pointee, location, size)) return false;
     if (size <= 0) {
@@ -14058,7 +14883,7 @@ bool Lowerer::lower_assignment(const ExprPtr& expression, bool value_used,
     // field can steal from it), while a copy snapshots the source value. The
     // source is evaluated exactly once before the target address. Only the
     // declared fields of the target expression's static class are written:
-    // the target's dynamic class id and any derived fields are preserved, so
+    // the target's vptr and any derived fields are preserved, so
     // `B& r = d; r = b;` assigns the B subobject of d without turning the
     // object into a B. The class assignment expression evaluates to the
     // receiver lvalue (`lvalue_result` leaves its address on the stack).
@@ -15637,11 +16462,11 @@ bool lower_to_rcif(const Program& program, const HostTable& hosts,
                    format::rcif::RcifFile& out, Diagnostics& diagnostics) {
     out = format::rcif::RcifFile{};
 
-    // M1D-B1 removes the M1D-A virtual lowering guard: virtual/override/
-    // final/pure/abstract single-inheritance classes are lowered through the
-    // hidden class-id field and generated dispatchers. Heap new/delete and the
-    // other M1D-B2 surfaces are still rejected by the parser/checker before
-    // this pass.
+    // Virtual single-inheritance classes lower through the materialized
+    // vptr/vtable/typeinfo surface: per-class vtable globals, typeinfo
+    // descriptor globals and hidden thunk functions. Virtual calls and virtual
+    // destructor deletion dispatch through CALL_INDIRECT; no class-id
+    // dispatcher remains.
     try {
         Lowerer lowerer(program, hosts, diagnostics);
         if (!lowerer.run()) return false;

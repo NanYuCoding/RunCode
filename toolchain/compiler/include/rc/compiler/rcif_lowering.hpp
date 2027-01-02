@@ -29,11 +29,11 @@
 //
 // M1D-B2b adds fixed-size class-object arrays as local and module-scope
 // variables (`C[N] a` / `C a[N]`). The D17 array record names the physical
-// class record (the virtual hidden class-id field included) as its element, so
+// class record (the virtual hidden vptr field included) as its element, so
 // ADDR_ELEM uses the physical class stride. Every element is default-
 // constructed in index order (selected zero-argument constructor, otherwise
 // the implicit default/base chain), and each element gets the most-derived
-// class-id store for virtual dispatch. A local class array registers one
+// vptr store for virtual dispatch. A local class array registers one
 // scope-destruction entry; at scope exit its elements run the existing static
 // destructor chain in reverse index order. Class arrays have no array ABI:
 // no whole-array value, copy initialization/assignment, array constructor
@@ -403,7 +403,7 @@
 //     `n + p`, `p - n`, `p - q`, `p += n`, `p -= n`, prefix/postfix `++`/`--`
 //     and `p < q` / `p <= q` / `p > q` / `p >= q` lower to the existing ADD,
 //     SUB and relational opcodes with the pointer types' physical pointee
-//     strides (class records include the hidden class-id field). Plain array
+//     strides (class records include the hidden vptr field). Plain array
 //     operands decay to element pointers; the result of p +/- n is the same
 //     pointer type, p - q is signed long, and ordering is bool. void*,
 //     function pointers, incomplete/void pointees and non-integral offsets are
@@ -540,7 +540,7 @@
 // M1D-B2b class-object globals are always GlobalInitKind::Function even with
 // no initializer expression: the hidden init function zeroes the aggregate and
 // then runs the selected (or implicit default) constructor against the global
-// address in source order, storing the most-derived class id after the
+// address in source order, storing the most-derived vptr after the
 // constructor chain. Module-scope class arrays follow the same rule with a
 // per-element construction loop (index order, compile-time count); a single
 // class-array destruction entry handles local reverse-index destruction, while

@@ -730,3 +730,21 @@ add_test(
             $<TARGET_FILE:RunCodeCompiler>
             ${CMAKE_CXX_COMPILER}
 )
+
+# Materialized vtable/typeinfo cross-path suite: virtual dispatch through the
+# materialized vtable (D17 -> D37 -> RCS1 -> verifier/VM/JIT and the native AOT
+# executable, compared with the AST interpreter), virtual destructors/delete,
+# construction/destruction vptr phases, copy/move/assignment target preserve,
+# arrays/fields/globals/heap, class-by-value returns, function values, base
+# references, typeinfo descriptor inspection and the staged RTTI/inheritance
+# rejections.
+add_executable(rc_vtable_tests rc_vtable_tests.cpp)
+target_link_libraries(
+    rc_vtable_tests PRIVATE rc_compiler rc_backend RunCodeRunner
+)
+add_test(
+    NAME rc_vtable_tests
+    COMMAND rc_vtable_tests
+            $<TARGET_FILE:RunCodeCompiler>
+            ${CMAKE_CXX_COMPILER}
+)
