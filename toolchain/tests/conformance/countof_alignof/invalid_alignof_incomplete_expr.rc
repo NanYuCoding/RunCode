@@ -1,0 +1,3 @@
+// expected: E_SEMA_INCOMPLETE_TYPE
+class C;
+int main() { C* p = nullptr; return (int)alignof(*p); }

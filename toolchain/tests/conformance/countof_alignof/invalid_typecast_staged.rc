@@ -1,0 +1,3 @@
+// expected: E_PARSE_UNSUPPORTED_OPERATOR
+class A { public { int x; } }
+int main() { A* p = nullptr; A* q = typecast<A>(p); return 0; }

@@ -1,0 +1,63 @@
+// RC-TYP-10: countof over fixed arrays, class arrays, string literals, type
+// operands, nominal array types and every scalar/aggregate category. The
+// operand is never expanded or evaluated.
+struct Box { int[2] pair; }
+class Holder { public { int[3] values; } }
+class C { public { int v; C() { v = 0; } } }
+enum Color { Red, Green, Blue }
+type Row int[4]
+using AliasRow int[5];
+int[3] g = { 1, 2, 3 };
+
+void check(bool ok, int code) { if (!ok) { exit(code); } }
+int param_count(int[3] p) { return (int)countof(p); }
+
+int main() {
+    int[3] a = { 1, 2, 3 };
+    int[7] b = { 1, 2, 3, 4, 5, 6, 7 };
+    C[2] ca;
+    C ca2[countof(g)];
+    C* cp = &ca[0];
+    int& ref = a[0];
+    Box box;
+    Holder holder;
+    Color color = Color::Red;
+    int[3]* pa = &a;
+    const char[] text = "abc";
+    char[6] buf = "abc";
+
+    check(countof(a) == 3, 1);
+    check(countof(b) == 7, 2);
+    check(countof(g) == 3, 3);
+    check(countof(ca) == 2, 4);
+    check(countof("abc") == 4, 5);
+    check(countof("a\0b") == 4, 6);
+    check(countof("") == 1, 7);
+    check(countof("h\u00e9llo") == 7, 8);
+    check(countof(int[4]) == 4, 9);
+    check(countof(Row) == 4, 10);
+    check(countof(AliasRow) == 5, 11);
+    check(countof(box.pair) == 2, 12);
+    check(countof(holder.values) == 3, 13);
+    check(countof(1) == 1, 14);
+    check(countof(a[0]) == 1, 15);
+    check(countof(box) == 1, 16);
+    check(countof(holder) == 1, 17);
+    check(countof(cp) == 1, 18);
+    check(countof(ref) == 1, 19);
+    check(countof(Color) == 1, 20);
+    check(countof(color) == 1, 21);
+    check(countof(pa) == 1, 22);
+    check(countof(*pa) == 3, 23);
+    check(countof("a" "b" "c") == 4, 24);
+    check(countof(char) == 1, 25);
+    check(countof(double) == 1, 26);
+    check(countof(void*) == 1, 27);
+    check(countof(int&) == 1, 28);
+    check(param_count(a) == 1, 29);
+    check(countof(ca2) == 3, 30);
+    check(countof(text) == 4, 31);
+    check(countof(buf) == 6, 32);
+    check(countof(int&&) == 1, 33);
+    return 0;
+}

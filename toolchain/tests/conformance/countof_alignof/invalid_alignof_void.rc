@@ -1,0 +1,2 @@
+// expected: E_SEMA_ALIGNOF_VOID
+int main() { return (int)alignof(void); }

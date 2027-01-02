@@ -2796,16 +2796,27 @@ TypePtr Parser::parse_type_suffix(TypePtr base) {
                      "multi-dimensional arrays are not supported in M0");
             }
             int64_t size = -1;
+            ExprPtr bound;
             if (!match(TokenKind::RBracket)) {
-                const Token& length = expect(TokenKind::IntLiteral,
-                                             "expected integer array length");
-                if (length.is_int64_min_magnitude || length.is_uint64_literal) {
-                    fail(length.location, "E_LEX_BAD_NUMBER", "invalid integer literal");
+                if (check(TokenKind::IntLiteral) &&
+                    peek(1).kind == TokenKind::RBracket) {
+                    const Token& length = consume();
+                    if (length.is_int64_min_magnitude || length.is_uint64_literal) {
+                        fail(length.location, "E_LEX_BAD_NUMBER", "invalid integer literal");
+                    }
+                    size = length.int_value;
+                    expect(TokenKind::RBracket, "expected ']' after array length");
+                } else {
+                    // RC-TYP-10: an array bound may be a constant expression
+                    // (notably sizeof/countof/alignof). The checker evaluates
+                    // it when the declaration's type is resolved.
+                    bound = parse_expression();
+                    expect(TokenKind::RBracket, "expected ']' after array length");
                 }
-                size = length.int_value;
-                expect(TokenKind::RBracket, "expected ']' after array length");
             }
-            base = makeArray(std::move(base), size);
+            TypePtr array = makeArray(std::move(base), size);
+            array->array_bound = std::move(bound);
+            base = std::move(array);
             continue;
         }
         if (match(TokenKind::LParen)) {
@@ -2840,16 +2851,24 @@ TypePtr Parser::parse_declarator_array_suffix(TypePtr base) {
                  "multi-dimensional arrays are not supported in M0");
         }
         int64_t size = -1;
+        ExprPtr bound;
         if (!match(TokenKind::RBracket)) {
-            const Token& length = expect(TokenKind::IntLiteral,
-                                         "expected integer array length");
-            if (length.is_int64_min_magnitude || length.is_uint64_literal) {
-                fail(length.location, "E_LEX_BAD_NUMBER", "invalid integer literal");
+            if (check(TokenKind::IntLiteral) &&
+                peek(1).kind == TokenKind::RBracket) {
+                const Token& length = consume();
+                if (length.is_int64_min_magnitude || length.is_uint64_literal) {
+                    fail(length.location, "E_LEX_BAD_NUMBER", "invalid integer literal");
+                }
+                size = length.int_value;
+                expect(TokenKind::RBracket, "expected ']' after array length");
+            } else {
+                bound = parse_expression();
+                expect(TokenKind::RBracket, "expected ']' after array length");
             }
-            size = length.int_value;
-            expect(TokenKind::RBracket, "expected ']' after array length");
         }
-        base = makeArray(std::move(base), size);
+        TypePtr array = makeArray(std::move(base), size);
+        array->array_bound = std::move(bound);
+        base = std::move(array);
     }
     return base;
 }
@@ -3085,6 +3104,36 @@ ExprPtr Parser::parse_unary() {
         return expr;
     }
 
+    if (match(TokenKind::KwCountof) || match(TokenKind::KwAlignof)) {
+        const bool is_countof = tokens_[index_ - 1].kind == TokenKind::KwCountof;
+        const SourceLocation location = tokens_[index_ - 1].location;
+        auto expr = std::make_shared<Expr>();
+        expr->kind = is_countof ? ExprKind::Countof : ExprKind::Alignof;
+        expr->location = location;
+        // RC-TYP-10: only the parenthesized forms are specified. The operand
+        // is a type (target_type) or an expression (lhs), chosen exactly like
+        // sizeof's parenthesized form; countof does not expand packs.
+        expect(TokenKind::LParen,
+               is_countof ? "expected '(' after countof" : "expected '(' after alignof");
+        if (is_current_type_start()) {
+            expr->target_type = parse_type();
+        } else {
+            expr->lhs = parse_expression();
+        }
+        // `...` lexes as three '.' tokens. Type/parameter pack and group forms
+        // are staged; reject them explicitly instead of misparsing the dots.
+        if (check(TokenKind::Dot) && peek(1).kind == TokenKind::Dot &&
+            peek(2).kind == TokenKind::Dot) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "type/parameter packs are staged; countof/alignof do not support "
+                 "pack expansion '...'");
+        }
+        expect(TokenKind::RParen,
+               is_countof ? "expected ')' after countof operand"
+                          : "expected ')' after alignof operand");
+        return expr;
+    }
+
     if (check(TokenKind::LParen) && is_type_token_at(index_ + 1)) {
         const SourceLocation location = current().location;
         expect(TokenKind::LParen, "expected '('");
@@ -3160,10 +3209,9 @@ ExprPtr Parser::parse_unary() {
         return expr;
     }
 
-    if (check(TokenKind::KwCountof) || check(TokenKind::KwTypeof) ||
-        check(TokenKind::KwTypecast) || check(TokenKind::KwAlignof)) {
+    if (check(TokenKind::KwTypeof) || check(TokenKind::KwTypecast)) {
         fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
-             "typeof/typecast/alignof/countof are not supported in M0");
+             "typeof/typecast are not supported in M0");
     }
 
     return parse_postfix();
@@ -3172,6 +3220,14 @@ ExprPtr Parser::parse_unary() {
 ExprPtr Parser::parse_postfix() {
     ExprPtr expr = parse_primary();
     while (true) {
+        // `...` lexes as three '.' tokens. Type/parameter pack expansion is
+        // staged; catch it before the member-access path consumes the first
+        // dot and reports a misleading "expected member name".
+        if (check(TokenKind::Dot) && peek(1).kind == TokenKind::Dot &&
+            peek(2).kind == TokenKind::Dot) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "type/parameter pack expansion '...' is staged and not supported");
+        }
         if (match(TokenKind::LParen)) {
             auto call = std::make_shared<Expr>();
             call->kind = ExprKind::Call;

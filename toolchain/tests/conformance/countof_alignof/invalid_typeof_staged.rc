@@ -1,0 +1,2 @@
+// expected: E_PARSE_UNSUPPORTED_OPERATOR
+int main() { return (int)typeof(int); }

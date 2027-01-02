@@ -1,0 +1,3 @@
+// expected: E_SEMA_INCOMPLETE_TYPE
+type T;
+int main() { return (int)alignof(T); }

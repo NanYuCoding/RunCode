@@ -1353,6 +1353,12 @@ private:
     bool lower_compound_assignment(const ExprPtr& expression, bool value_used);
     bool lower_incdec(const ExprPtr& expression, bool value_used);
     bool lower_sizeof(const ExprPtr& expression);
+    bool lower_countof(const ExprPtr& expression);
+    bool lower_alignof(const ExprPtr& expression);
+    // Emits a compile-time unsigned-long query result (sizeof/countof/alignof)
+    // as the same constant representation, so every downstream path agrees.
+    bool emit_query_result_constant(const ExprPtr& expression,
+                                    std::int64_t value, const char* query);
     bool lower_exit(const StmtPtr& statement);
     bool lower_host_call(const ExprPtr& expression, const HostFunction& host);
     // Compile-time M0 layout size. Returns false with E_LOWER_UNSUPPORTED for
@@ -1364,6 +1370,14 @@ private:
                                   const SourceLocation& location,
                                   std::int64_t& size, std::int64_t& align,
                                   std::vector<std::string>& stack);
+    // RC-TYP-10 compile-time queries. countof validates the complete operand
+    // layout, then answers the outermost fixed array count (nominal arrays
+    // unwrap to their underlying array) or 1. alignof reuses the sizeof layout
+    // walk and returns the source-visible alignment.
+    bool compute_countof_type(const TypePtr& type, const SourceLocation& location,
+                              std::int64_t& count);
+    bool compute_alignof_type(const TypePtr& type, const SourceLocation& location,
+                              std::int64_t& alignment);
     // D17 physical layout size (every nested polymorphic class contributes its
     // vptr). Used for the materialized typeinfo descriptor's `size` field; the
     // checker-visible sizeof of a virtual class stays the logical size.
@@ -5586,6 +5600,79 @@ bool Lowerer::compute_sizeof_type_impl(const TypePtr& type,
                     " is not supported by the M0 RCIF lowering pass");
 }
 
+bool Lowerer::compute_countof_type(const TypePtr& type,
+                                   const SourceLocation& location,
+                                   std::int64_t& count) {
+    if (!type) {
+        return fail(location, "countof operand has no resolved type");
+    }
+    // A reference type is an 8-byte address scalar for count purposes; the
+    // shared sizeof walk rejects rvalue references, so answer that staged-by-
+    // sizeof form directly (rvalue references are ordinary reference types in
+    // the checker and alignof/countof follow the reference rule).
+    if (type->kind == TypeKind::Reference && type->is_rvalue) {
+        if (!type->element) {
+            return fail(location,
+                        "countof of an rvalue reference with no target type in "
+                        "the M0 RCIF lowering pass");
+        }
+        count = 1;
+        return true;
+    }
+    // A nominal over a fixed array is the aggregate array value type; count
+    // its underlying array's outermost dimension.
+    TypePtr array = type;
+    int guard = 0;
+    while (array && array->kind == TypeKind::Nominal && array->element &&
+           ++guard < 64) {
+        array = array->element;
+    }
+    if (array && array->kind == TypeKind::Array) {
+        if (array->array_size < 0) {
+            return fail(location,
+                        "countof of an array with unknown length (" +
+                            describe_type(type) +
+                            ") is not supported by the M0 RCIF lowering pass");
+        }
+    } else {
+        array.reset();
+    }
+    // Validate the operand exactly like sizeof (void/function values,
+    // incomplete or unsupported types have no object layout).
+    std::int64_t size = 0;
+    if (!compute_sizeof_type(type, location, size)) return false;
+    count = array ? array->array_size : 1;
+    return true;
+}
+
+bool Lowerer::compute_alignof_type(const TypePtr& type,
+                                   const SourceLocation& location,
+                                   std::int64_t& alignment) {
+    if (!type) {
+        return fail(location, "alignof operand has no resolved type");
+    }
+    // Reference types (including the rvalue-reference spelling the shared
+    // sizeof walk rejects) align like a pointer. The checker has already
+    // rejected reference-to-void/function forms.
+    if (type->kind == TypeKind::Reference && type->is_rvalue) {
+        if (!type->element) {
+            return fail(location,
+                        "alignof of an rvalue reference with no target type in "
+                        "the M0 RCIF lowering pass");
+        }
+        alignment = 8;
+        return true;
+    }
+    std::vector<std::string> stack;
+    std::int64_t size = 0;
+    alignment = 1;
+    if (!compute_sizeof_type_impl(type, location, size, alignment, stack)) {
+        return false;
+    }
+    if (alignment < 1) alignment = 1;
+    return true;
+}
+
 bool Lowerer::is_foldable_global_initializer(const ExprPtr& expression) {
     if (!expression) return false;
     switch (expression->kind) {
@@ -5607,6 +5694,11 @@ bool Lowerer::is_foldable_global_initializer(const ExprPtr& expression) {
     case ExprKind::Sizeof:
         // fold_global_initializer() recomputes the M0 layout size and reports
         // a genuinely unsupported sizeof operand.
+        return expression->target_type != nullptr ||
+               (expression->lhs && expression->lhs->type != nullptr);
+    case ExprKind::Countof:
+    case ExprKind::Alignof:
+        // Compile-time queries: the operand is never lowered or evaluated.
         return expression->target_type != nullptr ||
                (expression->lhs && expression->lhs->type != nullptr);
     case ExprKind::Name: {
@@ -5724,6 +5816,46 @@ bool Lowerer::fold_global_initializer(const ExprPtr& expression,
             out.value = static_cast<double>(size);
         } else {
             out.bits = static_cast<std::uint64_t>(size);
+        }
+        return true;
+    }
+    case ExprKind::Countof:
+    case ExprKind::Alignof: {
+        TypePtr operand_type =
+            expression->target_type
+                ? expression->target_type
+                : (expression->lhs ? expression->lhs->type : nullptr);
+        if (!operand_type) {
+            return fail(expression->location,
+                        std::string(expression->kind == ExprKind::Countof
+                                        ? "countof"
+                                        : "alignof") +
+                            " initializer of global '" + global_name +
+                            "' has no resolved operand type");
+        }
+        std::int64_t value = 0;
+        const bool ok =
+            expression->kind == ExprKind::Countof
+                ? compute_countof_type(operand_type, expression->location, value)
+                : compute_alignof_type(operand_type, expression->location, value);
+        if (!ok) return false;
+        if (!is_supported_scalar_type(expression->type)) {
+            return fail(expression->location,
+                        std::string(expression->kind == ExprKind::Countof
+                                        ? "countof"
+                                        : "alignof") +
+                            " initializer of global '" + global_name +
+                            "' has unsupported result type " +
+                            describe_type(expression->type));
+        }
+        out = FoldedConstant{};
+        out.type = expression->type;
+        if (expression->type->kind == TypeKind::Float ||
+            expression->type->kind == TypeKind::Double) {
+            out.is_float = true;
+            out.value = static_cast<double>(value);
+        } else {
+            out.bits = static_cast<std::uint64_t>(value);
         }
         return true;
     }
@@ -6840,8 +6972,11 @@ void Lowerer::scan_string_stmt(const StmtPtr& statement) {
 
 void Lowerer::scan_string_expr(const ExprPtr& expression) {
     if (!expression) return;
-    if (expression->kind == ExprKind::Sizeof) {
-        // sizeof is compile-time; its operand is never evaluated.
+    if (expression->kind == ExprKind::Sizeof ||
+        expression->kind == ExprKind::Countof ||
+        expression->kind == ExprKind::Alignof) {
+        // sizeof/countof/alignof are compile-time; the operand is never
+        // evaluated, so a string literal inside it creates no hidden global.
         return;
     }
     if (expression->kind == ExprKind::StringLiteral) {
@@ -14839,6 +14974,10 @@ bool Lowerer::lower_expression(const ExprPtr& expression) {
     }
     case ExprKind::Sizeof:
         return lower_sizeof(expression);
+    case ExprKind::Countof:
+        return lower_countof(expression);
+    case ExprKind::Alignof:
+        return lower_alignof(expression);
     case ExprKind::IncDec:
         return lower_incdec(expression, true);
     case ExprKind::New:
@@ -16281,24 +16420,67 @@ bool Lowerer::lower_sizeof(const ExprPtr& expression) {
     if (!compute_sizeof_type(operand_type, expression->location, size)) {
         return false;
     }
+    return emit_query_result_constant(expression, size, "sizeof");
+}
+
+bool Lowerer::lower_countof(const ExprPtr& expression) {
+    TypePtr operand_type =
+        expression->target_type
+            ? expression->target_type
+            : (expression->lhs ? expression->lhs->type : nullptr);
+    if (!operand_type) {
+        return fail(expression->location,
+                    "countof operand has no resolved type in the M0 RCIF "
+                    "lowering pass");
+    }
+    // countof is compile-time for every supported fixed form; the operand is
+    // never lowered, so no side effect or string global is produced.
+    std::int64_t count = 0;
+    if (!compute_countof_type(operand_type, expression->location, count)) {
+        return false;
+    }
+    return emit_query_result_constant(expression, count, "countof");
+}
+
+bool Lowerer::lower_alignof(const ExprPtr& expression) {
+    TypePtr operand_type =
+        expression->target_type
+            ? expression->target_type
+            : (expression->lhs ? expression->lhs->type : nullptr);
+    if (!operand_type) {
+        return fail(expression->location,
+                    "alignof operand has no resolved type in the M0 RCIF "
+                    "lowering pass");
+    }
+    // alignof is compile-time; the operand is never lowered.
+    std::int64_t alignment = 1;
+    if (!compute_alignof_type(operand_type, expression->location, alignment)) {
+        return false;
+    }
+    return emit_query_result_constant(expression, alignment, "alignof");
+}
+
+bool Lowerer::emit_query_result_constant(const ExprPtr& expression,
+                                         std::int64_t value,
+                                         const char* query) {
     const TypePtr& result_type = expression->type;
     if (!result_type || !is_supported_scalar_type(result_type)) {
         return fail(expression->location,
-                    "sizeof has unsupported result type " +
+                    std::string(query) + " has unsupported result type " +
                         describe_type(result_type));
     }
     std::uint64_t constant_id = 0;
     if (result_type->kind == TypeKind::Float ||
         result_type->kind == TypeKind::Double) {
         constant_id = intern_f64_constant(result_type,
-                                          static_cast<double>(size));
+                                          static_cast<double>(value));
     } else if (is_unsigned_capable(result_type->kind) &&
                result_type->is_unsigned) {
         constant_id = intern_u64_constant(
-            result_type, static_cast<std::uint64_t>(size));
+            result_type, static_cast<std::uint64_t>(value));
     } else {
         constant_id = intern_i64_constant(result_type,
-                                          static_cast<std::int64_t>(size));
+                                          static_cast<std::int64_t>(value));
     }
     if (failed_) return false;
     emit(rcif::Opcode::Const, intern_scalar_type(result_type),

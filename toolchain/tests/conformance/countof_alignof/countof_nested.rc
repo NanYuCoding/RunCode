@@ -1,0 +1,34 @@
+// RC-TYP-10: countof over arrays nested inside structs/classes and over
+// arrays of structs/classes. A nominal over a fixed array counts its
+// underlying array's outermost dimension. Real multi-dimensional array types
+// stay staged (see invalid_multidim_countof.rc).
+type Row int[3]
+struct Inner { int[2] a; Row r; }
+struct Outer { Inner inner; int[4] b; }
+class Pair { public { int[3] v; } }
+class Wrap { public { Pair p; int[2] arr; } }
+
+void check(bool ok, int code) { if (!ok) { exit(code); } }
+
+int main() {
+    Outer o;
+    Wrap w;
+    Row row;
+    check(countof(o.inner.a) == 2, 1);
+    check(countof(o.inner.r) == 3, 2);
+    check(countof(o.b) == 4, 3);
+    check(countof(w.p.v) == 3, 4);
+    check(countof(w.arr) == 2, 5);
+    check(countof(Row) == 3, 6);
+    check(countof(row) == 3, 7);
+    check(countof(Inner[2]) == 2, 8);
+    check(countof(Outer[3]) == 3, 9);
+    check(countof(Pair[2]) == 2, 10);
+    check(countof(Wrap[2]) == 2, 11);
+    check(countof(Pair) == 1, 12);
+    check(countof(Wrap) == 1, 13);
+    check(countof(Inner) == 1, 14);
+    check(countof(int[2]) == 2, 15);
+    check(countof(char[9]) == 9, 16);
+    return 0;
+}

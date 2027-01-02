@@ -1,0 +1,56 @@
+# RC-TYP-10 countof/alignof (02-types §2.11) focused conformance.
+# Columns: rule<TAB>file<TAB>mode<TAB>expected
+# Run rows are compared across the AST interpreter, D17 RCIF1 -> D37 -> RCS1,
+# the verifier, the D37 VM, the D37 JIT and the native AOT CLI; compile-error
+# rows must fail in the front end with the listed canonical diagnostic.
+# --- countof: arrays, class arrays, string literals, types, scalars ---
+RC-TYP-10	countof_arrays.rc	run	0
+# --- nested aggregate/array fields, nominal arrays, arrays of aggregates ---
+RC-TYP-10	countof_nested.rc	run	0
+# --- countof/alignof never evaluate or expand their operand ---
+RC-TYP-10	countof_no_eval.rc	run	0
+# --- alignof: primitives, pointers/references, arrays, enums, type aliases ---
+RC-TYP-10	alignof_primitives.rc	run	0
+# --- alignof: structs/classes, empty aggregates, inheritance/EBO, arrays ---
+RC-TYP-10	alignof_aggregates.rc	run	0
+# --- sizeof/countof/alignof as local/global/field array lengths ---
+RC-TYP-10	array_lengths.rc	run	0
+# --- global initializers, default arguments, case labels, designators ---
+RC-TYP-10	const_contexts.rc	run	0
+# --- rejected operands: void, function values/types, null, auto ---
+RC-TYP-10	invalid_countof_void.rc	compile-error	E_SEMA_COUNTOF_VOID
+RC-TYP-10	invalid_alignof_void.rc	compile-error	E_SEMA_ALIGNOF_VOID
+RC-TYP-10	invalid_countof_function_type.rc	compile-error	E_SEMA_COUNTOF_FUNCTION
+RC-TYP-10	invalid_countof_function_value.rc	compile-error	E_SEMA_COUNTOF_FUNCTION
+RC-TYP-10	invalid_alignof_function_type.rc	compile-error	E_SEMA_ALIGNOF_FUNCTION
+RC-TYP-10	invalid_alignof_function_value.rc	compile-error	E_SEMA_ALIGNOF_FUNCTION
+RC-TYP-10	invalid_countof_null.rc	compile-error	E_SEMA_COUNTOF_TYPE
+RC-TYP-10	invalid_alignof_null.rc	compile-error	E_SEMA_ALIGNOF_TYPE
+RC-TYP-10	invalid_countof_auto.rc	compile-error	E_SEMA_AUTO_SCOPE
+RC-TYP-10	invalid_alignof_auto.rc	compile-error	E_SEMA_AUTO_SCOPE
+# --- rejected operands: incomplete (including forward-declared) types ---
+RC-TYP-10	invalid_countof_incomplete_class.rc	compile-error	E_SEMA_INCOMPLETE_TYPE
+RC-TYP-10	invalid_countof_incomplete_expr.rc	compile-error	E_SEMA_INCOMPLETE_TYPE
+RC-TYP-10	invalid_alignof_incomplete_class.rc	compile-error	E_SEMA_INCOMPLETE_TYPE
+RC-TYP-10	invalid_alignof_incomplete_struct.rc	compile-error	E_SEMA_INCOMPLETE_TYPE
+RC-TYP-10	invalid_alignof_incomplete_type.rc	compile-error	E_SEMA_INCOMPLETE_TYPE
+RC-TYP-10	invalid_alignof_incomplete_enum.rc	compile-error	E_SEMA_INCOMPLETE_TYPE
+RC-TYP-10	invalid_alignof_incomplete_expr.rc	compile-error	E_SEMA_INCOMPLETE_TYPE
+# --- staged group/pack and remaining query forms ---
+RC-TYP-10	invalid_countof_pack.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
+RC-TYP-10	invalid_countof_pack_value.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
+RC-TYP-10	invalid_alignof_pack.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
+RC-TYP-10	invalid_countof_group.rc	compile-error	E_PARSE_EXPECTED_TOKEN
+RC-TYP-10	invalid_alignof_group.rc	compile-error	E_PARSE_EXPECTED_TOKEN
+RC-TYP-10	invalid_typeof_staged.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
+RC-TYP-10	invalid_typecast_staged.rc	compile-error	E_PARSE_UNSUPPORTED_OPERATOR
+# --- multi-dimensional arrays remain staged ---
+RC-TYP-10	invalid_multidim_countof.rc	compile-error	E_PARSE_MULTIDIM_ARRAY
+RC-TYP-10	invalid_multidim_alignof.rc	compile-error	E_PARSE_MULTIDIM_ARRAY
+# --- array lengths stay constant expressions (positive, integer, non-bool) ---
+RC-TYP-10	invalid_array_bound_nonconst.rc	compile-error	E_SEMA_ARRAY_SIZE
+RC-TYP-10	invalid_array_bound_zero.rc	compile-error	E_SEMA_ARRAY_SIZE
+RC-TYP-10	invalid_array_bound_negative.rc	compile-error	E_SEMA_ARRAY_SIZE
+RC-TYP-10	invalid_array_bound_bool.rc	compile-error	E_SEMA_ARRAY_SIZE
+RC-TYP-10	invalid_array_bound_incomplete_array.rc	compile-error	E_SEMA_INCOMPLETE_ARRAY
+RC-TYP-10	invalid_auto_bound_countof.rc	compile-error	E_SEMA_AUTO_DEDUCTION

@@ -684,6 +684,8 @@ struct Interpreter::Impl {
     Value eval_index(const ExprPtr& expr);
     Value eval_member(const ExprPtr& expr);
     Value eval_sizeof(const ExprPtr& expr);
+    Value eval_countof(const ExprPtr& expr);
+    Value eval_alignof(const ExprPtr& expr);
     Value eval_incdec(const ExprPtr& expr);
 
     void eval_statement(const StmtPtr& stmt);
@@ -4456,6 +4458,10 @@ Value Interpreter::Impl::eval(const ExprPtr& expr) {
     }
     case ExprKind::Sizeof:
         return eval_sizeof(expr);
+    case ExprKind::Countof:
+        return eval_countof(expr);
+    case ExprKind::Alignof:
+        return eval_alignof(expr);
     case ExprKind::IncDec:
         return eval_incdec(expr);
     case ExprKind::New:
@@ -4966,6 +4972,42 @@ Value Interpreter::Impl::eval_sizeof(const ExprPtr& expr) {
         fail("E_RUNTIME_SIZEOF", "sizeof expression has no type");
     }
     return make_int(makeScalar(TypeKind::Long, true), size_of(expr->lhs->type));
+}
+
+// RC-TYP-10: countof of the currently implemented fixed forms. The operand is
+// never evaluated; arrays answer their outermost element count (a nominal over
+// a fixed array unwraps to its underlying array) and every other value
+// answers 1. The checker already rejected void/function/incomplete operands.
+Value Interpreter::Impl::eval_countof(const ExprPtr& expr) {
+    TypePtr type = expr->target_type
+                       ? expr->target_type
+                       : (expr->lhs ? expr->lhs->type : nullptr);
+    if (!type) {
+        fail("E_RUNTIME_COUNTOF", "countof expression has no type");
+    }
+    TypePtr array = type;
+    int guard = 0;
+    while (array && array->kind == TypeKind::Nominal && array->element &&
+           ++guard < 64) {
+        array = array->element;
+    }
+    std::int64_t count = 1;
+    if (array && array->kind == TypeKind::Array) {
+        count = array->array_size < 0 ? 0 : array->array_size;
+    }
+    return make_int(makeScalar(TypeKind::Long, true), count);
+}
+
+// RC-TYP-10: alignof uses the same source-visible alignment convention as the
+// checker's sizeof/alignof (logical class/struct layout).
+Value Interpreter::Impl::eval_alignof(const ExprPtr& expr) {
+    TypePtr type = expr->target_type
+                       ? expr->target_type
+                       : (expr->lhs ? expr->lhs->type : nullptr);
+    if (!type) {
+        fail("E_RUNTIME_ALIGNOF", "alignof expression has no type");
+    }
+    return make_int(makeScalar(TypeKind::Long, true), logical_align_of(type));
 }
 
 Value Interpreter::Impl::eval_index(const ExprPtr& expr) {

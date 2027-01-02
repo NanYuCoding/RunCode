@@ -1,0 +1,3 @@
+// expected: E_SEMA_INCOMPLETE_TYPE
+struct S;
+int main() { S* p = nullptr; return (int)countof(*p); }

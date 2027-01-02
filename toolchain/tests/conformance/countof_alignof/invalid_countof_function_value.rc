@@ -1,0 +1,3 @@
+// expected: E_SEMA_COUNTOF_FUNCTION
+int f(int x) { return x; }
+int main() { return (int)countof(f); }

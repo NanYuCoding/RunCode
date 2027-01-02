@@ -4632,6 +4632,8 @@ void Checker::check_class_copy_expr(const ExprPtr& expr) {
     case ExprKind::Name:
     case ExprKind::This:
     case ExprKind::Sizeof:
+    case ExprKind::Countof:
+    case ExprKind::Alignof:
         break;
     case ExprKind::InitList:
         for (const ExprPtr& arg : expr->args) check_class_copy_expr(arg);
@@ -7066,16 +7068,43 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
             error("E_SEMA_FUNCTION_ARRAY", SourceLocation{},
                   "an array of function values is not allowed; use an array of function pointers");
         }
+        // RC-TYP-10: an array bound parsed as a constant expression (e.g.
+        // sizeof/countof/alignof, or arithmetic over them) is evaluated here,
+        // where the checker knows the complete type table and the scope. The
+        // resolved array type carries only the fixed size, so a second
+        // resolve_type() call does not re-evaluate the expression.
+        std::int64_t resolved_size = type->array_size;
+        if (type->array_bound) {
+            TypePtr bound_type = check_expr(type->array_bound);
+            if (!bound_type || !is_integer(bound_type) || is_bool(bound_type)) {
+                error("E_SEMA_ARRAY_SIZE", type->array_bound->location,
+                      "array length must be an integer constant expression");
+                resolved_size = 1;
+            } else {
+                std::int64_t bound = 0;
+                if (!const_int_value(type->array_bound, bound)) {
+                    error("E_SEMA_ARRAY_SIZE", type->array_bound->location,
+                          "array length must be a compile-time constant expression");
+                    resolved_size = 1;
+                } else if (bound <= 0) {
+                    error("E_SEMA_ARRAY_SIZE", type->array_bound->location,
+                          "array length must be a positive integer constant");
+                    resolved_size = 1;
+                } else {
+                    resolved_size = bound;
+                }
+            }
+        }
         // M17: M0 only supports auto[] inference. An explicit auto[N] bound
         // must be rejected rather than silently replaced by the initializer
         // count during auto deduction.
         if (type->element && type->element->kind == TypeKind::Auto &&
-            type->array_size >= 0) {
+            resolved_size >= 0) {
             error("E_SEMA_AUTO_DEDUCTION", SourceLocation{},
                   "auto[] does not take an explicit array bound; use auto[]");
             return makeScalar(TypeKind::Int);
         }
-        if (type->array_size == 0) {
+        if (resolved_size == 0) {
             // M8: zero-length arrays have no M0 object representation. Return
             // a harmless one-element placeholder array so a second
             // resolve_type() call on the same declaration does not repeat the
@@ -7084,7 +7113,7 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
                   "array must have a positive element count");
             return makeArray(makeScalar(TypeKind::Int), 1);
         }
-        if (require_complete && type->array_size < 0) {
+        if (require_complete && resolved_size < 0) {
             error("E_SEMA_INCOMPLETE_ARRAY", SourceLocation{},
                   "array element count is unknown");
         }
@@ -7122,7 +7151,7 @@ TypePtr Checker::resolve_type(TypePtr type, bool require_complete) {
                       "arrays (arrays of arrays and arrays of nominal arrays "
                       "are not supported)");
         }
-        TypePtr result = makeArray(element, type->array_size);
+        TypePtr result = makeArray(element, resolved_size);
         result->is_const = type->is_const;
         return result;
     }
@@ -8811,6 +8840,12 @@ TypePtr Checker::check_expr(const ExprPtr& expr, TypePtr target) {
     case ExprKind::Sizeof:
         expr->type = check_sizeof(expr);
         return expr->type;
+    case ExprKind::Countof:
+        expr->type = check_countof(expr);
+        return expr->type;
+    case ExprKind::Alignof:
+        expr->type = check_alignof(expr);
+        return expr->type;
     case ExprKind::IncDec:
         expr->type = check_incdec(expr);
         return expr->type;
@@ -8841,6 +8876,8 @@ bool Checker::is_constant_expression(const ExprPtr& expr) const {
     case ExprKind::StringLiteral:
     case ExprKind::NullLiteral:
     case ExprKind::Sizeof:
+    case ExprKind::Countof:
+    case ExprKind::Alignof:
         // M1E: a string literal is a compile-time constant (its static storage
         // is materialized by the module init function); this lets it be a
         // default argument value. It still has no integer value, so it can
@@ -11445,6 +11482,107 @@ TypePtr Checker::check_sizeof(const ExprPtr& expr) {
     return makeScalar(TypeKind::Long, true);
 }
 
+// RC-TYP-10: countof for the currently implemented fixed forms. The operand is
+// a type (target_type) or an expression (lhs) and is never expanded/evaluated:
+// arrays answer their outermost fixed element count (a nominal over a fixed
+// array answers the underlying array's count), and every other complete
+// scalar/struct/class/pointer/reference/enum value answers 1. The result is an
+// unsigned long compile-time constant, stored in the node for const_int_value
+// and the interpreter.
+TypePtr Checker::check_countof(const ExprPtr& expr) {
+    TypePtr result = makeScalar(TypeKind::Long, true);
+    TypePtr type;
+    if (expr->target_type) {
+        if (contains_auto(expr->target_type)) {
+            error("E_SEMA_AUTO_SCOPE", expr->location,
+                  "auto is not allowed in countof");
+        } else {
+            type = resolve_type(expr->target_type, true);
+            expr->target_type = type;
+        }
+    } else {
+        type = check_expr(expr->lhs);
+    }
+    std::int64_t count = 0;
+    bool resolved = false;
+    if (!type) {
+        // Resolve/check already reported the failure.
+    } else if (type->kind == TypeKind::Void) {
+        error("E_SEMA_COUNTOF_VOID", expr->location,
+              "countof(void) is not valid");
+    } else if (type->kind == TypeKind::Function) {
+        error("E_SEMA_COUNTOF_FUNCTION", expr->location,
+              "countof of a function value is not valid (a function pointer counts as 1)");
+    } else if (type->kind == TypeKind::Null || type->kind == TypeKind::Auto ||
+               type->kind == TypeKind::Named) {
+        error("E_SEMA_COUNTOF_TYPE", expr->location,
+              "countof operand type " + type_name(type) + " has no count");
+    } else {
+        // size_of() validates completeness and reports the existing
+        // incomplete-type diagnostics for structs/classes/enums/nominals and
+        // unknown array lengths.
+        (void)size_of(type);
+        TypePtr array = type->kind == TypeKind::Array ? type : nominal_array_base(type);
+        if (array) {
+            if (array->array_size >= 0) {
+                count = array->array_size;
+                resolved = true;
+            }
+        } else {
+            count = 1;
+            resolved = true;
+        }
+    }
+    expr->int_value = resolved ? count : 0;
+    expr->type = result;
+    return result;
+}
+
+// RC-TYP-10: alignof(type|expr), a compile-time unsigned long constant. The
+// alignment follows the same source-visible layout convention as sizeof:
+// natural scalar alignment, pointers/references 8, arrays by element,
+// struct/class by their largest member (empty = 1, EBO/inheritance as laid out
+// by the checker), enum/type by their underlying type. void, function values
+// and incomplete (including forward-declared) types are rejected.
+TypePtr Checker::check_alignof(const ExprPtr& expr) {
+    TypePtr result = makeScalar(TypeKind::Long, true);
+    TypePtr type;
+    if (expr->target_type) {
+        if (contains_auto(expr->target_type)) {
+            error("E_SEMA_AUTO_SCOPE", expr->location,
+                  "auto is not allowed in alignof");
+        } else {
+            type = resolve_type(expr->target_type, true);
+            expr->target_type = type;
+        }
+    } else {
+        type = check_expr(expr->lhs);
+    }
+    std::int64_t alignment = 1;
+    if (!type) {
+        // Resolve/check already reported the failure.
+    } else if (type->kind == TypeKind::Void) {
+        error("E_SEMA_ALIGNOF_VOID", expr->location,
+              "alignof(void) is not valid");
+    } else if (type->kind == TypeKind::Function) {
+        error("E_SEMA_ALIGNOF_FUNCTION", expr->location,
+              "alignof of a function value is not valid (a function pointer aligns to 8)");
+    } else if (type->kind == TypeKind::Null || type->kind == TypeKind::Auto ||
+               type->kind == TypeKind::Named) {
+        error("E_SEMA_ALIGNOF_TYPE", expr->location,
+              "alignof operand type " + type_name(type) + " has no alignment");
+    } else {
+        // Validate completeness with the same diagnostics sizeof uses, then
+        // read the checker's source-visible alignment.
+        (void)size_of(type);
+        alignment = align_of(type);
+        if (alignment < 1) alignment = 1;
+    }
+    expr->int_value = alignment;
+    expr->type = result;
+    return result;
+}
+
 TypePtr Checker::check_incdec(const ExprPtr& expr) {
     TypePtr type = check_expr(expr->lhs);
     if (!is_lvalue(expr->lhs)) {
@@ -12374,7 +12512,8 @@ bool Checker::infer_auto(TypePtr declared, ExprPtr initializer, TypePtr& inferre
     // silently replaced by the initializer count below, so reject it first
     // (even when the initializer is missing).
     if (declared->kind == TypeKind::Array && declared->element &&
-        declared->element->kind == TypeKind::Auto && declared->array_size >= 0) {
+        declared->element->kind == TypeKind::Auto &&
+        (declared->array_size >= 0 || declared->array_bound != nullptr)) {
         error("E_SEMA_AUTO_DEDUCTION", location,
               "auto[] does not take an explicit array bound; use auto[]");
         return false;
@@ -13697,6 +13836,16 @@ bool Checker::const_int_value(const ExprPtr& expr, int64_t& value) {
             return true;
         }
         return false;
+    }
+    case ExprKind::Countof:
+    case ExprKind::Alignof: {
+        // check_countof/check_alignof store the compile-time unsigned long
+        // value in the node; a constant-expression context that reaches the
+        // node before check_expr simply checks it here first.
+        if (!expr->type) check_expr(expr);
+        if (!expr->type) return false;
+        value = expr->int_value;
+        return true;
     }
     default:
         return false;

@@ -1,2 +1,2 @@
-// Staged: countof is not implemented (including its string form).
-int main() { return countof("abc"); }
+// Staged: countof pack expansion is not implemented (the single string form is now a compile-time constant).
+int main() { return (int)countof("abc"...); }

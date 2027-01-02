@@ -1,0 +1,3 @@
+// expected: E_SEMA_ALIGNOF_FUNCTION
+int f(int x) { return x; }
+int main() { return (int)alignof(f); }

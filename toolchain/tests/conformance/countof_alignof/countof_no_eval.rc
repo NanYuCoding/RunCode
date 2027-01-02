@@ -1,0 +1,29 @@
+// RC-TYP-10: countof/alignof never evaluate their operand and never expand an
+// array operand (a runtime side effect inside the operand must not run).
+int calls = 0;
+int tick() { calls = calls + 1; return 5; }
+unsigned long g_n = countof(tick());
+unsigned long g_m = alignof(tick());
+struct S { int v; }
+class C { public { int x; C() { x = 1; } int get() { return x; } } }
+
+void check(bool ok, int code) { if (!ok) { exit(code); } }
+
+int main() {
+    int[2] a = { 1, 2 };
+    C c;
+    unsigned long n = countof(tick());
+    unsigned long m = alignof(tick());
+    unsigned long k = countof(a);
+    unsigned long q = countof(c.get());
+    check(calls == 0, 1);
+    check(g_n == 1, 8);
+    check(g_m == 4, 9);
+    check(n == 1, 2);
+    check(m == 4, 3);
+    check(k == 2, 4);
+    check(q == 1, 5);
+    check(countof(a) + countof(tick()) == 3, 6);
+    check(calls == 0, 7);
+    return 0;
+}

@@ -1,0 +1,2 @@
+// expected: E_PARSE_EXPECTED_TOKEN
+int main() { return (int)countof((int, int)); }

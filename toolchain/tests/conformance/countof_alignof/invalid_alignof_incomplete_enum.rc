@@ -1,0 +1,3 @@
+// expected: E_SEMA_INCOMPLETE_TYPE
+enum E;
+int main() { return (int)alignof(E); }

@@ -1,0 +1,2 @@
+// expected: E_SEMA_ARRAY_SIZE
+int main() { int[sizeof(int) - 5] a; return 0; }

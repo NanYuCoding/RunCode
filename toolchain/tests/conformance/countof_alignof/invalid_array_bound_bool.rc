@@ -1,0 +1,2 @@
+// expected: E_SEMA_ARRAY_SIZE
+int main() { int[countof(1) == 1] a; return 0; }
