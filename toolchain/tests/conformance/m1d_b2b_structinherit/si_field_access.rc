@@ -1,0 +1,18 @@
+struct Base { int x; char c; }
+struct Derived : Base { int z; long w; }
+int main() {
+    Derived d = { 1, 2, 3, 4 };
+    print(d.x);
+    print(d.c);
+    print(d.z);
+    print((int)d.w);
+    Base* p = (Base*)&d;
+    print(p->x);
+    print(p->c);
+    Derived dm = { .w = 9, .z = 8, .c = 7, .x = 6 };
+    print(dm.x);
+    print(dm.c);
+    print(dm.z);
+    print((int)dm.w);
+    return 0;
+}

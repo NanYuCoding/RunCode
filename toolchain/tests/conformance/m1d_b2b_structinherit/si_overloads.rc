@@ -1,0 +1,11 @@
+struct Base { int x; }
+struct Derived : Base { int y; }
+int f(Base b) { return 1; }
+int f(Derived d) { return 2; }
+int g(Base b) { return 3; }
+int main() {
+    Derived d = { 7, 8 };
+    Base b = { 9 };
+    print(f(d) * 100 + f(b) * 10 + g(d));
+    return 0;
+}

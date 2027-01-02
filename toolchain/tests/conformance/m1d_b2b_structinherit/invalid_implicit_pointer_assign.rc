@@ -1,0 +1,3 @@
+struct Base { int x; }
+struct Derived : Base { int y; }
+int main() { Derived d = { 1, 2 }; Derived* p = &d; Base* q = (Base*)&d; q = p; return q->x; }

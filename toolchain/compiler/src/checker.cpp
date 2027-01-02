@@ -295,6 +295,18 @@ bool Checker::check(bool require_main) {
         }
     }
 
+    // RC-CLS-05: register every struct declaration so a struct base clause may
+    // name a struct defined later. A complete definition wins over a forward
+    // declaration of the same name; the declaration order itself is still
+    // validated when each top-level declaration is checked.
+    for (const TopDecl& top : program_.declarations) {
+        if (top.kind != TopKind::Struct || !top.struct_decl) continue;
+        auto& slot = struct_decls_[top.struct_decl->name];
+        if (!slot || (top.struct_decl->complete && !slot->complete)) {
+            slot = top.struct_decl;
+        }
+    }
+
     for (const TopDecl& top : program_.declarations) {
         check_top(top);
     }
@@ -426,15 +438,106 @@ void Checker::check_struct(StructDeclPtr decl) {
     }
 
     if (existing != structs_.end() && existing->second->complete) {
+        // The same definition may have been completed on demand while a
+        // derived struct (or another declaration) was checked first.
+        if (existing->second.get() == decl.get()) return;
         error("E_SEMA_STRUCT_REDEFINITION", decl->location,
               "duplicate struct definition: " + name);
         return;
     }
 
+    if (structs_checking_.count(name)) {
+        error("E_SEMA_INHERITANCE_CYCLE", decl->location,
+              "struct inheritance cycle involving '" + name + "'");
+        return;
+    }
+
+    struct StructCheckGuard {
+        std::unordered_set<std::string>* checking;
+        std::string name;
+        ~StructCheckGuard() { checking->erase(name); }
+    } struct_check_guard{&structs_checking_, name};
+    structs_checking_.insert(name);
+
     structs_[name] = decl;
     decl->complete = false;
 
+    // RC-CLS-05: a struct base must resolve to another complete struct. The
+    // base is checked first so its fields are already resolved and flattened.
+    StructDeclPtr base_decl;
+    if (decl->has_base) {
+        if (decl->base_name == name) {
+            error("E_SEMA_INHERITANCE_CYCLE", decl->location,
+                  "struct '" + name + "' cannot derive from itself");
+            return;
+        }
+        if (structs_checking_.count(decl->base_name)) {
+            error("E_SEMA_INHERITANCE_CYCLE", decl->location,
+                  "struct inheritance cycle involving '" + name + "'");
+            return;
+        }
+        // The base must be a complete struct when the base clause is checked.
+        // A forward declaration seen earlier is incomplete even if a complete
+        // definition follows later. A struct whose full definition appears
+        // later without an earlier forward declaration is resolved on demand
+        // (the same out-of-order rule classes use).
+        StructDeclPtr candidate;
+        auto base_it = structs_.find(decl->base_name);
+        if (base_it != structs_.end()) {
+            if (base_it->second->complete) {
+                candidate = base_it->second;
+            } else if (!structs_checking_.count(decl->base_name)) {
+                error("E_SEMA_INHERITANCE_BASE", decl->location,
+                      "base struct '" + decl->base_name + "' is incomplete");
+                return;
+            }
+        }
+        if (!candidate) {
+            auto declaration_it = struct_decls_.find(decl->base_name);
+            if (declaration_it != struct_decls_.end() &&
+                declaration_it->second && declaration_it->second->complete) {
+                candidate = declaration_it->second;
+            }
+        }
+        if (!candidate) {
+            if (classes_.count(decl->base_name) ||
+                struct_decls_.count(decl->base_name) ||
+                enums_.count(decl->base_name) ||
+                type_decls_.count(decl->base_name)) {
+                error("E_SEMA_INHERITANCE_BASE", decl->location,
+                      "base '" + decl->base_name +
+                          "' is not a struct; a struct base must be a struct");
+            } else {
+                error("E_SEMA_INHERITANCE_BASE", decl->location,
+                      "unknown base struct '" + decl->base_name + "'");
+            }
+            return;
+        }
+        if (!candidate->complete) {
+            error("E_SEMA_INHERITANCE_BASE", decl->location,
+                  "base struct '" + decl->base_name + "' is incomplete");
+            return;
+        }
+        if (!structs_checked_.count(decl->base_name)) {
+            check_struct(candidate);
+        }
+        if (!candidate->complete ||
+            !structs_checked_.count(decl->base_name)) {
+            error("E_SEMA_INHERITANCE_BASE", decl->location,
+                  "base struct '" + decl->base_name + "' is incomplete");
+            return;
+        }
+        base_decl = candidate;
+    }
+
     std::unordered_set<std::string> field_names;
+    // RC-CLS-01: field names are unique across the whole inheritance chain;
+    // a derived field may not hide a base field.
+    if (base_decl) {
+        for (const Field& field : base_decl->fields) {
+            field_names.insert(field.name);
+        }
+    }
     for (Field& field : decl->fields) {
         if (contains_auto(field.type)) {
             error("E_SEMA_AUTO_SCOPE", field.location,
@@ -494,12 +597,43 @@ void Checker::check_struct(StructDeclPtr decl) {
         }
         if (!field_names.insert(field.name).second) {
             error("E_SEMA_FIELD_DUPLICATE", field.location,
-                  "duplicate field '" + field.name + "'");
+                  "duplicate field '" + field.name +
+                      "' in the struct inheritance chain");
         }
     }
 
-    compute_struct_layout(decl);
+    // Base fields first, derived fields after (RC-CLS-01). An empty base
+    // contributes no fields, which gives the empty-base layout for free.
+    if (base_decl) {
+        const std::size_t base_field_count = base_decl->fields.size();
+        std::vector<Field> flattened = base_decl->fields;
+        flattened.insert(flattened.end(), decl->fields.begin(),
+                         decl->fields.end());
+        decl->fields = std::move(flattened);
+
+        // The non-empty base subobject keeps its full size (base fields, the
+        // base's own inherited layout and its trailing padding), so a derived
+        // field starts at the base's complete size. An empty base contributes
+        // nothing: the EBO rule of RC-CLS-01.
+        const bool base_empty = base_decl->fields.empty();
+        int64_t offset = base_empty ? 0 : base_decl->size;
+        int64_t alignment = base_empty ? 1 : base_decl->align;
+        for (std::size_t i = base_field_count; i < decl->fields.size(); ++i) {
+            Field& field = decl->fields[i];
+            const int64_t field_size = size_of(field.type);
+            const int64_t field_align = align_of(field.type);
+            offset = align_to(offset, field_align);
+            field.offset = offset;
+            offset += field_size;
+            alignment = std::max(alignment, field_align);
+        }
+        decl->align = alignment;
+        decl->size = decl->fields.empty() ? 1 : align_to(offset, alignment);
+    } else {
+        compute_struct_layout(decl);
+    }
     decl->complete = true;
+    structs_checked_.insert(name);
 }
 
 void Checker::check_enum(EnumDeclPtr decl) {
@@ -1737,6 +1871,37 @@ bool Checker::class_derives_from(const std::string& derived,
         if (current == base) return true;
     }
     return false;
+}
+
+bool Checker::struct_derives_from(const std::string& derived,
+                                  const std::string& base) const {
+    if (derived == base) return true;
+    std::string current = derived;
+    for (int guard = 0; guard < 64; ++guard) {
+        auto it = structs_.find(current);
+        if (it == structs_.end() || !it->second) {
+            auto declaration_it = struct_decls_.find(current);
+            if (declaration_it == struct_decls_.end() ||
+                !declaration_it->second) {
+                return false;
+            }
+            it = struct_decls_.find(current);
+        }
+        if (!it->second->has_base) return false;
+        current = it->second->base_name;
+        if (current == base) return true;
+    }
+    return false;
+}
+
+bool Checker::struct_base_relationship(const TypePtr& from,
+                                       const TypePtr& to) const {
+    if (!from || !to || from->kind != TypeKind::Struct ||
+        to->kind != TypeKind::Struct) {
+        return false;
+    }
+    if (from->name == to->name) return false;
+    return struct_derives_from(from->name, to->name);
 }
 
 bool Checker::class_path(const std::string& derived, const std::string& base,
@@ -5150,7 +5315,9 @@ void Checker::check_class(ClassDeclPtr decl) {
     if (decl->has_base) {
         auto base_it = classes_.find(decl->base_name);
         if (base_it == classes_.end()) {
-            if (structs_.count(decl->base_name) || enums_.count(decl->base_name) ||
+            if (structs_.count(decl->base_name) ||
+                struct_decls_.count(decl->base_name) ||
+                enums_.count(decl->base_name) ||
                 type_decls_.count(decl->base_name)) {
                 error("E_SEMA_INHERITANCE_BASE", decl->location,
                       "struct/enum/type inheritance is not supported; base '" +
@@ -7860,9 +8027,12 @@ void Checker::check_initializer(TypePtr type, ExprPtr init) {
         }
     }
     if (type->kind == TypeKind::Struct) {
-        if (!same_type(type, actual) && !null_zero) {
+        // RC-CLS-05: a derived struct value slices to its struct base.
+        const bool struct_slice = struct_base_relationship(actual, type);
+        if (!same_type(type, actual) && !struct_slice && !null_zero) {
             error("E_SEMA_STRUCT_INIT_TYPE", init->location,
-                  "struct initializer must have the same type");
+                  "struct initializer must have the same type or a struct "
+                  "derived from it");
         }
         if (type_contains_class_field(type)) {
             if (null_zero) {
@@ -7870,7 +8040,7 @@ void Checker::check_initializer(TypePtr type, ExprPtr init) {
                 // still default-constructs every class subobject.
                 check_default_construction(type, init->location,
                                            "struct '" + type->name + "'");
-            } else if (same_type(type, actual)) {
+            } else if (same_type(type, actual) || struct_slice) {
                 const bool lvalue = is_lvalue(init);
                 const bool source_const =
                     lvalue ? is_const_lvalue(init)
@@ -8274,6 +8444,13 @@ int Checker::standard_conversion_rank(const ExprPtr& expr, TypePtr param) const 
             expr->type->element->name != param->element->name) {
             return 1;
         }
+        // RC-CLS-05 struct value slicing is the Slicing rank, below exact
+        // (identity) and widening but above user-defined conversions.
+        if (expr->type && expr->type->kind == TypeKind::Struct &&
+            param->kind == TypeKind::Struct &&
+            struct_base_relationship(expr->type, param)) {
+            return 1;
+        }
         return 2;
     }
     return 0;
@@ -8548,7 +8725,8 @@ void Checker::check_single_call_argument(const ExprPtr& arg, TypePtr param,
     // move constructor selection.
     if (param->kind == TypeKind::Struct && argument_type &&
         argument_type->kind == TypeKind::Struct &&
-        argument_type->name == param->name &&
+        (argument_type->name == param->name ||
+         struct_base_relationship(argument_type, param)) &&
         type_contains_class_field(param)) {
         const bool lvalue = is_lvalue(arg);
         const bool source_const =
@@ -12056,7 +12234,10 @@ bool Checker::can_standard_implicit(const ExprPtr& expr, TypePtr to) const {
     }
 
     if (is_struct(to)) {
-        return is_struct(from) && same_type(from, to);
+        // RC-CLS-05: a derived struct slices to a struct base by value. The
+        // base subobject is the base-first field prefix.
+        return is_struct(from) &&
+               (same_type(from, to) || struct_base_relationship(from, to));
     }
 
     return false;
@@ -12190,9 +12371,13 @@ int Checker::standard_result_rank(const TypePtr& from,
                    ? 2
                    : 0;
     }
-    // Struct targets accept the same type only (handled above). Class targets
-    // accept the same type only by value; derived-to-base slicing by value is
-    // not an RC implicit conversion.
+    // RC-CLS-05: a derived struct value slices to its struct base (Slicing
+    // rank 1). Class targets accept the same type only by value; derived-to-
+    // base class slicing by value is not an RC implicit conversion.
+    if (value->kind == TypeKind::Struct && to->kind == TypeKind::Struct &&
+        struct_base_relationship(value, to)) {
+        return 1;
+    }
     return 0;
 }
 

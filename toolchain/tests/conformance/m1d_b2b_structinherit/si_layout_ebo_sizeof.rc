@@ -1,0 +1,20 @@
+struct E { }
+struct Base { int x; char c; }
+struct Derived : Base { char d; }
+struct EmptyDerived : E { int y; }
+struct Nested : Derived { short s; }
+int main() {
+    print((int)sizeof(E));
+    print((int)sizeof(EmptyDerived));
+    print((int)sizeof(Base));
+    print((int)sizeof(Derived));
+    print((int)sizeof(Nested));
+    print((int)sizeof(Derived[3]));
+    Derived[2] strides;
+    char* stride = (char*)&strides[0];
+    print((int)((char*)&strides[1] - stride));
+    EmptyDerived[2] empty_strides;
+    char* empty_stride = (char*)&empty_strides[0];
+    print((int)((char*)&empty_strides[1] - empty_stride));
+    return 0;
+}

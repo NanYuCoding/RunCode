@@ -1,0 +1,3 @@
+struct Base { int x; int y; }
+struct Derived : Base { int z; }
+int main() { Derived d = { 1, , 3 }; return d.x; }

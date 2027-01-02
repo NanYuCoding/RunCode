@@ -1,0 +1,3 @@
+struct A : B { int a; }
+struct B : A { int b; }
+int main() { return 0; }

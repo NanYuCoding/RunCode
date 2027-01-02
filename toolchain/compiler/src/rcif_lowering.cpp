@@ -711,6 +711,11 @@ private:
     // where needed so the flattened D17 offsets/size match the checker layout
     // (empty bases and base trailing padding).
     bool build_class_layouts();
+    // RC-CLS-01/RC-CLS-05: the D17 flattened field layout for every struct.
+    // Derived fields keep the checker's base-first offsets; a non-empty base
+    // contributes its full size (padding fields preserve the base's trailing
+    // padding), while an empty base contributes nothing (EBO).
+    bool build_struct_layouts();
     bool collect_functions();
     bool collect_globals();
     // Host function values: scan the checked Program for checker-resolved
@@ -801,6 +806,11 @@ private:
     bool prepare_named_type_strings();
     bool intern_all_named_types();
     const StructDecl* direct_struct_decl(const TypePtr& type) const;
+    // Struct declaration behind a struct or nominal-over-struct type.
+    const StructDecl* struct_decl_for_type(const TypePtr& type) const;
+    // Checker source-field index -> D17 layout item index for a struct.
+    std::uint64_t struct_source_to_layout_index(
+        const TypePtr& type, std::uint64_t source_index) const;
     const ClassDecl* direct_class_decl(const TypePtr& type) const;
     const ClassDecl* class_decl_by_name(const std::string& name) const;
     // Field vector of a struct, a class or a nominal over either. M1B uses
@@ -815,6 +825,8 @@ private:
                            bool* is_reference_field = nullptr) const;
     bool class_derives_from(const std::string& derived,
                             const std::string& base) const;
+    bool struct_derives_from(const std::string& derived,
+                             const std::string& base) const;
 
     // ---- M1D-B2b class-typed struct fields / implicit struct lifetime ----
     // True when the type stores a class object by value at any nesting depth.
@@ -1504,6 +1516,11 @@ private:
     std::unordered_map<std::string, NamedTypeEntry> named_types_;
     // Flattened D17 field layout per class (see build_class_layouts).
     std::unordered_map<std::string, std::vector<Field>> class_layouts_;
+    // RC-CLS-05 struct D17 layouts and the source-field-index to layout-item
+    // map (synthetic padding items shift the D17 field indices).
+    std::unordered_map<std::string, std::vector<Field>> struct_layouts_;
+    std::unordered_map<std::string, std::vector<std::int64_t>>
+        struct_source_to_layout_;
     // M1D-B1 virtual layout: classes whose hierarchy contains a virtual
     // surface carry the hidden vptr field at offset 0; class_ids_ maps
     // those classes to the nonzero ids carried by their typeinfo descriptors.
@@ -1603,6 +1620,8 @@ bool Lowerer::collect_named_types() {
     named_order_.clear();
     named_types_.clear();
     class_layouts_.clear();
+    struct_layouts_.clear();
+    struct_source_to_layout_.clear();
     enum_constant_values_.clear();
 
     std::unordered_set<std::string> ordered;
@@ -1672,7 +1691,8 @@ bool Lowerer::collect_named_types() {
         }
     }
     if (!assign_virtual_layout_classes()) return false;
-    return build_class_layouts();
+    if (!build_class_layouts()) return false;
+    return build_struct_layouts();
 }
 
 bool Lowerer::class_has_virtual_surface(const ClassDecl& cls) const {
@@ -1857,6 +1877,71 @@ bool Lowerer::build_class_layouts() {
             cursor = target_offset + field_size;
         }
         class_layouts_.emplace(name, std::move(layout));
+    }
+    return true;
+}
+
+bool Lowerer::build_struct_layouts() {
+    struct_layouts_.clear();
+    struct_source_to_layout_.clear();
+    for (const std::string& name : named_order_) {
+        const NamedTypeEntry& entry = named_types_.at(name);
+        if (entry.kind != NamedTypeEntry::Kind::Struct ||
+            !entry.struct_decl || !entry.complete) {
+            continue;
+        }
+        const StructDecl& decl = *entry.struct_decl;
+        std::vector<Field> layout;
+        std::vector<std::int64_t> source_to_layout(decl.fields.size(), -1);
+        std::vector<std::string> size_stack;
+        std::int64_t cursor = 0;
+        std::size_t pad_index = 0;
+        for (std::size_t i = 0; i < decl.fields.size(); ++i) {
+            const Field& field = decl.fields[i];
+            std::int64_t field_size = 0;
+            std::int64_t field_align = 1;
+            if (field.type && (field.type->kind == TypeKind::Reference ||
+                               field.type->kind == TypeKind::Function)) {
+                field_size = 8;
+                field_align = 8;
+            } else if (!compute_sizeof_type_impl(field.type, field.location,
+                                                 field_size, field_align,
+                                                 size_stack)) {
+                return false;
+            }
+            const std::int64_t aligned =
+                field_align <= 1
+                    ? cursor
+                    : ((cursor % field_align) == 0
+                           ? cursor
+                           : cursor + (field_align - (cursor % field_align)));
+            std::int64_t target_offset = field.offset;
+            if (target_offset < aligned) {
+                // A class-typed field whose D17 record is physically larger
+                // than its checker-visible size (materialized vptr) has
+                // already advanced the physical cursor past the checker
+                // offset. Keep the natural physical position, exactly like a
+                // base-less struct record.
+                target_offset = aligned;
+            }
+            const std::int64_t gap = target_offset - aligned;
+            if (gap > 0) {
+                Field pad;
+                pad.name = "$layout_pad$" + std::to_string(pad_index++);
+                pad.type = makeArray(makeScalar(TypeKind::Char), gap);
+                pad.owner_class = decl.name;
+                pad.location = field.location;
+                layout.push_back(pad);
+                cursor = target_offset;
+            } else {
+                cursor = aligned;
+            }
+            source_to_layout[i] = static_cast<std::int64_t>(layout.size());
+            layout.push_back(field);
+            cursor += field_size;
+        }
+        struct_layouts_.emplace(name, std::move(layout));
+        struct_source_to_layout_.emplace(name, std::move(source_to_layout));
     }
     return true;
 }
@@ -2323,7 +2408,11 @@ bool Lowerer::prepare_named_type_strings() {
         const NamedTypeEntry& entry = named_types_.at(name);
         string_id(entry.name);
         if (entry.kind == NamedTypeEntry::Kind::Struct && entry.struct_decl) {
-            for (const Field& field : entry.struct_decl->fields) {
+            auto layout = struct_layouts_.find(entry.name);
+            const std::vector<Field>& fields =
+                layout != struct_layouts_.end() ? layout->second
+                                                : entry.struct_decl->fields;
+            for (const Field& field : fields) {
                 string_id(field.name);
             }
         } else if (entry.kind == NamedTypeEntry::Kind::Class &&
@@ -2467,7 +2556,12 @@ std::uint64_t Lowerer::intern_named_type(const std::string& name, bool is_const)
             }
         } else if (!is_class && entry.struct_decl) {
             const TypePtr owner_type = makeStructType(entry.name);
-            for (const Field& field : entry.struct_decl->fields) {
+            auto layout = struct_layouts_.find(entry.name);
+            const std::vector<Field>& struct_fields =
+                layout != struct_layouts_.end()
+                    ? layout->second
+                    : entry.struct_decl->fields;
+            for (const Field& field : struct_fields) {
                 rcif::TypeItem item;
                 item.role = rcif::TypeItemRole::Field;
                 item.name_ref = string_id(field.name);
@@ -2674,6 +2768,24 @@ const StructDecl* Lowerer::direct_struct_decl(const TypePtr& type) const {
     return found->second.struct_decl.get();
 }
 
+const StructDecl* Lowerer::struct_decl_for_type(const TypePtr& type) const {
+    TypePtr underlying = nominal_underlying_type(type);
+    return direct_struct_decl(underlying);
+}
+
+std::uint64_t Lowerer::struct_source_to_layout_index(
+    const TypePtr& type, std::uint64_t source_index) const {
+    const StructDecl* decl = struct_decl_for_type(type);
+    if (!decl) return source_index;
+    auto found = struct_source_to_layout_.find(decl->name);
+    if (found == struct_source_to_layout_.end() ||
+        source_index >= found->second.size() ||
+        found->second[source_index] < 0) {
+        return source_index;
+    }
+    return static_cast<std::uint64_t>(found->second[source_index]);
+}
+
 const ClassDecl* Lowerer::direct_class_decl(const TypePtr& type) const {
     if (!type || type->kind != TypeKind::Class) return nullptr;
     auto found = named_types_.find(type->name);
@@ -2709,7 +2821,10 @@ const std::vector<Field>* Lowerer::fields_for_type(const TypePtr& type) const {
     if (!current) return nullptr;
     if (current->kind == TypeKind::Struct) {
         const StructDecl* decl = direct_struct_decl(current);
-        return decl ? &decl->fields : nullptr;
+        if (!decl) return nullptr;
+        auto layout = struct_layouts_.find(decl->name);
+        if (layout != struct_layouts_.end()) return &layout->second;
+        return &decl->fields;
     }
     if (current->kind == TypeKind::Class) {
         const ClassDecl* decl = direct_class_decl(current);
@@ -2780,6 +2895,19 @@ bool Lowerer::class_derives_from(const std::string& derived,
     std::string current = derived;
     for (int guard = 0; guard < 64; ++guard) {
         const ClassDecl* decl = class_decl_by_name(current);
+        if (!decl || !decl->has_base) return false;
+        current = decl->base_name;
+        if (current == base) return true;
+    }
+    return false;
+}
+
+bool Lowerer::struct_derives_from(const std::string& derived,
+                                  const std::string& base) const {
+    if (derived == base) return true;
+    std::string current = derived;
+    for (int guard = 0; guard < 64; ++guard) {
+        const StructDecl* decl = struct_decl_by_name(current);
         if (!decl || !decl->has_base) return false;
         current = decl->base_name;
         if (current == base) return true;
@@ -3078,26 +3206,40 @@ bool Lowerer::emit_struct_initializer_list(const AddressRoot& root,
     // A nominal struct follows its base struct for field-by-field layout and
     // initialization (used for arrays of nominal composites / struct fields).
     const std::vector<Field>* fields = fields_for_type(type);
-    if (!fields || !init || init->kind != ExprKind::InitList) {
+    const StructDecl* struct_decl = struct_decl_for_type(type);
+    const std::vector<Field>* source_fields =
+        struct_decl ? &struct_decl->fields : fields;
+    if (!fields || !source_fields || !init ||
+        init->kind != ExprKind::InitList) {
         return fail(init ? init->location : SourceLocation{},
                     "struct initializer list has no complete struct type");
     }
-    if (init->args.size() > fields->size()) {
+    if (init->args.size() > source_fields->size()) {
         return fail(init->location,
                     "initializer list has more fields than struct '" + type->name + "'");
     }
+    // Checker designator targets are source-field indices. The D17 layout may
+    // contain synthetic padding items, so map every target to the layout item.
     std::vector<bool> supplied(fields->size(), false);
     std::vector<std::size_t> arg_targets(init->args.size(), 0);
     for (std::size_t i = 0; i < init->args.size(); ++i) {
         const int64_t target = initializer_target_index(init, i);
         if (target < 0 ||
-            target >= static_cast<int64_t>(fields->size())) {
+            target >= static_cast<int64_t>(source_fields->size())) {
             return fail(init->args[i] ? init->args[i]->location
                                       : init->location,
                         "initializer target is out of range for struct '" +
                             type->name + "'");
         }
-        arg_targets[i] = static_cast<std::size_t>(target);
+        const std::uint64_t layout_index = struct_source_to_layout_index(
+            type, static_cast<std::uint64_t>(target));
+        if (layout_index >= fields->size()) {
+            return fail(init->args[i] ? init->args[i]->location
+                                      : init->location,
+                        "initializer target has no layout item for struct '" +
+                            type->name + "'");
+        }
+        arg_targets[i] = static_cast<std::size_t>(layout_index);
         supplied[arg_targets[i]] = true;
     }
     // Supplied field expressions are evaluated in source order (designated
@@ -5330,6 +5472,18 @@ bool Lowerer::compute_sizeof_type_impl(const TypePtr& type,
                             describe_type(type) +
                             " is not supported by the M0 RCIF lowering pass");
         }
+        const StructDecl* decl = found->second.struct_decl.get();
+        if (decl->size > 0) {
+            // The checker owns the source layout, including the base size and
+            // the empty-base EBO rule for struct inheritance. The D17 record
+            // for the same type carries synthetic padding items whose size is
+            // chosen to match this value (build_struct_layouts).
+            size = decl->size;
+            align = decl->align > 0 ? decl->align : 1;
+            return true;
+        }
+        // Synthetic lowerer-owned struct types (for example `$typeinfo`) have
+        // no checker layout; lay those out from their field list.
         const std::string key = "S:" + type->name;
         if (std::find(stack.begin(), stack.end(), key) != stack.end()) {
             return fail(location,
@@ -5338,7 +5492,6 @@ bool Lowerer::compute_sizeof_type_impl(const TypePtr& type,
                             "supported by the M0 RCIF lowering pass");
         }
         stack.push_back(key);
-        const StructDecl* decl = found->second.struct_decl.get();
         if (decl->fields.empty()) {
             // M0 empty-record layout: size 1, alignment 1.
             size = 1;
@@ -7659,14 +7812,21 @@ bool Lowerer::compute_d17_type_size_impl(const TypePtr& type,
                             describe_type(type));
         }
         const StructDecl* decl = found->second.struct_decl.get();
-        if (decl->fields.empty()) {
+        (void)decl;
+        const std::vector<Field>* layout = fields_for_type(type);
+        if (!layout) {
+            return fail(location,
+                        "typeinfo size of struct type " +
+                            describe_type(type) + " has no field layout");
+        }
+        if (layout->empty()) {
             size = 1;
             align = 1;
             return true;
         }
         std::int64_t offset = 0;
         std::int64_t max_align = 1;
-        for (const Field& field : decl->fields) {
+        for (const Field& field : *layout) {
             const TypePtr storage = field_storage_type(type, field.type);
             std::int64_t field_size = 0;
             std::int64_t field_align = 1;
@@ -10511,10 +10671,49 @@ bool Lowerer::emit_struct_source_address(
                     "struct source has no struct object type in the lowering "
                     "pass");
     }
-    const TypePtr storage_type = makeStructType(struct_type->name);
+    // RC-CLS-05: the source may be a struct derived from the requested target.
+    // The base subobject is the base-first field prefix at offset 0, so a
+    // pointer to the derived record can be CAST to a base-record pointer and
+    // the ordinary base field walk then copies exactly the base fields.
+    TypePtr source_type = source->type;
+    int reference_guard = 0;
+    while (source_type && source_type->kind == TypeKind::Reference &&
+           ++reference_guard <= 64) {
+        source_type = source_type->element;
+    }
+    if (!source_type || source_type->kind != TypeKind::Struct) {
+        return fail(location,
+                    "struct source expression has no struct object type in the "
+                    "lowering pass");
+    }
+    const bool sliced = source_type->name != struct_type->name;
+    if (sliced &&
+        !struct_derives_from(source_type->name, struct_type->name)) {
+        return fail(location,
+                    "struct source type '" + source_type->name +
+                        "' is not derived from '" + struct_type->name + "'");
+    }
+    const TypePtr storage_type = makeStructType(source_type->name);
+    const TypePtr target_storage_type = makeStructType(struct_type->name);
     const TypePtr object_pointer = makePointer(storage_type);
+    const TypePtr target_pointer = makePointer(target_storage_type);
     const std::uint64_t object_pointer_id = value_type_id(object_pointer);
+    const std::uint64_t target_pointer_id = value_type_id(target_pointer);
     if (failed_) return false;
+    // The source object address is on the stack. When the source is a derived
+    // struct, CAST the source pointer to the base pointer so the caller's
+    // base-field walk reads the base subobject at offset 0.
+    auto finish_pointer = [&]() -> bool {
+        if (!same_value_type(object_pointer, target_pointer)) {
+            emit(rcif::Opcode::Cast, target_pointer_id);
+            if (failed_) return false;
+        }
+        const std::uint64_t slot = local_count_;
+        ++local_count_;
+        if (!emit_temp_store(slot, target_pointer)) return false;
+        *source_pointer_slot = slot;
+        return true;
+    };
     if (is_lvalue_expression(source)) {
         if (!emit_reference_address(source, storage_type,
                                     source->location)) {
@@ -10523,27 +10722,18 @@ bool Lowerer::emit_struct_source_address(
         // A const struct lvalue addresses a const struct record; normalize to
         // the non-const record (constructors/destructors and the recursive
         // field copy write through the non-const pointer).
-        TypePtr source_type = source->type;
-        int guard = 0;
-        while (source_type && source_type->kind == TypeKind::Reference &&
-               ++guard <= 64) {
-            source_type = source_type->element;
-        }
-        if (source_type && source_type->is_const) {
+        if (source_type->is_const) {
             emit(rcif::Opcode::Cast, object_pointer_id);
             if (failed_) return false;
         }
-        const std::uint64_t slot = local_count_;
-        ++local_count_;
-        if (!emit_temp_store(slot, object_pointer)) return false;
-        *source_pointer_slot = slot;
-        return true;
+        return finish_pointer();
     }
     if (source->kind == ExprKind::Call && source->type &&
-        source->type->kind == TypeKind::Struct) {
-        // A struct-by-value call result is materialized by the normal
-        // lower_value_as path into the caller temporary whose destructor is
-        // registered in this scope; that temporary is the source object.
+        source->type->kind == TypeKind::Struct &&
+        type_contains_class_value(storage_type)) {
+        // A class-containing struct-by-value call result is materialized by the
+        // normal lower_value_as path into the caller temporary whose destructor
+        // is registered in this scope; that temporary is the source object.
         if (!lower_value_as(source, storage_type, source->location)) {
             return false;
         }
@@ -10554,13 +10744,9 @@ bool Lowerer::emit_struct_source_address(
                         "struct call result has no materialized caller "
                         "temporary");
         }
-        const std::uint64_t pointer_slot = local_count_;
-        ++local_count_;
         emit(rcif::Opcode::AddrLocal, object_pointer_id,
              {rcif::Operand::immediate(found->second)});
-        if (!emit_temp_store(pointer_slot, object_pointer)) return false;
-        *source_pointer_slot = pointer_slot;
-        return true;
+        return finish_pointer();
     }
     // Other struct rvalue forms (a ternary result, a cast, ...) are evaluated
     // into an unregistered carrier temporary.
@@ -10568,13 +10754,9 @@ bool Lowerer::emit_struct_source_address(
     ++local_count_;
     if (!lower_value_as(source, storage_type, source->location)) return false;
     if (!emit_temp_store(slot, storage_type)) return false;
-    const std::uint64_t pointer_slot = local_count_;
-    ++local_count_;
     emit(rcif::Opcode::AddrLocal, object_pointer_id,
          {rcif::Operand::immediate(slot)});
-    if (!emit_temp_store(pointer_slot, object_pointer)) return false;
-    *source_pointer_slot = pointer_slot;
-    return true;
+    return finish_pointer();
 }
 
 bool Lowerer::emit_struct_copy_construct_at_pointer(
@@ -12430,7 +12612,11 @@ bool Lowerer::emit_reference_address(const ExprPtr& expression,
         while (source && source->kind == TypeKind::Reference) {
             source = source->element;
         }
-        if (!source || source->is_const == target->is_const) return true;
+        if (!source ||
+            (source->name == target->name &&
+             source->is_const == target->is_const)) {
+            return true;
+        }
     } else if (target->kind != TypeKind::Class) {
         return true;
     }
@@ -13975,6 +14161,30 @@ bool Lowerer::lower_value_as(const ExprPtr& expression, const TypePtr& target,
     if (expression->type && expression->type->kind == TypeKind::Array &&
         target && target->kind == TypeKind::Pointer) {
         return emit_array_decay(expression, target, expression->location);
+    }
+    // RC-CLS-05 value slicing: a derived struct value converts to its base by
+    // constructing the base subobject (base-first field prefix) at an address.
+    // A base that stores class objects by value reaches this only through the
+    // dedicated address-copy paths; the generic carrier covers the plain
+    // aggregate forms (no class lifetime to register on the carrier).
+    if (expression->type && expression->type->kind == TypeKind::Struct &&
+        target && target->kind == TypeKind::Struct &&
+        expression->type->name != target->name &&
+        struct_derives_from(expression->type->name, target->name) &&
+        !type_contains_class_value(target)) {
+        const TypePtr target_storage = makeStructType(target->name);
+        const std::uint64_t slot = local_count_;
+        ++local_count_;
+        bool source_const = false;
+        bool source_rvalue = false;
+        classify_struct_source(expression, &source_const, &source_rvalue);
+        if (!emit_struct_copy_construct_into_slot(
+                slot, target_storage, expression, source_const, source_rvalue,
+                expression->location)) {
+            return false;
+        }
+        if (!emit_temp_load(slot, target_storage)) return false;
+        return convert_to(target_storage, target, expression->location);
     }
     if (!lower_expression(expression)) return false;
     return convert_to(expression->type, target, expression->location);

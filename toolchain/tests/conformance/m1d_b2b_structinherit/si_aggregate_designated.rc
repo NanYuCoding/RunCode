@@ -1,0 +1,15 @@
+struct Base { int x; int y; }
+struct Derived : Base { int z; int w; }
+struct Empty { }
+struct WithEmpty : Empty { int n; }
+int main() {
+    Derived a = { 1, 2, 3 };
+    print(a.x + a.y + a.z + a.w);
+    Derived b = { .z = 30, .x = 10 };
+    print(b.x + b.y + b.z + b.w);
+    Derived c = { };
+    print(c.x + c.z);
+    WithEmpty e = { 5 };
+    print(e.n);
+    return 0;
+}

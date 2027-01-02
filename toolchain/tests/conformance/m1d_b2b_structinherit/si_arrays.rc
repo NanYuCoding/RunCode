@@ -1,0 +1,12 @@
+struct Base { int x; int y; }
+struct Derived : Base { int z; }
+int main() {
+    Derived[3] arr = { { 1, 2, 3 }, { 4, 5, 6 }, { 7, 8, 9 } };
+    print(arr[0].x + arr[1].y + arr[2].z);
+    Base[3] out = { arr[0], arr[1], arr[2] };
+    print(out[0].x + out[1].y + out[2].x);
+    Derived d = { 10, 20, 30 };
+    Base[2] half = { d };
+    print(half[0].x + half[1].x);
+    return 0;
+}

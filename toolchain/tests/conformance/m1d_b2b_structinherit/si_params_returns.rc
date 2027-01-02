@@ -1,0 +1,22 @@
+struct Base { int x; int y; }
+struct Derived : Base { int z; }
+Base take(Derived d) {
+    d.x = d.x + 10;
+    return d;
+}
+Derived make() {
+    Derived d = { 1, 2, 3 };
+    return d;
+}
+int main() {
+    Derived d = { 4, 5, 6 };
+    Base b = take(d);
+    print(b.x + b.y);
+    Derived m = make();
+    Base c = m;
+    print(c.x + c.y + m.z);
+    Base direct = make();
+    Base[2] arr = { make(), m };
+    print(direct.x + direct.y + arr[0].y + arr[1].x);
+    return 0;
+}

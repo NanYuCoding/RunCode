@@ -605,7 +605,15 @@ struct Field {
 
 struct StructDecl {
     std::string name;
+    // Fields declared by this struct only (parser). Once the checker has
+    // resolved a base, `fields` is flattened base-first: the base struct's
+    // fields precede the fields declared here, which is the layout and
+    // aggregate-initializer order for the whole chain.
     std::vector<Field> fields;
+    // Struct inheritance (RC-CLS-05): a struct has at most one base and the
+    // base is always another struct; inheritance is implicitly public.
+    bool has_base = false;
+    std::string base_name;  // qualified base struct name
     bool complete = false;
     int64_t size = 0;
     int64_t align = 1;

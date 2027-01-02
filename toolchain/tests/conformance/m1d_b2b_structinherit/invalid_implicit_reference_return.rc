@@ -1,0 +1,4 @@
+struct Base { int x; }
+struct Derived : Base { int y; }
+Base& pick(Derived& d) { return d; }
+int main() { Derived d = { 1, 2 }; return pick(d).x; }

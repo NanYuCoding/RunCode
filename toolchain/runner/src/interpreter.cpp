@@ -654,6 +654,8 @@ struct Interpreter::Impl {
     }
 
     Value convert(Value value, TypePtr to);
+    bool struct_derives_from(const std::string& derived,
+                             const std::string& base) const;
     // RC-TYP-02: in-place array-to-pointer decay for an operand value. Kept
     // out of eval_binary's frame so the recursive interpreter's stack use
     // stays unchanged for non-array programs.
@@ -886,7 +888,25 @@ int64_t Interpreter::Impl::physical_size_of(TypePtr type) const {
         if (decl.fields.empty()) return 1;
         int64_t offset = 0;
         int64_t max_align = 1;
-        for (const Field& field : decl.fields) {
+        std::size_t first_own_field = 0;
+        // RC-CLS-01/RC-CLS-05: a non-empty base subobject keeps its physical
+        // size; an empty base contributes nothing (EBO). The flattened field
+        // list is base fields first, so the derived fields start after the
+        // base field count.
+        if (decl.has_base) {
+            auto base_it = structs_.find(decl.base_name);
+            if (base_it != structs_.end() && base_it->second) {
+                const StructDecl& base = *base_it->second;
+                if (!base.fields.empty()) {
+                    const TypePtr base_type = makeStructType(base.name);
+                    offset = physical_size_of(base_type);
+                    max_align = physical_align_of(base_type);
+                }
+                first_own_field = base.fields.size();
+            }
+        }
+        for (std::size_t i = first_own_field; i < decl.fields.size(); ++i) {
+            const Field& field = decl.fields[i];
             const int64_t alignment = physical_align_of(field.type);
             offset = align_to_value(offset, alignment);
             offset += physical_size_of(field.type);
@@ -997,8 +1017,21 @@ int64_t Interpreter::Impl::physical_align_of(TypePtr type) const {
     case TypeKind::Struct: {
         auto it = structs_.find(type->name);
         if (it == structs_.end() || !it->second) return 1;
+        const StructDecl& decl = *it->second;
         int64_t alignment = 1;
-        for (const Field& field : it->second->fields) {
+        std::size_t first_own_field = 0;
+        if (decl.has_base) {
+            auto base_it = structs_.find(decl.base_name);
+            if (base_it != structs_.end() && base_it->second) {
+                const StructDecl& base = *base_it->second;
+                if (!base.fields.empty()) {
+                    alignment = physical_align_of(makeStructType(base.name));
+                }
+                first_own_field = base.fields.size();
+            }
+        }
+        for (std::size_t i = first_own_field; i < decl.fields.size(); ++i) {
+            const Field& field = decl.fields[i];
             const int64_t field_alignment = physical_align_of(field.type);
             if (field_alignment > alignment) alignment = field_alignment;
         }
@@ -1370,6 +1403,20 @@ Value Interpreter::Impl::clone(const Value& value) {
     return result;
 }
 
+bool Interpreter::Impl::struct_derives_from(const std::string& derived,
+                                            const std::string& base) const {
+    if (derived == base) return true;
+    std::string current = derived;
+    for (int guard = 0; guard < 64; ++guard) {
+        auto it = structs_.find(current);
+        if (it == structs_.end() || !it->second) return false;
+        if (!it->second->has_base) return false;
+        current = it->second->base_name;
+        if (current == base) return true;
+    }
+    return false;
+}
+
 Value Interpreter::Impl::convert(Value value, TypePtr to) {
     if (!to) return value;
 
@@ -1525,6 +1572,18 @@ Value Interpreter::Impl::convert(Value value, TypePtr to) {
 
     if (to->kind == TypeKind::Struct) {
         if (!same_type(value.type, to)) {
+            // RC-CLS-05 value slicing: a derived struct erases to its struct
+            // base. The base subobject is the base-first field prefix; copy
+            // only the target's fields so the derived tail is dropped.
+            if (value.type && value.type->kind == TypeKind::Struct &&
+                struct_derives_from(value.type->name, to->name)) {
+                auto cell = make_cell(default_value(to));
+                const bool source_const =
+                    value.type && value.type->is_const;
+                copy_struct_value(value, cell->value, to, true, source_const,
+                                  false, false);
+                return cell->value;
+            }
             fail("E_RUNTIME_CONVERT", "cannot convert between different struct types");
         }
         return clone(value);

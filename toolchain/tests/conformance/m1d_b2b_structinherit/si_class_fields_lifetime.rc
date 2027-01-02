@@ -1,0 +1,17 @@
+class C {
+    public {
+        int v;
+        C() : v(1) { print(1); }
+        C(const C& o) : v(o.v + 10) { print(2); }
+        ~C() { print(3); }
+    }
+}
+struct Base { C c; int x; }
+struct Derived : Base { C[2] cs; }
+int main() {
+    Derived d;
+    d.x = 4;
+    Base b = d;
+    print(b.x + b.c.v + d.c.v);
+    return 0;
+}

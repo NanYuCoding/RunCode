@@ -202,6 +202,10 @@ private:
     // M1C hierarchy and access helpers.
     bool class_derives_from(const std::string& derived,
                             const std::string& base) const;
+    // RC-CLS-05 struct inheritance: value slicing follows the base chain.
+    bool struct_derives_from(const std::string& derived,
+                             const std::string& base) const;
+    bool struct_base_relationship(const TypePtr& from, const TypePtr& to) const;
     bool class_path(const std::string& derived, const std::string& base,
                     std::vector<const ClassInfo*>* path) const;
     bool member_access_allowed(Access access, const std::string& owner,
@@ -701,6 +705,15 @@ private:
     bool require_main_ = false;
 
     std::unordered_map<std::string, StructDeclPtr> structs_;
+    // Every declared struct (complete definition preferred), so a struct base
+    // whose full definition appears later (without an earlier forward
+    // declaration) can be resolved on demand, as classes already are.
+    std::unordered_map<std::string, StructDeclPtr> struct_decls_;
+    // Struct definitions currently being checked, for inheritance-cycle and
+    // incomplete-base diagnostics.
+    std::unordered_set<std::string> structs_checking_;
+    // Struct definitions whose fields/layout are resolved.
+    std::unordered_set<std::string> structs_checked_;
     std::unordered_map<std::string, ClassInfo> classes_;
     std::unordered_map<std::string, EnumInfo> enums_;
     std::unordered_map<std::string, TypeDeclPtr> type_decls_;
