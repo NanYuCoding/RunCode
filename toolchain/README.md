@@ -107,6 +107,7 @@ M0 范围、命令和限制见 MVP.md
   M1D-B2b class-array struct fields 测试（503 checks；element-wise ctor/dtor/copy/move/assign、aggregate list）
   M1D-B3 designated initializers 测试（552 checks；`.field =`、`[index] =`、mixing/duplicate/range diagnostics）
   M1D-B4 operator overloading phase 1 测试（684 checks；binary/unary/compound/++/--、member/free、virtual、== auto !=）
+  M1D-B2b full vtable/typeinfo 测试（744 checks；vptr/vtable、typeinfo descriptor、virtual dispatch/destructor）
   M1D-B4 operator overloading phase 2a 测试（694 checks；operator[]/()/->、member-only、virtual、defaults/arrow chain）
   M1D-B4 operator overloading phase 2b 测试（1701 checks；conversion operators、explicit、constructor conversions）
   M1D-B5 array-to-pointer decay 测试（556 checks；array params、class-array pointer decay、non-decay exceptions）
@@ -124,7 +125,7 @@ M0 范围、命令和限制见 MVP.md
   Builder 测试（420 项断言；COFF object、link/build、原生 exe、退出码、临时文件清理）
 
 尚未实现：
-  M1D-B2b 完整 vtable/typeinfo
+  用户态 RTTI（typeof/typecast/typeinfo 库/typeid）
   真实 RELOCS/跨模块代码改写、RCS1 debug/异常表
   固定数组越界按 language spec 属 UB；AOT 对静态数组类型做范围诊断，
   VM/JIT 只做 enclosing-cell 范围诊断，raw T* 无 extent 信息
