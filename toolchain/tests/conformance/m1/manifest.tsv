@@ -44,7 +44,7 @@ RC-TYP-08	invalid_const_field_write.rc	compile-error	E_SEMA_ASSIGN_CONST
 RC-TYP-08	invalid_const_method_write.rc	compile-error	E_SEMA_ASSIGN_CONST
 RC-CLS-04	invalid_this_outside.rc	compile-error	E_SEMA_THIS_OUTSIDE
 M1A-SCOPE	invalid_method_default.rc	compile-error	E_SEMA_METHOD_DEFAULT
-M1A-SCOPE	invalid_method_decl_only.rc	compile-error	E_PARSE_UNSUPPORTED_OUT_OF_LINE
+M1A-SCOPE	invalid_out_of_line_before_complete.rc	compile-error	E_SEMA_INCOMPLETE_TYPE
 RC-CLS-02	invalid_access_nested.rc	compile-error	E_PARSE_ACCESS_NESTED
 M1C-SCOPE	../m1c/invalid_class_pointer_init.rc	compile-error	E_SEMA_INITIALIZER_TYPE
 M1A-SCOPE	invalid_ctor_duplicate.rc	compile-error	E_SEMA_FUNCTION_REDEFINITION

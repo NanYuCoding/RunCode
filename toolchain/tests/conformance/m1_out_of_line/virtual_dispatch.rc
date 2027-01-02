@@ -1,0 +1,22 @@
+// out-of-line virtual declarations and overrides through the vtable
+class Base {
+    public {
+        Base();
+        virtual int f();
+        virtual ~Base();
+    }
+}
+class Derived : public Base {
+    public {
+        Derived();
+        int f() override;
+        ~Derived() override;
+    }
+}
+Base::Base() { }
+int Base::f() { return 1; }
+Base::~Base() { }
+Derived::Derived() : Base() { }
+int Derived::f() { return 2; }
+Derived::~Derived() { }
+int main() { Derived d; Base* p = &d; return p->f(); }

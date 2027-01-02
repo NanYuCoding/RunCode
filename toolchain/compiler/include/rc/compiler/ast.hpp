@@ -560,6 +560,12 @@ struct FunctionDecl {
     // still accept it. `explicit` is not part of the signature.
     bool is_conversion = false;
     bool is_explicit = false;
+    // RC-DEC-01/RC-CLS-04: a qualified definition written after the complete
+    // class (`R C::f(...) { ... }`). It is a TopKind::Function declaration that
+    // the checker matches against the existing class member declaration and
+    // attaches the body to; it is not a free function and is never lowered as
+    // an independent function entry.
+    bool is_out_of_line = false;
 };
 
 struct Field {

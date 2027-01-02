@@ -5905,7 +5905,11 @@ void Interpreter::Impl::setup() {
             }
             break;
         case TopKind::Function:
-            if (top.function && top.function->has_body && top.function->name == "main") {
+            // An out-of-line member definition is interpreted through its
+            // class declaration; a member named `main` is not the free entry
+            // point.
+            if (top.function && !top.function->is_out_of_line &&
+                top.function->has_body && top.function->name == "main") {
                 main_function_ = top.function;
             }
             break;

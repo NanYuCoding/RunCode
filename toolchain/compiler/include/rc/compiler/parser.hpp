@@ -59,6 +59,18 @@ private:
     void parse_enum();
     void parse_type_decl();
     void parse_class();
+    // Out-of-line member definitions (`R C::f(...) { ... }`, `C::C(...)`,
+    // `C::~C()`, `R C::operator@(...)`, `C::operator R()`). The parser builds
+    // the definition and leaves signature matching to the checker.
+    void parse_out_of_line_definition();
+    void parse_out_of_line_return_definition(TypePtr return_type,
+                                             const std::string& first_name,
+                                             const SourceLocation& location);
+    ClassDeclPtr resolve_out_of_line_class(const std::string& class_path,
+                                           const SourceLocation& location,
+                                           bool& is_struct);
+    void validate_constructor_member_inits(const ClassDeclPtr& decl,
+                                           const FunctionDeclPtr& ctor);
     void parse_class_members(ClassDeclPtr decl, Access access, bool allow_access_blocks);
     void parse_class_member(ClassDeclPtr decl, Access access);
     void parse_parameter_list(const FunctionDeclPtr& function);
@@ -141,6 +153,11 @@ private:
     // is parsed as a direct-initialized global object rather than a function
     // declaration (`C g(int)` still parses as a function).
     std::unordered_set<std::string> class_names_;
+    // Complete class/struct definitions parsed so far: an out-of-line member
+    // definition may only follow the complete class definition that declares
+    // the member.
+    std::unordered_map<std::string, ClassDeclPtr> complete_classes_;
+    std::unordered_set<std::string> complete_structs_;
     std::vector<std::string> namespace_stack_;
     // RC-DEC-08: local type-alias spellings whose parser lookup must prefer
     // the plain spelling over a same-named namespace-qualified type.

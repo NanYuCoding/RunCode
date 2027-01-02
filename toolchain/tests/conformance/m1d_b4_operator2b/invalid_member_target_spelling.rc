@@ -1,8 +1,8 @@
-// The retired C++-style target spelling after 'operator' stays rejected.
+// The retired C++-style target repetition after 'operator' stays rejected.
 class C {
     int x;
     public {
-        operator int() const { return x; }
+        int operator int() const { return x; }
     }
 }
 int main() { return 0; }

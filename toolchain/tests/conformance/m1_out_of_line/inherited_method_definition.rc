@@ -1,0 +1,4 @@
+class B { public { int f(); } }
+class D : public B { }
+int D::f() { return 0; }
+int main() { return 0; }

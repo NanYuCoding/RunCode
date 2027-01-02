@@ -353,9 +353,13 @@ void Parser::parse_top_level() {
     }
 
     if (out_of_line_definition_ahead()) {
-        fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
-             "out-of-class definitions are not supported in M1A; define methods, "
-             "constructors and destructors inline in the class body");
+        if (explicit_prefix) {
+            fail(current().location, "E_PARSE_UNSUPPORTED_EXPLICIT",
+                 "explicit is only written on the declaration inside the class; "
+                 "an out-of-line member definition cannot repeat it");
+        }
+        parse_out_of_line_definition();
+        return;
     }
 
     switch (current().kind) {
@@ -443,9 +447,8 @@ void Parser::parse_top_level() {
     }
     const Token& name = expect(TokenKind::Identifier, "expected declaration name");
     if (check(TokenKind::Scope)) {
-        fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
-             "out-of-class definitions are not supported in M1A; define methods, "
-             "constructors and destructors inline in the class body");
+        parse_out_of_line_return_definition(std::move(type), name.text, location);
+        return;
     }
     if (check(TokenKind::LParen)) {
         // M1D-B2b: a top-level class-name declaration followed by '(' is a
@@ -568,6 +571,7 @@ void Parser::parse_struct() {
     top.kind = TopKind::Struct;
     top.location = decl->location;
     top.struct_decl = std::move(decl);
+    complete_structs_.insert(qualified);
     program_.declarations.push_back(std::move(top));
 }
 
@@ -1032,12 +1036,12 @@ void Parser::parse_parameter_list(const FunctionDeclPtr& function) {
                      "a parameter cannot have type void");
             }
             // RC-EXP-06: the postfix increment/decrement dummy parameter may
-            // be unnamed (`operator++(int)`), and an operator operand may
-            // omit its name too, including before a default argument
-            // (`operator()(int = 5)`). Synthetic names keep the rest of the
-            // compiler (duplicate checks, local binding, lowering) unchanged.
-            if (function && function->is_operator &&
-                !check(TokenKind::Identifier) &&
+            // be unnamed (`operator++(int)`), and any other parameter may omit
+            // its name too, including before a default argument
+            // (`operator()(int = 5)`, `C(const C&) = delete;`). Synthetic names
+            // keep the rest of the compiler (duplicate checks, local binding,
+            // lowering) unchanged.
+            if (function && !check(TokenKind::Identifier) &&
                 (check(TokenKind::Comma) || check(TokenKind::RParen) ||
                  check(TokenKind::Assign))) {
                 param.name = "$param" + std::to_string(function->params.size());
@@ -1188,28 +1192,7 @@ void Parser::parse_class() {
     // list. Field declarations may follow the constructor, so this is checked
     // after the whole class body is known.
     for (const FunctionDeclPtr& ctor : decl->ctors) {
-        if (!ctor) continue;
-        for (const MemberInit& init : ctor->member_inits) {
-            if (init.is_base) continue;
-            const Field* declared = nullptr;
-            for (const Field& candidate : decl->fields) {
-                if (candidate.name == init.field) {
-                    declared = &candidate;
-                    break;
-                }
-            }
-            if (!declared) continue;
-            TypePtr type = declared->type;
-            while (type && type->kind == TypeKind::Array) type = type->element;
-            const bool class_field =
-                type && type->kind == TypeKind::Named &&
-                class_names_.count(type->name) != 0;
-            if (class_field) continue;
-            if (init.args.size() != 1) {
-                fail(init.location, "E_PARSE_MEMBER_INIT_ARITY",
-                     "a field member initializer must have exactly one argument in M1C");
-            }
-        }
+        validate_constructor_member_inits(decl, ctor);
     }
     if (check(TokenKind::Semicolon)) {
         fail(current().location, "E_PARSE_CLASS_SEMICOLON",
@@ -1220,7 +1203,394 @@ void Parser::parse_class() {
     top.kind = TopKind::Class;
     top.location = decl->location;
     top.class_decl = std::move(decl);
+    complete_classes_[qualified] = top.class_decl;
     program_.declarations.push_back(std::move(top));
+}
+
+void Parser::validate_constructor_member_inits(const ClassDeclPtr& decl,
+                                               const FunctionDeclPtr& ctor) {
+    if (!decl || !ctor) return;
+    for (const MemberInit& init : ctor->member_inits) {
+        if (init.is_base) continue;
+        const Field* declared = nullptr;
+        for (const Field& candidate : decl->fields) {
+            if (candidate.name == init.field) {
+                declared = &candidate;
+                break;
+            }
+        }
+        if (!declared) continue;
+        TypePtr type = declared->type;
+        while (type && type->kind == TypeKind::Array) type = type->element;
+        const bool class_field =
+            type && type->kind == TypeKind::Named &&
+            class_names_.count(type->name) != 0;
+        if (class_field) continue;
+        if (init.args.size() != 1) {
+            fail(init.location, "E_PARSE_MEMBER_INIT_ARITY",
+                 "a field member initializer must have exactly one argument in M1C");
+        }
+    }
+}
+
+ClassDeclPtr Parser::resolve_out_of_line_class(const std::string& class_path,
+                                               const SourceLocation& location,
+                                               bool& is_struct) {
+    is_struct = false;
+    std::vector<std::string> candidates;
+    for (int count = static_cast<int>(namespace_stack_.size()); count >= 0; --count) {
+        std::string prefix;
+        for (int i = 0; i < count; ++i) {
+            if (!prefix.empty()) prefix += "::";
+            prefix += namespace_stack_[static_cast<std::size_t>(i)];
+        }
+        if (prefix.empty()) {
+            candidates.push_back(class_path);
+        } else {
+            candidates.push_back(prefix + "::" + class_path);
+        }
+    }
+    if (class_path.find("::") != std::string::npos) candidates.push_back(class_path);
+    for (const std::string& candidate : candidates) {
+        auto found = complete_classes_.find(candidate);
+        if (found != complete_classes_.end()) return found->second;
+    }
+    for (const std::string& candidate : candidates) {
+        if (complete_structs_.count(candidate) != 0) {
+            is_struct = true;
+            fail(location, "E_SEMA_MEMBER_STRUCT",
+                 "struct '" + candidate +
+                     "' has no member functions; structs are fields-only");
+        }
+    }
+    for (const std::string& candidate : candidates) {
+        if (type_names_.count(candidate) != 0) {
+            fail(location, "E_SEMA_INCOMPLETE_TYPE",
+                 "out-of-line definition of '" + candidate +
+                     "' requires the complete class definition first");
+        }
+    }
+    for (const std::string& candidate : candidates) {
+        if (program_.namespaces.count(candidate) != 0) {
+            fail(location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
+                 "out-of-line definitions are only supported for class members; "
+                 "namespace-scope free function definitions are not supported");
+        }
+    }
+    fail(location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
+         "out-of-line definition does not name a complete class: '" + class_path + "'");
+}
+
+void Parser::parse_out_of_line_definition() {
+    const SourceLocation location = current().location;
+    std::vector<std::string> parts;
+    parts.push_back(expect(TokenKind::Identifier,
+                           "expected class name in out-of-line definition").text);
+    bool destructor = false;
+    std::string destructor_name;
+    bool operator_ahead = false;
+    while (check(TokenKind::Scope)) {
+        if (peek(1).kind == TokenKind::Tilde) {
+            consume();
+            consume();
+            const Token& dtor_name =
+                expect(TokenKind::Identifier, "expected destructor name");
+            destructor = true;
+            destructor_name = dtor_name.text;
+            break;
+        }
+        if (peek(1).kind == TokenKind::KwOperator) {
+            consume();
+            operator_ahead = true;
+            break;
+        }
+        if (peek(1).kind != TokenKind::Identifier) {
+            fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                 "expected a class or member name after '::'");
+        }
+        consume();
+        parts.push_back(consume().text);
+    }
+    auto join_parts = [](const std::vector<std::string>& values,
+                         std::size_t count) {
+        std::string result;
+        for (std::size_t i = 0; i < count && i < values.size(); ++i) {
+            if (!result.empty()) result += "::";
+            result += values[i];
+        }
+        return result;
+    };
+    auto push_definition = [&](FunctionDeclPtr function) {
+        TopDecl top;
+        top.kind = TopKind::Function;
+        top.location = function->location;
+        top.function = std::move(function);
+        program_.declarations.push_back(std::move(top));
+    };
+    auto require_body = [&](const FunctionDeclPtr& function, const std::string& what) {
+        if (check(TokenKind::Assign) || check(TokenKind::Semicolon) ||
+            check(TokenKind::Colon)) {
+            fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                 what + " must be defined with a body; '= delete' and '= 0' belong "
+                 "only on the in-class declaration");
+        }
+        if (!check(TokenKind::LBrace)) {
+            fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                 "expected " + what + " body");
+        }
+        StmtPtr block = parse_block();
+        function->has_body = true;
+        function->body = std::move(block->statements);
+    };
+    auto reject_definition_specifiers = [&]() {
+        if (check(TokenKind::Identifier)) {
+            const std::string& text = current().text;
+            if (text == "override" || text == "final" || text == "noexcept") {
+                fail(current().location, "E_PARSE_UNSUPPORTED_CLASS_MEMBER",
+                     "'" + text +
+                         "' is written on the in-class declaration, not on the "
+                         "out-of-line definition");
+            }
+        }
+    };
+
+    if (operator_ahead) {
+        const std::string class_path = join_parts(parts, parts.size());
+        bool is_struct = false;
+        ClassDeclPtr decl = resolve_out_of_line_class(class_path, location, is_struct);
+        consume();  // `operator`
+        // The target type stops before the parameter-list `()`: parse_new_type
+        // accepts pointer/reference targets without treating `()` as a
+        // function-type suffix.
+        TypePtr target = parse_new_type();
+        expect(TokenKind::LParen, "expected '(' after conversion target");
+        if (!check(TokenKind::RParen)) {
+            fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                 "a conversion function definition takes no parameters");
+        }
+        expect(TokenKind::RParen, "expected ')' after conversion function");
+        auto function = std::make_shared<FunctionDecl>();
+        function->return_type = std::move(target);
+        function->name = "operator";
+        function->namespace_prefix = current_namespace();
+        function->is_method = true;
+        function->is_operator = true;
+        function->is_conversion = true;
+        function->is_out_of_line = true;
+        function->owner_class = decl->name;
+        function->location = location;
+        if (match(TokenKind::KwConst)) function->is_const_method = true;
+        reject_definition_specifiers();
+        require_body(function, "conversion function definition");
+        push_definition(std::move(function));
+        return;
+    }
+
+    if (destructor) {
+        const std::string class_path = join_parts(parts, parts.size());
+        bool is_struct = false;
+        ClassDeclPtr decl = resolve_out_of_line_class(class_path, location, is_struct);
+        if (destructor_name != decl->short_name) {
+            fail(location, "E_PARSE_DESTRUCTOR_NAME",
+                 "destructor name must match the class name");
+        }
+        auto function = std::make_shared<FunctionDecl>();
+        function->return_type = makeScalar(TypeKind::Void);
+        function->name = "~" + destructor_name;
+        function->namespace_prefix = current_namespace();
+        function->is_method = true;
+        function->is_destructor = true;
+        function->is_out_of_line = true;
+        function->owner_class = decl->name;
+        function->location = location;
+        expect(TokenKind::LParen, "expected '(' after destructor name");
+        if (!check(TokenKind::RParen)) {
+            fail(current().location, "E_PARSE_DESTRUCTOR_PARAMETERS",
+                 "a destructor has no parameters in M1C");
+        }
+        expect(TokenKind::RParen, "expected ')' after destructor parameter list");
+        reject_definition_specifiers();
+        require_body(function, "destructor definition");
+        push_definition(std::move(function));
+        return;
+    }
+
+    if (parts.size() < 2) {
+        fail(location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+             "expected a member name after '::' in out-of-line definition");
+    }
+    const std::string member_name = parts.back();
+    parts.pop_back();
+    const std::string class_path = join_parts(parts, parts.size());
+    bool is_struct = false;
+    ClassDeclPtr decl = resolve_out_of_line_class(class_path, location, is_struct);
+    if (member_name != decl->short_name) {
+        fail(location, "E_PARSE_EXPECTED_TYPE",
+             "missing return type before out-of-line member definition '" +
+                 class_path + "::" + member_name + "'");
+    }
+    auto function = std::make_shared<FunctionDecl>();
+    function->return_type = makeScalar(TypeKind::Void);
+    function->name = member_name;
+    function->namespace_prefix = current_namespace();
+    function->is_method = true;
+    function->is_constructor = true;
+    function->is_out_of_line = true;
+    function->owner_class = decl->name;
+    function->location = location;
+    parse_parameter_list(function);
+    if (check(TokenKind::KwConst)) {
+        fail(current().location, "E_PARSE_CONSTRUCTOR_QUALIFIER",
+             "a constructor cannot be declared const in M1A");
+    }
+    if (check(TokenKind::Identifier)) {
+        const std::string& text = current().text;
+        if (text == "override" || text == "final" || text == "noexcept") {
+            fail(current().location, "E_PARSE_UNSUPPORTED_VIRTUAL",
+                 "override/final/noexcept on constructors are not supported in M1A");
+        }
+    }
+    if (check(TokenKind::Colon)) parse_member_init_list(function, decl);
+    require_body(function, "constructor definition");
+    validate_constructor_member_inits(decl, function);
+    push_definition(std::move(function));
+}
+
+void Parser::parse_out_of_line_return_definition(TypePtr return_type,
+                                                 const std::string& first_name,
+                                                 const SourceLocation& location) {
+    std::vector<std::string> parts;
+    parts.push_back(first_name);
+    bool operator_ahead = false;
+    while (check(TokenKind::Scope)) {
+        if (peek(1).kind == TokenKind::KwOperator) {
+            consume();
+            operator_ahead = true;
+            break;
+        }
+        if (peek(1).kind == TokenKind::Tilde) {
+            consume();
+            fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                 "a destructor definition has no return type");
+        }
+        if (peek(1).kind != TokenKind::Identifier) {
+            fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                 "expected a class or member name after '::'");
+        }
+        consume();
+        parts.push_back(consume().text);
+    }
+    auto join_parts = [](const std::vector<std::string>& values,
+                         std::size_t count) {
+        std::string result;
+        for (std::size_t i = 0; i < count && i < values.size(); ++i) {
+            if (!result.empty()) result += "::";
+            result += values[i];
+        }
+        return result;
+    };
+    auto push_definition = [&](FunctionDeclPtr function) {
+        TopDecl top;
+        top.kind = TopKind::Function;
+        top.location = function->location;
+        top.function = std::move(function);
+        program_.declarations.push_back(std::move(top));
+    };
+    auto require_body = [&](const FunctionDeclPtr& function, const std::string& what) {
+        if (check(TokenKind::Assign) || check(TokenKind::Semicolon) ||
+            check(TokenKind::Colon)) {
+            fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                 what + " must be defined with a body; '= delete' and '= 0' belong "
+                 "only on the in-class declaration");
+        }
+        if (!check(TokenKind::LBrace)) {
+            fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                 "expected " + what + " body");
+        }
+        StmtPtr block = parse_block();
+        function->has_body = true;
+        function->body = std::move(block->statements);
+    };
+    auto reject_definition_specifiers = [&]() {
+        if (check(TokenKind::Identifier)) {
+            const std::string& text = current().text;
+            if (text == "override" || text == "final" || text == "noexcept") {
+                fail(current().location, "E_PARSE_UNSUPPORTED_CLASS_MEMBER",
+                     "'" + text +
+                         "' is written on the in-class declaration, not on the "
+                         "out-of-line definition");
+            }
+        }
+    };
+
+    if (operator_ahead) {
+        const std::string class_path = join_parts(parts, parts.size());
+        bool is_struct = false;
+        ClassDeclPtr decl = resolve_out_of_line_class(class_path, location, is_struct);
+        std::string operator_name = parse_operator_name();
+        if (operator_name == kConversionOperatorMarker) {
+            fail(location, "E_PARSE_UNSUPPORTED_OPERATOR",
+                 "a member conversion definition is written 'C::operator R() const' "
+                 "with no return type before the qualified name");
+        }
+        auto function = std::make_shared<FunctionDecl>();
+        function->return_type = std::move(return_type);
+        function->namespace_prefix = current_namespace();
+        function->is_method = true;
+        function->is_operator = true;
+        function->is_out_of_line = true;
+        function->owner_class = decl->name;
+        function->location = location;
+        if (operator_name == "()" && !check(TokenKind::LParen)) {
+            // In-class-style conversion spelling after a return type:
+            // `R C::operator() const`.
+            function->name = "operator";
+            function->operator_name.clear();
+            function->is_conversion = true;
+            if (match(TokenKind::KwConst)) function->is_const_method = true;
+            reject_definition_specifiers();
+            require_body(function, "conversion function definition");
+            push_definition(std::move(function));
+            return;
+        }
+        function->name = operator_name == "=" ? "operator=" : "operator" + operator_name;
+        function->operator_name = operator_name;
+        function->is_operator_assign = operator_name == "=";
+        parse_parameter_list(function);
+        if (match(TokenKind::KwConst)) function->is_const_method = true;
+        reject_definition_specifiers();
+        require_body(function, "member operator definition");
+        push_definition(std::move(function));
+        return;
+    }
+
+    if (parts.size() < 2) {
+        fail(location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+             "expected a member name after '::' in out-of-line definition");
+    }
+    const std::string member_name = parts.back();
+    parts.pop_back();
+    const std::string class_path = join_parts(parts, parts.size());
+    bool is_struct = false;
+    ClassDeclPtr decl = resolve_out_of_line_class(class_path, location, is_struct);
+    if (member_name == decl->short_name) {
+        fail(location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+             "constructor and destructor definitions are written without a return "
+             "type");
+    }
+    auto function = std::make_shared<FunctionDecl>();
+    function->return_type = std::move(return_type);
+    function->name = member_name;
+    function->namespace_prefix = current_namespace();
+    function->is_method = true;
+    function->is_out_of_line = true;
+    function->owner_class = decl->name;
+    function->location = location;
+    parse_parameter_list(function);
+    if (match(TokenKind::KwConst)) function->is_const_method = true;
+    reject_definition_specifiers();
+    require_body(function, "member function definition");
+    push_definition(std::move(function));
 }
 
 void Parser::parse_class_members(ClassDeclPtr decl, Access access, bool allow_access_blocks) {
@@ -1263,10 +1633,10 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
         fail(location, "E_PARSE_UNSUPPORTED_TEMPLATE",
              "member templates are not supported in M1A");
     case TokenKind::KwOperator:
+        if (is_type_token_at(index_ + 1)) break;  // `operator R() const`
         fail(location, "E_PARSE_UNSUPPORTED_OPERATOR",
-             "conversion operators and operators without an explicit return "
-             "type are still staged; declare an operator as 'R "
-             "operator@(args)'");
+             "operators without an explicit return type are still staged; "
+             "declare an operator as 'R operator@(args)'");
     case TokenKind::KwUsing:
         decl->usings.push_back(parse_using_decl(false));
         return;
@@ -1306,6 +1676,88 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
             fail(location, "E_PARSE_UNSUPPORTED_CLASS_MEMBER",
                  "unsupported class member specifier '" + text + "' in M1C");
         }
+    }
+
+    // RC-CLS-04: member conversion functions without a leading return type:
+    // `operator R() const;` (the C++-style spelling; `R operator() const` is
+    // the existing target-as-return-type spelling and keeps working). The
+    // target R follows `operator`; the receiver is the class itself.
+    if (check(TokenKind::KwOperator) && is_type_token_at(index_ + 1)) {
+        consume();  // `operator`
+        // The target type stops before the parameter-list `()`.
+        TypePtr target = parse_new_type();
+        expect(TokenKind::LParen, "expected '(' after conversion target");
+        if (!check(TokenKind::RParen)) {
+            fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                 "a conversion function takes no parameters");
+        }
+        expect(TokenKind::RParen, "expected ')' after conversion function");
+        auto function = std::make_shared<FunctionDecl>();
+        function->return_type = std::move(target);
+        function->name = "operator";
+        function->namespace_prefix = current_namespace();
+        function->is_method = true;
+        function->is_virtual = virtual_prefix;
+        function->is_operator = true;
+        function->is_conversion = true;
+        function->is_explicit = explicit_prefix;
+        function->operator_name.clear();
+        function->owner_class = decl->name;
+        function->access = access;
+        function->location = location;
+        if (match(TokenKind::KwConst)) function->is_const_method = true;
+        while (check(TokenKind::Identifier)) {
+            const std::string& text = current().text;
+            if (text == "override") {
+                function->is_override = true;
+                consume();
+                continue;
+            }
+            if (text == "final") {
+                function->is_final = true;
+                consume();
+                continue;
+            }
+            if (text == "noexcept") {
+                fail(current().location, "E_PARSE_UNSUPPORTED_CLASS_MEMBER",
+                     "noexcept is not supported in M1C");
+            }
+            break;
+        }
+        if (check(TokenKind::Assign)) {
+            if (peek(1).kind == TokenKind::IntLiteral && peek(1).text == "0") {
+                consume();
+                consume();
+                function->is_pure = true;
+                if (!match(TokenKind::Semicolon)) {
+                    fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                         "a pure virtual conversion function declaration ends with ';'");
+                }
+            } else if (peek(1).kind == TokenKind::KwDelete) {
+                consume();
+                consume();
+                function->is_deleted = true;
+                if (!match(TokenKind::Semicolon)) {
+                    fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                         "a deleted conversion function declaration ends with ';'");
+                }
+            } else {
+                fail(current().location, "E_PARSE_DELETED_FUNCTION",
+                     "a conversion function cannot be defaulted");
+            }
+        } else if (check(TokenKind::Semicolon)) {
+            consume();
+        } else {
+            if (!check(TokenKind::LBrace)) {
+                fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
+                     "expected conversion function body");
+            }
+            StmtPtr block = parse_block();
+            function->has_body = true;
+            function->body = std::move(block->statements);
+        }
+        decl->methods.push_back(std::move(function));
+        return;
     }
 
     if (check(TokenKind::Tilde)) {
@@ -1366,11 +1818,11 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
                 fail(current().location, "E_PARSE_DELETED_FUNCTION",
                      "= delete / = default member declarations are not supported in M1C");
             }
+        } else if (check(TokenKind::Semicolon)) {
+            // RC-DEC-01: declaration-only member; an out-of-line definition
+            // may follow the complete class.
+            consume();
         } else {
-            if (check(TokenKind::Semicolon)) {
-                fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
-                     "destructors must be defined inline in M1C");
-            }
             if (!check(TokenKind::LBrace)) {
                 fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
                      "expected destructor body");
@@ -1380,8 +1832,46 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
             function->body = std::move(block->statements);
         }
         if (decl->dtor) {
-            fail(location, "E_PARSE_DUPLICATE_DESTRUCTOR",
-                 "class '" + decl->short_name + "' already has a destructor");
+            // RC-DEC-01: declarations may repeat before the one complete
+            // definition. A destructor declaration may therefore be repeated
+            // while no body has been given; the first declaration keeps the
+            // identity and an inline body attaches to it. A declaration after
+            // an inline definition and a second definition are errors.
+            FunctionDeclPtr existing = decl->dtor;
+            const bool existing_defined = existing->has_body || existing->is_deleted;
+            const bool incoming_defined = function->has_body || function->is_deleted;
+            if (existing->is_pure != function->is_pure) {
+                fail(location, "E_SEMA_FUNCTION_REDEFINITION",
+                     "destructor declarations of class '" + decl->short_name +
+                         "' disagree on '= 0'");
+            }
+            if (existing_defined && incoming_defined) {
+                fail(location, "E_SEMA_FUNCTION_REDEFINITION",
+                     "duplicate destructor definition in class '" +
+                         decl->short_name + "'");
+            }
+            if (existing_defined && !incoming_defined) {
+                fail(location, "E_SEMA_DECL_AFTER_DEFINITION",
+                     "destructor declaration after the destructor definition in "
+                     "class '" + decl->short_name + "'");
+            }
+            if (incoming_defined && (existing->is_pure || function->is_pure)) {
+                fail(location, "E_SEMA_PURE_WITH_BODY",
+                     "a pure virtual destructor cannot have a body");
+            }
+            if (!existing_defined && incoming_defined) {
+                function->is_virtual = function->is_virtual || existing->is_virtual;
+                function->is_override = function->is_override || existing->is_override;
+                function->is_final = function->is_final || existing->is_final;
+                function->is_pure = function->is_pure || existing->is_pure;
+                decl->dtor = std::move(function);
+            } else {
+                existing->is_virtual = existing->is_virtual || function->is_virtual;
+                existing->is_override = existing->is_override || function->is_override;
+                existing->is_final = existing->is_final || function->is_final;
+                existing->is_pure = existing->is_pure || function->is_pure;
+            }
+            return;
         }
         decl->dtor = std::move(function);
         return;
@@ -1454,8 +1944,11 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
                  "= default / = 0 member declarations are not supported in M1C");
         }
         if (check(TokenKind::Semicolon)) {
-            fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
-                 "constructors must be defined inline in M1C");
+            // RC-DEC-01: declaration-only constructor; its definition may be
+            // written out of line after the complete class.
+            consume();
+            decl->ctors.push_back(std::move(function));
+            return;
         }
         if (!check(TokenKind::LBrace)) {
             fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
@@ -1568,11 +2061,11 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
                 fail(current().location, "E_PARSE_DELETED_FUNCTION",
                      "a conversion function cannot be defaulted");
             }
+        } else if (check(TokenKind::Semicolon)) {
+            // RC-DEC-01: declaration-only conversion function; the definition
+            // may follow out of line after the complete class.
+            consume();
         } else {
-            if (check(TokenKind::Semicolon)) {
-                fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
-                     "methods must be defined inline in M1C");
-            }
             if (!check(TokenKind::LBrace)) {
                 fail(current().location, "E_PARSE_EXPECTED_FUNCTION_BODY",
                      "expected conversion function body");
@@ -1650,12 +2143,11 @@ void Parser::parse_class_member(ClassDeclPtr decl, Access access) {
                      "copy/move assignment operator of a class; = default is not "
                      "supported in M1C");
             }
+        } else if (check(TokenKind::Semicolon)) {
+            // RC-DEC-01: declaration-only method; its definition may be
+            // written out of line after the complete class.
+            consume();
         } else {
-            if (check(TokenKind::Semicolon)) {
-                fail(current().location, "E_PARSE_UNSUPPORTED_OUT_OF_LINE",
-                     "methods must be defined inline in M1C; declaration-only members "
-                     "are only supported for pure virtual functions");
-            }
             if (check(TokenKind::Colon)) {
                 fail(current().location, "E_PARSE_UNSUPPORTED_FORWARDING",
                      "function forwarding is not supported in M1C");

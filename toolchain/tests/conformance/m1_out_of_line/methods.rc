@@ -1,0 +1,13 @@
+// out-of-line method definitions
+class Counter {
+    int value;
+    public {
+        Counter(int initial);
+        void increment();
+        int get() const;
+    }
+}
+Counter::Counter(int initial) : value(initial) { }
+void Counter::increment() { value = value + 1; }
+int Counter::get() const { return value; }
+int main() { Counter c(1); c.increment(); c.increment(); return c.get(); }

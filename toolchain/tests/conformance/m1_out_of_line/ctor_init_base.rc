@@ -1,0 +1,16 @@
+// constructor initializer lists: base first, then fields
+class Base {
+    public {
+        int b;
+        Base(int v);
+    }
+}
+Base::Base(int v) : b(v) { }
+class Derived : public Base {
+    public {
+        int d;
+        Derived(int x);
+    }
+}
+Derived::Derived(int x) : Base(x + 1), d(x * 2) { }
+int main() { Derived o(3); return o.b + o.d; }

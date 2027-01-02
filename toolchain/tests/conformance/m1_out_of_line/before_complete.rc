@@ -1,0 +1,4 @@
+class C;
+int C::f() { return 0; }
+class C { public { int f(); } }
+int main() { return 0; }

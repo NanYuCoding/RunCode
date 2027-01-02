@@ -1,0 +1,8 @@
+// out-of-line member operator->
+class Box { public { int x; Box(int v); int get() const; } }
+Box::Box(int v) : x(v) { }
+int Box::get() const { return x; }
+class Holder { public { Box* p; Holder(Box* q); Box* operator->() const; } }
+Holder::Holder(Box* q) : p(q) { }
+Box* Holder::operator->() const { return p; }
+int main() { Box b(8); Holder h(&b); return h->get(); }

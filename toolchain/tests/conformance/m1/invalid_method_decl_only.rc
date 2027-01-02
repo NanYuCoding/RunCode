@@ -1,3 +1,0 @@
-// expected: E_PARSE_UNSUPPORTED_OUT_OF_LINE
-class C { int x; public { int f() const; } }
-int main() { return 0; }

@@ -1,0 +1,11 @@
+// a repeated declaration followed by the one inline definition
+class C {
+    public {
+        int x;
+        C();
+        C() : x(5) { }
+        int f();
+        int f() { return x + 1; }
+    }
+}
+int main() { C c; return c.f(); }

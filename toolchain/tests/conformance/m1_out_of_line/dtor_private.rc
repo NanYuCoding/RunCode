@@ -1,0 +1,16 @@
+// private field access from out-of-line methods and destructor execution
+int g = 0;
+class C {
+    private {
+        int x;
+    }
+    public {
+        C(int v);
+        ~C();
+        int get() const;
+    }
+}
+C::C(int v) : x(v) { }
+C::~C() { g = g + x; }
+int C::get() const { return x; }
+int main() { { C c(7); } return g; }
